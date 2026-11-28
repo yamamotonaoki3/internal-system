@@ -46,6 +46,8 @@ export function installPageRestoreReadPolicy(
   const waiting = new Set<(decision: ReadFailureDecision) => void>();
   let retryCheckQueued = false;
 
+  const withdrawers = new Set<() => void>();
+
   const settleAll = (decision: ReadFailureDecision) => {
     for (const settle of [...waiting]) settle(decision);
   };
@@ -60,8 +62,10 @@ export function installPageRestoreReadPolicy(
 
   const onStateChange = () => {
     const phase = currentPhase();
-    if (phase === "rejectOriginal") settleAll(phase);
-    else if (phase === "retry" && !retryCheckQueued) {
+    if (phase === "rejectOriginal") {
+      settleAll(phase);
+      for (const withdraw of [...withdrawers]) withdraw();
+    } else if (phase === "retry" && !retryCheckQueued) {
       retryCheckQueued = true;
       void Promise.resolve().then(checkRetry);
     }
@@ -93,9 +97,24 @@ export function installPageRestoreReadPolicy(
     return hold(signal);
   };
 
+  // 送った後・応答の前の送り直し：引き渡し・読み込み直しになったら取りやめさせる（再び覆われただけなら、本当の結果を待つ）
+  const watchResend = (_request: ReadFailureRequest, withdraw: () => void) => {
+    if (currentPhase() === "rejectOriginal") {
+      withdraw();
+      return () => undefined;
+    }
+    withdrawers.add(withdraw);
+    return () => {
+      withdrawers.delete(withdraw);
+    };
+  };
+
   const unsubscribeRestore = subscribePageRestoreState(onStateChange);
   const unsubscribeReload = subscribeAccessLossReloadState(onStateChange);
-  const unregister = setReadFailurePolicy(policy, { beforeResend });
+  const unregister = setReadFailurePolicy(policy, {
+    beforeResend,
+    watchResend,
+  });
   let stopped = false;
   const stop = () => {
     if (stopped) return;
