@@ -297,3 +297,45 @@ describe("#391 AC-7 重大1 送り直しが決まった後・送る前に読み�
     },
   );
 });
+
+// #391 コードレビュー3回目の重大（利用者の決定：送った後でも取りやめられる形にする。AC-7）：送り直しが、アダプターに渡った後（サーバーの代わりのアダプターが
+// 受けて、答えずに止まっている間）に、読み込み直しが始まった場合。送る前の確かめの後に残る非同期の隙間（xhr の Cookie の読み取りなど）が、どこにあっても、
+// 送った後で取りやめて元の失敗で決着できれば、書き込みの後処理は遅い送り直しを待たず、読み込み直しは5秒の上限まで待たされない。
+// 止めたアダプターは、中断の信号を受けても答えない（外側の決着が、アダプターの決着に頼らないことを確かめる）。
+describe("#391 AC-7 重大（3回目）送り直しがアダプターの中で止まっている間に読み込み直しが始まっても、5秒の上限まで待たせない", () => {
+  it.each([
+    [
+      "資格の喪失（requestAccessLossReload）",
+      (m: Doc, client: QueryClient) =>
+        void m.entry.requestAccessLossReload(client, {
+          ownerId: OWNER.id,
+          reason: "lost",
+        }),
+    ],
+    [
+      "利用者の切り替え（requestUserSwitchReload）",
+      (m: Doc, client: QueryClient) => m.entry.requestUserSwitchReload(client),
+    ],
+  ])(
+    "#391 AC-7 重大（3回目）: 送り直しがアダプターの中で答えずに止まっている間に%sの読み込み直しを始めると、取り直しは元の失敗（状態 0）で終わり、書き込みの後処理が終わって、5秒より前に読み込み直す",
+    async (_label, start) => {
+      const { m, client, itemCalls, stopGuard } = await arrange();
+      const { settled } = await untilRefetchHeld(m, client, itemCalls);
+      // 守りだけを解除する（idle の知らせ）：待たせた GET を送り直し、送り直しはアダプターの中で止まる
+      stopGuard();
+      await vi.waitUntil(() => itemCalls() === 3, { interval: 1 });
+      start(m, client);
+      await vi.advanceTimersByTimeAsync(LIMIT_MS - 1);
+      expect(m.location.reloadPage).toHaveBeenCalledTimes(1);
+      expect(client.getMutationCache().getAll()[0]?.state.status).toBe(
+        "success",
+      );
+      expect(client.getQueryState(ITEMS_KEY)?.error).toMatchObject({
+        status: 0,
+        code: "NETWORK_ERROR",
+      });
+      expect(itemCalls()).toBe(3);
+      await settled;
+    },
+  );
+});

@@ -20,6 +20,7 @@ import {
   disposeReadPolicyWorld,
   installReadPolicyLikeMain,
   trackSettled,
+  type Settled,
 } from "../../test/read-policy-harness";
 import { server } from "../../test/server";
 import { fetchSession } from "../auth/api/auth-api";
@@ -742,4 +743,231 @@ describe("#391 AC-3・AC-7・AC-8 重大1 送り直しが決まった後・送�
       expect(read.calls).toBe(1);
     },
   );
+});
+
+// #391 コードレビュー3回目の重大（利用者の決定：送った後でも取りやめられる形にする。AC-7・AC-8）：
+// 送り直しの最中（アダプターに渡した後・応答が返る前）に、読み込み直しが始まる（waiting・reloading）・復元が handedOff になる・方針が解除・差し替えされたら、
+// 送り直しを取り消し（中断の信号）、外側の要求を、送り直しの応答を待たずに、すぐ元の失敗で決着させる。信号の中断は、今までどおりの取り消しの形。
+// 再び覆われた（prepared）だけなら、送り直しは取り消さず、本当の結果を待つ（計画 4 節の表は、覆いの間に「新しく届いた失敗」を待たせると決めているだけで、
+// 送り直しの最中の要求を取り消すとは決めていない。その時に届いた失敗は、また待たせる対象になる）。
+// 送り直しは、アダプターの中で答えを止める（遅い送り直しの代わり）。アダプターは中断の信号を受けても答えない（外側の決着が、アダプターの決着に頼らないことを確かめる）。
+describe("#391 AC-7・AC-8 重大（3回目）送り直しの最中の変化：送った後でも取りやめ、元の失敗で決着する", () => {
+  const ORIGINAL = {
+    status: 503,
+    code: "[UNIT_TEST]391元の失敗",
+    message: "[UNIT_TEST]391元の失敗の文",
+  };
+  const CANCELED = {
+    status: 0,
+    code: "NETWORK_ERROR",
+    message: "通信できませんでした。接続を確かめてください",
+  };
+  const stalls: ((outcome: "ok" | "network") => void)[] = [];
+  afterEach(() => {
+    for (const release of stalls.splice(0)) release("network");
+  });
+
+  /** 1回目は 503（元の失敗）。送り直し（2回目から）は、答えを止め、渡された中断の信号を記録する */
+  function stallingAdapter() {
+    let calls = 0;
+    const resendSignals: (AbortSignal | undefined)[] = [];
+    const adapter = async (config: InternalAxiosRequestConfig) => {
+      calls += 1;
+      const call = calls;
+      if (call === 1)
+        throw new AxiosError(
+          "Request failed",
+          AxiosError.ERR_BAD_RESPONSE,
+          config,
+          undefined,
+          {
+            data: { code: ORIGINAL.code, message: ORIGINAL.message },
+            status: ORIGINAL.status,
+            statusText: "Service Unavailable",
+            headers: {},
+            config,
+          },
+        );
+      const signal = config.signal;
+      resendSignals.push(signal instanceof AbortSignal ? signal : undefined);
+      const outcome = await new Promise<"ok" | "network">((resolve) => {
+        stalls.push(resolve);
+      });
+      if (outcome === "network")
+        throw new AxiosError("Network Error", AxiosError.ERR_NETWORK, config);
+      return {
+        data: { value: `[UNIT_TEST]391送り直しの本当の結果${call}` },
+        status: 200,
+        statusText: "OK",
+        headers: {},
+        config,
+      };
+    };
+    return { adapter, calls: () => calls, resendSignals };
+  }
+
+  /** 覆いの間に失敗させて待たせ、覆いを外して送り直させ、送り直しがアダプターの中で止まるところまで進める */
+  async function untilResendInFlight(
+    world: ReturnType<typeof stallingAdapter>,
+    options: { signal?: AbortSignal } = {},
+  ) {
+    stores.restore.set("verifying");
+    const request = trackSettled(
+      apiClient.get(PATH, { adapter: world.adapter, ...options }),
+    );
+    await vi.waitFor(() => expect(world.calls()).toBe(1));
+    await afterLaterReadRoundTrip();
+    expect(request.current()).toEqual({ state: "pending" });
+    stores.restore.set("idle");
+    await vi.waitFor(() => expect(world.calls()).toBe(2));
+    await afterLaterReadRoundTrip();
+    expect(request.current()).toEqual({ state: "pending" });
+    return request;
+  }
+
+  /** 決着が、共通の形の普通のオブジェクトの失敗か（内部の印のエラーが外に漏れていない） */
+  function expectPlainFailure(settled: Settled<unknown>, error: object) {
+    expect(settled).toEqual({ state: "rejected", error });
+    expect(settled.state === "rejected" && settled.error).not.toBeInstanceOf(
+      Error,
+    );
+  }
+
+  it.each([
+    ["読み込み直しが waiting になった", () => stores.reload.set("waiting")],
+    ["読み込み直しが reloading になった", () => stores.reload.set("reloading")],
+    ["復元が handedOff になった", () => stores.restore.set("handedOff")],
+  ])(
+    "#391 AC-7 重大（3回目）: 送り直しがアダプターの中で止まっている間に%sら、送り直しの応答を待たずに、外側の要求は元の失敗（元の状態・コード・文）で決着し、送り直しには中断の信号が届く",
+    async (_label, change) => {
+      installReadPolicyLikeMain({ isImmediateRequest: () => false });
+      const world = stallingAdapter();
+      const request = await untilResendInFlight(world);
+      change();
+      await afterLaterReadRoundTrip();
+      expectPlainFailure(request.current(), ORIGINAL);
+      expect(world.resendSignals[0]?.aborted).toBe(true);
+      expect(world.calls()).toBe(2);
+    },
+  );
+
+  it.each([
+    ["方針が解除された", (dispose: () => void) => dispose()],
+    [
+      "方針が差し替えられた",
+      () => {
+        installReadPolicyLikeMain({ isImmediateRequest: () => false });
+      },
+    ],
+  ])(
+    "#391 AC-8 重大（3回目）: 送り直しがアダプターの中で止まっている間に%sら、送り直しの応答を待たずに、外側の要求は元の失敗で決着し、送り直しには中断の信号が届く",
+    async (_label, change) => {
+      const dispose = installReadPolicyLikeMain({
+        isImmediateRequest: () => false,
+      });
+      const world = stallingAdapter();
+      const request = await untilResendInFlight(world);
+      change(dispose);
+      await afterLaterReadRoundTrip();
+      expectPlainFailure(request.current(), ORIGINAL);
+      expect(world.resendSignals[0]?.aborted).toBe(true);
+    },
+  );
+
+  it("#391 AC-4 重大（3回目）: 送り直しがアダプターの中で止まっている間に、呼び出し元の信号が中断されたら、送り直しの応答を待たずに、今までどおりの取り消しの形（状態 0・NETWORK_ERROR）で決着する", async () => {
+    installReadPolicyLikeMain({ isImmediateRequest: () => false });
+    const world = stallingAdapter();
+    const controller = new AbortController();
+    const request = await untilResendInFlight(world, {
+      signal: controller.signal,
+    });
+    controller.abort();
+    await afterLaterReadRoundTrip();
+    expectPlainFailure(request.current(), CANCELED);
+    expect(world.resendSignals[0]?.aborted).toBe(true);
+  });
+
+  it("#391 AC-3 重大（3回目）: 送り直しの最中に再び覆われた（prepared）だけなら、送り直しを取り消さず、その本当の結果（成功）で決着する", async () => {
+    installReadPolicyLikeMain({ isImmediateRequest: () => false });
+    const world = stallingAdapter();
+    const request = await untilResendInFlight(world);
+    stores.restore.set("prepared");
+    await afterLaterReadRoundTrip();
+    expect(request.current()).toEqual({ state: "pending" });
+    expect(world.resendSignals[0]?.aborted ?? false).toBe(false);
+    stalls.shift()?.("ok");
+    expect(await request.done).toMatchObject({
+      state: "resolved",
+      value: { data: { value: "[UNIT_TEST]391送り直しの本当の結果2" } },
+    });
+  });
+
+  it("#391 AC-1・AC-3 重大（3回目）: 送り直しの最中に再び覆われ、その送り直しが通信の失敗で返ったら、その失敗はまた待たせ、覆いが外れたら新しく送り直す", async () => {
+    installReadPolicyLikeMain({ isImmediateRequest: () => false });
+    const world = stallingAdapter();
+    const request = await untilResendInFlight(world);
+    stores.restore.set("prepared");
+    stalls.shift()?.("network");
+    await afterLaterReadRoundTrip();
+    expect(request.current()).toEqual({ state: "pending" });
+    expect(world.calls()).toBe(2);
+    stores.restore.set("idle");
+    await vi.waitFor(() => expect(world.calls()).toBe(3));
+    stalls.shift()?.("ok");
+    expect(await request.done).toMatchObject({
+      state: "resolved",
+      value: { data: { value: "[UNIT_TEST]391送り直しの本当の結果3" } },
+    });
+  });
+});
+
+// #391 コードレビュー3回目の重大（Codex の案）：本物の xhr のアダプターを通す形。axios 1.21 の xhr のアダプターは、window.cookieStore が使える
+// 同じオリジンの要求では、Cookie の読み取り（cookieStore.get）を待ってから実際に送る。この読み取りを、送り直しのときだけ止めて、
+// 「アダプターに渡した後・実際の通信の前」の隙間を作る（cookieStore はブラウザの公開の API。jsdom には無いので、このテストの中だけで足す）。
+// その間に読み込み直しが始まったら、送り直しはサーバーに届かず（MSW の受けた要求は1回のまま）、外側の要求は元の失敗で決着する。
+describe("#391 AC-7 重大（3回目）本物の xhr のアダプター：Cookie の読み取りを待っている送り直しも、取りやめて元の失敗で決着する", () => {
+  let releaseCookie: (() => void) | undefined;
+  afterEach(() => {
+    releaseCookie?.();
+    releaseCookie = undefined;
+    Reflect.deleteProperty(window, "cookieStore");
+  });
+
+  it("#391 AC-7 重大（3回目）: 送り直しが Cookie の読み取りを待っている間に読み込み直しが始まったら、送り直しはサーバーに届かず、外側の要求は元の失敗で決着する", async () => {
+    let holdNext = false;
+    let waits = 0;
+    Object.defineProperty(window, "cookieStore", {
+      configurable: true,
+      value: {
+        get: () => {
+          if (!holdNext) return Promise.resolve(null);
+          holdNext = false;
+          waits += 1;
+          return new Promise<null>((resolve) => {
+            releaseCookie = () => resolve(null);
+          });
+        },
+      },
+    });
+    const read = respondRead([
+      { kind: "status", status: 503, code: "[UNIT_TEST]391元の失敗" },
+      { kind: "ok", value: "[UNIT_TEST]391届いてはいけない送り直し" },
+    ]);
+    installReadPolicyLikeMain({ isImmediateRequest: () => false });
+    stores.restore.set("verifying");
+    const request = await heldRead(read);
+    holdNext = true;
+    stores.restore.set("idle");
+    await vi.waitFor(() => expect(waits).toBe(1));
+    stores.reload.set("waiting");
+    await afterLaterReadRoundTrip();
+    expect(request.current()).toMatchObject({
+      state: "rejected",
+      error: { status: 503, code: "[UNIT_TEST]391元の失敗" },
+    });
+    // Cookie の読み取りが終わっても、取りやめた送り直しは送られない
+    releaseCookie?.();
+    await afterLaterReadRoundTrip();
+    expect(read.calls).toBe(1);
+  });
 });
