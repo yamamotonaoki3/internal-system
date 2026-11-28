@@ -448,7 +448,7 @@ describe("#391 AC-3 計画 8-1 再送成功・再失敗：retry なら新しい 
     register(holding.policy);
     const request = apiClient.get(PATH, {
       params: { cursor: "[UNIT_TEST]391c1" },
-      headers: { "X-Test-391": "[UNIT_TEST]391ヘッダー" },
+      headers: { "X-Test-391": "[UNIT_TEST]391-header" },
     });
     await vi.waitFor(() => expect(holding.requests).toHaveLength(1));
     holding.decide(0, "retry");
@@ -458,7 +458,7 @@ describe("#391 AC-3 計画 8-1 再送成功・再失敗：retry なら新しい 
     expect(new URLSearchParams(seen[1]?.search).get("cursor")).toBe(
       "[UNIT_TEST]391c1",
     );
-    expect(seen[1]?.custom).toBe("[UNIT_TEST]391ヘッダー");
+    expect(seen[1]?.custom).toBe("[UNIT_TEST]391-header");
   });
 });
 

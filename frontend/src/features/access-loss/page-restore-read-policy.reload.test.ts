@@ -166,7 +166,8 @@ async function untilRefetchHeld(
   await afterLaterRoundTrip(m);
   expect(client.getMutationCache().getAll()[0]?.state.status).toBe("pending");
   expect(client.getQueryState(ITEMS_KEY)?.fetchStatus).toBe("fetching");
-  return settled;
+  // 約束をそのまま返すと、呼び出し元の await が書き込みの完了まで待ち、読み込み直しを始める前に止まるので、包んで返す
+  return { settled };
 }
 
 describe("#391 AC-7 計画 8-3 読み込み直しが始まったら、待たせた GET を元の失敗で終わらせ、5秒の上限まで待たせない", () => {
@@ -187,7 +188,7 @@ describe("#391 AC-7 計画 8-3 読み込み直しが始まったら、待たせ�
     "#391 AC-7: 書き込みの後の取り直しが待たされている間に%sの読み込み直しを始めると、取り直しは元の失敗（状態 0）で終わり、書き込みの後処理が終わって、5秒より前に読み込み直す",
     async (_label, start) => {
       const { m, client, itemCalls } = await arrange();
-      const settled = await untilRefetchHeld(m, client, itemCalls);
+      const { settled } = await untilRefetchHeld(m, client, itemCalls);
       start(m, client);
       expect(m.entry.getAccessLossReloadState()).toBe("waiting");
       await settled;
@@ -222,7 +223,7 @@ describe("#391 AC-7 計画 8-3 読み込み直しが始まったら、待たせ�
     await vi.waitUntil(() => m.api.getPendingWriteCount() === 1, {
       interval: 1,
     });
-    const settled = await untilRefetchHeld(m, client, itemCalls);
+    const { settled } = await untilRefetchHeld(m, client, itemCalls);
     void m.entry.requestAccessLossReload(client, {
       ownerId: OWNER.id,
       reason: "lost",

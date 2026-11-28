@@ -17,7 +17,7 @@ import {
   trackSettled,
 } from "../../test/read-policy-harness";
 import { server } from "../../test/server";
-import { fetchSession } from "./api/auth-api";
+import { fetchSession, fetchSessionForVerification } from "./api/auth-api";
 import { authKeys } from "./api/query-keys";
 import { installDocumentUser } from "./document-user";
 import {
@@ -30,7 +30,11 @@ import { verifyDocumentSession } from "./verify-document-session";
 // （ふだんは本物のまま。テストの中で mockRejectedValueOnce したときだけ、その値で拒否する）
 vi.mock("./api/auth-api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./api/auth-api")>();
-  return { ...actual, fetchSession: vi.fn(actual.fetchSession) };
+  return {
+    ...actual,
+    fetchSession: vi.fn(actual.fetchSession),
+    fetchSessionForVerification: vi.fn(actual.fetchSessionForVerification),
+  };
 });
 
 const USER_A = {
@@ -233,7 +237,7 @@ describe("#342 AC-6・AC-8 T20〜T22 API の失敗の形でない拒否は、同
   ] as [string, unknown][])(
     "#342 AC-6・AC-8: セッションの取得が%sで拒否されたら、unauthenticated・unknown にせず、同じ値で拒否する",
     async (_label, rejection) => {
-      vi.mocked(fetchSession).mockRejectedValueOnce(rejection);
+      vi.mocked(fetchSessionForVerification).mockRejectedValueOnce(rejection);
       const outcome = await verifyDocumentSession().then(
         (value: unknown) => ({ resolved: value }),
         (error: unknown) => ({ rejected: error }),
@@ -245,7 +249,7 @@ describe("#342 AC-6・AC-8 T20〜T22 API の失敗の形でない拒否は、同
   );
 
   it("#342 AC-8 T20（対照）: API の失敗の形（status 401・code あり）なら unauthenticated", async () => {
-    vi.mocked(fetchSession).mockRejectedValueOnce({
+    vi.mocked(fetchSessionForVerification).mockRejectedValueOnce({
       status: 401,
       code: "UNAUTHENTICATED",
       message: "[UNIT_TEST]342",
