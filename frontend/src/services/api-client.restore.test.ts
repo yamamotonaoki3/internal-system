@@ -19,6 +19,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   afterLaterReadRoundTrip,
   trackSettled,
+  type Settled,
 } from "../test/read-policy-harness";
 import { server } from "../test/server";
 import {
@@ -640,8 +641,39 @@ describe("#391 AC-7・AC-8 重大1（2回目）方針が「いま送ってよい
     for (const release of stalls.splice(0)) release();
   });
 
+  /** 元の失敗（1回目の応答）。取りやめたときの決着は、この形と一致しなければならない */
+  const ORIGINAL = {
+    status: 503,
+    code: "[UNIT_TEST]391元の失敗",
+    message: "[UNIT_TEST]391元の失敗の文",
+  };
+  /** 変化より先に送った送り直しの、本当の結果（成功） */
+  const RESENT = { value: "[UNIT_TEST]391変化の前に送った送り直し" };
+  /** 取り消しの形（今までと同じ。計画レビュー2回目の軽微1） */
+  const CANCELED = {
+    status: 0,
+    code: "NETWORK_ERROR",
+    message: "通信できませんでした。接続を確かめてください",
+  };
+
   /**
-   * 1回目は通信の失敗。2回目からは送り直し：送った時点で、変化が既に起きていたかを記録する。
+   * 決着を、照合できる形にする。失敗は、共通の形（ApiError。Error のインスタンスでない普通のオブジェクト）かを含めて写す
+   * （内部の印のエラー〔送り直しの取りやめ〕が外に漏れたら、isError が真になり、どの許される結果とも一致しない）
+   */
+  function outcomeOf(settled: Settled<{ data: unknown }>) {
+    if (settled.state === "resolved")
+      return { state: "resolved", data: settled.value.data };
+    if (settled.state === "rejected")
+      return {
+        state: "rejected",
+        isError: settled.error instanceof Error,
+        error: settled.error,
+      };
+    return settled;
+  }
+
+  /**
+   * 1回目は 503（元の失敗）。2回目からは送り直し：送った時点で、変化が既に起きていたかを記録する。
    * 変化の後に送られた送り直しは、答えずに止める（遅い送り直しの代わり。読み込み直しを待たせる形）
    */
   function resendAdapter(
@@ -652,7 +684,19 @@ describe("#391 AC-7・AC-8 重大1（2回目）方針が「いま送ってよい
     const adapter = async (config: InternalAxiosRequestConfig) => {
       calls += 1;
       if (calls === 1)
-        throw new AxiosError("Network Error", AxiosError.ERR_NETWORK, config);
+        throw new AxiosError(
+          "Request failed",
+          AxiosError.ERR_BAD_RESPONSE,
+          config,
+          undefined,
+          {
+            data: { code: ORIGINAL.code, message: ORIGINAL.message },
+            status: ORIGINAL.status,
+            statusText: "Service Unavailable",
+            headers: {},
+            config,
+          },
+        );
       const afterChange = changedAlready(config);
       sends.push({ afterChange });
       if (afterChange) {
@@ -662,7 +706,7 @@ describe("#391 AC-7・AC-8 重大1（2回目）方針が「いま送ってよい
         throw new AxiosError("Network Error", AxiosError.ERR_NETWORK, config);
       }
       return {
-        data: { value: "[UNIT_TEST]391変化の前に送った送り直し" },
+        data: RESENT,
         status: 200,
         statusText: "OK",
         headers: {},
@@ -706,6 +750,13 @@ describe("#391 AC-7・AC-8 重大1（2回目）方針が「いま送ってよい
       await afterLaterReadRoundTrip();
       expect(world.sends.filter((send) => send.afterChange)).toEqual([]);
       expect(request.current().state).not.toBe("pending");
+      // 正しい実装が取りうる決着は2つだけ（それ以外は失敗にする）：
+      //   変化より先に送った → その送り直しの本当の結果（計画 3-3）
+      //   送らずに取りやめた、または送った後の解除・読み込み直しの開始で取り消した → 元の失敗（計画 4 節の表。元の状態・元のコード）
+      expect([
+        { state: "resolved", data: RESENT },
+        { state: "rejected", isError: false, error: ORIGINAL },
+      ]).toContainEqual(outcomeOf(await request.done));
     },
   );
 
@@ -736,5 +787,11 @@ describe("#391 AC-7・AC-8 重大1（2回目）方針が「いま送ってよい
     await afterLaterReadRoundTrip();
     expect(world.sends.filter((send) => send.afterChange)).toEqual([]);
     expect(request.current().state).not.toBe("pending");
+    // 信号の中断は、送る前でも送った後でも、取り消しで決着する（計画 3-2）。形は今までの取り消しと同じ（軽微1）。成功・元の失敗にはしない
+    expect(outcomeOf(await request.done)).toEqual({
+      state: "rejected",
+      isError: false,
+      error: CANCELED,
+    });
   });
 });
