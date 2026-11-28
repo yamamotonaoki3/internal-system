@@ -14,6 +14,7 @@ import { EXPECTED_USER_ID_HEADER } from "../../../shared/session-user-header";
 export type ReadFailureMode = "immediate";
 
 declare module "axios" {
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars -- 型の拡張（declaration merging）は元の型と同じ型引数を書く決まりで、使わない型引数が残るため
   interface AxiosRequestConfig<D, P> {
     readFailureMode?: ReadFailureMode;
   }
