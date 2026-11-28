@@ -20,5 +20,6 @@ export {
 export {
   confirmSessionUserAfterMismatch,
   createSessionUserMismatchHandler,
+  isSessionUserConfirmationRequest,
   type SessionUserOutcome,
 } from "./session-user-mismatch-handler";

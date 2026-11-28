@@ -8,8 +8,11 @@
 // 下書き（端末の保存）には触れない。features/access-loss には依存しない（入口は main.tsx が関数で渡す）。
 import type { Query, QueryClient } from "@tanstack/react-query";
 import { refetchAnswerOf } from "../../lib/refetch-answer";
-import type { ApiError } from "../../services/api-client";
-import { fetchSession, type SessionInfo } from "./api/auth-api";
+import type {
+  ApiError,
+  ExpectedUserIdRequest,
+} from "../../services/api-client";
+import { fetchSession, SESSION_PATH, type SessionInfo } from "./api/auth-api";
 import { authKeys } from "./api/query-keys";
 import { getDocumentUserId, reportOtherUser } from "./document-user";
 
@@ -152,6 +155,20 @@ export function confirmSessionUserAfterMismatch(): Promise<SessionUserOutcome> {
     });
   inFlight = started;
   return started;
+}
+
+/**
+ * 409 の後の確かめの間の、セッションの取得の要求か（#391）。復元の覆いの間の読み取りの失敗の方針が、失敗を受け取った時点で呼び、真なら待たせない
+ * （待たせると、確かめが答えを得られず、守りが止まるため）。送った時の印では見分けないので、確かめの間に失敗した同じ要求は、すべて真になる
+ */
+export function isSessionUserConfirmationRequest(
+  request: ExpectedUserIdRequest,
+): boolean {
+  return (
+    inFlight !== null &&
+    request.method === "get" &&
+    request.url === SESSION_PATH
+  );
 }
 
 /** 409 SESSION_USER_MISMATCH の処理を作る（main.tsx が setSessionUserMismatchHandler に1回だけ渡す）。呼び出し元へのエラーは待たせない */

@@ -11,7 +11,10 @@ import {
   subscribeCaseAccessLoss,
   type CaseAccessLossHint,
 } from "../access-loss";
-import { fetchCaseSummary, type CaseSummary } from "./api/case-api";
+import {
+  fetchCaseSummaryForVerification,
+  type CaseSummary,
+} from "./api/case-api";
 import { caseKeys } from "./api/query-keys";
 import { caseRoomEvidence, sessionUserId } from "./case-access-evidence";
 import { isApiError } from "./describe-error";
@@ -21,7 +24,7 @@ type HintedVerdict = "outsider" | "participant" | "unknown";
 /** API の失敗（5xx・403・401・通信の失敗）は分からないとして扱う。それ以外（応答の検証の失敗・実装の例外）は投げる */
 async function judgeHintedSummary(caseId: string): Promise<HintedVerdict> {
   try {
-    const summary = await fetchCaseSummary(caseId);
+    const summary = await fetchCaseSummaryForVerification(caseId);
     return summary.isParticipant ? "participant" : "outsider";
   } catch (error) {
     if (!isApiError(error)) throw error;
