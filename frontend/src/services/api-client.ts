@@ -3,6 +3,7 @@ import axios, {
   AxiosError,
   AxiosHeaders,
   CanceledError,
+  type AxiosAdapter,
   type AxiosRequestConfig,
   type InternalAxiosRequestConfig,
 } from "axios";
@@ -131,8 +132,17 @@ export type ReadFailurePolicy = (
   request: ReadFailureRequest,
 ) => Promise<ReadFailureDecision> | undefined;
 
+/**
+ * 送り直しを、実際に送る直前（アダプターに渡す直前）に確かめ直す。undefined なら、いま送る。
+ * 約束を返したら、その判断を待つ（retry なら、もう一度確かめてから送る）
+ */
+export type ReadResendCheck = (
+  request: ReadFailureRequest,
+) => Promise<ReadFailureDecision> | undefined;
+
 type ReadFailureRegistration = {
   policy: ReadFailurePolicy;
+  beforeResend: ReadResendCheck | undefined;
   /** 登録が終わったら（差し替え・解除）、待っている要求を、方針の判断を待たずに元の失敗で返す */
   ended: Promise<"rejectOriginal">;
   end: () => void;
@@ -142,15 +152,24 @@ let readFailure: ReadFailureRegistration | null = null;
 
 /**
  * 通常の読み取りの失敗（通信の失敗・時間切れ・5xx）を、待たせるかを決める方針を登録する（どの場面で待たせるかは機能が決める。ここは機能を知らない）。
+ * beforeResend を渡すと、送り直しを決めてから実際に送るまでの間の変化も、送る直前に確かめ直せる。
  * 返り値は登録の解除（繰り返し呼べる。差し替えの後に古い解除を呼んでも、新しい登録を外さない）
  */
-export function setReadFailurePolicy(policy: ReadFailurePolicy): () => void {
+export function setReadFailurePolicy(
+  policy: ReadFailurePolicy,
+  options: { beforeResend?: ReadResendCheck } = {},
+): () => void {
   readFailure?.end();
   let end!: () => void;
   const ended = new Promise<"rejectOriginal">((resolve) => {
     end = () => resolve("rejectOriginal");
   });
-  const registered: ReadFailureRegistration = { policy, ended, end };
+  const registered: ReadFailureRegistration = {
+    policy,
+    beforeResend: options.beforeResend,
+    ended,
+    end,
+  };
   readFailure = registered;
   return () => {
     if (readFailure !== registered) return;
@@ -209,32 +228,93 @@ function rejectAsApiError(
   return Promise.reject(apiError);
 }
 
-/** 送り直す要求の設定。管理しているヘッダー（リクエストID・想定の利用者）は、送る時点の値で付け直す */
-function retryConfigOf(config: InternalAxiosRequestConfig): AxiosRequestConfig {
+/** 送る直前の確かめで、送り直しを取りやめた（送っていない）。外側の要求が、元の失敗か取り消しで決着する */
+class ResendWithdrawn extends Error {
+  constructor(readonly decision: "rejectOriginal" | "cancel") {
+    super("送り直しを取りやめた");
+  }
+}
+
+/** 送る直前の確かめ：登録が替わっていない・中断されていない・方針が送ってよいと言うまで待つ */
+async function permitResend(
+  registered: ReadFailureRegistration,
+  request: ReadFailureRequest,
+): Promise<ReadFailureDecision> {
+  for (;;) {
+    if (readFailure !== registered) return "rejectOriginal";
+    if (request.signal?.aborted === true) return "cancel";
+    const waiting = registered.beforeResend?.(request);
+    if (waiting === undefined) return "retry";
+    const next = await Promise.race([waiting, registered.ended]);
+    if (next !== "retry") return next;
+  }
+}
+
+/** 包んだアダプター → 包む前のアダプター（送り直しをさらに送り直すときに、確かめを重ねないため） */
+const unguardedAdapters = new WeakMap<AxiosAdapter, AxiosAdapter>();
+
+/**
+ * 送り直す要求の設定。管理しているヘッダー（リクエストID・想定の利用者）は、送る時点の値で付け直す。
+ * アダプターを包み、インターセプターを通った後、実際に送る直前に確かめ直す（決めてから送るまでの間の変化を取りこぼさないため）
+ */
+function retryConfigOf(
+  registered: ReadFailureRegistration,
+  error: HoldableError,
+): AxiosRequestConfig {
+  const { config } = error;
   const headers = new AxiosHeaders(config.headers);
   headers.delete(REQUEST_ID_HEADER);
   headers.delete(EXPECTED_USER_ID_HEADER);
-  return { ...config, headers };
+  const given = config.adapter ?? apiClient.defaults.adapter;
+  const send = axios.getAdapter(
+    typeof given === "function"
+      ? (unguardedAdapters.get(given) ?? given)
+      : given,
+  );
+  const request: ReadFailureRequest = {
+    method: config.method ?? "get",
+    url: config.url,
+    signal: config.signal,
+  };
+  const adapter: AxiosAdapter = async (sending) => {
+    const decision = await permitResend(registered, request);
+    if (decision !== "retry") throw new ResendWithdrawn(decision);
+    return send(sending);
+  };
+  unguardedAdapters.set(adapter, send);
+  return { ...config, headers, adapter };
+}
+
+function rejectAsCanceled(error: HoldableError): Promise<never> {
+  return rejectAsApiError(
+    new CanceledError<Partial<ApiError>>(undefined, undefined, error.config),
+  );
 }
 
 function settleHeld(
+  registered: ReadFailureRegistration,
   decision: ReadFailureDecision,
   error: HoldableError,
 ): Promise<unknown> {
   if (decision === "rejectOriginal") return rejectAsApiError(error);
-  const { config } = error;
-  if (decision === "cancel" || config.signal?.aborted === true)
-    return rejectAsApiError(
-      new CanceledError<Partial<ApiError>>(undefined, undefined, config),
-    );
+  if (decision === "cancel") return rejectAsCanceled(error);
   // 同じ apiClient で送る（要求・応答のインターセプターを通るので、401・409 の処理は内側で1回だけ動く。外側では変換し直さない）
-  return apiClient.request(retryConfigOf(config));
+  return apiClient
+    .request(retryConfigOf(registered, error))
+    .catch((failure: unknown) => {
+      if (!(failure instanceof ResendWithdrawn)) throw failure;
+      return failure.decision === "cancel"
+        ? rejectAsCanceled(error)
+        : rejectAsApiError(error);
+    });
 }
 
 // 応答：失敗は、登録された方針が待たせるもの以外、すぐに共通の形に変換して返す
 apiClient.interceptors.response.use(
   (response) => response,
   (error: AxiosError<Partial<ApiError>>) => {
+    // 送り直しの取りやめは、送り直しを始めた外側の要求が、元の失敗で決着させる（ここでは変換しない）
+    if (error instanceof ResendWithdrawn) return Promise.reject(error);
     const registered = readFailure;
     if (registered === null || !isHoldable(error))
       return rejectAsApiError(error);
@@ -246,7 +326,7 @@ apiClient.interceptors.response.use(
     });
     if (decision === undefined) return rejectAsApiError(error);
     return Promise.race([decision, registered.ended]).then((next) =>
-      settleHeld(next, error),
+      settleHeld(registered, next, error),
     );
   },
 );

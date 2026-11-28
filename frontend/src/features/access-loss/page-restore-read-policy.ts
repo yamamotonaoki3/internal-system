@@ -50,7 +50,8 @@ export function installPageRestoreReadPolicy(
     for (const settle of [...waiting]) settle(decision);
   };
 
-  // 送る時点で確かめ直す：idle の直後に、再び覆われたら待ち続け、読み込み直しが始まったら元の失敗で返す
+  // 知らせの直後に、もう一度確かめる：idle の直後に、再び覆われたら待ち続け、読み込み直しが始まったら元の失敗で返す
+  // （送り直すと決めた後の変化は、送る直前の beforeResend が確かめる）
   const checkRetry = () => {
     retryCheckQueued = false;
     const phase = currentPhase();
@@ -84,9 +85,17 @@ export function installPageRestoreReadPolicy(
     return hold(signal);
   };
 
+  // 送り直しを決めた後、実際に送る直前の確かめ：まだ外れていれば送る。再び覆われていれば待ち、引き渡し・読み込み直しなら元の失敗
+  const beforeResend = ({ signal }: ReadFailureRequest) => {
+    const phase = currentPhase();
+    if (phase === "retry") return undefined;
+    if (phase === "rejectOriginal") return Promise.resolve(phase);
+    return hold(signal);
+  };
+
   const unsubscribeRestore = subscribePageRestoreState(onStateChange);
   const unsubscribeReload = subscribeAccessLossReloadState(onStateChange);
-  const unregister = setReadFailurePolicy(policy);
+  const unregister = setReadFailurePolicy(policy, { beforeResend });
   let stopped = false;
   const stop = () => {
     if (stopped) return;
