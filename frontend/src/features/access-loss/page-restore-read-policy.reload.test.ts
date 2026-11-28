@@ -83,9 +83,15 @@ async function arrange() {
     reauthenticatedAt: null,
   });
   let itemCalls = 0;
+  // 3回目（送り直し）が届いたら、答えずに止める（遅い・時間切れになる送り直しの代わり）。後始末で通信の失敗として終わらせる
+  const stalled: (() => void)[] = [];
   const itemsAdapter = async (config: InternalAxiosRequestConfig) => {
     itemCalls += 1;
     if (itemCalls === 1) return ok(config, { items: ["[UNIT_TEST]391一覧"] });
+    if (itemCalls >= 3)
+      await new Promise<void>((resolve) => {
+        stalled.push(resolve);
+      });
     throw new AxiosError("Network Error", AxiosError.ERR_NETWORK, config);
   };
   const queryFn = () =>
@@ -123,6 +129,7 @@ async function arrange() {
   cleanups.push(() => {
     stopPolicy();
     stopGuard();
+    for (const release of stalled.splice(0)) release();
     unsubscribe();
     m.leaveGuard.restoreBeforeUnload();
     client.clear();
@@ -131,7 +138,7 @@ async function arrange() {
     new PageTransitionEvent("pagehide", { persisted: true }),
   );
   expect(m.guard.getPageRestoreState()).toBe("prepared");
-  return { m, client, itemCalls: () => itemCalls };
+  return { m, client, itemCalls: () => itemCalls, stopGuard };
 }
 
 /** 成功した書き込みの後に、onSuccess で一覧の取り直しを待つ（useManageChannel.ts と同じ形） */
@@ -238,4 +245,55 @@ describe("#391 AC-7 計画 8-3 読み込み直しが始まったら、待たせ�
     expect(m.location.reloadPage).toHaveBeenCalledTimes(1);
     expect(itemCalls()).toBe(2);
   });
+});
+
+// #391 コードレビュー1回目の重大1（AC-7）：覆いが外れて（守りだけの解除で idle）送り直すと決まった後、実際に送る前に、読み込み直しが始まった場合。
+// 「決まった後・送る前」の隙間は、apiClient の公開の口（要求のインターセプター。本番のインターセプター・アダプターより先に動く）で作る。
+// 送り直しが送られてしまうと、遅い（ここでは答えない）送り直しを書き込みの後処理が待ち、読み込み直しが5秒の上限まで待たされる。
+// 送っていないことは、アダプター（サーバーの代わり）が受けた回数で確かめる。
+describe("#391 AC-7 重大1 送り直しが決まった後・送る前に読み込み直しが始まったら、送らずに元の失敗で終わらせ、5秒の上限まで待たせない", () => {
+  it.each([
+    [
+      "資格の喪失（requestAccessLossReload）",
+      (m: Doc, client: QueryClient) =>
+        void m.entry.requestAccessLossReload(client, {
+          ownerId: OWNER.id,
+          reason: "lost",
+        }),
+    ],
+    [
+      "利用者の切り替え（requestUserSwitchReload）",
+      (m: Doc, client: QueryClient) => m.entry.requestUserSwitchReload(client),
+    ],
+  ])(
+    "#391 AC-7 重大1: 送り直しの要求がインターセプターを通るときに%sの読み込み直しを始めると、送り直しは送られず（一覧の取得は2回のまま）、取り直しは元の失敗で終わり、5秒より前に読み込み直す",
+    async (_label, start) => {
+      const { m, client, itemCalls, stopGuard } = await arrange();
+      const { settled } = await untilRefetchHeld(m, client, itemCalls);
+      let armed = true;
+      const id = m.api.apiClient.interceptors.request.use((config) => {
+        if (armed && config.url === "/test-391/items") {
+          armed = false;
+          start(m, client);
+        }
+        return config;
+      });
+      cleanups.unshift(() => m.api.apiClient.interceptors.request.eject(id));
+      // 守りだけを解除する（idle の知らせ）：待たせた GET を送り直すと決まる
+      stopGuard();
+      await vi.advanceTimersByTimeAsync(LIMIT_MS - 1);
+      expect(armed).toBe(false);
+      expect(m.entry.getAccessLossReloadState()).not.toBe("idle");
+      expect(m.location.reloadPage).toHaveBeenCalledTimes(1);
+      expect(itemCalls()).toBe(2);
+      expect(client.getMutationCache().getAll()[0]?.state.status).toBe(
+        "success",
+      );
+      expect(client.getQueryState(ITEMS_KEY)?.error).toMatchObject({
+        status: 0,
+        code: "NETWORK_ERROR",
+      });
+      await settled;
+    },
+  );
 });

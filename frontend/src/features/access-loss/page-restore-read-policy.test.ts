@@ -640,3 +640,106 @@ describe("#391 AC-5 計画 8-1 authの判定：待たせない要求は、失敗
     });
   });
 });
+
+// #391 コードレビュー1回目の重大1（AC-3・AC-7・AC-8）：送り直すと決まった後、実際に送る（サーバーに要求が届く）前に、状態が変わる場合。
+// 「決まった後・送る前」の隙間は、本番の実装の中身に頼らず、apiClient の公開の口（要求のインターセプター）で作る：
+// テストが足したインターセプターは、本番のインターセプター・アダプターより先に動く（axios は、後から足した要求のインターセプターを先に動かす）。
+// 送り直しの要求が、このインターセプターを通るときに、状態を変える。送っていないことは、サーバー（MSW）が受けた要求の数で確かめる。
+describe("#391 AC-3・AC-7・AC-8 重大1 送り直しが決まった後・送る前の状態の変化", () => {
+  const ejects: (() => void)[] = [];
+  afterEach(() => {
+    for (const eject of ejects.splice(0)) eject();
+  });
+
+  /** 次に PATH の要求がインターセプターを通るとき（= 送り直し。元の要求は既に通った）に、1回だけ change を呼ぶ */
+  function onResendAboutToSend(change: () => void) {
+    let armed = true;
+    const id = apiClient.interceptors.request.use((config) => {
+      if (armed && config.url === PATH) {
+        armed = false;
+        change();
+      }
+      return config;
+    });
+    ejects.push(() => apiClient.interceptors.request.eject(id));
+  }
+
+  it.each([
+    ["読み込み直しが waiting になった", () => stores.reload.set("waiting")],
+    ["読み込み直しが reloading になった", () => stores.reload.set("reloading")],
+    ["復元が handedOff になった", () => stores.restore.set("handedOff")],
+  ])(
+    "#391 AC-7 重大1: 送り直しが決まった後・送る前に%sら、送らずに（サーバーへの要求は1回のまま）、元の失敗で返す",
+    async (_label, change) => {
+      const read = respondRead([
+        { kind: "status", status: 503, code: "[UNIT_TEST]391元の失敗" },
+        { kind: "ok", value: "[UNIT_TEST]391送ってはいけない" },
+      ]);
+      installReadPolicyLikeMain({ isImmediateRequest: () => false });
+      stores.restore.set("verifying");
+      const request = await heldRead(read);
+      onResendAboutToSend(change);
+      stores.restore.set("idle");
+      expect(await request.done).toMatchObject({
+        state: "rejected",
+        error: { status: 503, code: "[UNIT_TEST]391元の失敗" },
+      });
+      await afterLaterReadRoundTrip();
+      expect(read.calls).toBe(1);
+    },
+  );
+
+  it("#391 AC-3 重大1: 送り直しが決まった後・送る前に、再び覆われたら（prepared）、送らずに待ち続ける。覆いが外れたら、そのときに1回だけ送り、その結果を返す", async () => {
+    const read = respondRead([
+      { kind: "network" },
+      { kind: "ok", value: "[UNIT_TEST]391覆いが外れた後の送り直し" },
+    ]);
+    installReadPolicyLikeMain({ isImmediateRequest: () => false });
+    stores.restore.set("verifying");
+    const request = await heldRead(read);
+    onResendAboutToSend(() => stores.restore.set("prepared"));
+    stores.restore.set("idle");
+    // インターセプターを通った（状態を変えた）後の続きの終わりを、後からの1往復で待つ
+    await vi.waitFor(() => expect(stores.restore.get()).toBe("prepared"));
+    await afterLaterReadRoundTrip();
+    expect(read.calls).toBe(1);
+    expect(request.current()).toEqual({ state: "pending" });
+    stores.restore.set("idle");
+    expect(await request.done).toMatchObject({
+      state: "resolved",
+      value: { data: { value: "[UNIT_TEST]391覆いが外れた後の送り直し" } },
+    });
+    expect(read.calls).toBe(2);
+  });
+
+  it.each([
+    ["方針が解除された", (dispose: () => void) => dispose()],
+    [
+      "方針が差し替えられた",
+      () => {
+        installReadPolicyLikeMain({ isImmediateRequest: () => false });
+      },
+    ],
+  ])(
+    "#391 AC-8 重大1: 送り直しが決まった後・送る前に%sら、送らずに（サーバーへの要求は1回のまま）、元の失敗で返す",
+    async (_label, change) => {
+      const read = respondRead([
+        { kind: "status", status: 503, code: "[UNIT_TEST]391元の失敗" },
+        { kind: "ok", value: "[UNIT_TEST]391送ってはいけない" },
+      ]);
+      const dispose = installReadPolicyLikeMain({
+        isImmediateRequest: () => false,
+      });
+      stores.restore.set("verifying");
+      const request = await heldRead(read);
+      onResendAboutToSend(() => change(dispose));
+      stores.restore.set("idle");
+      expect(await request.done).toMatchObject({
+        state: "rejected",
+        error: { status: 503, code: "[UNIT_TEST]391元の失敗" },
+      });
+      await afterLaterReadRoundTrip();
+      expect(read.calls).toBe(1);
+    },
+  );
+});
