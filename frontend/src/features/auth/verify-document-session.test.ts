@@ -10,6 +10,12 @@
 import { QueryClient } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterLaterReadRoundTrip,
+  coverWithRestoreGuard,
+  installReadPolicyLikeMain,
+  trackSettled,
+} from "../../test/read-policy-harness";
 import { server } from "../../test/server";
 import { fetchSession } from "./api/auth-api";
 import { authKeys } from "./api/query-keys";
@@ -258,5 +264,41 @@ describe("#342 AC-3 T23 文書の利用者が決まっていない", () => {
     answers.push({ kind: "user", user: USER_A });
     await expect(verifyDocumentSession()).resolves.toBe("unknown");
     expect(calls).toBe(2);
+  });
+});
+
+// #391 AC-5（計画 plan391b の 5-2 節・8-1 の「直接確認」）：復元の覆いの間（守りの prepared）でも、セッションの直接の確かめは、
+// 読み取りの失敗の方針（main.tsx と同じ登録）に待たされず、すぐに答える（守りが、自分の確かめの答えを待って止まらない）。
+// 直接の確かめは、守り専用の取得（fetchSessionForVerification。readFailureMode: "immediate"）で送る。
+// 覆いと方針は test/read-policy-harness.ts（各テストの後に、方針を先に、守りを後に解除する）。
+describe("#391 AC-5 計画 8-1 直接確認：覆いの間も、セッションの直接の確かめは待たずに答える", () => {
+  it.each([
+    ["通信の失敗", { kind: "network" }],
+    ["503", { kind: "status", status: 503, code: "SERVICE_UNAVAILABLE" }],
+  ] as [string, Answer][])(
+    "#391 AC-5: 覆いの間に、直接の確かめのセッションの取得が%sでも、待たずに unknown を返す（取得は1回）",
+    async (_label, answer) => {
+      coverWithRestoreGuard();
+      installReadPolicyLikeMain();
+      answers.push(answer);
+      const outcome = trackSettled(verifyDocumentSession());
+      await vi.waitFor(() => expect(calls).toBe(1));
+      await afterLaterReadRoundTrip();
+      expect(outcome.current()).toEqual({
+        state: "resolved",
+        value: "unknown",
+      });
+      expect(calls).toBe(1);
+    },
+  );
+
+  it("#391 AC-5: 覆いの間でも、直接の確かめが成功すれば、これまでどおり same（答えをキャッシュに書き戻さない）", async () => {
+    coverWithRestoreGuard();
+    installReadPolicyLikeMain();
+    const before = client.getQueryState(authKeys.session);
+    await expect(verifyDocumentSession()).resolves.toBe("same");
+    expect(client.getQueryState(authKeys.session)?.dataUpdatedAt).toBe(
+      before?.dataUpdatedAt,
+    );
   });
 });

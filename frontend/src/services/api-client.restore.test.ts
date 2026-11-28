@@ -1,0 +1,627 @@
+// #391 AC-3・AC-4・AC-7・AC-8（計画 plan391b の 3 節・3-1〜3-3、8-1 の「保留対象」「対象外」「再送成功・再失敗」「共通経路」「再送が401」「再送が409」
+// 「取り消し」「再登録」、計画レビュー2回目の軽微1）：共通の API 層（api-client）の、読み取りの失敗の方針を登録する口。
+// api-client は機能を知らない。登録した方針に、変換の前の AxiosError で「待たせてよい失敗」だけを渡し、方針の判断（retry・rejectOriginal・cancel）に従う。
+// 方針は、ここではテストの差し替え（判断を手で決める）。復元の状態との接続は features/access-loss/page-restore-read-policy*.test.ts で確かめる。
+// 期待の値（状態・コード・ヘッダーの名前・メッセージ）は、本番の定義から取り込まず、ここにリテラルで書く。データはすべて架空（testuser_391_・[UNIT_TEST]）。
+// 前提にした口（実装の担当へ）：services/api-client.ts の
+//   setReadFailurePolicy(policy: (request: { method: string; url: string; signal?: AbortSignal }) =>
+//     Promise<"retry" | "rejectOriginal" | "cancel"> | undefined): () => void
+//     （undefined を返したら、待たせずに失敗を返す。url は baseURL を除いた、要求に渡した値。method は大文字・小文字を問わない。
+//       返り値は登録の解除。差し替え・解除のときは、前の方針で待っている要求を、元の失敗で返す。古い解除は新しい登録を外さない。繰り返し呼べる）
+//   要求の設定 readFailureMode: "immediate"（方針に渡さない）
+import {
+  AxiosError,
+  CanceledError,
+  type InternalAxiosRequestConfig,
+} from "axios";
+import { http, HttpResponse } from "msw";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterLaterReadRoundTrip,
+  trackSettled,
+} from "../test/read-policy-harness";
+import { server } from "../test/server";
+import {
+  apiClient,
+  setExpectedUserIdProvider,
+  setReadFailurePolicy,
+  setSessionUserMismatchHandler,
+  setUnauthenticatedHandler,
+} from "./api-client";
+
+type Decision = "retry" | "rejectOriginal" | "cancel";
+type FailureRequest = { method: string; url: string; signal?: unknown };
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+/** 呼ばれるたびに、判断を待つ約束を返す方針（判断はテストが decide で決める）。declineAfter 回目以降は待たせない（undefined） */
+function holdingPolicy(declineAfter = Infinity) {
+  const requests: FailureRequest[] = [];
+  const decisions: ReturnType<typeof deferred<Decision>>[] = [];
+  const policy = vi.fn((request: FailureRequest) => {
+    requests.push(request);
+    if (requests.length > declineAfter) return undefined;
+    const decision = deferred<Decision>();
+    decisions.push(decision);
+    return decision.promise;
+  });
+  return {
+    policy,
+    requests,
+    decide: (index: number, decision: Decision) => {
+      const target = decisions[index];
+      if (target === undefined)
+        throw new Error(`[UNIT_TEST]391 ${index} 番目の判断の待ちがありません`);
+      target.resolve(decision);
+    },
+  };
+}
+
+const disposers: (() => void)[] = [];
+
+function register(policy: Parameters<typeof setReadFailurePolicy>[0]) {
+  const dispose = setReadFailurePolicy(policy);
+  disposers.push(dispose);
+  return dispose;
+}
+
+const PATH = "/test-391/read";
+
+/** 架空の API の受けた要求。answers を先頭から使い、空なら成功（{ value: n }） */
+type Answer =
+  | { kind: "ok"; body?: unknown }
+  | { kind: "network" }
+  | { kind: "status"; status: number; code?: string };
+
+function respondRead(
+  method: "get" | "head" | "options" | "post" | "put" | "patch" | "delete",
+  answers: Answer[],
+) {
+  const seen: {
+    requestId: string | null;
+    expectedUserId: string | null;
+    custom: string | null;
+    search: string;
+  }[] = [];
+  server.use(
+    http[method](`/api${PATH}`, ({ request }) => {
+      const url = new URL(request.url);
+      seen.push({
+        requestId: request.headers.get("X-Request-Id"),
+        expectedUserId: request.headers.get("X-Expected-User-Id"),
+        custom: request.headers.get("X-Test-391"),
+        search: url.search,
+      });
+      const answer = answers.shift() ?? { kind: "ok" };
+      if (answer.kind === "network") return HttpResponse.error();
+      if (answer.kind === "status")
+        return HttpResponse.json(
+          answer.code === undefined
+            ? { message: "[UNIT_TEST]391コードなし" }
+            : { code: answer.code, message: "[UNIT_TEST]391失敗" },
+          { status: answer.status },
+        );
+      return HttpResponse.json(answer.body ?? { value: seen.length });
+    }),
+  );
+  return seen;
+}
+
+/** アダプターで、通信の失敗・時間切れ・取り消し・実装の例外を作る（呼ばれた回数を数える。2回目からは成功） */
+function failingAdapter(
+  first: (config: InternalAxiosRequestConfig) => unknown,
+) {
+  let calls = 0;
+  const adapter = async (config: InternalAxiosRequestConfig) => {
+    calls += 1;
+    if (calls === 1) throw first(config);
+    return {
+      data: { value: calls },
+      status: 200,
+      statusText: "OK",
+      headers: {},
+      config,
+    };
+  };
+  return { adapter, calls: () => calls };
+}
+
+beforeEach(() => {
+  setUnauthenticatedHandler(() => undefined);
+  setSessionUserMismatchHandler(() => undefined);
+  setExpectedUserIdProvider(() => undefined);
+});
+afterEach(() => {
+  for (const dispose of disposers.splice(0).reverse()) dispose();
+});
+
+describe("#391 AC-1・AC-2 計画 8-1 保留対象：変換の前の AxiosError で、GET の通信の失敗・時間切れ・5xx だけを方針に渡す", () => {
+  it.each([
+    ["通信の失敗", { kind: "network" }],
+    ["500", { kind: "status", status: 500, code: "INTERNAL_ERROR" }],
+    ["503", { kind: "status", status: 503, code: "SERVICE_UNAVAILABLE" }],
+    ["599（5xx の上の境界）", { kind: "status", status: 599 }],
+  ] as [string, Answer][])(
+    "#391 AC-1・AC-2: GET が%sなら、方針に { method: get, url, signal } を1回渡し、判断が出るまで決着しない",
+    async (_label, answer) => {
+      const seen = respondRead("get", [answer]);
+      const holding = holdingPolicy();
+      register(holding.policy);
+      const controller = new AbortController();
+      const request = trackSettled(
+        apiClient.get(PATH, { signal: controller.signal }),
+      );
+      await vi.waitFor(() => expect(holding.requests).toHaveLength(1));
+      await afterLaterReadRoundTrip();
+      expect(request.current()).toEqual({ state: "pending" });
+      expect(seen).toHaveLength(1);
+      const passed = holding.requests[0];
+      expect(passed?.method.toLowerCase()).toBe("get");
+      expect(passed?.url).toBe(PATH);
+      expect(passed?.signal).toBe(controller.signal);
+      holding.decide(0, "rejectOriginal");
+      expect((await request.done).state).toBe("rejected");
+    },
+  );
+
+  it.each([
+    ["ECONNABORTED", "ECONNABORTED"],
+    ["ETIMEDOUT", "ETIMEDOUT"],
+    ["ERR_NETWORK", "ERR_NETWORK"],
+  ])(
+    "#391 AC-1・AC-2: GET の時間切れ・通信の失敗（AxiosError の %s）も、方針に渡して待つ",
+    async (_label, code) => {
+      const failing = failingAdapter(
+        (config) => new AxiosError("[UNIT_TEST]391時間切れ", code, config),
+      );
+      const holding = holdingPolicy();
+      register(holding.policy);
+      const request = trackSettled(
+        apiClient.get(PATH, { adapter: failing.adapter }),
+      );
+      await vi.waitFor(() => expect(holding.requests).toHaveLength(1));
+      await afterLaterReadRoundTrip();
+      expect(request.current()).toEqual({ state: "pending" });
+      holding.decide(0, "rejectOriginal");
+      expect(await request.done).toMatchObject({
+        state: "rejected",
+        error: { status: 0 },
+      });
+      expect(failing.calls()).toBe(1);
+    },
+  );
+});
+
+describe("#391 AC-4 計画 8-1 対象外：方針に渡さず、これまでどおりの失敗・成功を返す", () => {
+  it("#391 AC-4: 方針を登録していなければ、GET の通信の失敗は、これまでどおり状態 0・NETWORK_ERROR で返る（今の main と同じ）", async () => {
+    respondRead("get", [{ kind: "network" }]);
+    await expect(apiClient.get(PATH)).rejects.toMatchObject({
+      status: 0,
+      code: "NETWORK_ERROR",
+      message: "通信できませんでした。接続を確かめてください",
+    });
+  });
+
+  it("#391 AC-4: 成功は方針に渡さず、そのまま返す", async () => {
+    respondRead("get", [{ kind: "ok", body: { value: "[UNIT_TEST]391成功" } }]);
+    const holding = holdingPolicy();
+    register(holding.policy);
+    await expect(apiClient.get(PATH)).resolves.toMatchObject({
+      data: { value: "[UNIT_TEST]391成功" },
+    });
+    expect(holding.policy).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [400, "VALIDATION_ERROR"],
+    [401, "UNAUTHENTICATED"],
+    [403, "FORBIDDEN"],
+    [404, "NOT_FOUND"],
+    [409, "CONFLICT"],
+    [409, "SESSION_USER_MISMATCH"],
+    [422, "VALIDATION_ERROR"],
+    [429, "RATE_LIMITED"],
+    [499, undefined],
+  ] as [number, string | undefined][])(
+    "#391 AC-4: GET の %i（%s）は方針に渡さず、すぐに同じ状態の失敗で返る",
+    async (status, code) => {
+      respondRead("get", [{ kind: "status", status, code }]);
+      const holding = holdingPolicy();
+      register(holding.policy);
+      await expect(apiClient.get(PATH)).rejects.toMatchObject({
+        status,
+        code: code ?? "UNKNOWN_ERROR",
+      });
+      expect(holding.policy).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["post", "put", "patch", "delete", "head", "options"] as const)(
+    "#391 AC-4: GET 以外（%s）の通信の失敗は方針に渡さず、すぐに状態 0 で返る",
+    async (method) => {
+      respondRead(method, [{ kind: "network" }]);
+      const holding = holdingPolicy();
+      register(holding.policy);
+      await expect(
+        apiClient.request({ method, url: PATH, data: { value: 1 } }),
+      ).rejects.toMatchObject({ status: 0, code: "NETWORK_ERROR" });
+      expect(holding.policy).not.toHaveBeenCalled();
+    },
+  );
+
+  it("#391 AC-5: 要求の設定 readFailureMode: immediate の GET は、通信の失敗・5xx でも方針に渡さない", async () => {
+    respondRead("get", [
+      { kind: "network" },
+      { kind: "status", status: 503, code: "SERVICE_UNAVAILABLE" },
+    ]);
+    const holding = holdingPolicy();
+    register(holding.policy);
+    await expect(
+      apiClient.get(PATH, { readFailureMode: "immediate" }),
+    ).rejects.toMatchObject({ status: 0, code: "NETWORK_ERROR" });
+    await expect(
+      apiClient.get(PATH, { readFailureMode: "immediate" }),
+    ).rejects.toMatchObject({ status: 503, code: "SERVICE_UNAVAILABLE" });
+    expect(holding.policy).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      "設定の誤り（応答の無い AxiosError。ERR_BAD_OPTION）",
+      (config: InternalAxiosRequestConfig) =>
+        new AxiosError("[UNIT_TEST]391設定の誤り", "ERR_BAD_OPTION", config),
+    ],
+    [
+      "実装の例外（AxiosError でない Error）",
+      () => new Error("[UNIT_TEST]391実装の例外"),
+    ],
+  ])(
+    "#391 AC-4: 応答が無いだけの失敗でも、%sは方針に渡さない（待たせない）",
+    async (_label, make) => {
+      const failing = failingAdapter(make);
+      const holding = holdingPolicy();
+      register(holding.policy);
+      const request = trackSettled(
+        apiClient.get(PATH, { adapter: failing.adapter }),
+      );
+      expect((await request.done).state).toBe("rejected");
+      expect(holding.policy).not.toHaveBeenCalled();
+      expect(failing.calls()).toBe(1);
+    },
+  );
+});
+
+// 計画レビュー2回目の軽微1：取り消しの変換の結果（状態 0・NETWORK_ERROR）は変えない。保留するかの見分けは、変換の前の AxiosError で行う
+describe("#391 AC-4 計画 8-1 取り消し・計画レビュー2回目の軽微1：取り消しは方針に渡さず、送り直さず、変換の結果は今までと同じ", () => {
+  const CANCELED_FORM = {
+    status: 0,
+    code: "NETWORK_ERROR",
+    message: "通信できませんでした。接続を確かめてください",
+  };
+
+  it("#391 AC-4 軽微1: 方針を登録していないとき、初めから取り消された GET の失敗は、状態 0・NETWORK_ERROR（今の main と同じ）", async () => {
+    const seen = respondRead("get", []);
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      apiClient.get(PATH, { signal: controller.signal }),
+    ).rejects.toMatchObject(CANCELED_FORM);
+    expect(seen).toHaveLength(0);
+  });
+
+  it("#391 AC-4 軽微1: 方針を登録していても、初めから取り消された GET は方針に渡さず、失敗の形は状態 0・NETWORK_ERROR のまま。401・409 の処理は呼ばない", async () => {
+    const seen = respondRead("get", []);
+    const holding = holdingPolicy();
+    register(holding.policy);
+    const onUnauthenticated = vi.fn();
+    const onMismatch = vi.fn();
+    setUnauthenticatedHandler(onUnauthenticated);
+    setSessionUserMismatchHandler(onMismatch);
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      apiClient.get(PATH, { signal: controller.signal }),
+    ).rejects.toMatchObject(CANCELED_FORM);
+    expect(holding.policy).not.toHaveBeenCalled();
+    expect(seen).toHaveLength(0);
+    expect(onUnauthenticated).not.toHaveBeenCalled();
+    expect(onMismatch).not.toHaveBeenCalled();
+  });
+
+  it("#391 AC-4 軽微1: 送信の途中で取り消された GET（CanceledError）も方針に渡さず、送り直さない。失敗の形は状態 0・NETWORK_ERROR のまま", async () => {
+    const holding = holdingPolicy();
+    register(holding.policy);
+    let calls = 0;
+    const controller = new AbortController();
+    const adapter = (config: InternalAxiosRequestConfig) => {
+      calls += 1;
+      return new Promise<never>((_resolve, reject) => {
+        controller.signal.addEventListener("abort", () =>
+          reject(new CanceledError(undefined, undefined, config)),
+        );
+      });
+    };
+    const request = apiClient.get(PATH, { signal: controller.signal, adapter });
+    await vi.waitFor(() => expect(calls).toBe(1));
+    controller.abort();
+    await expect(request).rejects.toMatchObject(CANCELED_FORM);
+    expect(holding.policy).not.toHaveBeenCalled();
+    expect(calls).toBe(1);
+  });
+
+  it("#391 AC-4: 方針が cancel と判断したら、送り直さずに失敗（状態 0）で返す", async () => {
+    const seen = respondRead("get", [{ kind: "network" }]);
+    const holding = holdingPolicy();
+    register(holding.policy);
+    const request = trackSettled(apiClient.get(PATH));
+    await vi.waitFor(() => expect(holding.requests).toHaveLength(1));
+    holding.decide(0, "cancel");
+    expect(await request.done).toMatchObject({
+      state: "rejected",
+      error: { status: 0 },
+    });
+    await afterLaterReadRoundTrip();
+    expect(seen).toHaveLength(1);
+  });
+
+  it("#391 AC-4: 方針が retry と判断しても、送り直す直前に信号が中断済みなら、送り直さずに失敗（状態 0）で返す", async () => {
+    const seen = respondRead("get", [{ kind: "network" }]);
+    const holding = holdingPolicy();
+    register(holding.policy);
+    const controller = new AbortController();
+    const request = trackSettled(
+      apiClient.get(PATH, { signal: controller.signal }),
+    );
+    await vi.waitFor(() => expect(holding.requests).toHaveLength(1));
+    controller.abort();
+    holding.decide(0, "retry");
+    expect(await request.done).toMatchObject({
+      state: "rejected",
+      error: { status: 0 },
+    });
+    await afterLaterReadRoundTrip();
+    expect(seen).toHaveLength(1);
+  });
+});
+
+describe("#391 AC-3 計画 8-1 再送成功・再失敗：retry なら新しい GET を1回送り、その実際の結果を返す", () => {
+  it("#391 AC-3: 送り直しが成功すれば、その応答（新しい取得の結果）で成功する。要求は合わせて2回", async () => {
+    const seen = respondRead("get", [
+      { kind: "network" },
+      { kind: "ok", body: { value: "[UNIT_TEST]391送り直しの結果" } },
+    ]);
+    const holding = holdingPolicy();
+    register(holding.policy);
+    const request = apiClient.get(PATH);
+    await vi.waitFor(() => expect(holding.requests).toHaveLength(1));
+    holding.decide(0, "retry");
+    await expect(request).resolves.toMatchObject({
+      data: { value: "[UNIT_TEST]391送り直しの結果" },
+    });
+    expect(seen).toHaveLength(2);
+  });
+
+  it("#391 AC-3: 送り直しも失敗し、方針が待たせない（undefined）なら、その失敗を返す。自動の再試行を足さない（要求は合わせて2回）", async () => {
+    const seen = respondRead("get", [
+      { kind: "network" },
+      { kind: "status", status: 503, code: "[UNIT_TEST]391送り直しの失敗" },
+    ]);
+    const holding = holdingPolicy(1);
+    register(holding.policy);
+    const request = trackSettled(apiClient.get(PATH));
+    await vi.waitFor(() => expect(holding.requests).toHaveLength(1));
+    holding.decide(0, "retry");
+    expect(await request.done).toMatchObject({
+      state: "rejected",
+      error: { status: 503, code: "[UNIT_TEST]391送り直しの失敗" },
+    });
+    await afterLaterReadRoundTrip();
+    expect(seen).toHaveLength(2);
+  });
+
+  it("#391 AC-7: rejectOriginal なら、送り直さず、元の失敗（変換は1回）で返す", async () => {
+    const seen = respondRead("get", [
+      { kind: "status", status: 503, code: "[UNIT_TEST]391元の失敗" },
+    ]);
+    const holding = holdingPolicy();
+    register(holding.policy);
+    const request = trackSettled(apiClient.get(PATH));
+    await vi.waitFor(() => expect(holding.requests).toHaveLength(1));
+    holding.decide(0, "rejectOriginal");
+    expect(await request.done).toMatchObject({
+      state: "rejected",
+      error: { status: 503, code: "[UNIT_TEST]391元の失敗" },
+    });
+    await afterLaterReadRoundTrip();
+    expect(seen).toHaveLength(1);
+  });
+
+  it("#391 AC-3: 送り直しは、元の GET の接続先・パラメーター・呼び出し元のヘッダーを保つ", async () => {
+    const seen = respondRead("get", [{ kind: "network" }, { kind: "ok" }]);
+    const holding = holdingPolicy();
+    register(holding.policy);
+    const request = apiClient.get(PATH, {
+      params: { cursor: "[UNIT_TEST]391c1" },
+      headers: { "X-Test-391": "[UNIT_TEST]391ヘッダー" },
+    });
+    await vi.waitFor(() => expect(holding.requests).toHaveLength(1));
+    holding.decide(0, "retry");
+    await request;
+    expect(seen).toHaveLength(2);
+    expect(seen[1]?.search).toBe(seen[0]?.search);
+    expect(new URLSearchParams(seen[1]?.search).get("cursor")).toBe(
+      "[UNIT_TEST]391c1",
+    );
+    expect(seen[1]?.custom).toBe("[UNIT_TEST]391ヘッダー");
+  });
+});
+
+describe("#391 AC-4 計画 8-1 共通経路：送り直しも apiClient の要求のインターセプターを通る", () => {
+  const USER_A = "01JTESTUSER391A00000000001";
+  const USER_B = "01JTESTUSER391B00000000001";
+
+  it("#391 AC-4: 送り直しには新しいリクエスト ID が付き、想定の利用者は、送り直す時点の提供元の値になる", async () => {
+    const seen = respondRead("get", [{ kind: "network" }, { kind: "ok" }]);
+    let provided: string | undefined = USER_A;
+    setExpectedUserIdProvider(() => provided);
+    const holding = holdingPolicy();
+    register(holding.policy);
+    const request = apiClient.get(PATH);
+    await vi.waitFor(() => expect(holding.requests).toHaveLength(1));
+    provided = USER_B;
+    holding.decide(0, "retry");
+    await request;
+    expect(seen).toHaveLength(2);
+    expect(seen[0]?.requestId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(seen[1]?.requestId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(seen[1]?.requestId).not.toBe(seen[0]?.requestId);
+    expect(seen[0]?.expectedUserId).toBe(USER_A);
+    expect(seen[1]?.expectedUserId).toBe(USER_B);
+  });
+
+  it("#391 AC-4: 送り直す時点の提供元が値を返さなければ、元の要求の想定の利用者のヘッダーを残さない", async () => {
+    const seen = respondRead("get", [{ kind: "network" }, { kind: "ok" }]);
+    let provided: string | undefined = USER_A;
+    setExpectedUserIdProvider(() => provided);
+    const holding = holdingPolicy();
+    register(holding.policy);
+    const request = apiClient.get(PATH);
+    await vi.waitFor(() => expect(holding.requests).toHaveLength(1));
+    provided = undefined;
+    holding.decide(0, "retry");
+    await request;
+    expect(seen[0]?.expectedUserId).toBe(USER_A);
+    expect(seen[1]?.expectedUserId).toBeNull();
+  });
+});
+
+describe("#391 AC-4 計画 8-1 再送が401・再送が409：共通の処理を1回だけ動かし、失敗の形を変えない", () => {
+  it("#391 AC-4: 送り直しが 401 なら、401 の共通の処理を1回だけ呼び、状態 401 の失敗で返す（外側で変換し直さない）", async () => {
+    respondRead("get", [
+      { kind: "network" },
+      { kind: "status", status: 401, code: "UNAUTHENTICATED" },
+    ]);
+    const onUnauthenticated = vi.fn();
+    setUnauthenticatedHandler(onUnauthenticated);
+    const holding = holdingPolicy(1);
+    register(holding.policy);
+    const request = trackSettled(apiClient.get(PATH));
+    await vi.waitFor(() => expect(holding.requests).toHaveLength(1));
+    holding.decide(0, "retry");
+    expect(await request.done).toMatchObject({
+      state: "rejected",
+      error: { status: 401, code: "UNAUTHENTICATED" },
+    });
+    await afterLaterReadRoundTrip();
+    expect(onUnauthenticated).toHaveBeenCalledTimes(1);
+    expect(onUnauthenticated.mock.calls[0]?.[0]).toMatchObject({
+      status: 401,
+      code: "UNAUTHENTICATED",
+    });
+  });
+
+  it("#391 AC-4: 送り直しが 409 SESSION_USER_MISMATCH なら、既存の確かめの処理を1回だけ呼ぶ（401 の処理は呼ばない）", async () => {
+    respondRead("get", [
+      { kind: "network" },
+      { kind: "status", status: 409, code: "SESSION_USER_MISMATCH" },
+    ]);
+    const onMismatch = vi.fn();
+    const onUnauthenticated = vi.fn();
+    setSessionUserMismatchHandler(onMismatch);
+    setUnauthenticatedHandler(onUnauthenticated);
+    const holding = holdingPolicy(1);
+    register(holding.policy);
+    const request = trackSettled(apiClient.get(PATH));
+    await vi.waitFor(() => expect(holding.requests).toHaveLength(1));
+    holding.decide(0, "retry");
+    expect(await request.done).toMatchObject({
+      state: "rejected",
+      error: { status: 409, code: "SESSION_USER_MISMATCH" },
+    });
+    await afterLaterReadRoundTrip();
+    expect(onMismatch).toHaveBeenCalledTimes(1);
+    expect(onUnauthenticated).not.toHaveBeenCalled();
+  });
+
+  it("#391 AC-4: 送り直しが 409 CONFLICT なら、食い違いの処理を呼ばない（競合として区別される）", async () => {
+    respondRead("get", [
+      { kind: "network" },
+      { kind: "status", status: 409, code: "CONFLICT" },
+    ]);
+    const onMismatch = vi.fn();
+    setSessionUserMismatchHandler(onMismatch);
+    const holding = holdingPolicy(1);
+    register(holding.policy);
+    const request = trackSettled(apiClient.get(PATH));
+    await vi.waitFor(() => expect(holding.requests).toHaveLength(1));
+    holding.decide(0, "retry");
+    expect(await request.done).toMatchObject({
+      state: "rejected",
+      error: { status: 409, code: "CONFLICT" },
+    });
+    expect(onMismatch).not.toHaveBeenCalled();
+  });
+});
+
+describe("#391 AC-7・AC-8 計画 8-1 再登録・解除：待ちを残さず、古い解除で新しい登録を外さない", () => {
+  it("#391 AC-8: 解除の後は、方針に渡さない（GET の通信の失敗は、すぐに返る）", async () => {
+    respondRead("get", [{ kind: "network" }]);
+    const holding = holdingPolicy();
+    const dispose = register(holding.policy);
+    dispose();
+    await expect(apiClient.get(PATH)).rejects.toMatchObject({
+      status: 0,
+      code: "NETWORK_ERROR",
+    });
+    expect(holding.policy).not.toHaveBeenCalled();
+  });
+
+  it("#391 AC-7・AC-8: 待っている間に方針を解除したら、その要求を元の失敗で返す（送り直さない）。解除は繰り返し呼べる", async () => {
+    const seen = respondRead("get", [
+      { kind: "status", status: 503, code: "[UNIT_TEST]391元の失敗" },
+    ]);
+    const holding = holdingPolicy();
+    const dispose = register(holding.policy);
+    const request = trackSettled(apiClient.get(PATH));
+    await vi.waitFor(() => expect(holding.requests).toHaveLength(1));
+    dispose();
+    dispose();
+    expect(await request.done).toMatchObject({
+      state: "rejected",
+      error: { status: 503, code: "[UNIT_TEST]391元の失敗" },
+    });
+    // 解除の後に判断が出ても、送り直さない
+    holding.decide(0, "retry");
+    await afterLaterReadRoundTrip();
+    expect(seen).toHaveLength(1);
+  });
+
+  it("#391 AC-7・AC-8: 方針を差し替えたら、前の方針で待っている要求を元の失敗で返し、後の失敗は新しい方針だけに渡す。古い解除は新しい登録を外さない", async () => {
+    const seen = respondRead("get", [{ kind: "network" }, { kind: "network" }]);
+    const first = holdingPolicy();
+    const disposeFirst = register(first.policy);
+    const held = trackSettled(apiClient.get(PATH));
+    await vi.waitFor(() => expect(first.requests).toHaveLength(1));
+    const second = holdingPolicy();
+    register(second.policy);
+    expect(await held.done).toMatchObject({
+      state: "rejected",
+      error: { status: 0, code: "NETWORK_ERROR" },
+    });
+    disposeFirst();
+    const next = trackSettled(apiClient.get(PATH));
+    await vi.waitFor(() => expect(second.requests).toHaveLength(1));
+    await afterLaterReadRoundTrip();
+    expect(first.requests).toHaveLength(1);
+    expect(next.current()).toEqual({ state: "pending" });
+    second.decide(0, "rejectOriginal");
+    expect((await next.done).state).toBe("rejected");
+    expect(seen).toHaveLength(2);
+  });
+});

@@ -12,6 +12,7 @@
 // 前提にした口（実装の担当へ）：case-access-loss-monitor.ts の
 //   settleVerifiedCaseAccess(queryClient, { userId, caseId, roomId, generation, period }, verdict): "confirmed" | "handedOff" | "unverified"
 import { QueryClient } from "@tanstack/react-query";
+import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isUserSwitchReloadRequested } from "../access-loss";
 import {
@@ -27,6 +28,11 @@ import {
 } from "../../test/case-handlers";
 import { FakeBroadcastChannel } from "../../test/fake-broadcast-channel";
 import { message, reply } from "../../test/message-handlers";
+import {
+  coverWithRestoreGuard,
+  installReadPolicyLikeMain,
+} from "../../test/read-policy-harness";
+import { server } from "../../test/server";
 import {
   announceCaseAccessLossOnce,
   currentLossPeriod,
@@ -381,4 +387,46 @@ describe("#342 AC-6・AC-7 U8 照合（stillCurrent）が成り立たなけれ�
       expectNoSideEffects();
     },
   );
+});
+
+// #391 AC-5（計画 plan391b の 5-2 節「verifyOutside には覆いによる抑止がない」、8-1 の「見張り」）：
+// 復元の覆いの間（守りの prepared）に、画面の外の確かめ（verifyOutside）が始まっても、1つの引数の verifyBySummaryFetch の概要の取得は、
+// 読み取りの失敗の方針（main.tsx と同じ登録）に待たされず、確かめが終わる。ここでは、取得済みの返信の 403 をきっかけにし、
+// 概要の取得が通信の失敗（確かめられない）なら、既存の決まりどおり、その案件の中身を隠して、入口を呼ぶ（中身の拒否の経路。合図・下書きの消去はしない）。
+// 覆いと方針は test/read-policy-harness.ts（各テストの後に、方針を先に、守りを後に解除する）。
+describe("#391 AC-5 計画 8-1 見張り：覆いの間に始まった画面の外の確かめは、待たされずに終わる", () => {
+  it("#391 AC-5: 覆いの間に、取得済みの返信の取り直しが 403 になり、画面の外の確かめの概要の取得が通信の失敗でも、待たずに確かめが終わり、入口を { ownerId, reason: lost } で1回呼ぶ", async () => {
+    let summaryCalls = 0;
+    server.use(
+      http.get("/api/cases/:caseId", () => {
+        summaryCalls += 1;
+        return HttpResponse.error();
+      }),
+    );
+    coverWithRestoreGuard();
+    installReadPolicyLikeMain();
+    const denied = {
+      status: 403,
+      code: "FORBIDDEN",
+      message: "[UNIT_TEST]391返信の拒否",
+    };
+    const refetch = await client
+      .fetchQuery({
+        queryKey: threadKey(CASE_PARENT),
+        queryFn: () => Promise.reject(denied),
+        staleTime: 0,
+      })
+      .then(
+        () => ({ rejected: false as const }),
+        (error: unknown) => ({ rejected: true as const, error }),
+      );
+    // 期待した拒否（返信の 403）でなければ、準備の誤りとして投げ直す
+    if (!refetch.rejected || refetch.error !== denied)
+      throw new Error("[UNIT_TEST]391 準備の誤り：返信の 403 になっていません");
+    await vi.waitFor(() => expect(entryCalls()).toHaveLength(1));
+    expect(entryCalls()[0]?.[1]).toEqual({ ownerId: USER, reason: "lost" });
+    expect(summaryCalls).toBe(1);
+    expect(announced()).toEqual([]);
+    expect(caseDraftsPresent()).toBe(true);
+  });
 });
