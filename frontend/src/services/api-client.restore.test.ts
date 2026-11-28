@@ -625,3 +625,116 @@ describe("#391 AC-7・AC-8 計画 8-1 再登録・解除：待ちを残さず、
     expect(seen).toHaveLength(2);
   });
 });
+
+// #391 コードレビュー2回目の重大1（AC-7・AC-8）：方針の送る直前の確かめ（setReadFailurePolicy の beforeResend）が「いま送ってよい」（undefined）と
+// 答えた後、実際の送信（アダプターの呼び出し）の前に、状態が変わる場合。
+// 隙間は、beforeResend が答えるときに、queueMicrotask で変化（方針の解除・読み込み直しの開始・信号の中断）を予約して作る。
+//   正しい実装（確かめと送信の間に await を挟まない）：送信が先に起き、予約した変化は送った後に起きる（送ったことが正しい）
+//   誤った実装（間に await を挟む）：予約した変化が送信より先に起き、それでも送る
+// 期待は、順序の数に頼らず、仕様の不変条件で書く：「変化が起きた後に、送り直しを送っていない」（AC-7：読み込み直しが始まった後・
+// AC-8：方針の解除の後・取り消しの後に、送り直しを送らない）。送信が変化より前なら、その結果で決着してよい。どちらの場合も、待ちを残さない。
+// 送信は、アダプターが呼ばれた時点で記録する（MSW の受信は、XHR の非同期の後になるので、送った時点の記録に使えない）。
+describe("#391 AC-7・AC-8 重大1（2回目）方針が「いま送ってよい」と答えた後・実際の送信の前の変化", () => {
+  const stalls: (() => void)[] = [];
+  afterEach(() => {
+    for (const release of stalls.splice(0)) release();
+  });
+
+  /**
+   * 1回目は通信の失敗。2回目からは送り直し：送った時点で、変化が既に起きていたかを記録する。
+   * 変化の後に送られた送り直しは、答えずに止める（遅い送り直しの代わり。読み込み直しを待たせる形）
+   */
+  function resendAdapter(
+    changedAlready: (config: InternalAxiosRequestConfig) => boolean,
+  ) {
+    let calls = 0;
+    const sends: { afterChange: boolean }[] = [];
+    const adapter = async (config: InternalAxiosRequestConfig) => {
+      calls += 1;
+      if (calls === 1)
+        throw new AxiosError("Network Error", AxiosError.ERR_NETWORK, config);
+      const afterChange = changedAlready(config);
+      sends.push({ afterChange });
+      if (afterChange) {
+        await new Promise<void>((resolve) => {
+          stalls.push(resolve);
+        });
+        throw new AxiosError("Network Error", AxiosError.ERR_NETWORK, config);
+      }
+      return {
+        data: { value: "[UNIT_TEST]391変化の前に送った送り直し" },
+        status: 200,
+        statusText: "OK",
+        headers: {},
+        config,
+      };
+    };
+    return { adapter, sends };
+  }
+
+  it.each([
+    "方針の解除",
+    "読み込み直しの開始（方針の確かめが、以後 rejectOriginal と答える）",
+  ])(
+    "#391 AC-7・AC-8 重大1: 送る直前の確かめが「いま送る」と答えた後に、送信より先に%sが起きたら、その送り直しを送らない（変化の後の送信が無い）。外側の要求は決着する",
+    async (label) => {
+      let changed = false;
+      const world = resendAdapter(() => changed);
+      const holding = holdingPolicy(1);
+      let checks = 0;
+      let dispose: () => void = () => undefined;
+      const change = () => {
+        changed = true;
+        if (label === "方針の解除") dispose();
+      };
+      dispose = setReadFailurePolicy(holding.policy, {
+        beforeResend: () => {
+          checks += 1;
+          if (changed) return Promise.resolve("rejectOriginal");
+          queueMicrotask(change);
+          return undefined;
+        },
+      });
+      disposers.push(dispose);
+      const request = trackSettled(
+        apiClient.get(PATH, { adapter: world.adapter }),
+      );
+      await vi.waitFor(() => expect(holding.requests).toHaveLength(1));
+      holding.decide(0, "retry");
+      await vi.waitFor(() => expect(checks).toBeGreaterThan(0));
+      await vi.waitFor(() => expect(changed).toBe(true));
+      await afterLaterReadRoundTrip();
+      expect(world.sends.filter((send) => send.afterChange)).toEqual([]);
+      expect(request.current().state).not.toBe("pending");
+    },
+  );
+
+  it("#391 AC-4・AC-7 重大1: 送る直前の確かめが「いま送る」と答えた後に、送信より先に信号が中断されたら、その送り直しを送らない（中断の後の送信が無い）。外側の要求は決着する", async () => {
+    const controller = new AbortController();
+    const world = resendAdapter((config) => config.signal?.aborted === true);
+    const holding = holdingPolicy(1);
+    let checks = 0;
+    disposers.push(
+      setReadFailurePolicy(holding.policy, {
+        beforeResend: () => {
+          checks += 1;
+          queueMicrotask(() => controller.abort());
+          return undefined;
+        },
+      }),
+    );
+    const request = trackSettled(
+      apiClient.get(PATH, {
+        adapter: world.adapter,
+        signal: controller.signal,
+      }),
+    );
+    await vi.waitFor(() => expect(holding.requests).toHaveLength(1));
+    holding.decide(0, "retry");
+    await vi.waitFor(() => expect(checks).toBeGreaterThan(0));
+    await vi.waitFor(() => expect(controller.signal.aborted).toBe(true));
+    await afterLaterReadRoundTrip();
+    expect(world.sends.filter((send) => send.afterChange)).toEqual([]);
+    expect(request.current().state).not.toBe("pending");
+  });
+});
