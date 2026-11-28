@@ -4,6 +4,7 @@ import axios, {
   AxiosHeaders,
   CanceledError,
   type AxiosAdapter,
+  type AxiosPromise,
   type AxiosRequestConfig,
   type InternalAxiosRequestConfig,
 } from "axios";
@@ -235,19 +236,27 @@ class ResendWithdrawn extends Error {
   }
 }
 
-/** 送る直前の確かめ：登録が替わっていない・中断されていない・方針が送ってよいと言うまで待つ */
-async function permitResend(
+/**
+ * 送る直前の確かめと送信：登録が替わっていない・中断されていない・方針がいま送ってよいと答えたら、同じ同期の処理の中で送る
+ * （確かめと送信の間に待ちを挟むと、その間の解除・読み込み直しの開始・中断を取りこぼすため）。
+ * 方針が待つように答えたときだけ待ち、再開した後に、確かめを最初からやり直す
+ */
+function sendWhenPermitted(
   registered: ReadFailureRegistration,
   request: ReadFailureRequest,
-): Promise<ReadFailureDecision> {
-  for (;;) {
-    if (readFailure !== registered) return "rejectOriginal";
-    if (request.signal?.aborted === true) return "cancel";
-    const waiting = registered.beforeResend?.(request);
-    if (waiting === undefined) return "retry";
-    const next = await Promise.race([waiting, registered.ended]);
-    if (next !== "retry") return next;
-  }
+  sendNow: () => AxiosPromise,
+): AxiosPromise {
+  if (readFailure !== registered)
+    return Promise.reject(new ResendWithdrawn("rejectOriginal"));
+  if (request.signal?.aborted === true)
+    return Promise.reject(new ResendWithdrawn("cancel"));
+  const waiting = registered.beforeResend?.(request);
+  if (waiting === undefined) return sendNow();
+  return Promise.race([waiting, registered.ended]).then((next) =>
+    next === "retry"
+      ? sendWhenPermitted(registered, request, sendNow)
+      : Promise.reject(new ResendWithdrawn(next)),
+  );
 }
 
 /** 包んだアダプター → 包む前のアダプター（送り直しをさらに送り直すときに、確かめを重ねないため） */
@@ -276,11 +285,8 @@ function retryConfigOf(
     url: config.url,
     signal: config.signal,
   };
-  const adapter: AxiosAdapter = async (sending) => {
-    const decision = await permitResend(registered, request);
-    if (decision !== "retry") throw new ResendWithdrawn(decision);
-    return send(sending);
-  };
+  const adapter: AxiosAdapter = (sending) =>
+    sendWhenPermitted(registered, request, () => send(sending));
   unguardedAdapters.set(adapter, send);
   return { ...config, headers, adapter };
 }
