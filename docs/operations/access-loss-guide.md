@@ -40,7 +40,7 @@
 - 参加者の削除は、その案件の参加者なら誰でもでき、再認証は求めず、すぐ効く（5-1 AC-3・Q-9・R-61）
   - 外せないもの：終了中の案件の参加者（5-1 AC-11）、自動参加の人（有効な全体管理者・担当部署の有効なオーナー）、外すと有効な参加者が 0 人になる場合の最後の参加者（5-1 AC-3）
 - アカウントの無効化は全体管理者だけができ、再認証がある（0-1 AC-9・AC-12）
-  - 無効化できないもの：本人（自分のアカウント）、全体管理者、部署のオーナー（オーナーは、先に交代する）（0-1 AC-9・C-177）
+  - 無効化できないもの：本人（自分のアカウント）、全体管理者、部署のオーナー（オーナーは、先に交代する）（0-1 AC-9・C-177）。また、進行中の案件の唯一の有効な参加者になっている社員も、無効化できない（409 `case_handover_required`。自動参加の全体管理者・オーナーも、有効ならほかの有効な参加者に数える。終了した案件は対象にしない。5-1 AC-15）
   - 無効化では、状態・所属・チャンネルの参加・追加ロールとあわせて、セッションも一度に変える（C-177 の (3)）
 - 承認・予告・猶予の仕組みは無い（C-214。下の 6）
 
@@ -85,6 +85,6 @@
 ## 7. 関係する決定と設計書
 
 - 決定（[decision-register.md](../requirements/decision-register.md)）：C-214（この手引き・確認の画面の注意）、C-206〜C-212（画面の守り）、C-177（無効化・異動）、C-142 の (1)（自動参加でなくなった後）、C-170（下書きの一時保存）
-- 要件：[5-1 AC-3・AC-11・AC-16](../requirements/05-case.md)、[0-1 AC-9・AC-12・AC-16〜AC-19](../requirements/00-foundation.md)、[権限表 Q-9・R-61](../requirements/permissions.md)、[画面 S-17](../requirements/screens.md)
+- 要件：[5-1 AC-3・AC-11・AC-15・AC-16](../requirements/05-case.md)、[0-1 AC-9・AC-12・AC-16〜AC-19](../requirements/00-foundation.md)、[権限表 Q-9・R-61](../requirements/permissions.md)、[画面 S-17](../requirements/screens.md)
 - 設計書：[access-loss.md](../design/access-loss.md)（画面の守り）・[cases.md](../design/cases.md)（参加者の削除・退出と確認の画面）・[drafts.md](../design/drafts.md)（下書きの期限と消す時点）
 - ADR：[0033](../adr/0033-reload-page-after-access-loss.md)・[0034](../adr/0034-cross-tab-access-loss-hint.md)・[0036](../adr/0036-case-access-loss-outside-view.md)・[0038](../adr/0038-bfcache-access-check.md)
