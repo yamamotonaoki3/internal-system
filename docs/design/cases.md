@@ -288,7 +288,7 @@ Issue #150（案件の終了・再開・再編集）も「影響大」で、3つ
 | 退出の後 | 成功したら S-16（`/cases`）へ移る。見えなくなった案件は取り直さず、印だけを付ける（移った先で新しく取る）。それ以外の操作は、成功・失敗のどちらでも`caseKeys.all`を取り直す |
 | S-17「納期を変更」 | ヘッダーの下のボタン。概要の`canEditDueDate`が真のときだけ出す（表示の制御）。日付の入力（下限は日本時間の今日）・「保存する」・「未定に戻す」・「キャンセル」。今日より前・空の日付は、送る前に欄のエラーにする。サーバーの 422 は欄に、それ以外は欄の外に出す。非参加の担当部署のオーナー・全体管理者は、概要の画面からこの操作だけができる（Q6） |
 
-- 画面の文言：確認の見出し「参加者の削除」「案件からの退出」、確認のボタン「削除する」「退出する」。納期の欄のエラー「納期は今日以降の日付にしてください」「日付を選んでください（未定にするときは「未定に戻す」を押してください）」
+- 画面の文言：確認の見出し「参加者の削除」「案件からの退出」、確認のボタン「削除する」「退出する」。【#402（C-214）：「参加者の削除」の確認だけに、本文の後ろ・ボタンの前の別の段落として、注意の文「外された人が入力中なら、書きかけは消えます。」（`labels.ts`の`PARTICIPANT_REMOVE_DRAFT_NOTICE_TEXT`）を出す。`CaseParticipantManager`が、本人の退出でないときだけ`CaseConfirmDialog`の`notice`に渡す。「案件からの退出」の確認には出さない。live region にはしない（開いたときから決まっている静的な文のため）。確認の画面を開くと「削除する」のボタンにフォーカスが移り、本文と注意は自動では読み上げない（既存の本文と同じ）。ダイアログの中を読めば、本文の次に出る。運用は[access-loss-guide.md](../operations/access-loss-guide.md)】納期の欄のエラー「納期は今日以降の日付にしてください」「日付を選んでください（未定にするときは「未定に戻す」を押してください）」
 - サーバーの文言（画面はそのまま出す）：409 `closed`「終了した案件は変更できません」、`already_participant`「この社員はすでに参加者です」、`auto_participant`「担当部署のオーナー・全体管理者は外せません」、`last_active_participant`「最後の参加者は外せません。先にほかの社員を追加してください」。403「参加者だけが操作できます」「納期を変更できるのは、参加者・担当部署のオーナー・全体管理者だけです」。404「案件が見つかりません」「参加者が見つかりません」。422「追加できる社員を選んでください」「入力内容を確かめてください」
 - 利用者が替わったときは、`CaseDetailPage`が`key`で作り直すので、前の利用者のダイアログ・検索語・完了の表示が残らない
 
@@ -304,7 +304,7 @@ Issue #150（案件の終了・再開・再編集）も「影響大」で、3つ
 - DB：`backend/src/db/case-participant.repository.db.test.ts`（追加・削除・納期の書き込みと監査、自動参加の人・前のオーナー・退職者の扱い、前提が崩れたとき何も残らないこと、同じ人の同時の追加・最後の2人の同時の退出・納期の同時の変更）、`backend/src/db/case.repository.db.test.ts`（概要の項目の`canEditDueDate`）
 - 割り込み：`backend/src/services/case-participant.interleave.test.ts`（資格を確かめる読み取りの直後に状態が変わる順を固定する。納期の同時の変更で、ほかの人が同じ値なら 200）
 - route・契約：`backend/src/routes/cases.participants.test.ts`（判定の順・存在の非開示・再認証を求めないこと）、`backend/src/routes/cases.test.ts`、`backend/src/openapi.case-participants.test.ts`。テスト部品は`backend/test/case-participant-fixtures.ts`
-- フロントエンド：`frontend/src/pages/CaseParticipantManager.test.tsx`（役割の名前・「削除」「退出する」の出し分け・成功・422・409・403・二重送信の防止・退出の後の遷移）、`CaseDueDate.test.tsx`（`canEditDueDate`・過去日・未定に戻す・二重送信の防止）、`CaseParticipantSessionSwitch.test.tsx`（利用者の切り替え）。MSW は`frontend/src/test/case-handlers.tsx`
+- フロントエンド：`frontend/src/pages/CaseParticipantManager.test.tsx`（役割の名前・「削除」「退出する」の出し分け・成功・422・409・403・二重送信の防止・退出の後の遷移。【#402】`describe("#402 AC-2: 参加者の削除の確認の注意")`：削除の確認に注意の文が出ること、退出の確認には出ないこと。期待の文はテストの中に直接書く）、`CaseDueDate.test.tsx`（`canEditDueDate`・過去日・未定に戻す・二重送信の防止）、`CaseParticipantSessionSwitch.test.tsx`（利用者の切り替え）。MSW は`frontend/src/test/case-handlers.tsx`
 - E2E：`e2e/case-participants.spec.ts`（2件。参加者が社員を追加すると、追加された人が詳細を見られ、削除すると非公開の表示になる。担当部署のオーナーには役割の名前が出て「削除」が出ない／参加者が納期を設定すると、ヘッダーに出る）。シードは`e2e/seeds/case-participants.sql`、後始末は`e2e/seeds/case-participants-cleanup.sql`（[e2e.md](../testing/e2e.md)）
 
 ## 147-C-2 の設計（無効化・再有効化・異動・オーナー交代・既存の案件の補完）
@@ -1707,4 +1707,5 @@ S-17 を開いたまま、ほかの参加者に外された人の画面が、開
 - Issue #342（親 #323）：「戻る」で文書が丸ごと戻る場合（bfcache）の守りの、確かめの口（`caseAccessTargets`・`verifyBySummaryFetch`の詳しい結果・`settleVerifiedCaseAccess`）。決定記録[C-212](../requirements/decision-register.md)、[ADR-0038](../adr/0038-bfcache-access-check.md)、設計は[access-loss.md](access-loss.md)
 - Issue #391（#342 の続き）：復元の覆いの間の通常の読み取りの失敗を待たせる。この機能では、概要の直接の確かめ専用の取得（`fetchCaseSummaryForVerification`）を足し、守り・見張り・中継の確かめに使う。決定記録[C-213](../requirements/decision-register.md)、[ADR-0039](../adr/0039-hold-read-failures-during-page-restore.md)、設計は[access-loss.md](access-loss.md)。凍る前の答えへの強い守りは #400（条件つき）
 - Issue #298・#376：画面の利用者とセッションの利用者の食い違い。資格の確かめを、取り直した答えで決め、409 `SESSION_USER_MISMATCH`を喪失と取り違えない。決定記録[C-209](../requirements/decision-register.md)、[ADR-0035](../adr/0035-session-user-mismatch-header.md)、設計は[auth-session.md](auth-session.md)・[access-loss.md](access-loss.md)
+- Issue #402（関係 #323）：参加者の削除の確認に、書きかけが消える注意の文を出す（147-B の「画面」）。決定記録[C-214](../requirements/decision-register.md)、運用の手引きは[access-loss-guide.md](../operations/access-loss-guide.md)
 - 関連する設計：[case-requests.md](case-requests.md)、[app-shell.md](app-shell.md)、[notifications.md](notifications.md)、[channels.md](channels.md)、[audit-logs.md](audit-logs.md)
