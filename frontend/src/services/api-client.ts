@@ -159,8 +159,10 @@ type ReadFailureRegistration = {
   policy: ReadFailurePolicy;
   beforeResend: ReadResendCheck | undefined;
   watchResend: ReadResendWatch | undefined;
-  /** 登録が終わったら（差し替え・解除）、待っている要求を、方針の判断を待たずに元の失敗で返す */
-  ended: Promise<"rejectOriginal">;
+  /** 登録が終わったか（差し替え・解除） */
+  ended: boolean;
+  /** 登録が終わったら、待っている要求を、方針の判断を待たずに元の失敗で返すための受け手（待ちが決着したら外す。文書の間ずっと残る約束を作らないため） */
+  endReceivers: Set<() => void>;
   /** 最中の送り直しの取りやめ（登録が終わったときに呼ぶ。決着したら外す） */
   resending: Set<() => void>;
   end: () => void;
@@ -182,19 +184,18 @@ export function setReadFailurePolicy(
   } = {},
 ): () => void {
   readFailure?.end();
-  let resolveEnded!: (value: "rejectOriginal") => void;
-  const ended = new Promise<"rejectOriginal">((resolve) => {
-    resolveEnded = resolve;
-  });
+  const endReceivers = new Set<() => void>();
   const resending = new Set<() => void>();
   const registered: ReadFailureRegistration = {
     policy,
     beforeResend: options.beforeResend,
     watchResend: options.watchResend,
-    ended,
+    ended: false,
+    endReceivers,
     resending,
     end: () => {
-      resolveEnded("rejectOriginal");
+      registered.ended = true;
+      for (const receive of [...endReceivers]) receive();
       for (const withdraw of [...resending]) withdraw();
     },
   };
@@ -264,6 +265,48 @@ class ResendWithdrawn extends Error {
 }
 
 /**
+ * 判断の約束と、登録の終わり（と、渡されていれば中断）のうち、先に決まったほうを返す。
+ * 終わりを待つ受け手・中断の聞き手は、この待ちが決着したら（成功も失敗も）外す。外さないと、登録が続く間、決着した待ちの分だけ残るため。
+ * 判断の約束を先に並べるのは、同じ同期の処理で判断が先・登録の終わりが後に起きたら、先の判断を使うため
+ */
+function raceWithEnd(
+  registered: ReadFailureRegistration,
+  decision: Promise<ReadFailureDecision>,
+  cancelSignal?: AbortSignal,
+): Promise<ReadFailureDecision> {
+  const cleanups: (() => void)[] = [];
+  const other = registered.ended
+    ? Promise.resolve<ReadFailureDecision>("rejectOriginal")
+    : new Promise<ReadFailureDecision>((resolve) => {
+        const receive = () => resolve("rejectOriginal");
+        registered.endReceivers.add(receive);
+        cleanups.push(() => registered.endReceivers.delete(receive));
+        if (cancelSignal !== undefined) {
+          const onAbort = () => resolve("cancel");
+          cancelSignal.addEventListener("abort", onAbort);
+          cleanups.push(() =>
+            cancelSignal.removeEventListener("abort", onAbort),
+          );
+          // 聞き手を付ける前に中断済みなら、abort の知らせはもう来ないので、その場で決着させる
+          if (cancelSignal.aborted) onAbort();
+        }
+      });
+  const release = () => {
+    for (const cleanup of cleanups.splice(0)) cleanup();
+  };
+  return Promise.race([decision, other]).then(
+    (next) => {
+      release();
+      return next;
+    },
+    (failure: unknown) => {
+      release();
+      throw failure;
+    },
+  );
+}
+
+/**
  * 送る直前の確かめと送信：登録が替わっていない・中断されていない・方針がいま送ってよいと答えたら、同じ同期の処理の中で送る
  * （確かめと送信の間に待ちを挟むと、その間の解除・読み込み直しの開始・中断を取りこぼすため）。
  * 方針が待つように答えたときだけ待ち、再開した後に、確かめを最初からやり直す
@@ -279,12 +322,18 @@ function sendWhenPermitted(
     return Promise.reject(new ResendWithdrawn("cancel"));
   const waiting = registered.beforeResend?.(request);
   if (waiting === undefined) return sendNow();
-  return Promise.race([waiting, registered.ended]).then((next) =>
+  return raceWithEnd(registered, waiting, request.signal).then((next) =>
     next === "retry"
       ? sendWhenPermitted(registered, request, sendNow)
       : Promise.reject(new ResendWithdrawn(next)),
   );
 }
+
+/**
+ * 取りやめた送り直しの信号。取りやめた後に、その送り直しの応答（401・409 など）が届いても、
+ * 外側が既に決着しているので、401・409 の処理を動かさないための印（通常の要求・取りやめていない送り直しには付かない）
+ */
+const withdrawnResends = new WeakSet<object>();
 
 /** 包んだアダプター → 包む前のアダプター（送り直しをさらに送り直すときに、確かめを重ねないため） */
 const unguardedAdapters = new WeakMap<AxiosAdapter, AxiosAdapter>();
@@ -352,6 +401,7 @@ function resendHeld(
     };
     const withdraw = (decision: "rejectOriginal" | "cancel") => {
       if (settled) return;
+      withdrawnResends.add(resend.signal);
       resend.abort();
       finish(
         decision === "cancel"
@@ -411,6 +461,10 @@ function settleHeld(
 apiClient.interceptors.response.use(
   (response) => response,
   (error: AxiosError<Partial<ApiError>>) => {
+    // 取りやめた送り直しの失敗は、変換も 401・409 の処理もせず、そのまま返す（外側が既に決着している）
+    const signal = error?.config?.signal;
+    if (signal !== undefined && withdrawnResends.has(signal))
+      return Promise.reject(error);
     // 送り直しの取りやめは、送り直しを始めた外側の要求が、元の失敗で決着させる（ここでは変換しない）
     if (error instanceof ResendWithdrawn) return Promise.reject(error);
     const registered = readFailure;
@@ -423,7 +477,7 @@ apiClient.interceptors.response.use(
       signal: config.signal,
     });
     if (decision === undefined) return rejectAsApiError(error);
-    return Promise.race([decision, registered.ended]).then((next) =>
+    return raceWithEnd(registered, decision).then((next) =>
       settleHeld(registered, next, error),
     );
   },
