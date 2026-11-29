@@ -12,12 +12,14 @@
 import {
   AxiosError,
   CanceledError,
+  type AxiosResponseTransformer,
   type InternalAxiosRequestConfig,
 } from "axios";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   afterLaterReadRoundTrip,
+  meterEndReceivers,
   trackAbortListeners,
   trackSettled,
   type Settled,
@@ -1344,6 +1346,692 @@ describe("#391 変異 共通の API の層の、待たせる失敗の見分け�
         });
         expect(resend.reached()).toBe(0);
         expect(world.sends).toHaveLength(1);
+      },
+    );
+  });
+});
+
+// #401 AC-1・AC-2（Issue #401：#391 の送り直しの取りやめ後・待ちの決着後の後始末）。
+// AC-1：取りやめた送り直しに 401・409 の応答が届いても、401・409 の処理が動かない（取りやめていない送り直し・通常の要求は変わらない）。
+// AC-2：待たせた要求が決着したら、登録の終わりの約束に、その要求の受け手が残らない（送り直しの最中の取りやめの集合からも外す）。
+// 隙間の作り方：axios 1.21.0 の dispatchRequest は、取り消しの検査の後、同じ同期の処理で transformResponse を呼び、その後の約束のつながりで
+// 応答のインターセプターが動く。送り直しのときだけ、テストの要求のインターセプターで既定の transformResponse の後ろに関数を足し、その中で
+// 取りやめ（見張りの withdraw・登録の解除・呼び出し元の中断）を起こす（取り消しの検査の後・応答の処理の前）。
+// 受け手の数は、read-policy-harness の meterEndReceivers で、登録が作った Set・約束を捕まえて数える（待っている間は1以上、決着の後は0）。
+// 期待の値（状態・コード・形）は、本番の定義から取り込まずリテラルで書く。データはすべて架空（testuser_401_・[UNIT_TEST]401）。
+// 前提にした内部の形（実装の担当へ）：setReadFailurePolicy の呼び出しの同期の間に、待ちごとの受け手を入れる Set を作る（登録の終わりの約束は持たない）。
+describe("#401 送り直しの取りやめの後の応答・待ちの決着後の受け手", () => {
+  const ORIGINAL = {
+    status: 503,
+    code: "[UNIT_TEST]401元の失敗",
+    message: "[UNIT_TEST]401元の失敗の文",
+  };
+  const CANCELED = {
+    status: 0,
+    code: "NETWORK_ERROR",
+    message: "通信できませんでした。接続を確かめてください",
+  };
+  const releases: (() => void)[] = [];
+  const ejects: (() => void)[] = [];
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => {
+    unhandled.push(reason);
+  };
+  beforeEach(() => {
+    unhandled.splice(0);
+    process.on("unhandledRejection", onUnhandled);
+  });
+  afterEach(() => {
+    process.off("unhandledRejection", onUnhandled);
+    for (const eject of ejects.splice(0)) eject();
+    for (const release of releases.splice(0)) release();
+  });
+
+  type Step =
+    "original" | "status401" | "status409" | "notFound" | "ok" | "stall";
+
+  function responseError(
+    config: InternalAxiosRequestConfig,
+    status: number,
+    data: unknown,
+  ) {
+    return new AxiosError(
+      "Request failed",
+      status >= 500 ? AxiosError.ERR_BAD_RESPONSE : AxiosError.ERR_BAD_REQUEST,
+      config,
+      undefined,
+      { data, status, statusText: "[UNIT_TEST]401", headers: {}, config },
+    );
+  }
+
+  /** サーバーの代わりのアダプター。呼ばれるたびに steps を先頭から使う（空なら成功）。stall は答えを止め、後始末で通信の失敗として終わる */
+  function scriptedAdapter(steps: Step[]) {
+    const sends: InternalAxiosRequestConfig[] = [];
+    const adapter = async (config: InternalAxiosRequestConfig) => {
+      sends.push(config);
+      const step = steps.shift() ?? "ok";
+      if (step === "stall")
+        await new Promise<void>((resolve) => {
+          releases.push(resolve);
+        });
+      if (step === "original")
+        throw responseError(config, ORIGINAL.status, {
+          code: ORIGINAL.code,
+          message: ORIGINAL.message,
+        });
+      if (step === "status401")
+        throw responseError(config, 401, {
+          code: "UNAUTHENTICATED",
+          message: "[UNIT_TEST]401未認証",
+        });
+      if (step === "status409")
+        throw responseError(config, 409, {
+          code: "SESSION_USER_MISMATCH",
+          message: "[UNIT_TEST]401食い違い",
+        });
+      if (step === "notFound")
+        throw responseError(config, 404, {
+          code: "NOT_FOUND",
+          message: "[UNIT_TEST]401見つからない",
+        });
+      if (step === "stall")
+        throw new AxiosError("Network Error", AxiosError.ERR_NETWORK, config);
+      return {
+        data: { value: `[UNIT_TEST]401送り直し${sends.length}` },
+        status: 200,
+        statusText: "OK",
+        headers: {},
+        config,
+      };
+    };
+    return { adapter, sends };
+  }
+
+  const gapTransformers = new WeakSet<AxiosResponseTransformer>();
+
+  /**
+   * PATH への n 番目の要求（1：元の要求、2：1回目の送り直し、3：2回目の送り直し）の要求のインターセプターで、
+   * 既定の transformResponse の後ろに gaps[n] を足す（取り消しの検査の後・応答のインターセプターの前の隙間）。
+   * onReach は、n 番目の要求が届いた時点の設定を受け取る。ran は、隙間の関数が動いた回数
+   */
+  function interceptRequests(options: {
+    gaps?: Record<number, () => void>;
+    onReach?: (n: number, config: InternalAxiosRequestConfig) => void;
+  }) {
+    let reached = 0;
+    let ran = 0;
+    const id = apiClient.interceptors.request.use((config) => {
+      if (config.url !== PATH) return config;
+      reached += 1;
+      options.onReach?.(reached, config);
+      const gap = options.gaps?.[reached];
+      if (gap !== undefined) {
+        const ours: AxiosResponseTransformer = (data: unknown) => {
+          ran += 1;
+          gap();
+          return data;
+        };
+        gapTransformers.add(ours);
+        const given = config.transformResponse;
+        const list = given === undefined ? [] : [given].flat();
+        config.transformResponse = [
+          ...list.filter((transformer) => !gapTransformers.has(transformer)),
+          ours,
+        ];
+      }
+      return config;
+    });
+    ejects.push(() => apiClient.interceptors.request.eject(id));
+    return { reached: () => reached, ran: () => ran };
+  }
+
+  /** 決着を照合できる形にする。失敗は、共通の形（Error のインスタンスでない普通のオブジェクト）かを含めて写す */
+  function plainOutcome(settled: Settled<{ data: unknown }>) {
+    if (settled.state === "resolved")
+      return { state: "resolved", data: settled.value.data };
+    if (settled.state === "rejected")
+      return {
+        state: "rejected",
+        isError: settled.error instanceof Error,
+        error: settled.error,
+      };
+    return settled;
+  }
+
+  const ORIGINAL_OUTCOME = {
+    state: "rejected",
+    isError: false,
+    error: ORIGINAL,
+  };
+  const CANCELED_OUTCOME = {
+    state: "rejected",
+    isError: false,
+    error: CANCELED,
+  };
+
+  describe("#401 AC-1：取りやめた送り直しに届いた 401・409・5xx では、401・409 の処理も方針も動かない", () => {
+    type Origin = "watch" | "dispose" | "callerAbort";
+
+    /** 送り直しの応答が届く隙間（取り消しの検査の後・応答の処理の前）で、取りやめを起こす */
+    async function withdrawInGap(
+      answer: "status401" | "status409",
+      origin: Origin,
+    ) {
+      const world = scriptedAdapter(["original", answer]);
+      const holding = holdingPolicy(1);
+      const withdraws: (() => void)[] = [];
+      const dispose = setReadFailurePolicy(holding.policy, {
+        watchResend: (_request, withdraw) => {
+          withdraws.push(withdraw);
+          return () => undefined;
+        },
+      });
+      disposers.push(dispose);
+      const onUnauthenticated = vi.fn();
+      const onMismatch = vi.fn();
+      setUnauthenticatedHandler(onUnauthenticated);
+      setSessionUserMismatchHandler(onMismatch);
+      const controller = new AbortController();
+      const gap = interceptRequests({
+        gaps: {
+          2: () => {
+            if (origin === "watch") withdraws[0]?.();
+            if (origin === "dispose") dispose();
+            if (origin === "callerAbort") controller.abort();
+          },
+        },
+      });
+      const request = trackSettled(
+        apiClient.get(PATH, {
+          adapter: world.adapter,
+          signal: controller.signal,
+        }),
+      );
+      await vi.waitFor(() => expect(holding.requests).toHaveLength(1));
+      holding.decide(0, "retry");
+      const settled = await request.done;
+      await afterLaterReadRoundTrip();
+      // 隙間が本当に、送り直しの応答の処理の前で動いたこと（空振りでないこと）
+      expect(gap.ran()).toBe(1);
+      expect(world.sends).toHaveLength(2);
+      expect(withdraws).toHaveLength(1);
+      return { settled, onUnauthenticated, onMismatch };
+    }
+
+    it("#401 AC-1: 送り直しの最中に見張りで取りやめた隙間に 401 が届いても、401 の処理を呼ばず、外側は元の失敗で決着する。未処理の拒否を作らない", async () => {
+      const run = await withdrawInGap("status401", "watch");
+      expect(plainOutcome(run.settled)).toEqual(ORIGINAL_OUTCOME);
+      expect(run.onUnauthenticated).toHaveBeenCalledTimes(0);
+      expect(run.onMismatch).toHaveBeenCalledTimes(0);
+      expect(unhandled).toEqual([]);
+    });
+
+    it("#401 AC-1: 送り直しの最中に見張りで取りやめた隙間に 409 SESSION_USER_MISMATCH が届いても、食い違いの処理も 401 の処理も呼ばない", async () => {
+      const run = await withdrawInGap("status409", "watch");
+      expect(plainOutcome(run.settled)).toEqual(ORIGINAL_OUTCOME);
+      expect(run.onMismatch).toHaveBeenCalledTimes(0);
+      expect(run.onUnauthenticated).toHaveBeenCalledTimes(0);
+      expect(unhandled).toEqual([]);
+    });
+
+    it.each([
+      [
+        "登録の解除（外側は元の失敗）",
+        "status401",
+        "dispose",
+        ORIGINAL_OUTCOME,
+      ],
+      [
+        "呼び出し元の中断（外側は取り消しの形）",
+        "status401",
+        "callerAbort",
+        CANCELED_OUTCOME,
+      ],
+      [
+        "登録の解除（外側は元の失敗）",
+        "status409",
+        "dispose",
+        ORIGINAL_OUTCOME,
+      ],
+      [
+        "呼び出し元の中断（外側は取り消しの形）",
+        "status409",
+        "callerAbort",
+        CANCELED_OUTCOME,
+      ],
+    ] as const)(
+      "#401 AC-1: 取りやめの起点が%sでも、隙間に届いた %s の応答で、401・409 の処理を呼ばない",
+      async (_label, answer, origin, expected) => {
+        const run = await withdrawInGap(answer, origin);
+        expect(plainOutcome(run.settled)).toEqual(expected);
+        expect(run.onUnauthenticated).toHaveBeenCalledTimes(0);
+        expect(run.onMismatch).toHaveBeenCalledTimes(0);
+        expect(unhandled).toEqual([]);
+      },
+    );
+
+    it.each([
+      ["見張りでの取りやめ", "watch"],
+      ["方針の差し替え", "replace"],
+    ] as const)(
+      "#401 AC-1: 取りやめた送り直しの隙間に 5xx が届いても、%sの後に方針（前の方針・新しい方針）をもう一度呼ばず、待ちを残さない",
+      async (_label, origin) => {
+        const world = scriptedAdapter(["original", "original"]);
+        const meter = meterEndReceivers();
+        const first = holdingPolicy();
+        const second = holdingPolicy();
+        const withdraws: (() => void)[] = [];
+        disposers.push(
+          meter.register(first.policy, {
+            watchResend: (_request, withdraw) => {
+              withdraws.push(withdraw);
+              return () => undefined;
+            },
+          }),
+        );
+        const gap = interceptRequests({
+          gaps: {
+            2: () => {
+              if (origin === "watch") withdraws[0]?.();
+              else disposers.push(meter.register(second.policy));
+            },
+          },
+        });
+        const request = trackSettled(
+          apiClient.get(PATH, { adapter: world.adapter }),
+        );
+        await vi.waitFor(() => expect(first.requests).toHaveLength(1));
+        first.decide(0, "retry");
+        expect(plainOutcome(await request.done)).toEqual(ORIGINAL_OUTCOME);
+        await afterLaterReadRoundTrip();
+        expect(gap.ran()).toBe(1);
+        expect(world.sends).toHaveLength(2);
+        expect(first.policy).toHaveBeenCalledTimes(1);
+        expect(second.policy).not.toHaveBeenCalled();
+        expect(meter.receivers()).toBe(0);
+        expect(unhandled).toEqual([]);
+      },
+    );
+
+    it.each([
+      ["401", "status401"],
+      ["409 SESSION_USER_MISMATCH", "status409"],
+    ] as const)(
+      "#401 AC-1 退行：通常の要求（送り直しでない）の %s は、同じ隙間で呼び出し元の信号を中断しても、それぞれの処理を1回だけ呼ぶ",
+      async (_label, answer) => {
+        const world = scriptedAdapter([answer]);
+        const holding = holdingPolicy();
+        register(holding.policy);
+        const onUnauthenticated = vi.fn();
+        const onMismatch = vi.fn();
+        setUnauthenticatedHandler(onUnauthenticated);
+        setSessionUserMismatchHandler(onMismatch);
+        const controller = new AbortController();
+        const gap = interceptRequests({
+          gaps: { 1: () => controller.abort() },
+        });
+        const request = trackSettled(
+          apiClient.get(PATH, {
+            adapter: world.adapter,
+            signal: controller.signal,
+          }),
+        );
+        const settled = await request.done;
+        await afterLaterReadRoundTrip();
+        expect(gap.ran()).toBe(1);
+        expect(settled).toMatchObject({
+          state: "rejected",
+          error:
+            answer === "status401"
+              ? { status: 401, code: "UNAUTHENTICATED" }
+              : { status: 409, code: "SESSION_USER_MISMATCH" },
+        });
+        expect(onUnauthenticated).toHaveBeenCalledTimes(
+          answer === "status401" ? 1 : 0,
+        );
+        expect(onMismatch).toHaveBeenCalledTimes(
+          answer === "status409" ? 1 : 0,
+        );
+        expect(holding.policy).not.toHaveBeenCalled();
+      },
+    );
+
+    it("#401 AC-1: 送り直しの送り直し（2段）で、外側の送り直しを取りやめたとき、内側の送り直しに届いた 401 でも、401 の処理を呼ばない", async () => {
+      const world = scriptedAdapter(["original", "original", "status401"]);
+      const holding = holdingPolicy();
+      const withdraws: (() => void)[] = [];
+      disposers.push(
+        setReadFailurePolicy(holding.policy, {
+          watchResend: (_request, withdraw) => {
+            withdraws.push(withdraw);
+            return () => undefined;
+          },
+        }),
+      );
+      const onUnauthenticated = vi.fn();
+      setUnauthenticatedHandler(onUnauthenticated);
+      const gap = interceptRequests({
+        gaps: { 3: () => withdraws[0]?.() },
+      });
+      const request = trackSettled(
+        apiClient.get(PATH, { adapter: world.adapter }),
+      );
+      await vi.waitFor(() => expect(holding.requests).toHaveLength(1));
+      holding.decide(0, "retry");
+      await vi.waitFor(() => expect(holding.requests).toHaveLength(2));
+      holding.decide(1, "retry");
+      expect(plainOutcome(await request.done)).toEqual(ORIGINAL_OUTCOME);
+      await afterLaterReadRoundTrip();
+      expect(gap.ran()).toBe(1);
+      expect(world.sends).toHaveLength(3);
+      expect(withdraws.length).toBeGreaterThanOrEqual(2);
+      expect(onUnauthenticated).toHaveBeenCalledTimes(0);
+      expect(unhandled).toEqual([]);
+    });
+  });
+
+  describe("#401 AC-2：待たせた要求が決着したら、登録の終わりの受け手が残らない", () => {
+    it.each([
+      [
+        "retry",
+        { state: "resolved", data: { value: "[UNIT_TEST]401送り直し2" } },
+      ],
+      ["rejectOriginal", ORIGINAL_OUTCOME],
+      ["cancel", CANCELED_OUTCOME],
+    ] as const)(
+      "#401 AC-2: 初回の方針の待ちが %s で決着したら、受け手が0になる（待っている間は1以上）",
+      async (decision, expected) => {
+        const world = scriptedAdapter(["original", "ok"]);
+        const meter = meterEndReceivers();
+        const holding = holdingPolicy(1);
+        disposers.push(meter.register(holding.policy));
+        const request = trackSettled(
+          apiClient.get(PATH, { adapter: world.adapter }),
+        );
+        await vi.waitFor(() => expect(holding.requests).toHaveLength(1));
+        await vi.waitFor(() =>
+          expect(meter.receivers()).toBeGreaterThanOrEqual(1),
+        );
+        holding.decide(0, decision);
+        expect(plainOutcome(await request.done)).toEqual(expected);
+        await afterLaterReadRoundTrip();
+        expect(meter.receivers()).toBe(0);
+        expect(unhandled).toEqual([]);
+      },
+    );
+
+    it("#401 AC-2: 送る直前の確かめ（beforeResend）で待ち、retry で解けて送り直しが成功したら、受け手が0になる", async () => {
+      const world = scriptedAdapter(["original", "ok"]);
+      const meter = meterEndReceivers();
+      const holding = holdingPolicy(1);
+      const waiting = deferred<Decision>();
+      const checks: ReadFailureRequest[] = [];
+      disposers.push(
+        meter.register(holding.policy, {
+          beforeResend: (request) => {
+            checks.push(request);
+            return checks.length === 1 ? waiting.promise : undefined;
+          },
+        }),
+      );
+      const request = trackSettled(
+        apiClient.get(PATH, { adapter: world.adapter }),
+      );
+      await vi.waitFor(() => expect(holding.requests).toHaveLength(1));
+      holding.decide(0, "retry");
+      await vi.waitFor(() => expect(checks).toHaveLength(1));
+      expect(meter.receivers()).toBeGreaterThanOrEqual(1);
+      waiting.resolve("retry");
+      expect(plainOutcome(await request.done)).toEqual({
+        state: "resolved",
+        data: { value: "[UNIT_TEST]401送り直し2" },
+      });
+      await afterLaterReadRoundTrip();
+      expect(checks).toHaveLength(2);
+      expect(meter.receivers()).toBe(0);
+    });
+
+    it("#401 AC-2: 送る直前の確かめの待ち（約束は決着しないまま）の間に見張りで取りやめたら、外側が元の失敗で決着した時点で、受け手も、送り直しの自前の信号の中断の聞き手も残らない", async () => {
+      const world = scriptedAdapter(["original"]);
+      const meter = meterEndReceivers();
+      const holding = holdingPolicy(1);
+      const withdraws: (() => void)[] = [];
+      const checks: ReadFailureRequest[] = [];
+      disposers.push(
+        meter.register(holding.policy, {
+          beforeResend: (request) => {
+            checks.push(request);
+            return new Promise<Decision>(() => undefined);
+          },
+          watchResend: (_request, withdraw) => {
+            withdraws.push(withdraw);
+            return () => undefined;
+          },
+        }),
+      );
+      let resendListeners: ReturnType<typeof trackAbortListeners> | undefined;
+      interceptRequests({
+        onReach: (n, config) => {
+          if (n === 2 && config.signal instanceof AbortSignal)
+            resendListeners = trackAbortListeners(config.signal);
+        },
+      });
+      const request = trackSettled(
+        apiClient.get(PATH, { adapter: world.adapter }),
+      );
+      await vi.waitFor(() => expect(holding.requests).toHaveLength(1));
+      holding.decide(0, "retry");
+      await vi.waitFor(() => expect(checks).toHaveLength(1));
+      expect(resendListeners).toBeDefined();
+      expect(meter.receivers()).toBeGreaterThanOrEqual(1);
+      withdraws[0]?.();
+      expect(plainOutcome(await request.done)).toEqual(ORIGINAL_OUTCOME);
+      await afterLaterReadRoundTrip();
+      expect(meter.receivers()).toBe(0);
+      expect(resendListeners?.active()).toBe(0);
+      expect(world.sends).toHaveLength(1);
+      expect(unhandled).toEqual([]);
+    });
+
+    // 中断は、確かめの呼び出しの中（sendWhenPermitted が「中断済みか」を見た後・待ちの受け手と聞き手を付ける前）で起きる。
+    // 待ちを作る時点で自前の信号が既に中断済みなので、中断の知らせはもう来ない。実装が、待ちを作る時点で
+    // 「既に中断済みなら、その場で cancel で決着し、受け手・聞き手を残さない」判定を持たないと、
+    // 決着しない確かめの約束が残る間、受け手（Set の項目・約束の then）と中断の聞き手が残り、下の 0 の確認が失敗する
+    it("#401 AC-2: 送る直前の確かめの呼び出しの中で同期に見張りで取りやめ、確かめが決着しない約束を返しても、外側が元の失敗で決着した後に、受け手も、送り直しの自前の信号の中断の聞き手も残らない", async () => {
+      const world = scriptedAdapter(["original"]);
+      const meter = meterEndReceivers();
+      const holding = holdingPolicy(1);
+      const withdraws: (() => void)[] = [];
+      const checks: ReadFailureRequest[] = [];
+      disposers.push(
+        meter.register(holding.policy, {
+          beforeResend: (request) => {
+            checks.push(request);
+            withdraws[0]?.();
+            return new Promise<Decision>(() => undefined);
+          },
+          watchResend: (_request, withdraw) => {
+            withdraws.push(withdraw);
+            return () => undefined;
+          },
+        }),
+      );
+      let resendListeners: ReturnType<typeof trackAbortListeners> | undefined;
+      interceptRequests({
+        onReach: (n, config) => {
+          if (n === 2 && config.signal instanceof AbortSignal)
+            resendListeners = trackAbortListeners(config.signal);
+        },
+      });
+      const request = trackSettled(
+        apiClient.get(PATH, { adapter: world.adapter }),
+      );
+      await vi.waitFor(() => expect(holding.requests).toHaveLength(1));
+      holding.decide(0, "retry");
+      expect(plainOutcome(await request.done)).toEqual(ORIGINAL_OUTCOME);
+      await afterLaterReadRoundTrip();
+      expect(checks).toHaveLength(1);
+      expect(withdraws).toHaveLength(1);
+      expect(resendListeners).toBeDefined();
+      expect(checks[0]?.signal?.aborted).toBe(true);
+      expect(meter.receivers()).toBe(0);
+      expect(resendListeners?.active()).toBe(0);
+      expect(world.sends).toHaveLength(1);
+      expect(unhandled).toEqual([]);
+    });
+
+    it("#401 AC-2: 同じ登録で3回待たせ、それぞれ決着しても、受け手が積み重ならず0になる", async () => {
+      const world = scriptedAdapter(["original", "original", "original", "ok"]);
+      const meter = meterEndReceivers();
+      const holding = holdingPolicy();
+      disposers.push(meter.register(holding.policy));
+      const decisions: Decision[] = ["rejectOriginal", "cancel", "retry"];
+      for (const [index, decision] of decisions.entries()) {
+        const request = trackSettled(
+          apiClient.get(PATH, { adapter: world.adapter }),
+        );
+        await vi.waitFor(() =>
+          expect(holding.requests).toHaveLength(index + 1),
+        );
+        await vi.waitFor(() =>
+          expect(meter.receivers()).toBeGreaterThanOrEqual(1),
+        );
+        holding.decide(index, decision);
+        await request.done;
+        await afterLaterReadRoundTrip();
+        expect(meter.receivers()).toBe(0);
+      }
+      expect(unhandled).toEqual([]);
+    });
+
+    it("#401 AC-2: 方針の呼び出しの中で同期に登録を解除したら、元の失敗で1回だけ決着し、受け手も残らない", async () => {
+      const world = scriptedAdapter(["original"]);
+      const meter = meterEndReceivers();
+      const inPolicy: { dispose?: () => void } = {};
+      const policy = vi.fn(() => {
+        inPolicy.dispose?.();
+        return new Promise<Decision>(() => undefined);
+      });
+      inPolicy.dispose = meter.register(policy);
+      disposers.push(inPolicy.dispose);
+      const request = trackSettled(
+        apiClient.get(PATH, { adapter: world.adapter }),
+      );
+      expect(plainOutcome(await request.done)).toEqual(ORIGINAL_OUTCOME);
+      await afterLaterReadRoundTrip();
+      expect(policy).toHaveBeenCalledTimes(1);
+      expect(world.sends).toHaveLength(1);
+      expect(meter.receivers()).toBe(0);
+      expect(unhandled).toEqual([]);
+    });
+
+    it("#401 AC-2: 方針の約束が拒否されたら、外側も拒否で決着し（拒否の形は固定しない）、未処理の拒否を作らず、受け手が残らない", async () => {
+      const world = scriptedAdapter(["original"]);
+      const meter = meterEndReceivers();
+      const policy = vi.fn(() =>
+        Promise.reject<Decision>(new Error("[UNIT_TEST]401方針の失敗")),
+      );
+      disposers.push(meter.register(policy));
+      const request = trackSettled(
+        apiClient.get(PATH, { adapter: world.adapter }),
+      );
+      expect((await request.done).state).toBe("rejected");
+      await afterLaterReadRoundTrip();
+      expect(policy).toHaveBeenCalledTimes(1);
+      expect(meter.receivers()).toBe(0);
+      expect(unhandled).toEqual([]);
+    });
+
+    it("#401 AC-2 退行：登録の終わりが先で、方針の約束が後から拒否されても、未処理の拒否を作らない", async () => {
+      const world = scriptedAdapter(["original"]);
+      let rejectPolicy!: (reason: unknown) => void;
+      const policy = vi.fn(
+        () =>
+          new Promise<Decision>((_resolve, reject) => {
+            rejectPolicy = reject;
+          }),
+      );
+      const dispose = register(policy);
+      const request = trackSettled(
+        apiClient.get(PATH, { adapter: world.adapter }),
+      );
+      await vi.waitFor(() => expect(policy).toHaveBeenCalledTimes(1));
+      dispose();
+      expect(plainOutcome(await request.done)).toEqual(ORIGINAL_OUTCOME);
+      rejectPolicy(new Error("[UNIT_TEST]401遅れて拒否された方針"));
+      await afterLaterReadRoundTrip();
+      expect(unhandled).toEqual([]);
+    });
+
+    it("#401 AC-2・AC-3 退行：同じ同期の処理で、方針が cancel と決めた直後に登録を解除したら、先に決まった判断（cancel）が使われ、取り消しの形で決着する", async () => {
+      const world = scriptedAdapter(["original"]);
+      const holding = holdingPolicy();
+      const dispose = register(holding.policy);
+      const request = trackSettled(
+        apiClient.get(PATH, { adapter: world.adapter }),
+      );
+      await vi.waitFor(() => expect(holding.requests).toHaveLength(1));
+      holding.decide(0, "cancel");
+      dispose();
+      expect(plainOutcome(await request.done)).toEqual(CANCELED_OUTCOME);
+      await afterLaterReadRoundTrip();
+      expect(world.sends).toHaveLength(1);
+      expect(unhandled).toEqual([]);
+    });
+
+    it.each([
+      ["送り直しの成功", ["original", "ok"], "none", "resolved"],
+      [
+        "送り直しの失敗（待たせない 404）",
+        ["original", "notFound"],
+        "none",
+        "rejected",
+      ],
+      [
+        "送り直しの最中の呼び出し元の中断",
+        ["original", "stall"],
+        "abort",
+        "rejected",
+      ],
+      [
+        "送り直しの最中の見張りでの取りやめ",
+        ["original", "stall"],
+        "watch",
+        "rejected",
+      ],
+    ] as [string, Step[], "none" | "abort" | "watch", string][])(
+      "#401 AC-2 追記（退行）: %sで決着したら、送り直しの最中の取りやめの集合（resending）に相当する入れ物も空になる",
+      async (_label, steps, interrupt, settledAs) => {
+        const world = scriptedAdapter([...steps]);
+        const meter = meterEndReceivers();
+        const holding = holdingPolicy(1);
+        const withdraws: (() => void)[] = [];
+        disposers.push(
+          meter.register(holding.policy, {
+            watchResend: (_request, withdraw) => {
+              withdraws.push(withdraw);
+              return () => undefined;
+            },
+          }),
+        );
+        const controller = new AbortController();
+        const request = trackSettled(
+          apiClient.get(PATH, {
+            adapter: world.adapter,
+            signal: controller.signal,
+          }),
+        );
+        await vi.waitFor(() => expect(holding.requests).toHaveLength(1));
+        holding.decide(0, "retry");
+        await vi.waitFor(() => expect(world.sends).toHaveLength(2));
+        if (interrupt !== "none")
+          expect(meter.entries()).toBeGreaterThanOrEqual(1);
+        if (interrupt === "abort") controller.abort();
+        if (interrupt === "watch") withdraws[0]?.();
+        expect((await request.done).state).toBe(settledAs);
+        await afterLaterReadRoundTrip();
+        expect(meter.entries()).toBe(0);
+        expect(unhandled).toEqual([]);
       },
     );
   });

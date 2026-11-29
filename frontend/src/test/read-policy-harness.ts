@@ -21,7 +21,7 @@ import {
 } from "../features/access-loss";
 import { getPageRestoreState } from "../features/access-loss/page-restore-guard";
 import { isSessionUserConfirmationRequest } from "../features/auth";
-import { apiClient } from "../services/api-client";
+import { apiClient, setReadFailurePolicy } from "../services/api-client";
 import { server } from "./server";
 
 /** 覆いを作るための架空の利用者・案件（守りの対象の捕捉にだけ使う。通信はしない） */
@@ -162,6 +162,103 @@ export function trackAbortListeners(signal: AbortSignal): {
     },
   });
   return { active: () => active.size, touches: () => touches };
+}
+
+type RegisterArguments = Parameters<typeof setReadFailurePolicy>;
+
+/**
+ * #401 AC-2：読み取りの失敗の方針の登録が、決着した待ちの「受け手」を残していないかを、外から数える（公開 API・本番のテスト専用の分岐は増やさない）。
+ * register は setReadFailurePolicy と同じ引数・返り値で、呼ぶ同期の間だけ、globalThis.Set と globalThis.Promise を数える版の子クラスに差し替え、
+ * 登録が作った入れ物（Set・約束）を捕まえる（差し替えは finally で必ず戻す。待ちのたびに作る約束は、その窓の外で作られるので捕まえない）。
+ * - entries：捕まえた Set の大きさの合計（登録の終わりの受け手・送り直しの最中の取りやめの集合）
+ * - reactions：捕まえた約束のうち、未決着のものに付いた then の数（登録の終わりの約束に、待ちの受け手が残る形）
+ * - receivers：entries ＋ reactions。待っている間は1以上、待ちが決着した後は0になる
+ * 登録の中身（Set か約束か）には依存しない。どちらで持っていても、決着した待ちの受け手が残れば receivers が0にならない
+ */
+export function meterEndReceivers() {
+  const RealSet = globalThis.Set;
+  const RealPromise = globalThis.Promise;
+  const sets: ReadonlySet<unknown>[] = [];
+  const states = new WeakMap<object, { settled: boolean; thens: number }>();
+  const tracked: { settled: boolean; thens: number }[] = [];
+
+  class CountingSet<T> extends RealSet<T> {
+    constructor(values?: Iterable<T> | null) {
+      super(values);
+      sets.push(this);
+    }
+  }
+
+  class CountingPromise<T> extends RealPromise<T> {
+    // then で作られる派生の約束は、数えない普通の約束にする
+    static get [Symbol.species]() {
+      return RealPromise;
+    }
+    constructor(
+      executor: (
+        resolve: (value: T | PromiseLike<T>) => void,
+        reject: (reason?: unknown) => void,
+      ) => void,
+    ) {
+      const state = { settled: false, thens: 0 };
+      // 拒否を「処理済み」にしないため、約束に then を付けず、解決・拒否の呼び出しで決着を知る
+      super((resolve, reject) => {
+        executor(
+          (value) => {
+            const thenable =
+              (typeof value === "object" || typeof value === "function") &&
+              value !== null &&
+              "then" in value;
+            if (!thenable) state.settled = true;
+            resolve(value);
+          },
+          (reason) => {
+            state.settled = true;
+            reject(reason);
+          },
+        );
+      });
+      states.set(this, state);
+      tracked.push(state);
+    }
+    override then<A = T, B = never>(
+      onFulfilled?: ((value: T) => A | PromiseLike<A>) | null,
+      onRejected?: ((reason: unknown) => B | PromiseLike<B>) | null,
+    ): Promise<A | B> {
+      const state = states.get(this);
+      if (state !== undefined && !state.settled) state.thens += 1;
+      return super.then(onFulfilled, onRejected);
+    }
+  }
+
+  const swap = (set: typeof Set, promise: typeof Promise) => {
+    Object.defineProperty(globalThis, "Set", { value: set });
+    Object.defineProperty(globalThis, "Promise", { value: promise });
+  };
+
+  const register = (...args: RegisterArguments): (() => void) => {
+    swap(
+      CountingSet as unknown as typeof Set,
+      CountingPromise as unknown as typeof Promise,
+    );
+    try {
+      return setReadFailurePolicy(...args);
+    } finally {
+      swap(RealSet, RealPromise);
+    }
+  };
+  const entries = () => sets.reduce((sum, set) => sum + set.size, 0);
+  const reactions = () =>
+    tracked.reduce(
+      (sum, state) => (state.settled ? sum : sum + state.thens),
+      0,
+    );
+  return {
+    register,
+    entries,
+    reactions,
+    receivers: () => entries() + reactions(),
+  };
 }
 
 export type Settled<T> =
