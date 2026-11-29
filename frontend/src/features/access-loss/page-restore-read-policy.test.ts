@@ -14,7 +14,10 @@ import { QueryClient } from "@tanstack/react-query";
 import { AxiosError, type InternalAxiosRequestConfig } from "axios";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { apiClient } from "../../services/api-client";
+import {
+  apiClient,
+  setExpectedUserIdProvider,
+} from "../../services/api-client";
 import {
   afterLaterReadRoundTrip,
   disposeReadPolicyWorld,
@@ -88,15 +91,22 @@ const stopListening: (() => void)[] = [];
  * calls は受けた要求の数、answered は応答が画面の側へ届いた数（request:end）
  */
 function respondRead(answers: Answer[], method: "get" | "post" = "get") {
-  const state = { calls: 0, answered: 0, gates: [] as Promise<void>[] };
+  const state = {
+    calls: 0,
+    answered: 0,
+    gates: [] as Promise<void>[],
+    /** 受けた要求の想定の利用者のヘッダー（#391 変異 T1・T20） */
+    expectedUserIds: [] as (string | null)[],
+  };
   const onEnd = ({ request }: { request: Request }) => {
     if (new URL(request.url).pathname === `/api${PATH}`) state.answered += 1;
   };
   server.events.on("request:end", onEnd);
   stopListening.push(() => server.events.removeListener("request:end", onEnd));
   server.use(
-    http[method](`/api${PATH}`, async () => {
+    http[method](`/api${PATH}`, async ({ request }) => {
       state.calls += 1;
+      state.expectedUserIds.push(request.headers.get("X-Expected-User-Id"));
       const answer = answers.shift() ?? { kind: "ok" };
       const waiting = state.gates.shift();
       if (waiting !== undefined) await waiting;
@@ -970,4 +980,138 @@ describe("#391 AC-7 重大（3回目）本物の xhr のアダプター：Cookie
     await afterLaterReadRoundTrip();
     expect(read.calls).toBe(1);
   });
+});
+
+// #391 変異 T1・T20（絞ったミューテーションの判定 reports/mutation-runs/2026-11-29-pr391/judgement.md。AC-3・AC-4）：
+// 送り直しの想定の利用者のヘッダー（X-Expected-User-Id）は、送る時点の提供元の値で付け直す（C-213 の細部 (3)・設計書 access-loss.md の「送り直し（resendHeld）」3）。
+// 待っている間に提供元の値が替わったら、実際に送る送り直しには、替わった後の値が付いていなければならない。
+// 利用者の ID は架空（testuser_391_ の利用者に当たる、形だけの ULID）。
+describe("#391 変異 T1・T20 AC-3・AC-4：送り直しの想定の利用者のヘッダーは、送る時点の値", () => {
+  const USER_A = "01JTESTUSER391A0000000PL01";
+  const USER_B = "01JTESTUSER391B0000000PL01";
+  let provided: string | undefined;
+  const ejects: (() => void)[] = [];
+  beforeEach(() => {
+    provided = USER_A;
+    setExpectedUserIdProvider(() => provided);
+  });
+  afterEach(() => {
+    for (const eject of ejects.splice(0)) eject();
+    setExpectedUserIdProvider(() => undefined);
+  });
+
+  it("#391 変異 T1 AC-3・AC-4: 覆いが外れた直後（確かめ直しの前）に再び覆われたら、送り直しを始めない。待っている間に想定の利用者が替わったら、次に外れたときの送り直しは、替わった後の値のヘッダーで送る", async () => {
+    const read = respondRead([
+      { kind: "network" },
+      { kind: "ok", value: "[UNIT_TEST]391替わった後の送り直し" },
+    ]);
+    installReadPolicyLikeMain({ isImmediateRequest: () => false });
+    stores.restore.set("verifying");
+    const request = await heldRead(read);
+    stores.restore.set("idle");
+    stores.restore.set("prepared");
+    await afterLaterReadRoundTrip();
+    expect(request.current()).toEqual({ state: "pending" });
+    expect(read.calls).toBe(1);
+    provided = USER_B;
+    stores.restore.set("idle");
+    expect(await request.done).toMatchObject({
+      state: "resolved",
+      value: { data: { value: "[UNIT_TEST]391替わった後の送り直し" } },
+    });
+    expect(read.expectedUserIds).toEqual([USER_A, USER_B]);
+  });
+
+  // 不具合の候補（判定の 7）：送り直しの要求のインターセプターを通った後（ヘッダーを付け直した後）、送る直前の確かめで再び覆われて待つ場合。
+  // テストが足した要求のインターセプターは、本番のインターセプターより先に動く（axios は、後から足した要求のインターセプターを先に動かす）ので、
+  // そこで再び覆うと、本番のインターセプターがヘッダーを付けた後、送る直前の確かめ（beforeResend）で待つ。
+  it("#391 変異 T20 AC-3・AC-4（不具合の候補）: 送る直前の確かめで再び覆われて待った送り直しは、待っている間に想定の利用者が替わったら、送る時点の（替わった後の）値のヘッダーで送る", async () => {
+    const read = respondRead([
+      { kind: "network" },
+      { kind: "ok", value: "[UNIT_TEST]391送る時点の値の送り直し" },
+    ]);
+    installReadPolicyLikeMain({ isImmediateRequest: () => false });
+    stores.restore.set("verifying");
+    const request = await heldRead(read);
+    let armed = true;
+    const id = apiClient.interceptors.request.use((config) => {
+      if (armed && config.url === PATH) {
+        armed = false;
+        stores.restore.set("prepared");
+      }
+      return config;
+    });
+    ejects.push(() => apiClient.interceptors.request.eject(id));
+    stores.restore.set("idle");
+    await vi.waitFor(() => expect(armed).toBe(false));
+    await afterLaterReadRoundTrip();
+    expect(request.current()).toEqual({ state: "pending" });
+    expect(read.calls).toBe(1);
+    provided = USER_B;
+    stores.restore.set("idle");
+    expect(await request.done).toMatchObject({
+      state: "resolved",
+      value: { data: { value: "[UNIT_TEST]391送る時点の値の送り直し" } },
+    });
+    expect(read.expectedUserIds).toEqual([USER_A, USER_B]);
+  });
+});
+
+// #391 変異 T4（判定の表。AC-7）：送り直すと決まった（idle の知らせの直後の確かめ直しで retry になった）後、送り直しの処理が送った後の見張りを付ける前に、
+// 引き渡し・読み込み直しの開始になった場合。見張りを付ける時点で取りやめ、送り直しの要求の処理（要求のインターセプター）へ進まずに、元の失敗で決着する
+// （設計書の「状態 × 出来事」：handedOff・読み込み直しの waiting・reloading では、送り直しを取りやめ、元の失敗で返す）。
+// 隙間は、idle の知らせの後に、マイクロタスクで変化を予約して作る：方針の確かめ直しは idle の知らせの直後の1つのマイクロタスクで動き、
+// 送り直しの処理は、その判断の約束の決着を経た、さらに後のマイクロタスクで始まる（変化は、その間に起きる）。
+// 送り直しの要求の処理に進んだかは、送り直しの要求だけを止めるインターセプターに届いたかで確かめる（止まると、外側の要求は決着しない）。
+// 約束そのもの（見張りを付ける時点で同期で取りやめる）は、page-restore-read-policy.contract.test.ts が、時機に頼らずに確かめる。
+describe("#391 変異 T4 AC-7：送り直すと決まった直後、見張りを付ける前の引き渡し・読み込み直しの開始", () => {
+  const releases: (() => void)[] = [];
+  const ejects: (() => void)[] = [];
+  afterEach(() => {
+    for (const eject of ejects.splice(0)) eject();
+    for (const release of releases.splice(0)) release();
+  });
+
+  /** これから PATH に届く要求（= 送り直し）を、要求のインターセプターで止め、届いた数を数える */
+  function stallResendInterceptor() {
+    let reached = 0;
+    const id = apiClient.interceptors.request.use(async (config) => {
+      if (config.url === PATH) {
+        reached += 1;
+        await new Promise<void>((resolve) => {
+          releases.push(resolve);
+        });
+      }
+      return config;
+    });
+    ejects.push(() => apiClient.interceptors.request.eject(id));
+    return { reached: () => reached };
+  }
+
+  it.each([
+    ["復元が handedOff になった", () => stores.restore.set("handedOff")],
+    ["読み込み直しが waiting になった", () => stores.reload.set("waiting")],
+    ["読み込み直しが reloading になった", () => stores.reload.set("reloading")],
+  ])(
+    "#391 変異 T4 AC-7: 送り直すと決まった直後（見張りを付ける前）に%sら、送り直しの要求の処理（要求のインターセプター）へ進まず、元の失敗で決着する",
+    async (_label, change) => {
+      const read = respondRead([
+        { kind: "status", status: 503, code: "[UNIT_TEST]391元の失敗" },
+        { kind: "ok", value: "[UNIT_TEST]391送ってはいけない" },
+      ]);
+      installReadPolicyLikeMain({ isImmediateRequest: () => false });
+      stores.restore.set("verifying");
+      const request = await heldRead(read);
+      const resend = stallResendInterceptor();
+      stores.restore.set("idle");
+      queueMicrotask(change);
+      await afterLaterReadRoundTrip();
+      expect(request.current()).toMatchObject({
+        state: "rejected",
+        error: { status: 503, code: "[UNIT_TEST]391元の失敗" },
+      });
+      expect(resend.reached()).toBe(0);
+      expect(read.calls).toBe(1);
+    },
+  );
 });

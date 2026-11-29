@@ -121,6 +121,49 @@ export async function afterLaterReadRoundTrip(): Promise<void> {
   await apiClient.get(LATER_ROUND_TRIP_PATH);
 }
 
+/**
+ * 信号（AbortSignal）の abort の聞き手の付け外しを記録する（#391 変異 T2・T17：後始末で聞き手を外したかを、外から確かめるため）。
+ * active：付けたまま外していない abort の聞き手の数。touches：付け外しの呼び出しの回数（種類を問わない）。
+ * 付け外しそのものは、元の信号の動きのまま行う
+ */
+export function trackAbortListeners(signal: AbortSignal): {
+  active: () => number;
+  touches: () => number;
+} {
+  const active = new Set<EventListenerOrEventListenerObject>();
+  let touches = 0;
+  const add = signal.addEventListener.bind(signal);
+  const remove = signal.removeEventListener.bind(signal);
+  Object.defineProperty(signal, "addEventListener", {
+    configurable: true,
+    value: (
+      type: string,
+      listener: EventListenerOrEventListenerObject | null,
+      options?: boolean | AddEventListenerOptions,
+    ) => {
+      touches += 1;
+      // 聞き手が null の付け外しは、元の信号でも何もしない
+      if (listener === null) return;
+      if (type === "abort") active.add(listener);
+      add(type, listener, options);
+    },
+  });
+  Object.defineProperty(signal, "removeEventListener", {
+    configurable: true,
+    value: (
+      type: string,
+      listener: EventListenerOrEventListenerObject | null,
+      options?: boolean | EventListenerOptions,
+    ) => {
+      touches += 1;
+      if (listener === null) return;
+      if (type === "abort") active.delete(listener);
+      remove(type, listener, options);
+    },
+  });
+  return { active: () => active.size, touches: () => touches };
+}
+
 export type Settled<T> =
   | { state: "pending" }
   | { state: "resolved"; value: T }

@@ -18,6 +18,7 @@ import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   afterLaterReadRoundTrip,
+  trackAbortListeners,
   trackSettled,
   type Settled,
 } from "../test/read-policy-harness";
@@ -28,6 +29,7 @@ import {
   setReadFailurePolicy,
   setSessionUserMismatchHandler,
   setUnauthenticatedHandler,
+  type ReadFailureRequest,
 } from "./api-client";
 
 type Decision = "retry" | "rejectOriginal" | "cancel";
@@ -793,5 +795,556 @@ describe("#391 AC-7・AC-8 重大1（2回目）方針が「いま送ってよい
       isError: false,
       error: CANCELED,
     });
+  });
+});
+
+// #391 変異 T6〜T9・T12〜T19（絞ったミューテーションの判定 reports/mutation-runs/2026-11-29-pr391/judgement.md の表）：
+// 共通の API の層の、待たせてよい失敗の見分け・送り直し・後始末を、口（setReadFailurePolicy）に渡す方針・送る前の確かめ・送った後の見張りを
+// テストの差し替えにして確かめる。期待の出どころ：C-213 の細部 (1)〜(4)、ADR-0039 の決定、設計書 docs/design/access-loss.md の
+// 「覆いの間の通常の読み取りの失敗」の「ファイルと役割」「待たせるものと、待たせないもの」「状態 × 出来事」「送り直し（resendHeld）」、AC-1〜AC-4・AC-7・AC-8。
+// 待たせたものは、必ず本当の結果・元の失敗・取り消しのどれかで決着させ（テストの終わりに待ちを残さない）、処理の終わりは外から分かる条件で待つ。
+// 未処理の拒否（Promise の失敗の放置）は、このブロックの間だけ記録して、作らないことを確かめる（vitest 自身の検出は、そのまま働く）。
+describe("#391 変異 共通の API の層の、待たせる失敗の見分け・送り直し・後始末", () => {
+  const ORIGINAL = {
+    status: 503,
+    code: "[UNIT_TEST]391元の失敗",
+    message: "[UNIT_TEST]391元の失敗の文",
+  };
+  const CANCELED = {
+    status: 0,
+    code: "NETWORK_ERROR",
+    message: "通信できませんでした。接続を確かめてください",
+  };
+  const releases: (() => void)[] = [];
+  const ejects: (() => void)[] = [];
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => {
+    unhandled.push(reason);
+  };
+  beforeEach(() => {
+    unhandled.splice(0);
+    process.on("unhandledRejection", onUnhandled);
+  });
+  afterEach(() => {
+    process.off("unhandledRejection", onUnhandled);
+    for (const eject of ejects.splice(0)) eject();
+    for (const release of releases.splice(0)) release();
+  });
+
+  type Step = "original" | "network" | "notFound" | "ok" | "stall";
+
+  function responseError(
+    config: InternalAxiosRequestConfig,
+    status: number,
+    data: unknown,
+  ) {
+    return new AxiosError(
+      "Request failed",
+      status >= 500 ? AxiosError.ERR_BAD_RESPONSE : AxiosError.ERR_BAD_REQUEST,
+      config,
+      undefined,
+      { data, status, statusText: "[UNIT_TEST]391", headers: {}, config },
+    );
+  }
+
+  /**
+   * サーバーの代わりのアダプター。呼ばれるたびに steps を先頭から使う（空なら成功）。
+   * original：元の失敗（503）。notFound：待たせない 404。stall：答えを止め、後始末で通信の失敗として終わらせる。
+   * sends は、アダプターに渡った要求の設定（送った回数と、そのときの信号）
+   */
+  function scriptedAdapter(steps: Step[]) {
+    const sends: InternalAxiosRequestConfig[] = [];
+    const adapter = async (config: InternalAxiosRequestConfig) => {
+      sends.push(config);
+      const step = steps.shift() ?? "ok";
+      if (step === "stall")
+        await new Promise<void>((resolve) => {
+          releases.push(resolve);
+        });
+      if (step === "original")
+        throw responseError(config, ORIGINAL.status, {
+          code: ORIGINAL.code,
+          message: ORIGINAL.message,
+        });
+      if (step === "notFound")
+        throw responseError(config, 404, {
+          code: "NOT_FOUND",
+          message: "[UNIT_TEST]391見つからない",
+        });
+      if (step === "network" || step === "stall")
+        throw new AxiosError("Network Error", AxiosError.ERR_NETWORK, config);
+      return {
+        data: { value: `[UNIT_TEST]391送り直し${sends.length}` },
+        status: 200,
+        statusText: "OK",
+        headers: {},
+        config,
+      };
+    };
+    return { adapter, sends };
+  }
+
+  /**
+   * これから PATH に届く要求（= 送り直し。元の要求は既に通った）が、要求のインターセプターに届いた数を数える。
+   * stall なら、そこで止める（止まると、外側の要求は決着しない。後始末で放す）。
+   * テストが足したインターセプターは、本番のインターセプターより先に動く
+   */
+  function interceptResend(options: { stall: boolean }) {
+    let reached = 0;
+    const id = apiClient.interceptors.request.use(async (config) => {
+      if (config.url === PATH) {
+        reached += 1;
+        if (options.stall)
+          await new Promise<void>((resolve) => {
+            releases.push(resolve);
+          });
+      }
+      return config;
+    });
+    ejects.push(() => apiClient.interceptors.request.eject(id));
+    return { reached: () => reached };
+  }
+
+  /** 決着を照合できる形にする。失敗は、共通の形（Error のインスタンスでない普通のオブジェクト）かを含めて写す */
+  function plainOutcome(settled: Settled<{ data: unknown }>) {
+    if (settled.state === "resolved")
+      return { state: "resolved", data: settled.value.data };
+    if (settled.state === "rejected")
+      return {
+        state: "rejected",
+        isError: settled.error instanceof Error,
+        error: settled.error,
+      };
+    return settled;
+  }
+
+  describe("#391 変異 T6 AC-4：送り直しのリクエスト ID は、送る時点の新しい値", () => {
+    it.each([
+      ["呼び出し元がリクエスト ID を指定していない", false],
+      [
+        "呼び出し元の設定の X-Request-Id が false（axios の型で許される値）",
+        true,
+      ],
+    ] as const)(
+      "#391 変異 T6 AC-4: %s GET を待たせて送り直すと、送り直しには、要求のインターセプターが付けた新しいリクエスト ID が付く",
+      async (_label, optedOut) => {
+        const seen = respondRead("get", [{ kind: "network" }, { kind: "ok" }]);
+        const holding = holdingPolicy();
+        register(holding.policy);
+        const request = optedOut
+          ? apiClient.get(PATH, { headers: { "X-Request-Id": false } })
+          : apiClient.get(PATH);
+        await vi.waitFor(() => expect(holding.requests).toHaveLength(1));
+        holding.decide(0, "retry");
+        await request;
+        expect(seen).toHaveLength(2);
+        expect(seen[1]?.requestId).toMatch(/^[0-9a-f-]{36}$/);
+        expect(seen[1]?.requestId).not.toBe(seen[0]?.requestId);
+      },
+    );
+  });
+
+  describe("#391 変異 T7・T8・T9 AC-4：待たせてよい失敗でなければ、方針に渡さず、すぐに共通の形で返す", () => {
+    it.each([
+      ["設定も code も持たない", () => new Error("[UNIT_TEST]391実装の例外")],
+      [
+        "GET の設定と、通信の失敗の code を持つ",
+        (config: InternalAxiosRequestConfig) =>
+          Object.assign(new Error("[UNIT_TEST]391実装の例外"), {
+            config,
+            code: "ERR_NETWORK",
+          }),
+      ],
+    ])(
+      "#391 変異 T7 AC-4: AxiosError でない例外（%s）は、方針に渡さず、すぐに共通の形（状態 0・NETWORK_ERROR。Error のインスタンスでない）で返す",
+      async (_label, make) => {
+        const failing = failingAdapter(make);
+        const holding = holdingPolicy();
+        register(holding.policy);
+        const request = trackSettled(
+          apiClient.get(PATH, { adapter: failing.adapter }),
+        );
+        await afterLaterReadRoundTrip();
+        expect(plainOutcome(request.current())).toMatchObject({
+          state: "rejected",
+          isError: false,
+          error: CANCELED,
+        });
+        expect(holding.policy).not.toHaveBeenCalled();
+        expect(failing.calls()).toBe(1);
+      },
+    );
+
+    it("#391 変異 T8 AC-4: 信号が AbortSignal でない（形だけが同じ）GET の 503 は、待つ間の中断を見張れないので方針に渡さず、元の失敗ですぐに返る", async () => {
+      const world = scriptedAdapter(["original"]);
+      const holding = holdingPolicy();
+      register(holding.policy);
+      const structural = {
+        aborted: false,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+      };
+      const request = trackSettled(
+        apiClient.get(PATH, { adapter: world.adapter, signal: structural }),
+      );
+      await afterLaterReadRoundTrip();
+      expect(plainOutcome(request.current())).toEqual({
+        state: "rejected",
+        isError: false,
+        error: ORIGINAL,
+      });
+      expect(holding.policy).not.toHaveBeenCalled();
+      expect(world.sends).toHaveLength(1);
+    });
+
+    it("#391 変異 T9 AC-1・AC-2・AC-4: HTTP の状態 600（5xx の上の境界の外）の失敗は、方針に渡さず、すぐに同じ状態の失敗で返る", async () => {
+      const failing = failingAdapter((config) =>
+        responseError(config, 600, { code: "[UNIT_TEST]391状態600" }),
+      );
+      const holding = holdingPolicy();
+      register(holding.policy);
+      const request = trackSettled(
+        apiClient.get(PATH, { adapter: failing.adapter }),
+      );
+      await afterLaterReadRoundTrip();
+      expect(request.current()).toMatchObject({
+        state: "rejected",
+        error: { status: 600, code: "[UNIT_TEST]391状態600" },
+      });
+      expect(holding.policy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("#391 変異 T12・T13 AC-4・AC-7：送る直前の確かめの判断", () => {
+    it("#391 変異 T12 AC-4・AC-7: 送る直前の確かめが待たせ、その待ちが retry で解けた直後に呼び出し元の信号が中断されたら、確かめ直さず・送らずに、取り消しの形で決着する", async () => {
+      const world = scriptedAdapter(["original"]);
+      const holding = holdingPolicy(1);
+      const checks: ReadFailureRequest[] = [];
+      const waits: ReturnType<typeof deferred<Decision>>[] = [];
+      disposers.push(
+        setReadFailurePolicy(holding.policy, {
+          beforeResend: (request) => {
+            checks.push(request);
+            if (checks.length > 1) return undefined;
+            const wait = deferred<Decision>();
+            waits.push(wait);
+            return wait.promise;
+          },
+        }),
+      );
+      const controller = new AbortController();
+      const request = trackSettled(
+        apiClient.get(PATH, {
+          adapter: world.adapter,
+          signal: controller.signal,
+        }),
+      );
+      await vi.waitFor(() => expect(holding.requests).toHaveLength(1));
+      holding.decide(0, "retry");
+      await vi.waitFor(() => expect(checks).toHaveLength(1));
+      waits[0]?.resolve("retry");
+      controller.abort();
+      expect(plainOutcome(await request.done)).toEqual({
+        state: "rejected",
+        isError: false,
+        error: CANCELED,
+      });
+      await afterLaterReadRoundTrip();
+      expect(checks).toHaveLength(1);
+      expect(world.sends).toHaveLength(1);
+    });
+
+    it.each([
+      [
+        "rejectOriginal",
+        "元の失敗（元の状態・コード・文）",
+        { state: "rejected", isError: false, error: ORIGINAL },
+      ],
+      [
+        "cancel",
+        "今までどおりの取り消しの形（状態 0・NETWORK_ERROR）",
+        { state: "rejected", isError: false, error: CANCELED },
+      ],
+    ] as const)(
+      "#391 変異 T13 AC-4・AC-7: 呼び出し元の信号は中断せず、登録も続いたまま、送る直前の確かめ自身が %s と答えたら、送り直しを送らず・確かめ直さずに、%sで決着する",
+      async (decision, _form, expected) => {
+        const world = scriptedAdapter(["original"]);
+        const holding = holdingPolicy(1);
+        const checks: ReadFailureRequest[] = [];
+        disposers.push(
+          setReadFailurePolicy(holding.policy, {
+            beforeResend: (request) => {
+              checks.push(request);
+              return checks.length === 1
+                ? Promise.resolve(decision)
+                : undefined;
+            },
+          }),
+        );
+        const controller = new AbortController();
+        const request = trackSettled(
+          apiClient.get(PATH, {
+            adapter: world.adapter,
+            signal: controller.signal,
+          }),
+        );
+        await vi.waitFor(() => expect(holding.requests).toHaveLength(1));
+        holding.decide(0, "retry");
+        await vi.waitFor(() => expect(checks).toHaveLength(1));
+        await afterLaterReadRoundTrip();
+        expect(plainOutcome(request.current())).toEqual(expected);
+        expect(checks).toHaveLength(1);
+        expect(world.sends).toHaveLength(1);
+        expect(controller.signal.aborted).toBe(false);
+      },
+    );
+  });
+
+  describe("#391 変異 T14・T15 AC-1〜AC-3：送り直しの確かめに渡すもの", () => {
+    it("#391 変異 T14 AC-3: 送り直しも失敗して待たされ、もう一度送り直すとき、送る直前の確かめは、送り直しの1回ごとに1回だけ（その回の自前の信号で）行い、前の送り直しの確かめを重ねない", async () => {
+      const world = scriptedAdapter(["original", "network", "ok"]);
+      const holding = holdingPolicy();
+      const checks: (AbortSignal | undefined)[] = [];
+      disposers.push(
+        setReadFailurePolicy(holding.policy, {
+          beforeResend: (request) => {
+            checks.push(request.signal);
+            return undefined;
+          },
+        }),
+      );
+      const request = trackSettled(
+        apiClient.get(PATH, { adapter: world.adapter }),
+      );
+      await vi.waitFor(() => expect(holding.requests).toHaveLength(1));
+      holding.decide(0, "retry");
+      await vi.waitFor(() => expect(holding.requests).toHaveLength(2));
+      holding.decide(1, "retry");
+      expect(plainOutcome(await request.done)).toEqual({
+        state: "resolved",
+        data: { value: "[UNIT_TEST]391送り直し3" },
+      });
+      expect(world.sends).toHaveLength(3);
+      expect(checks).toHaveLength(2);
+      expect(checks[0]).toBeInstanceOf(AbortSignal);
+      expect(checks[1]).toBeInstanceOf(AbortSignal);
+      expect(checks[0]).toBe(world.sends[1]?.signal);
+      expect(checks[1]).toBe(world.sends[2]?.signal);
+      expect(checks[1]).not.toBe(checks[0]);
+    });
+
+    it.each([
+      ["要求の設定のまま（method あり）", false],
+      ["method の無い設定（axios の既定は GET）", true],
+    ] as const)(
+      "#391 変異 T15 AC-1・AC-2・AC-3: GET の通信の失敗が%sのとき、方針・送った後の見張り・送る直前の確かめに、method: get と url を渡す。見張りには呼び出し元の信号を、確かめには送り直しの自前の信号を渡し、確かめが待っている間の中断で、その信号も中断される",
+      async (_label, omitMethod) => {
+        let calls = 0;
+        const adapter = async (config: InternalAxiosRequestConfig) => {
+          calls += 1;
+          const failed = { ...config };
+          if (omitMethod) delete failed.method;
+          throw new AxiosError("Network Error", AxiosError.ERR_NETWORK, failed);
+        };
+        const holding = holdingPolicy();
+        const watched: ReadFailureRequest[] = [];
+        const checked: ReadFailureRequest[] = [];
+        const waiting = deferred<Decision>();
+        disposers.push(
+          setReadFailurePolicy(holding.policy, {
+            watchResend: (request) => {
+              watched.push(request);
+              return () => undefined;
+            },
+            beforeResend: (request) => {
+              checked.push(request);
+              return waiting.promise;
+            },
+          }),
+        );
+        const controller = new AbortController();
+        const request = trackSettled(
+          apiClient.get(PATH, { adapter, signal: controller.signal }),
+        );
+        await vi.waitFor(() => expect(holding.requests).toHaveLength(1));
+        expect(holding.requests[0]).toMatchObject({
+          method: expect.stringMatching(/^get$/i),
+          url: PATH,
+        });
+        expect(holding.requests[0]?.signal).toBe(controller.signal);
+        holding.decide(0, "retry");
+        await vi.waitFor(() => expect(checked).toHaveLength(1));
+        expect(watched).toHaveLength(1);
+        expect(watched[0]).toMatchObject({
+          method: expect.stringMatching(/^get$/i),
+          url: PATH,
+        });
+        expect(watched[0]?.signal).toBe(controller.signal);
+        const check = checked[0];
+        expect(check).toMatchObject({
+          method: expect.stringMatching(/^get$/i),
+          url: PATH,
+        });
+        expect(check?.signal).toBeInstanceOf(AbortSignal);
+        expect(check?.signal).not.toBe(controller.signal);
+        expect(check?.signal?.aborted).toBe(false);
+        controller.abort();
+        expect(plainOutcome(await request.done)).toEqual({
+          state: "rejected",
+          isError: false,
+          error: CANCELED,
+        });
+        expect(check?.signal?.aborted).toBe(true);
+        expect(calls).toBe(1);
+        waiting.resolve("cancel");
+      },
+    );
+  });
+
+  describe("#391 変異 T16〜T19 AC-7・AC-8：送り直しの取りやめと後始末", () => {
+    it("#391 変異 T16 AC-7・AC-8: 送った後の見張りを付ける呼び出しの中で（同期で）取りやめが届いたら（2回重なっても）、送り直しの要求の処理へ進まず、元の失敗で1回だけ決着し、返された見張りの解除をその場で1回呼ぶ。未処理の拒否を作らない", async () => {
+      const world = scriptedAdapter(["original"]);
+      const holding = holdingPolicy();
+      const unwatch = vi.fn();
+      disposers.push(
+        setReadFailurePolicy(holding.policy, {
+          watchResend: (_request, withdraw) => {
+            withdraw();
+            withdraw();
+            return unwatch;
+          },
+        }),
+      );
+      const request = trackSettled(
+        apiClient.get(PATH, { adapter: world.adapter }),
+      );
+      await vi.waitFor(() => expect(holding.requests).toHaveLength(1));
+      const resend = interceptResend({ stall: false });
+      holding.decide(0, "retry");
+      expect(plainOutcome(await request.done)).toEqual({
+        state: "rejected",
+        isError: false,
+        error: ORIGINAL,
+      });
+      expect(unwatch).toHaveBeenCalledTimes(1);
+      await afterLaterReadRoundTrip();
+      expect(unwatch).toHaveBeenCalledTimes(1);
+      expect(resend.reached()).toBe(0);
+      expect(world.sends).toHaveLength(1);
+      expect(unhandled).toEqual([]);
+    });
+
+    it.each([
+      ["送り直しの成功", ["original", "ok"], "none", "resolved"],
+      [
+        "送り直しの失敗（待たせない 404）",
+        ["original", "notFound"],
+        "none",
+        "rejected",
+      ],
+      [
+        "送り直しの最中の呼び出し元の中断",
+        ["original", "stall"],
+        "abort",
+        "rejected",
+      ],
+      [
+        "送り直しの最中の方針の解除",
+        ["original", "stall"],
+        "dispose",
+        "rejected",
+      ],
+    ] as [string, Step[], "none" | "abort" | "dispose", string][])(
+      "#391 変異 T17 AC-8: 呼び出し元の信号と見張りを付けた送り直しが%sで終わったら、呼び出し元の信号の聞き手を外し、返された見張りの解除を1回呼ぶ",
+      async (_label, steps, interrupt, settledAs) => {
+        const world = scriptedAdapter([...steps]);
+        const holding = holdingPolicy(1);
+        const unwatch = vi.fn();
+        const dispose = setReadFailurePolicy(holding.policy, {
+          watchResend: () => unwatch,
+        });
+        disposers.push(dispose);
+        const controller = new AbortController();
+        const caller = trackAbortListeners(controller.signal);
+        const request = trackSettled(
+          apiClient.get(PATH, {
+            adapter: world.adapter,
+            signal: controller.signal,
+          }),
+        );
+        await vi.waitFor(() => expect(holding.requests).toHaveLength(1));
+        holding.decide(0, "retry");
+        await vi.waitFor(() => expect(world.sends).toHaveLength(2));
+        if (interrupt === "abort") controller.abort();
+        if (interrupt === "dispose") dispose();
+        expect((await request.done).state).toBe(settledAs);
+        expect(caller.active()).toBe(0);
+        expect(unwatch).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it("#391 変異 T18 AC-8: 送り直しが成功で決着した後に、遅れて取りやめの知らせが届いても、決着は変わらず、送り直しの自前の信号を後から中断せず、未処理の拒否も作らない", async () => {
+      const world = scriptedAdapter(["original", "ok"]);
+      const holding = holdingPolicy(1);
+      const late: (() => void)[] = [];
+      disposers.push(
+        setReadFailurePolicy(holding.policy, {
+          watchResend: (_request, withdraw) => {
+            late.push(withdraw);
+            return () => undefined;
+          },
+        }),
+      );
+      const request = trackSettled(
+        apiClient.get(PATH, { adapter: world.adapter }),
+      );
+      await vi.waitFor(() => expect(holding.requests).toHaveLength(1));
+      holding.decide(0, "retry");
+      const resolved = {
+        state: "resolved",
+        data: { value: "[UNIT_TEST]391送り直し2" },
+      };
+      expect(plainOutcome(await request.done)).toEqual(resolved);
+      expect(late).toHaveLength(1);
+      late[0]?.();
+      await afterLaterReadRoundTrip();
+      expect(world.sends[1]?.signal?.aborted).toBe(false);
+      expect(plainOutcome(request.current())).toEqual(resolved);
+      expect(unhandled).toEqual([]);
+    });
+
+    it.each([
+      ["解除", (dispose: () => void) => dispose()],
+      [
+        "差し替え",
+        () => {
+          disposers.push(setReadFailurePolicy(() => undefined));
+        },
+      ],
+    ])(
+      "#391 変異 T19 AC-8: 方針が retry と答えた直後（送り直しの処理を始める前）に方針の登録が%sされたら、送り直しの要求の処理（要求のインターセプター）へ進まず、元の失敗で決着する",
+      async (_label, end) => {
+        const world = scriptedAdapter(["original", "ok"]);
+        const holding = holdingPolicy();
+        const dispose = register(holding.policy);
+        const request = trackSettled(
+          apiClient.get(PATH, { adapter: world.adapter }),
+        );
+        await vi.waitFor(() => expect(holding.requests).toHaveLength(1));
+        const resend = interceptResend({ stall: true });
+        // 判断（retry）を先に決め、同じ同期の処理の中で登録を終わらせる：判断と登録の終わりの競争は、先に決まった判断（retry）が勝ち、
+        // 送り直しの処理は、登録が終わった後に始まる（送り直しの処理を始める前に登録が終わった場面）
+        holding.decide(0, "retry");
+        end(dispose);
+        await afterLaterReadRoundTrip();
+        expect(plainOutcome(request.current())).toEqual({
+          state: "rejected",
+          isError: false,
+          error: ORIGINAL,
+        });
+        expect(resend.reached()).toBe(0);
+        expect(world.sends).toHaveLength(1);
+      },
+    );
   });
 });
