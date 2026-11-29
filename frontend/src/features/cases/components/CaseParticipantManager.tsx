@@ -11,7 +11,11 @@ import { useUserSearch } from "../../members";
 import type { CaseParticipant } from "../api/case-api";
 import { describeError } from "../describe-error";
 import type { ParticipantWrites } from "../hooks/useParticipantWrites";
-import { AUTO_ROLE_LABELS, PARTICIPANTS_UPDATED_TEXT } from "../labels";
+import {
+  AUTO_ROLE_LABELS,
+  PARTICIPANT_REMOVE_DRAFT_NOTICE_TEXT,
+  PARTICIPANTS_UPDATED_TEXT,
+} from "../labels";
 import { CaseConfirmDialog } from "./CaseConfirmDialog";
 
 const SEARCH_DELAY_MS = 300;
@@ -155,6 +159,11 @@ export function CaseParticipantManager({
           pending={writes.removing}
           onConfirm={confirmRemove}
           onClose={() => setConfirming(null)}
+          notice={
+            confirming.self ? undefined : (
+              <p className="mb-4">{PARTICIPANT_REMOVE_DRAFT_NOTICE_TEXT}</p>
+            )
+          }
         >
           {confirming.self
             ? "この案件から退出します。退出すると、この案件の中身を見られなくなります。"

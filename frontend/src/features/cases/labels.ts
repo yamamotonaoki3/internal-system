@@ -35,6 +35,10 @@ export const AUTO_ROLE_LABELS: Readonly<Record<CaseAutoRole, string>> = {
 /** 参加者の追加・削除・退出の成功の表示 */
 export const PARTICIPANTS_UPDATED_TEXT = "参加者を更新しました";
 
+/** 参加者の削除の確認の本文の後ろに出す注意（#402。C-206・C-207。端末の下書きも消えるため「保存していない」とは書かない） */
+export const PARTICIPANT_REMOVE_DRAFT_NOTICE_TEXT =
+  "外された人が入力中なら、書きかけは消えます。";
+
 /** S-17 のやり取り（#148）：終了した案件の帯・投稿できない案内・0件の文 */
 export const CASE_CLOSED_BANNER_TEXT =
   "終了した案件・アーカイブ（読み取り専用）";
