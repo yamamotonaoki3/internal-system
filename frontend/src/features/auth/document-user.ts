@@ -3,7 +3,7 @@
 // サーバーに食い違いとして断らせるため。別の利用者に替わったら、ページごと読み込み直す（入口は main.tsx が渡す）。
 import type { QueryClient } from "@tanstack/react-query";
 import type { ExpectedUserIdRequest } from "../../services/api-client";
-import type { SessionInfo } from "./api/auth-api";
+import { SESSION_PATH, type SessionInfo } from "./api/auth-api";
 import { authKeys } from "./api/query-keys";
 
 let documentUserId: string | undefined;
@@ -41,7 +41,7 @@ function isWithoutExpectedUser({
   const verb = method.toLowerCase();
   // セッションの取得は、いまの利用者を知るため、ログインは利用者を替えるための要求なので、断らせない
   return (
-    (verb === "get" && url === "/auth/session") ||
+    (verb === "get" && url === SESSION_PATH) ||
     (verb === "post" && url === "/auth/login")
   );
 }

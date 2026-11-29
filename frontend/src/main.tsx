@@ -8,6 +8,7 @@ import { App } from "./App";
 import {
   AccessLossBoundary,
   installPageRestoreGuard,
+  installPageRestoreReadPolicy,
   requestUserSwitchReload,
   takeAccessLossNotice,
 } from "./features/access-loss";
@@ -16,6 +17,7 @@ import {
   expectedUserIdFor,
   installDocumentUser,
   installUserSwitchGuard,
+  isSessionUserConfirmationRequest,
   reportOtherUser,
   verifyDocumentSession,
 } from "./features/auth";
@@ -107,6 +109,11 @@ installPageRestoreGuard({
     verifyBySummaryFetch(caseId, { withFailureStatus: true }),
   settleCase: (context, verdict) =>
     settleVerifiedCaseAccess(queryClient, context, verdict),
+});
+// 復元の覆いの間は、通常の読み取りの通信の失敗・時間切れ・5xx を画面に伝えずに待たせる（#391。隠れている中身がエラーの表示に入れ替わらないため）。
+// 守りの後・描画の前に1回だけ登録する（解除しない）。409 の後のセッションの確かめは待たせない（auth の判定を、ここで渡す）
+installPageRestoreReadPolicy({
+  isImmediateRequest: isSessionUserConfirmationRequest,
 });
 
 const root = document.getElementById("root");

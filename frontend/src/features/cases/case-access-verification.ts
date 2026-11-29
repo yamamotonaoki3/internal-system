@@ -9,7 +9,10 @@ import {
 } from "../auth";
 import { refetchAnswerOf } from "../../lib/refetch-answer";
 import { isSessionUserMismatchError } from "../../services/api-client";
-import { fetchCaseSummary, type CaseSummary } from "./api/case-api";
+import {
+  fetchCaseSummaryForVerification,
+  type CaseSummary,
+} from "./api/case-api";
 import type { caseKeys } from "./api/query-keys";
 import { isApiError } from "./describe-error";
 
@@ -91,7 +94,7 @@ export async function verifyBySummaryRefetch(
 async function fetchAnswer(caseId: string): Promise<CaseAccessFetchAnswer> {
   let summary: CaseSummary;
   try {
-    summary = await fetchCaseSummary(caseId);
+    summary = await fetchCaseSummaryForVerification(caseId);
   } catch (error) {
     return answerOfFailure(error);
   }

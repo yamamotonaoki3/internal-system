@@ -10,7 +10,15 @@
 //   入口の状態は features/access-loss の getAccessLossReloadState() で読む。概要は fetchCaseSummary（GET /api/cases/:caseId）を直接呼ぶ。
 import { QueryClient } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { TEST_USER } from "../../test/auth-handlers";
 import { caseSummary, outsiderSummary } from "../../test/case-handlers";
 import {
@@ -834,5 +842,76 @@ describe("#339 AC-1 チャンネルの詳細で分かる対応（コードレビ
     await flushTasks(10);
     expect(summary.calls).toBe(0);
     expect(entryCalls()).toHaveLength(0);
+  });
+});
+
+// #391 AC-5（計画 plan391b の 5-2 節「中継にも復元の状態による抑止はない」、8-1 の「直接確認」）：復元の覆いの間（守りの prepared）でも、
+// 中継の概要の直接の取得は、読み取りの失敗の方針に待たされず、すぐに答える（通信の失敗なら「分からない」で終わり、次の合図を受けられる）。
+// 中継の直接の取得は、専用の取得（fetchCaseSummaryForVerification。readFailureMode: "immediate"）で送る。404 とその他の失敗の判定は変えない。
+// このファイルは各テストで vi.resetModules するので、守り・方針・api-client は、同じ新しい文書のものを、テストの中で読み込む。
+// 後始末は、方針を先に、守りを後に解除する（計画 8-5）。
+describe("#391 AC-5 計画 8-1 直接確認：覆いの間も、中継の概要の直接の取得は待たずに答える", () => {
+  it("#391 AC-5: 覆いの間に、1回目の合図の確かめが通信の失敗でも、待たずに終わり、2回目の合図の確かめ（非参加）で入口を1回呼ぶ", async () => {
+    const accessLoss = await import("../access-loss");
+    const api = await import("../../services/api-client");
+    const coverClient = new QueryClient();
+    coverClient.setQueryData(["auth", "session"], sessionOf(USER_B));
+    const stopGuard = accessLoss.installPageRestoreGuard({
+      queryClient: coverClient,
+      verifySession: () => Promise.resolve("unknown"),
+      onOtherUser: () => undefined,
+      listTargets: () => [{ caseId: OTHER_CASE, roomId: null }],
+      contextOf: (userId, target) => ({
+        userId,
+        caseId: target.caseId,
+        roomId: target.roomId,
+        generation: 0,
+        period: 0,
+      }),
+      verifyCase: () =>
+        Promise.resolve({ verdict: "unverified", failureStatus: 0 }),
+      settleCase: () => "unverified",
+    });
+    let stopPolicy: () => void = () => undefined;
+    onTestFinished(() => {
+      stopPolicy();
+      stopGuard();
+      coverClient.clear();
+    });
+    window.dispatchEvent(
+      new PageTransitionEvent("pagehide", { persisted: true }),
+    );
+    const guard = await import("../access-loss/page-restore-guard");
+    expect(guard.getPageRestoreState()).toBe("prepared");
+    stopPolicy = accessLoss.installPageRestoreReadPolicy({
+      isImmediateRequest: () => false,
+    });
+    let answered = 0;
+    const onEnd = ({ request }: { request: Request }) => {
+      if (new URL(request.url).pathname === `/api/cases/${caseId}`)
+        answered += 1;
+    };
+    server.events.on("request:end", onEnd);
+    onTestFinished(() => {
+      server.events.removeListener("request:end", onEnd);
+    });
+    server.use(
+      http.get("/api/test-391/relay-later", () => HttpResponse.json({})),
+    );
+    const summary = respondSummary({ kind: "network" });
+    primeParticipantTab();
+    postFromOtherTab(CHANNEL, hint());
+    await vi.waitFor(() => expect(answered).toBe(1));
+    // 1回目の確かめの続き（判定・印を外す）が終わるのを、後からの1往復で待つ
+    await api.apiClient.get("/test-391/relay-later");
+    expect(entryCalls()).toHaveLength(0);
+    summary.answer = { kind: "outsider" };
+    postFromOtherTab(CHANNEL, hint());
+    await vi.waitFor(() => expect(entryCalls()).toHaveLength(1));
+    expect(summary.calls).toBe(2);
+    expect(entryCalls()[0]?.[1]).toStrictEqual({
+      ownerId: USER_A,
+      reason: "lost",
+    });
   });
 });

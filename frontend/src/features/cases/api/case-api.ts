@@ -7,7 +7,7 @@ import {
   PUBLICATION_VISIBILITIES,
   type PublicationVisibility,
 } from "../../../../../shared/attachment-rules";
-import { apiClient } from "../../../services/api-client";
+import { apiClient, type ReadFailureMode } from "../../../services/api-client";
 
 export const CASE_LIST_SCOPES = ["joined", "all"] as const;
 export const CASE_STATUSES = ["active", "closed"] as const;
@@ -82,9 +82,26 @@ export async function fetchCases(
   return pageSchema.parse(response.data);
 }
 
-export async function fetchCaseSummary(caseId: string): Promise<CaseSummary> {
-  const response = await apiClient.get(`/cases/${encodeURIComponent(caseId)}`);
+async function readCaseSummary(
+  caseId: string,
+  readFailureMode?: ReadFailureMode,
+): Promise<CaseSummary> {
+  const response = await apiClient.get(`/cases/${encodeURIComponent(caseId)}`, {
+    readFailureMode,
+  });
   return summarySchema.parse(response.data);
+}
+
+// 引数は案件の ID だけ（Query の文脈・中断の信号を受け取らないため）
+export function fetchCaseSummary(caseId: string): Promise<CaseSummary> {
+  return readCaseSummary(caseId);
+}
+
+/** 守り・見張り・中継の直接の確かめ専用（#391）：覆いの間でも、読み取りの失敗を待たせずに返す（確かめが答えを待って止まらないため） */
+export function fetchCaseSummaryForVerification(
+  caseId: string,
+): Promise<CaseSummary> {
+  return readCaseSummary(caseId, "immediate");
 }
 
 export async function fetchCaseDetail(caseId: string): Promise<CaseDetail> {

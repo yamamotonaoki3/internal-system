@@ -18,6 +18,10 @@ export {
 } from "./reload-after-access-loss";
 export { installPageRestoreGuard } from "./page-restore-guard";
 export {
+  installPageRestoreReadPolicy,
+  type PageRestoreReadPolicyOptions,
+} from "./page-restore-read-policy";
+export {
   announceCaseAccessLoss,
   subscribeCaseAccessLoss,
   type CaseAccessLossHint,

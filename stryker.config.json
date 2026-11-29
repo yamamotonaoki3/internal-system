@@ -146,6 +146,11 @@
     "frontend/src/features/cases/case-access-evidence.ts",
     "frontend/src/features/cases/case-access-verification.ts",
     "frontend/src/features/cases/case-access-loss-monitor.ts",
+    "frontend/src/features/access-loss/page-restore-read-policy.ts",
+    "frontend/src/services/api-client.ts",
+    "frontend/src/features/auth/api/auth-api.ts",
+    "frontend/src/features/auth/session-user-mismatch-handler.ts",
+    "frontend/src/features/cases/api/case-api.ts",
     "!**/*.test.ts",
     "!**/*.test.tsx"
   ],

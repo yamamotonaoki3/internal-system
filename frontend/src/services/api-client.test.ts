@@ -86,3 +86,55 @@ describe("API通信の共通部分（C-46）", () => {
     expect(requestId).toMatch(/^[0-9a-f-]{36}$/);
   });
 });
+
+// #391 変異 T10・T11（絞ったミューテーションの判定 reports/mutation-runs/2026-11-29-pr391/judgement.md の表。AC-4）：
+// 失敗の本文に code・message が無いときの共通の形。#391 で変換の処理（rejectAsApiError）を共通の口にしたので、#391 の前と同じ形を保つことを確かめる
+// （AC-4：通常時の失敗を維持する）。画面は ApiError の message を表示するので、既定の文も形の一部として確かめる。
+// 方針は登録しない（待たせない通常の失敗）。データはすべて架空（[UNIT_TEST]）。
+describe("#391 変異 T10・T11 AC-4：本文に code・message が無い HTTP の失敗の共通の形", () => {
+  it("#391 変異 T10 AC-4: 失敗の本文が JSON の null（503）でも、元の状態・UNKNOWN_ERROR・既定の文「エラーが発生しました」の共通の形で返す", async () => {
+    server.use(
+      http.get("*/api/null-body", () =>
+        HttpResponse.json(null, { status: 503 }),
+      ),
+    );
+    // 準備の確かめ：失敗の本文は、axios に null として届いている（状態で失敗にしない設定で読む）
+    const raw = await apiClient.get("/null-body", {
+      validateStatus: () => true,
+    });
+    expect(raw.status).toBe(503);
+    expect(raw.data).toBeNull();
+    expect(await fail("/null-body")).toMatchObject({
+      status: 503,
+      code: "UNKNOWN_ERROR",
+      message: "エラーが発生しました",
+    });
+  });
+
+  it.each([
+    ["本文が JSON でない（500）", "/plain", 500, "UNKNOWN_ERROR"],
+    [
+      "本文が code だけで message が無い（503）",
+      "/code-only",
+      503,
+      "[UNIT_TEST]391コードだけ",
+    ],
+  ])(
+    "#391 変異 T11 AC-4: %sなら、文は既定の「エラーが発生しました」（通信の失敗の文・空の文にしない）",
+    async (_label, path, status, code) => {
+      server.use(
+        http.get("*/api/code-only", () =>
+          HttpResponse.json(
+            { code: "[UNIT_TEST]391コードだけ" },
+            { status: 503 },
+          ),
+        ),
+      );
+      expect(await fail(path)).toMatchObject({
+        status,
+        code,
+        message: "エラーが発生しました",
+      });
+    },
+  );
+});

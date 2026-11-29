@@ -1,6 +1,9 @@
 // API 層：認証の通信はここに書く。共通の apiClient（services/）を使う（C-46）。
-import { apiClient } from "../../../services/api-client";
+import { apiClient, type ReadFailureMode } from "../../../services/api-client";
 import { z } from "zod";
+
+/** セッションの取得のパス（baseURL を除く）。409 の後の確かめの要求の見分けも、これを使う */
+export const SESSION_PATH = "/auth/session";
 
 export type SessionInfo = {
   user: { id: string; displayName: string; loginId: string };
@@ -56,9 +59,23 @@ const reauthenticateResponseSchema = z.object({
   reauthenticatedAt: reauthenticatedAtSchema,
 });
 
-export async function fetchSession(): Promise<SessionInfo> {
-  const response = await apiClient.get<SessionInfo>("/auth/session");
+async function readSession(
+  readFailureMode?: ReadFailureMode,
+): Promise<SessionInfo> {
+  const response = await apiClient.get<SessionInfo>(SESSION_PATH, {
+    readFailureMode,
+  });
   return sessionWithPermissionsSchema.parse(response.data);
+}
+
+// 引数を取らない（Query の queryFn にそのまま渡されても、Query の文脈・中断の信号を読まないため）
+export function fetchSession(): Promise<SessionInfo> {
+  return readSession();
+}
+
+/** 復元の守りの直接の確かめ専用（#391）：覆いの間でも、読み取りの失敗を待たせずに返す（守りが自分の確かめの答えを待って止まらないため） */
+export function fetchSessionForVerification(): Promise<SessionInfo> {
+  return readSession("immediate");
 }
 
 export async function login(input: LoginRequest): Promise<SessionInfo> {

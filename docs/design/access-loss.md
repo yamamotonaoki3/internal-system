@@ -6,7 +6,7 @@
 
 - 目的：資格を失ったと確定した画面で、参加者だけの中身を、メモリに残さない。読み込み直した後に、理由の知らせを1回出す
 - 範囲：S-17 の表示中に確定する場合（下の「呼ぶ場所と条件」）。呼ぶ場所は`frontend/src/features/cases/`にあり、この機能（`features/access-loss/`）は、待ち方・隠し方・知らせを持つ
-- 範囲の外：S-17 の外での検出（#339）・bfcache（#342）・数え上げの方式の削除（#339〜#342 の後の別の Issue）。【#341（C-208）で、別のタブを範囲に加えた：下の「別のタブへの伝え方」。ただし、別のタブの全部を解消したわけではない（同じ節の「既知の限界」）】【#339（C-210）で、S-17 の外での検出を範囲に加えた：下の「S-17 の外での検出」。検索だけの経路は別の Issue（#388） で、範囲の外のまま。元の記述は残す】【#342 の 342-A（C-212。[ADR-0038](../adr/0038-bfcache-access-check.md)）で、bfcache（「戻る」で文書が丸ごと戻る場合）を範囲に加えた：下の「bfcache の復元の守り」。実際の復元の確かめは、2026-11-28 に、開発用のサーバーと Chrome（DevTools の MCP）で行った。M1・M2 は合格、M3 は守りの動きは合格で、入力の保持は既知の限界（C-212）。結果は Issue #342 のコメント。元の記述は残す】
+- 範囲の外：S-17 の外での検出（#339）・bfcache（#342）・数え上げの方式の削除（#339〜#342 の後の別の Issue）。【#341（C-208）で、別のタブを範囲に加えた：下の「別のタブへの伝え方」。ただし、別のタブの全部を解消したわけではない（同じ節の「既知の限界」）】【#339（C-210）で、S-17 の外での検出を範囲に加えた：下の「S-17 の外での検出」。検索だけの経路は別の Issue（#388） で、範囲の外のまま。元の記述は残す】【#342 の 342-A（C-212。[ADR-0038](../adr/0038-bfcache-access-check.md)）で、bfcache（「戻る」で文書が丸ごと戻る場合）を範囲に加えた：下の「bfcache の復元の守り」。実際の復元の確かめは、2026-11-28 に、開発用のサーバーと Chrome（DevTools の MCP）で行った。M1・M2 は合格、M3 は守りの動きは合格で、入力の保持は既知の限界（C-212）。結果は Issue #342 のコメント。元の記述は残す】【#391（C-213。[ADR-0039](../adr/0039-hold-read-failures-during-page-restore.md)）で、その覆いの間の、通常の読み取りの通信の失敗を範囲に加えた：下の「bfcache の復元の守り」の「覆いの間の通常の読み取りの失敗」。凍る前の要求の遅い答えへの強い守りは #400（条件つき）に移した。元の記述は残す】
 - 【#340（C-207）で、下書きを範囲に加えた】資格を失った案件の部屋のメッセージの下書きを、端末から消す。消す処理そのものは`features/cases/`と`features/drafts/`にあり（[drafts.md](drafts.md)・[cases.md](cases.md)）、この機能は、**消せなかったときの、読み込み直した後の知らせ**（`noteDraftsRemain`・知らせの2つの種類）だけを持つ
 
 ## ファイルと役割
@@ -22,13 +22,14 @@
 | `components/AccessLossBoundary.tsx` | 境界。子（ルーター全体）を`hidden`と`inert`の包みで包み、`idle`以外で全画面の覆いを出す |
 | `components/AccessLossNotice.tsx` | 知らせの表示（`Alert`と「閉じる」）。表示の判定は持たない |
 | `access-loss-broadcast.ts` | 【#341。C-208】別のタブへの合図。チャンネルの名前・合図の形（Zod）・送る`announceCaseAccessLoss`・受ける`subscribeCaseAccessLoss`・チャンネルを遅れて作る処理・使えない環境の扱いを持つ。合図を**送るのはここだけ**（`BroadcastChannel`を触るのもここだけ）。保存先には何も書かない |
-| `index.ts` | 公開部分。ほかの機能はここだけを通して使う。【#341】`announceCaseAccessLoss`・`subscribeCaseAccessLoss`・型`CaseAccessLossHint`を足した |
+| `index.ts` | 公開部分。ほかの機能はここだけを通して使う。【#341】`announceCaseAccessLoss`・`subscribeCaseAccessLoss`・型`CaseAccessLossHint`を足した。【#391】`installPageRestoreReadPolicy`・型`PageRestoreReadPolicyOptions`を足した |
+| `page-restore-read-policy.ts` | 【#391。C-213】復元の覆いの間だけ、通常の読み取りの失敗（通信の失敗・時間切れ・5xx）を待たせる方針`installPageRestoreReadPolicy`。復元の状態と読み込み直しの状態の購読は、このファイルだけが持つ。役割は、下の「bfcache の復元の守り」の「覆いの間の通常の読み取りの失敗」 |
 | `frontend/src/features/cases/case-access-loss-relay.ts` | 【#341】合図を受けたタブの処理`installCaseAccessLossRelay`。`features/cases/`にあり、`features/cases/index.ts`が公開する。入口・合図の受信は`access-loss`の公開部分を通して使う |
 | `frontend/src/features/cases/case-access-evidence.ts`・`case-access-verification.ts`・`case-access-loss-monitor.ts` | 【#339。C-210】S-17 の外での検出。実績の読み取り・資格の確かめと5種類の判定・画面の外の見張りと確定。`features/cases/`にあり、見張りの登録`installCaseAccessLossMonitor`は`features/cases/index.ts`が公開する。役割の詳細は、下の「S-17 の外での検出」 |
 | `frontend/src/features/leave-guard/before-unload-suppression.ts` | 離脱の確認（`beforeunload`）を止めない印（`suppressBeforeUnload`・`restoreBeforeUnload`・`isBeforeUnloadSuppressed`）。`leave-guard/index.ts`から公開し（【#298】`isBeforeUnloadSuppressed`も公開した）、`hooks/useLeaveGuard.ts`の`beforeunload`の処理が印を読む。立てる・外すのは入口だけ |
-| `frontend/src/services/api-client.ts` | 進行中の**書き込みの要求**（GET・HEAD・OPTIONS 以外）の数を数える口（`getPendingWriteCount`・`subscribePendingWrites`）。リクエストのインターセプターで、実際の送信（アダプター）を包み、増減は`try`/`finally`で必ず戻す。持つのは**数だけ**（本文・URL・応答を覚えない）。`useMutation`を使わない送信（パスワードの変更・ログイン・再認証・アカウントの作成・初期設定など。`MutationCache`に載らない）も、入口の待つ対象になる。入口だけが使う口で、通常の機能は直接使わない |
-| `frontend/src/main.tsx` | `QueryClientProvider`の中で、`RouterProvider`を`AccessLossBoundary`で包む（`LeaveGuardProvider`は、ルーターの要素として`App`を包んでいるので、境界はその外側になり、離脱の確認も隠れる）。描画の前に`takeAccessLossNotice`を1回呼ぶ。【#341】`takeAccessLossNotice`の後に、`installCaseAccessLossRelay(queryClient)`を1回だけ呼ぶ（解除しない）。登録の想定外の失敗は、`main.tsx`で受け止めて`reportError`に渡し、アプリの描画は止めない。【#339】中継の後に、`installCaseAccessLossMonitor(queryClient)`を1回だけ呼ぶ（解除しない）。【#298】文書の利用者・ヘッダー・409 の処理・見張りに、切り替えの入口`requestUserSwitchReload`を、関数として渡す（`features/auth`は`features/access-loss`を取り込まない。[auth-session.md](auth-session.md)）。【#342】見張りの後・描画の前に、`installPageRestoreGuard`を1回だけ呼ぶ（解除しない。下の「bfcache の復元の守り」の「登録の順序」） |
-| `frontend/src/features/access-loss/page-restore-guard.ts`・`frontend/src/features/auth/verify-document-session.ts` | 【#342。C-212】bfcache の復元の守りと、セッションの直接の確かめ。役割は、下の「bfcache の復元の守り」の「ファイルと役割」 |
+| `frontend/src/services/api-client.ts` | 進行中の**書き込みの要求**（GET・HEAD・OPTIONS 以外）の数を数える口（`getPendingWriteCount`・`subscribePendingWrites`）。リクエストのインターセプターで、実際の送信（アダプター）を包み、増減は`try`/`finally`で必ず戻す。持つのは**数だけ**（本文・URL・応答を覚えない）。`useMutation`を使わない送信（パスワードの変更・ログイン・再認証・アカウントの作成・初期設定など。`MutationCache`に載らない）も、入口の待つ対象になる。入口だけが使う口で、通常の機能は直接使わない。【#391（C-213）】読み取りの失敗を待たせるかを決める方針の登録口`setReadFailurePolicy`（送る前の確かめ`beforeResend`・送った後の取りやめの見張り`watchResend`を含む）と、待たせない要求の印`readFailureMode: "immediate"`を足した。機能を知らない口で、どの場面で待たせるかは`page-restore-read-policy.ts`が決める（下の「覆いの間の通常の読み取りの失敗」） |
+| `frontend/src/main.tsx` | `QueryClientProvider`の中で、`RouterProvider`を`AccessLossBoundary`で包む（`LeaveGuardProvider`は、ルーターの要素として`App`を包んでいるので、境界はその外側になり、離脱の確認も隠れる）。描画の前に`takeAccessLossNotice`を1回呼ぶ。【#341】`takeAccessLossNotice`の後に、`installCaseAccessLossRelay(queryClient)`を1回だけ呼ぶ（解除しない）。登録の想定外の失敗は、`main.tsx`で受け止めて`reportError`に渡し、アプリの描画は止めない。【#339】中継の後に、`installCaseAccessLossMonitor(queryClient)`を1回だけ呼ぶ（解除しない）。【#298】文書の利用者・ヘッダー・409 の処理・見張りに、切り替えの入口`requestUserSwitchReload`を、関数として渡す（`features/auth`は`features/access-loss`を取り込まない。[auth-session.md](auth-session.md)）。【#342】見張りの後・描画の前に、`installPageRestoreGuard`を1回だけ呼ぶ（解除しない。下の「bfcache の復元の守り」の「登録の順序」）。【#391】守りの後・描画の前に、`installPageRestoreReadPolicy`を1回だけ呼び（解除しない）、`features/auth`の`isSessionUserConfirmationRequest`を渡す |
+| `frontend/src/features/access-loss/page-restore-guard.ts`・`frontend/src/features/auth/verify-document-session.ts` | 【#342。C-212】bfcache の復元の守りと、セッションの直接の確かめ。役割は、下の「bfcache の復元の守り」の「ファイルと役割」。【#391】セッションの直接の確かめは、待たせない専用の取得`fetchSessionForVerification`を使う |
 | `frontend/src/features/app-shell/AppShell.tsx` | `LogoutFailureNotice`の直後に`AccessLossNotice`を置く |
 
 ## 呼ぶ場所と条件
@@ -127,7 +128,7 @@
 2. 合図の利用者が、セッションのキャッシュの利用者と同じでなければ捨てる（無い場合も捨てる。通信しない）
 3. `caseKeys.summary(利用者, 案件)`のキャッシュが、参加者（`isParticipant === true`）でなければ捨てる（通信しない）。**その案件を表示していないタブでも、概要を持っていれば確かめる**（利用者の決定の Q3）。画面の部品の`participantSeen`には頼らない（概要が 500 の後に画面を作り直すと、キャッシュは参加者でも部品は見ていないため）。【#339（C-210）：参加者の概要を持たなくても、その案件の部屋・スレッドの取得の**実績**（`caseRoomEvidence`が値を返す）があれば、確かめる（利用者の決定の D3）。参加者の概要も実績も無ければ、これまでどおり捨てる（通信しない）。受信側の 4 以降（確かめ・入口だけを呼ぶ・片付け、下書きの消去、送り返しはしない）は変えない。元の記述は残す】
 4. 同じ案件の確かめが進行中なら捨てる（案件ごとの印。終わったら外す。確かめが 500 で終わった後に次の合図が届けば、もう一度確かめる）
-5. `fetchCaseSummary`を**直接**呼び、概要をキャッシュの**外**で1回取る（キャッシュに書かない。表示中の画面の判定を、この答えで動かさず、表示も変えないため）
+5. `fetchCaseSummary`を**直接**呼び、概要をキャッシュの**外**で1回取る（キャッシュに書かない。表示中の画面の判定を、この答えで動かさず、表示も変えないため）【#391（C-213）：呼ぶのは、直接の確かめ専用の`fetchCaseSummaryForVerification`に替えた（復元の覆いの間でも、通信の失敗を待たせずに返す）。接続先・応答の検証・下の判定は変えない。元の記述は残す】
 6. `judgeHintedSummary`で判定する。成功して非参加、または 404：「非参加」。成功して参加者：「参加者」。API の失敗（`isApiError`の、404 以外：5xx・403・401・通信の失敗・時間切れ）：「分からない」。それ以外（応答の検証の失敗・実装の例外）：投げる
 7. 「非参加」のときだけ、もう一度、入口が`idle`で、セッションの利用者が合図の利用者と同じかを確かめ（確かめの間の切り替え・待機への移行を捨てる）、`requestAccessLossReload(queryClient, { ownerId: 合図の利用者, reason: "lost" })`を呼ぶ。表示中の部品が同じ喪失で入口を呼んでも、同じ持ち主の待機に合流する
 8. 「参加者」「分からない」のときは何もしない（表示も変わらない）。**片付け（`forgetCaseContent`など）・下書きの消去・合図の送り返しは、しない**（読み込み直しで文書ごと消える。下書きは、確かめた答えの利用者を証明できないため、消さない）
@@ -190,7 +191,7 @@ S-17 を開いていない間（S-35 のスレッド一覧・S-07 の返信な�
 | ファイル | 役割 |
 | --- | --- |
 | `case-access-evidence.ts` | その場の Query のキャッシュの読み取り。別の台帳は持たない。`caseRoomEvidence(queryClient, userId, caseId)`：その案件の部屋・スレッドを正常に取得した**実績**があるか、あれば実績の部屋の ID（分からなければ`null`）を返す。判定と部屋の ID を、同じ読み方から返す。`caseIdOfRoom`：部屋の ID から案件を引く（返信・スレッド一覧・チャンネルの詳細・概要・詳細の既知の対応だけ）。`threadListRows`・`repliesCaseRoom`：一覧・返信のデータから、比べるのに要る分（親・案件・部屋の ID）だけを取り出す。`sessionUserId` |
-| `case-access-verification.ts` | 資格の確かめと、5種類の判定（`participant`・`lost`・`notFound`・`unverified`・`switched`）。`verifyBySummaryRefetch`：S-17 用。概要の Query を取り直し、その取り直しの答えで決める（`refetchAnswerOf`）。`verifyBySummaryFetch`：画面の外用。`fetchCaseSummary`で概要をキャッシュの外で1回取る。応答の検証の失敗・実装の例外は、非参加・通信の失敗に変えず、投げる。409 `SESSION_USER_MISMATCH`の扱いは C-209 のまま（別の利用者が確かで、切り替えの入口が動いているときだけ`switched`。それ以外は`unverified`）。`isCaseNotFound` |
+| `case-access-verification.ts` | 資格の確かめと、5種類の判定（`participant`・`lost`・`notFound`・`unverified`・`switched`）。`verifyBySummaryRefetch`：S-17 用。概要の Query を取り直し、その取り直しの答えで決める（`refetchAnswerOf`）。`verifyBySummaryFetch`：画面の外用。`fetchCaseSummary`で概要をキャッシュの外で1回取る【#391：直接の確かめ専用の`fetchCaseSummaryForVerification`に替えた。1つの引数の呼び出し（見張り）と詳しい結果の呼び出し（守り）の両方に効く】。応答の検証の失敗・実装の例外は、非参加・通信の失敗に変えず、投げる。409 `SESSION_USER_MISMATCH`の扱いは C-209 のまま（別の利用者が確かで、切り替えの入口が動いているときだけ`switched`。それ以外は`unverified`）。`isCaseNotFound` |
 | `case-access-loss-monitor.ts` | 画面の外の見張り。`installCaseAccessLossMonitor(queryClient)`：Query の出来事を受ける購読を、`QueryClient`ごとに1つだけ設ける（何回呼んでも1つ。最後の解除で外れる）。`registerCaseAccessLossHandler`：S-17 の担当の登録。`claimCaseVerification`：進行中の確かめの持ち主になる。`settleOutside`：画面の外の確定。`announceCaseAccessLossOnce`・`forgetCaseRoomDraftsOnce`・`startCaseParticipationPeriod`・`currentLossPeriod`・`currentUserGeneration`：合図・下書きの処理の印と、参加の期間・利用者の世代 |
 | `hooks/useCaseAccessLoss.ts` | S-17 の部品。見張りに担当として登録し、渡されたきっかけで、概要を取り直して確かめる（`verifyBySummaryRefetch`）。初回の概要の確定（`confirmFirstOutsider`）を受け持つ。表示（`unverified`・`onLost`）は、これまでどおり |
 | `case-access-loss-relay.ts` | 受けたタブの処理。対象の判定に、参加者の概要のほか、`caseRoomEvidence`の実績を使う（受信側の制限は変えない） |
@@ -281,7 +282,8 @@ S-17 を開いていない間（S-35 のスレッド一覧・S-07 の返信な�
 
 | Issue | 範囲の外のこと |
 | --- | --- |
-| #391（342-B。条件つき） | 凍る前に送った要求の遅い答えへの、さらに強い守り（S-17・中継・409 の処理・一覧の比較元への復元の世代、直接の取得の中断、通常の取得の保留） |
+| #391（342-B。条件つき） | 凍る前に送った要求の遅い答えへの、さらに強い守り（S-17・中継・409 の処理・一覧の比較元への復元の世代、直接の取得の中断、通常の取得の保留）【#391 は、M3 で再現した失敗だけを直した（C-213。覆いの間の通常の取得の通信の失敗を待たせる。下の「覆いの間の通常の読み取りの失敗」）。世代と直接の取得の中断は、下の #400 の行に移した。元の記述は残す】 |
+| #400（条件つき。#391 から移した） | S-17・中継・409 の後の確かめ・一覧の比較元への文書の世代の追加と、直接の取得の中断（Query の`queryFn`には中断の信号を渡さない）。**その守りが要る、具体的な失敗が再現した場合だけ行う**（利用者の決定 2026-11-28） |
 | #392（342-C） | 待ちの上限（5秒）を、凍っていた時間を除いて数えること。元の遷移の種類・行き先の保存と、読み込み直しの保留・再開 |
 | #388 | 検索だけの経路 |
 | #390 | 通常の例外後の印、Refetch 側の例外の契約など |
@@ -296,15 +298,16 @@ S-17 を開いていない間（S-35 のスレッド一覧・S-07 の返信な�
 | `access-loss/page-restore-guard.ts`（新規） | 守りの本体。状態（`idle`・`prepared`・`verifying`・`failed`・`handedOff`）と、試行の番号・登録ごとの識別を、この1ファイルに持つ。`installPageRestoreGuard(options)`：`pagehide`・`pageshow`の登録（解除の関数を返す）。`getPageRestoreState`・`subscribePageRestoreState`：状態の取得と購読。`retryPageRestoreVerification`：失敗の案内の「再試行」。`reloadWhenRetryUnreachable`：失敗の覆いを開けなかったときの読み込み直し。`attachPageRestoreSurface`：境界が、包みの直接の操作（隠す・外す・表示の状態の控えと復帰）を登録する口 |
 | `access-loss/components/AccessLossBoundary.tsx` | 境界。包みの`hidden`・`inert`の付け直し、守りの状態に応じた覆い（確かめの間・失敗・引き渡しの後）、表示の状態の控えと復帰。下の「境界の包みと覆い」 |
 | `access-loss/reload-after-access-loss.ts` | `retryReloadNavigationAfterPageRestore()`を足した。状態が`reloading`のときだけ、`reloadPage()`を1回呼ぶ。`idle`・`waiting`では何もしない（待機・期限・知らせを作り直さない） |
-| `access-loss/index.ts` | `installPageRestoreGuard`を公開 |
-| `auth/verify-document-session.ts`（新規） | `verifyDocumentSession()`：セッションを新しく直接取り（`fetchSession`）、文書の利用者と比べる。キャッシュ・進行中の取得に合流せず、答えをキャッシュに書き戻さない。409 の後の取り直しの回数には触れない。`access-loss`には依存しない |
+| `access-loss/index.ts` | `installPageRestoreGuard`を公開。【#391】`installPageRestoreReadPolicy`も公開 |
+| `access-loss/page-restore-read-policy.ts`（#391 で新規） | 覆いの間だけ、通常の読み取りの失敗を待たせる方針。下の「覆いの間の通常の読み取りの失敗」 |
+| `auth/verify-document-session.ts`（新規） | `verifyDocumentSession()`：セッションを新しく直接取り（`fetchSession`【#391：待たせない専用の取得`fetchSessionForVerification`に替えた】）、文書の利用者と比べる。キャッシュ・進行中の取得に合流せず、答えをキャッシュに書き戻さない。409 の後の取り直しの回数には触れない。`access-loss`には依存しない |
 | `auth/index.ts` | `verifyDocumentSession`・型`DocumentSessionOutcome`と、既存の`reportOtherUser`を公開 |
 | `cases/case-access-evidence.ts` | `caseAccessTargets(queryClient, userId)`：確かめる対象（案件と部屋の ID だけ）を全件返す。実績の判定と部屋の ID は`caseRoomEvidence`と同じ読み方で、案件の ID で重なりを除く |
-| `cases/case-access-verification.ts` | `verifyBySummaryFetch`に、詳しい結果を返す呼び方（`{ withFailureStatus: true }`）を足した。判定と、根拠の HTTP の状態（成功は`null`、通信の失敗・時間切れは 0）を返す。1つの引数の呼び出しの戻り値・投げ方は変えない |
+| `cases/case-access-verification.ts` | `verifyBySummaryFetch`に、詳しい結果を返す呼び方（`{ withFailureStatus: true }`）を足した。判定と、根拠の HTTP の状態（成功は`null`、通信の失敗・時間切れは 0）を返す。1つの引数の呼び出しの戻り値・投げ方は変えない。【#391】概要の取得は、待たせない専用の取得`fetchCaseSummaryForVerification`（`cases/api/case-api.ts`）に替えた |
 | `cases/case-access-loss-monitor.ts` | `settleVerifiedCaseAccess(queryClient, context, verdict)`：復元用の確定の入口。型`CaseAccessContext`・`VerifiedCaseAccessVerdict`・`VerifiedCaseAccessSettlement`。通常の確定（`settleOutside`）は、中身を取り出して共通の関数に分けただけで、動きは変えない |
 | `cases/index.ts` | 上の関数・型と、文脈の取得に要る`currentLossPeriod`・`currentUserGeneration`を公開 |
 | `frontend/src/main.tsx` | 守りを登録（下の「登録の順序」） |
-| `stryker.config.json` | ミューテーションの対象に、守り・境界・入口など7ファイルを登録しただけ。基準は変えない |
+| `stryker.config.json` | ミューテーションの対象に、守り・境界・入口など7ファイルを登録しただけ。基準は変えない。【#391】方針・`services/api-client.ts`・`auth/api/auth-api.ts`・`auth/session-user-mismatch-handler.ts`・`cases/api/case-api.ts`の5ファイルを足した |
 
 依存の向きは、`main.tsx`が関数として渡す形（`access-loss`は`cases`に依存せず、`auth`・`cases`は`access-loss`の守りに依存しない）。実際の復元の確かめに使う観測の補助`e2e/support/bfcache-observer.js`は、製品の成果物に入れない（[bfcache.md](../testing/bfcache.md)）。
 
@@ -404,13 +407,115 @@ S-17 を開いていない間（S-35 のスレッド一覧・S-07 の返信な�
 
 ### 登録の順序（`main.tsx`）
 
-利用者の切り替えの見張り（`installUserSwitchGuard`）→ 知らせの読み取り（`takeAccessLossNotice`）→ 中継（`installCaseAccessLossRelay`）→ 見張り（`installCaseAccessLossMonitor`）→ **守り（`installPageRestoreGuard`）** → 描画。守りは、見張りの後・描画の前に、1回だけ登録する（アプリの間ずっと有効なので解除しない）。`verifySession`（`verifyDocumentSession`）・`onOtherUser`（`reportOtherUser`に`requestUserSwitchReload`を渡したもの）・`listTargets`（`caseAccessTargets`）・`contextOf`（利用者の世代と参加の期間を取る）・`verifyCase`（`verifyBySummaryFetch`の詳しい結果）・`settleCase`（`settleVerifiedCaseAccess`）を、関数として渡す。既存の 401 の共通の処理の登録は、1か所のまま変えない（守りは、自分の確かめの結果だけで 401 を扱う）。
+利用者の切り替えの見張り（`installUserSwitchGuard`）→ 知らせの読み取り（`takeAccessLossNotice`）→ 中継（`installCaseAccessLossRelay`）→ 見張り（`installCaseAccessLossMonitor`）→ **守り（`installPageRestoreGuard`）** → 描画。守りは、見張りの後・描画の前に、1回だけ登録する（アプリの間ずっと有効なので解除しない）。`verifySession`（`verifyDocumentSession`）・`onOtherUser`（`reportOtherUser`に`requestUserSwitchReload`を渡したもの）・`listTargets`（`caseAccessTargets`）・`contextOf`（利用者の世代と参加の期間を取る）・`verifyCase`（`verifyBySummaryFetch`の詳しい結果）・`settleCase`（`settleVerifiedCaseAccess`）を、関数として渡す。既存の 401 の共通の処理の登録は、1か所のまま変えない（守りは、自分の確かめの結果だけで 401 を扱う）。【#391（C-213）：守りの後・描画の前に、読み取りの失敗の方針（`installPageRestoreReadPolicy`）を1回だけ登録する。順は「… → 見張り → 守り → **方針** → 描画」。下の「覆いの間の通常の読み取りの失敗」の「登録の順と後始末の順」。元の記述は残す】
+
+### 覆いの間の通常の読み取りの失敗（Issue #391。C-213。[ADR-0039](../adr/0039-hold-read-failures-during-page-restore.md)）
+
+実際の復元の確かめ（M3。全部の通信の失敗）で、守りが中身を隠している間に、隠れている中身の側で、通常の取得（セッション・案件の概要・詳細・TODO・添付）も通信の失敗になり、認証の枠（`RequireAuth`）や案件の表示がエラーの表示に入れ替わって、保存していない入力を失った（C-212 の既知の限界）。そこで、覆いの間は、通常の GET の通信の失敗・時間切れ・5xx を、Query に渡す前に待たせ、覆いが外れたら新しく1回送り直して、その本当の結果（成功か失敗）を返す（利用者の決定 2026-11-28 の方式 B）。待たせたものは、必ず本当の結果・元の失敗・取り消しのどれかで決着させ、成功に見せない。表示の部品・守りの本体・読み込み直しの本体は変えない。API・DB は変えない。
+
+#### ファイルと役割
+
+| ファイル | 役割 |
+| --- | --- |
+| `frontend/src/services/api-client.ts` | 機能を知らない汎用の口。`setReadFailurePolicy(policy, { beforeResend, watchResend })`：方針の登録（返り値は解除。繰り返し呼べる。差し替えの後に古い解除を呼んでも、新しい登録を外さない。差し替え・解除のときは、待っている要求と送り直しの最中の要求を、元の失敗で返す）。方針（`ReadFailurePolicy`）は、要求の`method`・`url`（`baseURL`を除いた値）・`signal`を受け、待たせないなら`undefined`、待たせるなら判断（`retry`・`rejectOriginal`・`cancel`）の約束を返す。`beforeResend`（`ReadResendCheck`）：送り直しを、実際に送る直前に確かめ直す。`watchResend`（`ReadResendWatch`）：送った後・応答の前に、取りやめるべきになったら呼ぶ見張りを付ける。待たせない要求の印は、要求の設定の`readFailureMode: "immediate"`（型`ReadFailureMode`。axios の型の拡張で足した）。待たせてよいかの見分け（`isHoldable`）・送る直前の確かめと送信（`sendWhenPermitted`）・送り直し（`resendHeld`・`retryConfigOf`）・共通の形への変換（`rejectAsApiError`）を持つ |
+| `frontend/src/features/access-loss/page-restore-read-policy.ts`（新規） | 方針`installPageRestoreReadPolicy({ isImmediateRequest })`（返り値は解除。繰り返し呼べる。登録し直すと前の登録を解除する）。復元の状態（`getPageRestoreState`・`subscribePageRestoreState`）と読み込み直しの状態（`getAccessLossReloadState`・`subscribeAccessLossReloadState`）の取得・購読は、**このファイルだけ**が持つ。今の段階（`currentPhase`：待つ・送り直す・元の失敗）を決め、`setReadFailurePolicy`に、方針・`beforeResend`・`watchResend`を渡す |
+| `frontend/src/features/access-loss/index.ts` | `installPageRestoreReadPolicy`・型`PageRestoreReadPolicyOptions`を公開 |
+| `frontend/src/features/auth/api/auth-api.ts` | セッションの取得のパスの定数`SESSION_PATH`（1か所）。`fetchSession()`（引数なし。通常の取得）と、守りの直接の確かめ専用の`fetchSessionForVerification()`（`readFailureMode: "immediate"`）。接続先と応答の検証は、内部の`readSession`で共有する |
+| `frontend/src/features/auth/session-user-mismatch-handler.ts`・`index.ts` | 409 の後の確かめの間の、セッションの取得の要求かを見分ける`isSessionUserConfirmationRequest(request)`（`index.ts`から公開）。409 の後の取り直しの合流・回数・`same`の上限・結果の判定は変えない |
+| `frontend/src/features/auth/document-user.ts` | 想定の利用者のヘッダーを付けない要求の見分け（`isWithoutExpectedUser`）が、パスの定数`SESSION_PATH`を参照するようにした（同じ定義を2か所に持たない。動きは変えない） |
+| `frontend/src/features/auth/verify-document-session.ts` | 守りのセッションの直接の確かめ。取得を`fetchSessionForVerification`に替えた |
+| `frontend/src/features/cases/api/case-api.ts` | `fetchCaseSummary(caseId)`（通常の取得。引数は案件の ID だけ）と、直接の確かめ専用の`fetchCaseSummaryForVerification(caseId)`（`readFailureMode: "immediate"`）。接続先と応答の検証は、内部の`readCaseSummary`で共有する |
+| `frontend/src/features/cases/case-access-verification.ts` | `verifyBySummaryFetch`の内部の取得（`fetchAnswer`）を`fetchCaseSummaryForVerification`に替えた。1つの引数の呼び出し（見張りの`verifyOutside`）と、詳しい結果の呼び出し（守りの`verifyCase`）の両方に効く。`verifyBySummaryRefetch`（S-17）は、通常の概要の Query のまま |
+| `frontend/src/features/cases/case-access-loss-relay.ts` | 中継の直接の取得（`judgeHintedSummary`）を`fetchCaseSummaryForVerification`に替えた。404 とその他の失敗の判定は変えない |
+| `frontend/src/main.tsx` | 守りの後・描画の前に、方針を1回だけ登録し、`isSessionUserConfirmationRequest`を`isImmediateRequest`として渡す（`main.tsx`・`access-loss`に、認証の API のパスを書かない） |
+
+依存の向きは、これまでどおり、`main.tsx`が関数として渡す形（`api-client.ts`は守りの状態も認証の API のパスも知らない。`access-loss`は`auth`・`cases`に依存しない）。
+
+#### 待たせるものと、待たせないもの
+
+共通の形（`ApiError`）に変換する**前**の AxiosError で見分ける（変換した後は、取り消しと通信の失敗が同じ形になるため）。次を**すべて**満たす失敗だけを、方針に渡す。
+
+1. メソッドが GET
+2. 要求の設定が`readFailureMode: "immediate"`でない
+3. 取り消し（`ERR_CANCELED`）でない
+4. 通信の失敗・時間切れ（`ERR_NETWORK`・`ECONNABORTED`・`ETIMEDOUT`）、または HTTP 500〜599
+5. 要求の`url`が分かり、信号があるなら`AbortSignal`である（待つ間に中断を見張れるため）
+
+方針は、さらに、今の段階が「待つ」で、呼び出し元の信号が中断されておらず、`isImmediateRequest`が偽のときだけ待たせる。
+
+| 待たせる | 待たせない |
+| --- | --- |
+| 覆いの間の、通常の GET の通信の失敗・時間切れ・5xx（セッション・案件の概要・詳細・TODO・添付一覧。共通の層で扱うので、同じ条件のほかの GET にも効く） | 成功。401・403・404・409・429 を含む 4xx（ログイン切れ・資格の喪失・別の利用者の検出を遅らせない）。取り消し（検索のフックなどの中断の信号）。応答の検証の失敗・設定の誤り・実装の例外。GET 以外（HEAD・OPTIONS を含む）。守り・見張り・中継の直接の確かめ（専用の取得の`readFailureMode: "immediate"`）。409 の後のセッションの確かめ（`isImmediateRequest`）。方針が登録されていない・覆っていないとき |
+
+待たせない失敗と、`rejectOriginal`で戻した失敗は、共通の変換を1回だけ通して、失敗として返す。取り消しの変換の結果（状態 0・`NETWORK_ERROR`）は変えない（計画レビュー2回目の軽微1）。
+
+#### 状態 × 出来事（`page-restore-read-policy.ts`）
+
+読み込み直しが`idle`でないことを、復元の状態より優先する（守りの完了を待たない）。
+
+| 条件・出来事 | 新しく届いた対象の失敗 | 待っている要求 | 送り直し：送る前（`beforeResend`） | 送り直し：送った後・応答の前（`watchResend`） |
+| --- | --- | --- | --- | --- |
+| 復元が`idle`・読み込み直しが`idle` | 待たせず、失敗を返す | 新しく1回送り、その本当の結果を返す（`idle`の知らせの直後に、もう一度段階を確かめてから） | 送る | 本当の結果を待つ |
+| 復元が`prepared`・`verifying`・`failed`・読み込み直しが`idle` | 待たせる | 待ち続ける | 待つ（再び覆われた。再開したら確かめ直す） | 取りやめない（本当の結果を待つ） |
+| 復元が`handedOff` | 待たせない | 元の失敗で返す | 取りやめ、元の失敗で返す | 取りやめ（送り直しを中断し）、応答を待たずに元の失敗で返す |
+| 読み込み直しが`waiting`・`reloading` | 待たせない | 元の失敗で返す（`onSuccess`で取り直しを待つ書き込みが、読み込み直しを5秒の上限まで待たせないため） | 取りやめ、元の失敗で返す | 取りやめ、応答を待たずに元の失敗で返す |
+| 方針の解除・差し替え | 受け付けない | 元の失敗で返し、購読と待ちを外す | 取りやめ、元の失敗で返す | 取りやめ、元の失敗で返す |
+| 呼び出し元の信号の中断 | 待たせない | 送らずに、取り消しで返す | 送らずに、取り消しで返す | 送り直しを中断し、取り消しで返す |
+
+- 「方針の解除」は、方針自身の解除を指す。守りの解除とは別。守りだけを解除すると、守りは`idle`を知らせるので、待っていた要求を送り直す（確かめの成功とは扱わない。通常の GET の答えで、守りを成功にしない）
+- 送り直しの取りやめは、送る前の確かめ（`sendWhenPermitted`。確かめと送信を、途中で待たない1つの処理の中で行う）と、送った後の見張りの両方で行う。送る前の確かめだけでは、HTTP のライブラリの内部の非同期の待ち（条件による Cookie の読み取りなど）の間に読み込み直しが始まると、取りやめられないため（コードレビュー3回目の重大。利用者の決定 2026-11-29）
+
+#### 送り直し（`resendHeld`）
+
+1. 呼び出し元の信号が中断済みなら、送らずに取り消しで返す
+2. 取りやめに使う自前の中断の信号を作り、呼び出し元の信号の中断・登録の終わり（解除・差し替え）・方針の見張り（`watchResend`）から、取りやめにつなぐ
+3. `apiClient.request`で送る（別のインスタンス・アダプターを直接呼ばない）。設定は元の GET のまま（接続先・パラメーター）で、ヘッダーを写し、リクエスト ID（`X-Request-Id`）と想定の利用者（`X-Expected-User-Id`）だけを外して、要求のインターセプターが**送る時点の値**で付け直す（想定の利用者が決まっていなければ、元の値を残さない）。アダプターは、送る直前の確かめ（`sendWhenPermitted`）で包む（包んだものを、さらに包まない）
+4. 401・409 の処理は、送り直しの内側の応答のインターセプターで1回だけ動く。外側では変換し直さない。送る直前に取りやめた印（`ResendWithdrawn`）は、インターセプターで変換せず、外側が元の失敗（中断なら取り消し）で決着させる
+5. 送り直しが再び失敗したら、その失敗を返す（自動の再試行を増やさない）。決着の後に届いた送り直しの応答は使わない（見張り・聞き手は決着のときに外す）
+
+#### 守りの直接の確かめ専用の取得
+
+| 呼び出し元 | 使う取得 |
+| --- | --- |
+| 守りのセッションの確かめ`verifyDocumentSession` | `fetchSessionForVerification`。キャッシュに書き戻さない・409 の回数に触れないのは、これまでどおり |
+| 守りの`verifyCase`（`verifyBySummaryFetch(caseId, { withFailureStatus: true })`）・見張りの`verifyOutside`（1つの引数の`verifyBySummaryFetch(caseId)`） | 内部の`fetchAnswer`が`fetchCaseSummaryForVerification`を使う。見張りには覆いによる抑止が無く、覆いの間にも動きうるので、待たせない設定がそこにも効く |
+| 中継の`judgeHintedSummary` | `fetchCaseSummaryForVerification`。中継にも復元の状態による抑止は無い |
+| S-17 の`verifyBySummaryRefetch` | 通常の概要の Query のまま（専用の取得にしない） |
+
+- **`fetchSession()`・`fetchCaseSummary(caseId)`の引数は変えない**（設定の引数を足さない）。`queryFn: fetchSession`のまま Query に渡す所（`session-user-mismatch-handler.ts`の`prefetchQuery`・`build`と、その`refetchQueries`、テストの準備の既定の取得）で、Query の引数（中断の信号を含む）が設定として届くと、信号が読まれる。TanStack Query は、`queryFn`が中断の信号を読むと、最後の観察者が外れたときに取得を取り消すので、S-17 を離れた後の確かめが取り消され、喪失の確定・合図・下書きの消去が行われなくなる（#342・#391 の計画レビュー1回目の重大）。信号を読むだけで取り消しの対象になるので、「axios に渡さない」だけでは足りない
+- 専用の取得も、公開の関数に汎用の axios の設定の引数を足さない。内部で共有する処理が受けるのは、待たせない印だけ
+
+#### 409 の後のセッションの確かめ（`isSessionUserConfirmationRequest`）
+
+- 守りの概要の確かめが 409 `SESSION_USER_MISMATCH`になると、`confirmSessionUserAfterMismatch`がセッションを取り直す。この GET を待たせると、確かめが答えを得られず、守りが自分の確かめの答えを待って止まる。そこで待たせない
+- 方針が**失敗を受け取った時点**で呼ぶ。409 の後の確かめが進行中（`inFlight`がある）で、GET で、パスが`SESSION_PATH`なら真。送った時の印では見分けないので、確かめの間に失敗した同じパスの GET は、すべて待たせない。既に待たせた要求を、後からこの判定で分け直す仕組みは足さない
+- パスの定数`SESSION_PATH`は`auth-api.ts`の1か所に置き、取得・この判定・想定の利用者のヘッダーの見分け（`document-user.ts`）が参照する。テストの期待値は、本番の定数から作らず、リテラルで書く（計画レビュー2回目の軽微3）
+
+#### 登録の順と後始末の順
+
+- 登録（`main.tsx`）：… → 見張り（`installCaseAccessLossMonitor`）→ 守り（`installPageRestoreGuard`）→ **方針（`installPageRestoreReadPolicy`）** → 描画。アプリの間ずっと有効なので解除しない
+- 後始末（テスト・全体の片付け）：**方針を先に、守りを後に**解除する。この順なら、守りの解除による`idle`で、後始末の最中の要求を送り直さない。テストの共通の準備`frontend/src/test/read-policy-harness.ts`（`installReadPolicyLikeMain`・`coverWithRestoreGuard`・`disposeReadPolicyWorld`）が、この順で解除する。`frontend/src/test/setup.ts`では、方針を登録しない（テストの間に登録と守りの状態が残ると、後のテストの通常の失敗が待たされて終わらなくなるため）
+
+#### 既知の動き・既知の限界
+
+「戻ったときの全部の通信の失敗を、すべて解消した」とは言わない。
+
+- **覆いの間に、守りの概要の確かめが 409、その後のセッションの確かめの GET が通信の失敗**：その GET は待たせないので、すぐに失敗し、セッションの Query に書かれ、隠れている認証の枠（`RequireAuth`）が「ログイン状態を確認できませんでした」の画面に入れ替わる（C-209 (5) の決まった表示）。守りは止まらずに`failed`まで進み、再試行を出す。この経路の、保存していない入力は、方式 B でも保てない（E2E の「#391 AC-5」と画面のテスト`CaseAccessLossRestore.network.test.tsx`が、この動きを確かめている）
+- **覆いが外れると、待っていた要求を、まとめて送り直す**：同時の数・間隔の調整はしない（守りの概要の確かめの「同時2件」とは別）。守りだけを解除しても送り直す（確かめの成功とは扱わない）
+- **送り直しの後の本当の失敗**：覆いが外れた後の新しい取得も失敗すれば、通常のエラーの表示になり、入力を失うことがある
+- **待つ時間**：オンラインに戻っただけでは送り直さない。守りの再試行の成功・引き渡し・取り消し・方針の解除まで待つ
+- **401・403・別の利用者への引き渡し**：これまでどおり読み込み直し、保存していない入力を失う。概要の 409 の後の 401 は #382
+- **凍る前に送った要求の遅い答え・成功応答による副作用**：この節では防がない。文書の世代による強化と直接の取得の中断は #400（条件つき。その守りが要る具体的な失敗が再現した場合だけ行う）
+- **取りやめた送り直しの 401・409（コードレビュー 4 回目。#401 で扱う）**：取りやめた送り直しに、ごく短い隙間でサーバーの 401・409 の応答が届くと、外側の要求が元の失敗で決着した後でも、401 の処理（セッションの消去・ログインへの移動）や 409 の処理（セッションの確かめ直し）が動きうる（`frontend/src/services/api-client.ts`の応答の処理）。動くのはサーバーの本物の応答による、ログアウト・確かめ直しの向きの処理で、資格を失った中身が出る・認証の回避・情報漏えいには当たらない（待たせていない通常の取得が、通信の最中に同じ応答を受けた場合と同じ性質）。利用者の決定（2026-11-29）で、#391 では既知の動きとして記録した
+- **待ち受けの積み重なり（コードレビュー 4 回目。#401 で扱う）**：覆いの間に待たせるたび・送る前の確かめで待つたびに、文書の間ずっと続く登録の終わりの約束に、受け手が 1 つずつ残る。解除のときには処理されるので、解除の後に待ちを残すことにはならない
+- **範囲の外**：凍っていた時間を考慮した待ちの上限・元の遷移先の再現（#392）、通常の例外後の印・確かめの例外の契約（#390）、検索だけの画面（#388）、既存のテストの完了待ちの置き換え（#398）
+- **合成のイベントの確かめ**：E2E の`pagehide`・`pageshow`・`visibilitychange`は合成で、実際の bfcache の保存・復元の証拠ではない。修正の後の実際の復元（M3）は[bfcache.md](../testing/bfcache.md)で確かめる（AC-9。2026-11-29 に実施した。結果は Issue #391。3 回のうち 1 回目だけ、再試行を押した記録が無いまま覆いが外れた。原因は不明で、Issue #404 で調べる）
 
 ### 既知の限界
 
 「戻ったときの全部を解消した」とは言わない。
 
-- **凍る前に送った要求の遅い答え**：その副作用は、C-210 の既存の照合（利用者の世代・参加の期間）の範囲でだけ防ぐ。強い守りは #391
+- **凍る前に送った要求の遅い答え**：その副作用は、C-210 の既存の照合（利用者の世代・参加の期間）の範囲でだけ防ぐ。強い守りは #391【#391 は扱わず、#400（条件つき）に移した（利用者の決定 2026-11-28）。元の記述は残す】
 - **待ちの上限（5秒）**：読み込み直しの待ちの上限は、ページが凍っていた時間の分だけ延びうる（#392）
 - **401 で読み込み直す**：メモリのキャッシュ（ログインし直した後、すぐ表示に使えるもの）を失う
 - **403 で読み込み直す**：保存していない入力を失う（利用者の決定。保存済みの下書きは消えない）
@@ -419,7 +524,7 @@ S-17 を開いていない間（S-35 のスレッド一覧・S-07 の返信な�
 - **子のモーダルを開いたまま失敗したとき**：失敗の覆いを`showModal()`で開くので、開いている auto の popover が閉じる
 - **その覆いを開けなかったとき**：覆ったまま読み込み直すので、保存していない入力を失う。この例外は、テストが差し替えて起こしただけで、実際のブラウザで起きる場面は確かめていない
 - **子のモーダルが無いときの覆い**：クリックすると、開いている popover が閉じうる（未検証）
-- **戻ったときに全部の通信が失敗する場合（オフラインなど）**：守りは、中身を隠したまま再試行を出し、再試行で外れる。ただし、隠れている中身の側で、通常のログイン状態の確認も失敗し、案件の画面が、既存の「ログイン状態を確認できませんでした」の画面に入れ替わる。そのため、下書きを持たない、保存していない入力・フォーカス・スクロールは保たれない（保存済みの下書きは、下書きから戻る）。中身は隠れたままで、資格を失った中身が出る問題ではない。「入力は保つ」は、この場合に満たせない。利用者の決定（2026-11-28）で、既知の限界として受け入れた。直すのは #391（復元の確かめの間に、通常の取得を止める仕組み。着手の条件は、M3 の確かめで満たした）
+- **戻ったときに全部の通信が失敗する場合（オフラインなど）**：守りは、中身を隠したまま再試行を出し、再試行で外れる。ただし、隠れている中身の側で、通常のログイン状態の確認も失敗し、案件の画面が、既存の「ログイン状態を確認できませんでした」の画面に入れ替わる。そのため、下書きを持たない、保存していない入力・フォーカス・スクロールは保たれない（保存済みの下書きは、下書きから戻る）。中身は隠れたままで、資格を失った中身が出る問題ではない。「入力は保つ」は、この場合に満たせない。利用者の決定（2026-11-28）で、既知の限界として受け入れた。直すのは #391（復元の確かめの間に、通常の取得を止める仕組み。着手の条件は、M3 の確かめで満たした）【#391（C-213）で直した：覆いの間の通常の GET の通信の失敗・時間切れ・5xx を待たせ、覆いが外れたら送り直す（上の「覆いの間の通常の読み取りの失敗」）。残るのは、同じ節の「既知の動き・既知の限界」（覆いの間の概要の 409 の後のセッションの確かめが通信の失敗の経路など）。修正の後の実際の復元（M3）での入力の保持は、2026-11-29 に確かめ直した（結果は Issue #391。1回目だけ、再試行を押さずに覆いが外れた。原因は不明で、Issue #404 で調べる）。元の記述は残す】
 - **合成のイベントの E2E は、実際の復元の証拠ではない**：実際の復元は、通常のブラウザでの確かめ（[bfcache.md](../testing/bfcache.md)の M0〜M3）で行った（2026-11-28 に、開発用のサーバーと Chrome（DevTools の MCP）で行った。M1・M2 は合格、M3 は守りの動きは合格で、入力の保持は既知の限界（C-212）。結果は Issue #342 のコメント）。Safari・iOS は未確認
 - **Safari・iOS**：確かめる環境がなく、未確認。退避の準備のある文書で`persisted`が偽の`pageshow`も確かめるが、それは実機での確認の代わりにならない
 - **検索だけの経路**：#388
@@ -461,6 +566,11 @@ S-17 を開いていない間（S-35 のスレッド一覧・S-07 の返信な�
 | `attachPageRestoreSurface`（#342） | 包みの直接の操作（`captureView`・`cover`・`release`） | 解除の関数。境界が登録する |
 | `retryReloadNavigationAfterPageRestore`（#342） | なし | なし。`reloading`のときだけ、いまの場所を`reloadPage`で読み込み直す |
 | `verifyDocumentSession`（#342。`features/auth/`） | なし | `same`・`otherUser`・`unauthenticated`（HTTP の状態 401）・`unknown`。API の失敗でない例外は投げる |
+| `setReadFailurePolicy`（#391。`services/api-client.ts`） | 方針（要求の`method`・`url`・`signal`を受け、`undefined`か、判断`retry`・`rejectOriginal`・`cancel`の約束を返す）・`{ beforeResend?, watchResend? }` | 解除の関数（繰り返し呼べる。古い解除は新しい登録を外さない）。差し替え・解除で、待っている要求と送り直しの最中の要求を元の失敗で返す |
+| `installPageRestoreReadPolicy`（#391。`features/access-loss/`） | `{ isImmediateRequest }`（要求の`method`・`url`を受け、真なら待たせない） | 解除の関数（繰り返し呼べる。待っている要求を元の失敗で返し、購読を外す）。登録し直すと、前の登録を解除する |
+| `fetchSessionForVerification`（#391。`features/auth/`） | なし | `Promise<SessionInfo>`。覆いの間でも、読み取りの失敗を待たせずに返す。通常の`fetchSession()`は引数なしのまま |
+| `fetchCaseSummaryForVerification`（#391。`features/cases/`） | 案件の ID | `Promise<CaseSummary>`。覆いの間でも、読み取りの失敗を待たせずに返す。通常の`fetchCaseSummary(caseId)`の引数は変えない |
+| `isSessionUserConfirmationRequest`（#391。`features/auth/`） | 要求（`method`・`url`） | 409 の後の確かめが進行中で、GET のセッションの取得（`SESSION_PATH`）なら`true`。失敗を受け取った時点で呼ぶ |
 | `caseAccessTargets`（#342。`features/cases/`） | `QueryClient`・利用者の ID | 案件と部屋の ID の組の配列（案件の ID で重なりなし）。部屋が分からなければ`roomId`は`null` |
 | `verifyBySummaryFetch`（詳しい結果。#342） | 案件の ID・`{ withFailureStatus: true }` | `{ verdict, failureStatus }`（成功は`null`、通信の失敗・時間切れは 0）。1つの引数の呼び出しは、これまでどおり判定だけ |
 | `settleVerifiedCaseAccess`（#342。`features/cases/`） | `QueryClient`・文脈（利用者・案件・部屋・利用者の世代・参加の期間）・判定（`participant`・`lost`・`notFound`・`switched`・`forbidden`） | `confirmed`・`handedOff`・`unverified`。照合が成り立たなければ、副作用なしで`unverified` |
@@ -499,8 +609,19 @@ S-17 を開いていない間（S-35 のスレッド一覧・S-07 の返信な�
   - 対象・詳しい結果・確定の入口：`frontend/src/features/cases/case-access-evidence.restore.test.ts`（`caseAccessTargets`。`caseRoomEvidence`との一致）、`case-access-verification.restore.test.ts`（詳しい結果の状態、1つの引数の呼び出しが変わらないこと、409 の数え方）、`case-access-loss-monitor.restore.test.ts`（`settleVerifiedCaseAccess`の判定ごとの副作用と戻り値、照合が成り立たないときの`unverified`）
   - 画面：`frontend/src/pages/CaseAccessLossRestore.test.tsx`（守り・境界・S-17・S-35・確定の入口・切り替えの入口・離脱の確認の接続と、入力の保持）
   - テストの共通の準備：`frontend/src/test/page-restore-harness.tsx`（`main.tsx`と同じ組み立てで守りを登録し、`pagehide`・`pageshow`を合成し、確かめの通信を答えの列と保留つきで返す。後始末で、登録の解除により、守りの状態と試行の番号を初期に戻す）
-  - E2E：`e2e/bfcache-access-loss.spec.ts`（開発用。12件）・`e2e-prod/bfcache-access-loss.spec.ts`（本番形。1件）。合成のイベントで、実際の復元の証拠ではない。[e2e.md](../testing/e2e.md)
+  - E2E：`e2e/bfcache-access-loss.spec.ts`（開発用。12件【#391 で3件を足し、15件】）・`e2e-prod/bfcache-access-loss.spec.ts`（本番形。1件）。合成のイベントで、実際の復元の証拠ではない。[e2e.md](../testing/e2e.md)
   - 通常のブラウザでの確かめ（M0〜M3）：[bfcache.md](../testing/bfcache.md)。2026-11-28 に、開発用のサーバーと Chrome（DevTools の MCP）で行った。M1・M2 は合格、M3 は守りの動きは合格で、入力の保持は既知の限界（C-212）。結果は Issue #342 のコメント
+- 【#391。C-213】覆いの間の通常の読み取りの失敗（受け入れ条件の番号は Issue #391 のもの。テストの名前に `#391 AC-n` を付けてある。データはすべて架空〔`testuser_391_`・`[UNIT_TEST]`〕）
+  - 共通の API の層：`frontend/src/services/api-client.restore.test.ts`（待たせる失敗の分け方・送り直しの成功と再失敗・新しいリクエスト ID と送る時点の想定の利用者・送り直しの 401 と 409 の処理が1回だけ・取り消しの3つの時機・登録の差し替えと古い解除・送る前と送った後の取りやめ。方針はテストの差し替え）
+  - 方針：`frontend/src/features/access-loss/page-restore-read-policy.test.ts`（状態 × 出来事の表。復元と読み込み直しの状態は手で切り替える差し替え）、`page-restore-read-policy.teardown.test.ts`（本物の守りとつなぎ、守りだけの解除で送り直す・方針を先に解除すれば送り直さない・解除の後は待たせない・登録し直せば待たせる）、`page-restore-read-policy.reload.test.ts`（本物の読み込み直しの入口とつなぎ、`onSuccess`で取り直しを待つ書き込みが、5秒の上限まで時計を進めなくても終わる・本当の書き込みは待ち続ける）
+  - 直接の確かめ専用の取得：`frontend/src/features/auth/api/auth-api.verification.test.ts`・`frontend/src/features/cases/api/case-api.verification.test.ts`（通常の取得と専用の取得の分け方・接続先と応答の検証が同じ）、`frontend/src/features/auth/verify-document-session.test.ts`・`frontend/src/features/cases/case-access-verification.restore.test.ts`・`case-access-loss-monitor.restore.test.ts`・`case-access-loss-relay.test.ts`（覆いの間でも、守り・見張り・中継の確かめが待たされずに終わる）
+  - 409 の後の確かめの見分け：`frontend/src/features/auth/session-user-confirmation-request.test.ts`（確かめの進行中・GET・パスの組み合わせ。失敗を受け取った時点の判定であること）
+  - 中断の信号を読まないこと：`frontend/src/features/auth/session-query.signal.test.tsx`・`frontend/src/features/cases/hooks/case-summary-query.signal.test.tsx`（登録される取得の関数が信号を読まない・最後の観察者を外した後も取得が終わって答えが採用される。今の`main`でも通る、今の動きを守るテスト）
+  - 画面：`frontend/src/pages/CaseAccessLossRestore.network.test.tsx`（本物の認証の枠と S-17・守り・方針を`main.tsx`と同じ組み立てでつなぐ。5種類の通常の取得の個別の失敗と全部の失敗で、同じ子と入力要素が残る。復元でない失敗の対照。409 の接続〔守りは`failed`まで進み、認証の枠は入れ替わる〕）
+  - テストの共通の準備：`frontend/src/test/read-policy-harness.ts`（`main.tsx`と同じく方針を登録し、覆いを本物の守りと合成の`pagehide`で作る。後始末は方針を先に、守りを後に解除する）
+  - E2E：`e2e/bfcache-access-loss.spec.ts`の「#391」の3件（[e2e.md](../testing/e2e.md)）
+  - 実際の復元（M3。全部の通信の失敗）：[bfcache.md](../testing/bfcache.md)。修正の後の確かめは 2026-11-29 に実施した（AC-9。1回目だけ、再試行を押さずに覆いが外れた。原因は不明で、Issue #404 で調べる）
+  - 既存のテストの期待は変えていない（既存のテストで変えたのは、差し替える取得の関数を専用の取得にした所と、準備・末尾のテストを足した所だけ）
 
 ## 関係するIssueとADR
 
@@ -510,8 +631,9 @@ S-17 を開いていない間（S-35 のスレッド一覧・S-07 の返信な�
 - Issue #298（#376 を含む）：利用者の切り替えでの読み込み直し。後追い：#380・#382・#383
 - Issue #339（親 #323）：S-17 の外での検出。検索だけの経路は別の Issue（#388）
 - Issue #342（親 #323）：bfcache の復元の守り（342-A）。分けた後続：#391（342-B。条件つき）・#392（342-C）。範囲の外：#388・#390・#398。後追い：#382（概要の 409 の後の 401）
-- 決定：C-206・C-207・C-208・C-209・C-210・C-212（[decision-register.md](../requirements/decision-register.md)）、C-190
-- [ADR-0033](../adr/0033-reload-page-after-access-loss.md)、[ADR-0034](../adr/0034-cross-tab-access-loss-hint.md)、[ADR-0030](../adr/0030-clear-cache-on-user-switch.md)、[ADR-0035](../adr/0035-session-user-mismatch-header.md)、[ADR-0036](../adr/0036-case-access-loss-outside-view.md)、[ADR-0038](../adr/0038-bfcache-access-check.md)
+- Issue #391（#342 の続き）：覆いの間の通常の読み取りの失敗を待たせる（C-213）。本文に残っていた強い守り（文書の世代・直接の取得の中断）は #400（条件つき）に移した
+- 決定：C-206・C-207・C-208・C-209・C-210・C-212・C-213（[decision-register.md](../requirements/decision-register.md)）、C-190
+- [ADR-0033](../adr/0033-reload-page-after-access-loss.md)、[ADR-0034](../adr/0034-cross-tab-access-loss-hint.md)、[ADR-0030](../adr/0030-clear-cache-on-user-switch.md)、[ADR-0035](../adr/0035-session-user-mismatch-header.md)、[ADR-0036](../adr/0036-case-access-loss-outside-view.md)、[ADR-0038](../adr/0038-bfcache-access-check.md)、[ADR-0039](../adr/0039-hold-read-failures-during-page-restore.md)
 - 設計書：[cases.md](cases.md)・[app-shell.md](app-shell.md)・[drafts.md](drafts.md)・[auth-session.md](auth-session.md)
 - テストの手順：[e2e.md](../testing/e2e.md)・[bfcache.md](../testing/bfcache.md)
 - 運用の手引き：[access-loss-guide.md](../operations/access-loss-guide.md)（Issue #402。C-214。資格を失わせる操作をするときの心がけと、相手の画面で起きること）

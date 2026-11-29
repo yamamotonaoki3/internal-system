@@ -16,6 +16,12 @@ import { createSessionUserMismatchHandler, installDocumentUser } from "../auth";
 import { fetchSession } from "../auth/api/auth-api";
 import { TEST_USER } from "../../test/auth-handlers";
 import { caseSummary, outsiderSummary } from "../../test/case-handlers";
+import {
+  afterLaterReadRoundTrip,
+  coverWithRestoreGuard,
+  installReadPolicyLikeMain,
+  trackSettled,
+} from "../../test/read-policy-harness";
 import { server } from "../../test/server";
 import { verifyBySummaryFetch } from "./case-access-verification";
 
@@ -267,5 +273,90 @@ describe("#342 計画レビュー3回目の軽微2 概要の取得の 409 は、
       verifyBySummaryFetch(CASE, { withFailureStatus: true }),
     ).resolves.toMatchObject({ verdict: "unverified" });
     expect(client.getQueryState(["auth", "session"])?.status).toBe("error");
+  });
+});
+
+// #391 AC-5（計画 plan391b の 5-2 節、8-1 の「直接確認」「authの判定」）：復元の覆いの間（守りの prepared）でも、概要の直接の確かめは、
+// 読み取りの失敗の方針（main.tsx と同じ登録）に待たされず、すぐに答える。2つの呼び方（守りの詳しい結果・見張りの1つの引数）のどちらでも同じ。
+// 409 SESSION_USER_MISMATCH の後のセッションの確かめの GET が通信の失敗でも、待たせず、確かめられない答えで終わる（守りが failed まで進めるため）。
+// 直接の確かめは、専用の取得（fetchCaseSummaryForVerification。readFailureMode: "immediate"）で送る。覆いと方針は test/read-policy-harness.ts。
+describe("#391 AC-5 計画 8-1 直接確認：覆いの間も、概要の直接の確かめは待たずに答える", () => {
+  // 概要の応答が画面の側へ届いた回数（届いた後に、続きの処理の終わりを、後からの1往復で待つ）
+  let summaryAnswered = 0;
+  const onEnd = ({ request }: { request: Request }) => {
+    if (new URL(request.url).pathname === `/api/cases/${CASE}`)
+      summaryAnswered += 1;
+  };
+  beforeEach(() => {
+    summaryAnswered = 0;
+    server.events.on("request:end", onEnd);
+  });
+  afterEach(() => {
+    server.events.removeListener("request:end", onEnd);
+  });
+
+  async function afterSummaryAnswered() {
+    await vi.waitFor(() => expect(summaryAnswered).toBe(1));
+    await afterLaterReadRoundTrip();
+  }
+
+  it.each([
+    [
+      "通信の失敗",
+      { kind: "network" },
+      { verdict: "unverified", failureStatus: 0 },
+    ],
+    [
+      "503",
+      { kind: "status", status: 503, code: "SERVICE_UNAVAILABLE" },
+      { verdict: "unverified", failureStatus: 503 },
+    ],
+  ] as [string, Summary, { verdict: string; failureStatus: number }][])(
+    "#391 AC-5: 覆いの間に、守りの詳しい結果の呼び方で概要が%sなら、待たずに、判定と根拠の状態を返す",
+    async (_label, answer, expected) => {
+      coverWithRestoreGuard();
+      installReadPolicyLikeMain();
+      summaryAnswers.push(answer);
+      const outcome = trackSettled(
+        verifyBySummaryFetch(CASE, { withFailureStatus: true }),
+      );
+      await afterSummaryAnswered();
+      expect(outcome.current()).toEqual({ state: "resolved", value: expected });
+    },
+  );
+
+  it("#391 AC-5: 覆いの間に、見張りの1つの引数の呼び方で概要が通信の失敗でも、待たずに unverified を返す", async () => {
+    coverWithRestoreGuard();
+    installReadPolicyLikeMain();
+    summaryAnswers.push({ kind: "network" });
+    const outcome = trackSettled(verifyBySummaryFetch(CASE));
+    await afterSummaryAnswered();
+    expect(outcome.current()).toEqual({
+      state: "resolved",
+      value: "unverified",
+    });
+  });
+
+  it("#391 AC-5: 覆いの間に、概要が 409 SESSION_USER_MISMATCH で、その後のセッションの確かめの GET が通信の失敗なら、待たずに { unverified, 409 } を返す", async () => {
+    let sessionCalls = 0;
+    server.use(
+      http.get("/api/auth/session", () => {
+        sessionCalls += 1;
+        return HttpResponse.error();
+      }),
+    );
+    coverWithRestoreGuard();
+    installReadPolicyLikeMain();
+    summaryAnswers.push(mismatch);
+    const outcome = trackSettled(
+      verifyBySummaryFetch(CASE, { withFailureStatus: true }),
+    );
+    await vi.waitFor(() => expect(sessionCalls).toBe(1));
+    await afterLaterReadRoundTrip();
+    expect(outcome.current()).toEqual({
+      state: "resolved",
+      value: { verdict: "unverified", failureStatus: 409 },
+    });
+    expect(sessionCalls).toBe(1);
   });
 });
