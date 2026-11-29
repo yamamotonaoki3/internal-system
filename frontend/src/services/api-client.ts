@@ -72,13 +72,18 @@ apiClient.interceptors.request.use((config) => {
   return config;
 });
 
-// 要求：想定の利用者を付ける（#298）。サーバーは、セッションの利用者と違えば断る（認可には使わない）
-apiClient.interceptors.request.use((config) => {
+/** 想定の利用者のヘッダーに、いまの提供元の値を付ける。値が無ければ（付けない要求・未登録）付けない */
+function applyExpectedUserId(config: InternalAxiosRequestConfig): void {
   const userId = expectedUserIdProvider?.({
     method: config.method ?? "get",
     url: config.url ?? "",
   });
   if (userId !== undefined) config.headers.set(EXPECTED_USER_ID_HEADER, userId);
+}
+
+// 要求：想定の利用者を付ける（#298）。サーバーは、セッションの利用者と違えば断る（認可には使わない）
+apiClient.interceptors.request.use((config) => {
+  applyExpectedUserId(config);
   return config;
 });
 
@@ -285,8 +290,9 @@ function sendWhenPermitted(
 const unguardedAdapters = new WeakMap<AxiosAdapter, AxiosAdapter>();
 
 /**
- * 送り直す要求の設定。管理しているヘッダー（リクエストID・想定の利用者）は、送る時点の値で付け直す。
- * アダプターを包み、インターセプターを通った後、実際に送る直前に確かめ直す（決めてから送るまでの間の変化を取りこぼさないため）
+ * 送り直す要求の設定。リクエストIDは、要求のインターセプターで新しく付け直す。
+ * アダプターを包み、インターセプターを通った後、実際に送る直前に確かめ直す（決めてから送るまでの間の変化を取りこぼさないため）。
+ * 想定の利用者のヘッダーは、その送る直前に、送る時点の提供元の値で付け直す（確かめで待つ間に、提供元の値が替わりうるため）
  */
 function retryConfigOf(
   registered: ReadFailureRegistration,
@@ -296,7 +302,6 @@ function retryConfigOf(
   const { config } = error;
   const headers = new AxiosHeaders(config.headers);
   headers.delete(REQUEST_ID_HEADER);
-  headers.delete(EXPECTED_USER_ID_HEADER);
   const given = config.adapter ?? apiClient.defaults.adapter;
   const send = axios.getAdapter(
     typeof given === "function"
@@ -309,7 +314,11 @@ function retryConfigOf(
     signal,
   };
   const adapter: AxiosAdapter = (sending) =>
-    sendWhenPermitted(registered, request, () => send(sending));
+    sendWhenPermitted(registered, request, () => {
+      sending.headers.delete(EXPECTED_USER_ID_HEADER);
+      applyExpectedUserId(sending);
+      return send(sending);
+    });
   unguardedAdapters.set(adapter, send);
   return { ...config, headers, adapter, signal };
 }
