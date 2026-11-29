@@ -631,3 +631,36 @@ describe("#149（149-A）計画 6.6 退出の後の TODO", () => {
     expect(todoQueries()).toEqual([]);
   });
 });
+
+describe("#402 AC-2: 参加者の削除の確認の注意", () => {
+  // 期待の文は、仕様（C-214）の文面をここに直接書く（labels.ts から読み込まない）
+  const DRAFT_NOTICE = "外された人が入力中なら、書きかけは消えます。";
+
+  it("#402 AC-2: ほかの参加者の「削除」で開いた確認の画面に、書きかけが消える注意の文を出す。本文（表示名）も出る", async () => {
+    const { user } = renderPage();
+    const manager = await openManager(user);
+    await user.click(
+      within(manager).getByRole("button", {
+        name: `${MEMBER.displayName}を削除`,
+      }),
+    );
+    const confirm = await screen.findByRole("dialog", { name: "参加者の削除" });
+    expect(confirm.textContent).toContain(MEMBER.displayName);
+    expect(within(confirm).getByText(DRAFT_NOTICE)).toBeTruthy();
+  });
+
+  it("#402 AC-2: 本人の「退出する」で開いた確認の画面には、この注意の文を出さない（U1）", async () => {
+    const { user } = renderPage();
+    const manager = await openManager(user);
+    await user.click(
+      within(rowOf(manager, SELF.displayName)).getByRole("button", {
+        name: "退出する",
+      }),
+    );
+    const confirm = await screen.findByRole("dialog", {
+      name: "案件からの退出",
+    });
+    expect(within(confirm).queryByText(DRAFT_NOTICE)).toBeNull();
+    expect(confirm.textContent).not.toContain("書きかけ");
+  });
+});
