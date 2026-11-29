@@ -514,3 +514,4 @@ S-17 を開いていない間（S-35 のスレッド一覧・S-07 の返信な�
 - [ADR-0033](../adr/0033-reload-page-after-access-loss.md)、[ADR-0034](../adr/0034-cross-tab-access-loss-hint.md)、[ADR-0030](../adr/0030-clear-cache-on-user-switch.md)、[ADR-0035](../adr/0035-session-user-mismatch-header.md)、[ADR-0036](../adr/0036-case-access-loss-outside-view.md)、[ADR-0038](../adr/0038-bfcache-access-check.md)
 - 設計書：[cases.md](cases.md)・[app-shell.md](app-shell.md)・[drafts.md](drafts.md)・[auth-session.md](auth-session.md)
 - テストの手順：[e2e.md](../testing/e2e.md)・[bfcache.md](../testing/bfcache.md)
+- 運用の手引き：[access-loss-guide.md](../operations/access-loss-guide.md)（Issue #402。C-214。資格を失わせる操作をするときの心がけと、相手の画面で起きること）
