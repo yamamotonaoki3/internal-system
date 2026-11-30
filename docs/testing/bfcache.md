@@ -51,7 +51,11 @@
 
 ### 確かめ方の注意（M1〜M3・M3-391。Issue #404）
 
-1. 上の観測の補助に加え、`click`・ポインター・キー、ページの出入り（`pagehide`・`pageshow`）、`online`/`offline`、`resize`、位置の記録を、**最初の回から、離れる前に**入れる。隠す前に控えた位置・画面の寸法・文書の高さと、外れた直後・少し後の位置を照らせるようにする。本文・入力値・URL の中身・認証情報は記録しない
+1. 上の観測の補助に加え、次の観測と道具の記録の点（logpoint）を、**最初の回から、離れる前に**入れる。隠す前に控えた位置・画面の寸法・文書の高さと、外れた直後・少し後の位置を照らせるようにする。本文・入力した文字の中身・パスワード・URL の中身・Cookie・認証情報は記録しない
+   - ページ内の観測：開発者ツールのコンソール、または DevTools の MCP の`evaluate_script`から、捕捉の段階の`click`・ポインター・キー、ページの出入り（`pagehide`・`pageshow`）、`online`/`offline`、`focus`/`blur`、`visibilitychange`、`resize`、`scroll`を記録する観測を入れる。包みの`hidden`・`inert`と「再試行」のボタンの出入りも観測し、位置・画面の寸法・文書の高さを定期的に記録する（Issue #404 の試行では250msごと）
+   - 守りの中の記録：`frontend/src/features/access-loss/page-restore-guard.ts`の`startVerification`（確かめの開始）・`complete`（完了）・`retryPageRestoreVerification`（再試行）・`installPageRestoreGuard`が返す解除の関数と、`frontend/src/features/access-loss/components/AccessLossBoundary.tsx`の`captureView`（表示の状態を控える）・`restoreView`（表示の状態を戻す）にlogpointを置き、起動の入口と、控えた位置・戻す目標の値を記録する。**`pagehide`の中で動く、控える所の記録は、前の文書の分として扱われて読み出せないことがある**。その場合は、離れる直前の位置の記録と、覆いが外れるときの`restoreView`の記録（戻す目標の値）を照らして、控えた値を確かめる。守りの`prepareFromIdle`は、表示の状態を控えてから包みを隠すので、後から登録した`pagehide`の観測だけでは、控えた値を確かめられない
+   - 既存の補助の範囲：`e2e/support/bfcache-observer.js`は、ページの出入りと包みの属性などを記録する。ボタンの起動・守りの試行・控えた位置は記録しないため、上の追加の記録が必要になる
+   - 取り出しと後始末：追加した記録はページ内から読み出し、確かめの結果といっしょに Issue に書く。既存の補助の記録は、上の`window.__bfcache342Observer.dump()`で取り出す。終わったら、入れた観測・logpoint・`sessionStorage`に書いた記録を消す（既存の補助の記録は`clear()`で消す）
 2. **失敗の覆いが出ている間は、マウスを画面から外し、キーにも触れない**。「再試行」にフォーカスがあると、Enter・Space でもボタンが起動し、クリックと同じ再試行の処理を通る。マウスを押した記録が無いことだけでは、再試行していない根拠にならない
 3. **覆いの間に、画面の寸法を変えない**。道具でネットワークの状態を切り替える操作が、画面の寸法の模擬の設定を解除し、`resize`を起こすことがある。ネットワークを戻す前後で寸法が変わっていないか、記録と照らす
 4. **覆いが外れた後もしばらく触らずに、位置が保たれるかを見る**。外れた直後から違っていたのか、一度戻った後の操作で動いたのかを分ける
