@@ -99,6 +99,7 @@
 ### S-05への統合（Issue #201）
 
 - `ChannelDetailView`は、見出し・説明の下に`RoomMessages`（`roomId`・`canPost`・`joined`を渡す）を置き、参加者の一覧を下に出す。メッセージの一覧・投稿・ポーリングの設計は[messages.md](messages.md)
+- **Issue #243で足したこと（C-216）**：`ChannelDetailView`だけが、`RoomMessages`に`renderAuthorProfileActions`を渡す。チャンネルのメッセージ一覧で有効な投稿者の名前からS-27を開き、カードに`features/dms`の`StartDmButton`を差し込む。既存の`selfId`で自分かを判定し、自分のカードには「DMを送る」を出さず、セッションの利用者が未確定の間も出さない。退職者は名前の文字表示と操作の制限を保ち、スレッドの投稿者名は変えない。行の表示名とIDの扱い、HTMLの構造、読み上げの既知の制限は[messages.md](messages.md)の「投稿者の名前からのプロフィールカード（Issue #243）」を参照
 - **Issue #136で足したこと**：参加者の一覧の各行（自分以外）に、`features/dms`の`StartDmButton`（「DMを送る」）を置いた。`channels`から`dms`を、`dms/index.ts`の公開部分だけを通して直接参照する（`dms`は`channels`を参照しないので循環しない）。自分の行かは`useSession`の利用者IDで判定し、セッションが届くまでは出さない（表示の制御。認可はサーバー）。押すと、新規・既存とも同じDM（S-06）に移る。詳細は [dms.md](dms.md)
 - 参加中で`canPost`が真：入力欄を出す／参加中でお知らせ専用の権限なし：入力欄の代わりに案内を出す／未参加の公開：入力欄を出さず、既存の「参加する」の案内を出す（本文は読める）
 - `channel-api.ts`の詳細のスキーマに`canPost`（必須の真偽）を足した。テストのMSWの応答（`channels.components.test.tsx`・`channels-route.test.tsx`・`frontend/src/test/server.ts`）にも`canPost`を足した
@@ -551,6 +552,7 @@
 - テスト部品：`backend/test/company-general-fixtures.ts`、`backend/test/role-fixtures.ts`、`frontend/src/test/channel-handlers.ts`
 - フロントエンド：`frontend/src/features/channels/channels.components.test.tsx`、`frontend/src/pages/ChannelsPage.test.tsx`、`frontend/src/channels-route.test.tsx`、`frontend/src/features/app-shell/navigation.channels.test.ts`
 - #201で足したテスト：`backend/src/routes/channels.can-post.test.ts`（`canPost`）、`frontend/src/features/channels/channel-detail.messages.test.tsx`（S-05の統合）
+- #243で足したテスト：`frontend/src/features/channels/channel-detail.profile-card.test.tsx`（S-05の投稿者名からカードを開く入口とDMの操作）、`frontend/src/features/messages/messages.profile-card-opt-in.test.tsx`（入口を渡した画面だけで有効にする契約）、`e2e/messages-profile-card.spec.ts`（開閉・フォーカス・表示名の維持・本人のカードとDMへの遷移）。詳細は[messages.md](messages.md)の「テストの場所」
 - E2E：`e2e/channels.spec.ts`（[e2e.md](../testing/e2e.md)）。シードは`e2e/seeds/channels.sql`・`channels-cleanup.sql`
 - #135で足したテスト：`backend/src/lib/channel-rules.test.ts`（`canInviteToChannel`）、`backend/src/services/channel.service.invite.test.ts`（判定の順と0行の後の読み直し）、`backend/src/routes/channels.invite.test.ts`（HTTPの形・同じ404・再認証・監査）、`backend/src/db/channel.repository.invite.db.test.ts`（書き込みの条件・原子性・0行）、`backend/src/lib/notification-kinds.channel-invite.test.ts`、`frontend/src/features/channels/channel-invite.test.tsx`・`frontend/src/features/notifications/notification-views.channel-invite.test.ts`、`e2e/channel-invite.spec.ts`（シードは`e2e/seeds/channel-invite.sql`・`channel-invite-cleanup.sql`）
 

@@ -90,6 +90,15 @@ export function ChannelDetailView({ channelId }: { channelId: string }) {
           // 参加中のときだけ既読にする（公開チャンネルを未参加で読んでいるだけでは、未読の対象ではない）
           onLatestMessageIdChange={data.joined ? read.markRead : undefined}
           onOpenThread={thread.open}
+          renderAuthorProfileActions={(author) =>
+            // 自分には出さない。セッションが届くまでは自分か判別できないため出さない（#243 AC-2・C-216。CaseTodoPerson と同じ）。
+            selfId === undefined || author.id === selfId ? null : (
+              <StartDmButton
+                partnerUserId={author.id}
+                partnerDisplayName={author.displayName}
+              />
+            )
+          }
         />
         {read.error !== null && (
           <Alert tone="error" role="alert">

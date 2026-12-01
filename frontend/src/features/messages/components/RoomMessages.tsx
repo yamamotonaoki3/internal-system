@@ -1,9 +1,10 @@
 // 部屋のメッセージ（一覧と入力欄）。チャンネルの詳細（S-05）から使う。DM・スレッドも同じ部品を使えるよう、channels の外に置く。
 // 入力欄は、参加していて（joined）投稿できる（canPost）ときだけ出す。
 // 文言・退職者の併記・投稿の通知は任意の props で差し替える（既定はチャンネルの動き。DM は features/dms から渡す）。
-import { useEffect } from "react";
+import { useEffect, type ReactNode } from "react";
 import { Alert } from "../../../components/Alert";
 import { useSignedInUserId } from "../../auth";
+import type { RoomMessage } from "../api/message-api";
 import { isApiError } from "../describe-error";
 import { useRoomMessages } from "../hooks/useRoomMessages";
 import type { AttachmentPublicationConfig } from "./AttachmentList";
@@ -22,6 +23,7 @@ type RoomMessagesProps = {
   cannotPostText?: string;
   /** 表示名に「退職者」を併記する投稿者の利用者ID */
   retiredAuthorIds?: readonly string[];
+  renderAuthorProfileActions?: (author: RoomMessage["author"]) => ReactNode;
   /** 自分の投稿に「編集」「削除」を出すか。投稿の権限（canPost）とは別（既定は出さない） */
   canModifyOwn?: boolean;
   /** 投稿が成功したあとに呼ぶ */
@@ -46,6 +48,7 @@ export function RoomMessages({
   emptyText,
   cannotPostText = "このチャンネルに投稿できるのは、部署のオーナーと全体管理者だけです",
   retiredAuthorIds,
+  renderAuthorProfileActions,
   canModifyOwn = false,
   onPosted,
   onDeleted,
@@ -72,6 +75,7 @@ export function RoomMessages({
         error={messages.error}
         emptyText={emptyText}
         retiredAuthorIds={retiredAuthorIds}
+        renderAuthorProfileActions={renderAuthorProfileActions}
         currentUserId={userId}
         canModifyOwn={canModifyOwn}
         canReact={canModifyOwn}

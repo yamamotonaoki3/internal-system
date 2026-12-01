@@ -45,10 +45,13 @@
 | `frontend/src/features/messages/hooks/usePostMessage.ts` | 投稿。成功したらその部屋の一覧を`invalidateQueries`で取り直し、取り直しが終わるまで送信中のままにする |
 | `frontend/src/features/messages/schemas/message-form.ts` | 入力チェック。本文の規則は`shared/message-rules.ts`を参照する【Issue #270の2つ目：`messageFormSchemaFor({ hasAttachments })`に置き換えた（添付があれば空を通す）】 |
 | `frontend/src/features/messages/components/` | `RoomMessages`（一覧と入力欄を並べる。`roomId`・`canPost`・`joined`を受け取る）・`MessageList`（読み込み中・エラー・0件・ありの4つの状態。`role="log"`・`aria-live="polite"`）・`MessageComposer`（入力欄。React Hook Form＋Zod）【Issue #136で、`RoomMessages`に任意のprops（`notFoundText`・`emptyText`・`cannotPostText`・`retiredAuthorIds`・`onPosted`・`onPostError`）を足した。既定値はチャンネルの文言と動きのままで、DMは`features/dms`から渡す。`MessageList`は`emptyText`・`retiredAuthorIds`、`MessageComposer`は`onPosted`・`onPostError`を受ける】【Issue #238で、`MessageList`が`author.isActive`が偽の投稿者の表示名に「（退職者）」を、文字だけで併記するようにした（`isRetired`＝`!isActive`または`retiredAuthorIds`に含まれる）。退職者の名前にはボタン・リンクを付けない。下の「退職者の併記（Issue #238）」】【Issue #237で、`RoomMessages`に任意のprop`onLatestMessageIdChange`を足した。表示している最新のメッセージIDが変わったときに呼ぶ（0件・取得失敗では呼ばない）。渡さなければ既存の動きのまま。既読の送信は`features/unread`が行い、`messages`は`unread`を参照しない。[unread.md](unread.md)】 |【Issue #239：`RoomMessages`が`useSignedInUserId`で利用者IDを取り、`MessageComposer`の`key`を`<利用者ID>:<部屋ID>`にして渡す。`MessageComposer`は`useDraft`・`useLeaveGuard`で下書きの復元・保存と離脱の確認を行う。元の記述は残す】【Issue #134で、1件の表示を`MessageItem`に分け、本文を`MessageBody`（マークダウン）に替えた。`MessageList`・`RoomMessages`は`currentUserId`・`canModifyOwn`を受ける】
+| `frontend/src/features/messages/components/RoomMessages.tsx`（#243） | 任意の`renderAuthorProfileActions`を受け、`MessageList`へ渡す。渡す画面は`ChannelDetailView`だけ |
+| `frontend/src/features/messages/components/MessageList.tsx`（#243） | `renderAuthorProfileActions`を各`MessageItem`へ渡す。退職者かの判定は`retired-author.ts`の`isRetiredAuthor`で行う |
+| `frontend/src/features/messages/components/MessageItem.tsx`（#243） | 内部の`MessageAuthor`が、入口を渡され、退職者でない場合だけ`ProfileCardTrigger`を出す。入口を渡された画面では、行の頭を`div`で包む。詳細は下の「投稿者の名前からのプロフィールカード（Issue #243）」 |
 | `frontend/src/features/messages/describe-error.ts` | 通信の失敗を利用者向けの文にする。`features/channels/describe-error.ts`と**内容が重複している**（下の「未実施・未決定」） |
 | `frontend/src/components/TextAreaField.tsx` | 複数行の入力欄の共通部品（`TextField`と同じ作り）。素の`textarea`にクラスを書かない規則（ADR-0015）のために足した |
 | `frontend/src/features/channels/api/channel-api.ts` | 詳細のスキーマに`canPost`を足した |
-| `frontend/src/features/channels/components/ChannelDetailView.tsx` | 見出しの下に`RoomMessages`を置いた。未参加の公開チャンネルでは、入力欄の代わりに既存の「参加する」の案内を出す |
+| `frontend/src/features/channels/components/ChannelDetailView.tsx` | 見出しの下に`RoomMessages`を置いた。未参加の公開チャンネルでは、入力欄の代わりに既存の「参加する」の案内を出す。【#243：`renderAuthorProfileActions`を渡し、自分以外の有効な投稿者のカードに`StartDmButton`を差し込む。自分の判定には既存の`selfId`を使い、セッションの利用者が未確定の間も出さない（C-216）】 |
 
 ## 不変条件：部屋の中では、コミットの順にIDが増える
 
@@ -145,7 +148,18 @@ DMの権限（`perm.dm.message.send`）は、**SQLに入れない**。固定ロ�
 - バックエンド：EP-1-01の`items[].author.isActive`を、`message.repository.ts`の`selectWithAuthor`が`users`との主キーのJOINで返す。応答に出すのは真偽だけで、本名・ステータスなどは返さない
 - フロントエンド：`message-api.ts`のzodで`isActive`を必須にする。`MessageList.tsx`の`isRetired`が、`isActive`が偽、またはDMの`retiredAuthorIds`に含まれるときに、文字だけで併記する。退職者の名前には、ボタン・リンクを付けない（プロフィール・DMへ進ませない。C-74）
 - DMの`retiredAuthorIds`は残す。同じ表示を2つの経路で出す重複の整理は#242で行う（[dms.md](dms.md)）
-- 有効な投稿者の名前にプロフィールカードを付けることは、このIssueの範囲外。画面一覧S-05の記述との食い違いとして、#243で扱う
+- 有効な投稿者の名前にプロフィールカードを付けることは、このIssueの範囲外。画面一覧S-05の記述との食い違いとして、#243で扱う【Issue #243で実装した（チャンネルのメッセージ一覧だけ。C-216）。下の節を参照。元の記述は残す】
+
+### 投稿者の名前からのプロフィールカード（Issue #243）
+
+S-05のチャンネルのメッセージ一覧で、有効な投稿者の名前からS-27を開けるようにした（2026-12-01。C-216）。既存の`features/profile/ProfileCard.tsx`の`ProfileCardTrigger`を使い、API・バックエンド・DB・社員区分・権限は変えていない。
+
+- **入口を渡した画面だけ**：任意の`renderAuthorProfileActions`を、`ChannelDetailView`から`RoomMessages` → `MessageList` → `MessageItem`へ渡す。渡すのは`ChannelDetailView`だけ。DM（S-06）・案件の部屋（S-17）・スレッド（S-05内のスレッドと`ThreadsPage`を含む）の投稿者の名前は、文字のまま
+- **主な入出力**：`renderAuthorProfileActions`は、行の`author`（`id`・`displayName`・`isActive`）を受け、カード内に足す操作の要素を返す。`MessageItem.tsx`の`MessageAuthor`が、その戻り値を`ProfileCardTrigger`の`actions`に渡す。`messages`から`dms`を参照すると既存の逆向きの依存と循環するため、`StartDmButton`は`channels`側から差し込む
+- **退職者は対象外**：`isRetiredAuthor`による既存の判定を保つ。退職者の名前は、投稿時点の表示名と「（退職者）」の文字だけで、名前のボタン・リンク・カードは付けず、カードからDMへ進む操作も出さない
+- **行の名前と本人の特定**：行の名前とボタンの名前は`author.displayName`（投稿時点のスナップショット）のまま。カードには現在の表示名を出すが、取得の後も閉じた後も行の名前を書き換えない。カードの`userId`とDMの`partnerUserId`には、ともに行の`author.id`を渡す。自分かの判定もIDで行い、同じ表示名の別人を取り違えない
+- **DMの操作**：ほかの有効な投稿者のカードには「DMを送る」を出し、その人とのS-06へ進む。自分のカードは開けるが「DMを送る」は出さない。セッションの利用者が未確定の間も出さない（C-216）。カードの中身は開いたときだけ取得する。開閉・キーボード操作・閉じた後のフォーカスの戻りは既存の`ProfileCardTrigger`が担う
+- **行の頭の要素**：`renderAuthorProfileActions`を渡された画面でだけ、名前・時刻などを包む要素を`p`から`div`にする（退職者の行も同じ）。`ProfileCardTrigger`が返す`popover`の`div`を`p`の中に入れないためである。中身の順と見た目の余白は変えず、渡さない画面は`p`のまま。読み上げに関する既知の制限（U3）は下の表に記録する
 
 ### 認可：お知らせ専用の権限（ServiceとSQLの両方）
 
@@ -226,10 +240,14 @@ DMの権限（`perm.dm.message.send`）は、**SQLに入れない**。固定ロ�
 - 添付だけの投稿（Issue #270の2つ目。C-205）：純粋関数は`backend/src/db/message-body.test.ts`・`backend/src/lib/message-rules.test.ts`。DBは`backend/src/db/message.repository.attachment-only.db.test.ts`（出口・先頭の確かめ）・`message-modify.blank.db.test.ts`（編集の条件）・`attachment.repository.db.test.ts`（結び付けの原子性）・`attachment-delete.db.test.ts`（削除の条件⑤）・`search-index.attachments.db.test.ts`。結合は`backend/src/routes/messages.attachment-only.test.ts`・`messages.edit-blank.test.ts`・`attachments.delete.test.ts`・`messages.delete-attachments.test.ts`・`search.attachments.test.ts`。競合・割り込みは`backend/src/services/attachment-only.race.test.ts`・`attachment-only.interleave.test.ts`・`message.edit-blank.interleave.test.ts`（部品は`backend/test/attachment-only-fixtures.ts`・`attachment-delete-fixtures.ts`の`interleavingDb`）。契約は`backend/src/openapi.message-body.test.ts`。画面は`frontend/src/features/messages/messages.attachment-only.test.tsx`・`messages.attachment-delete.test.tsx`・`frontend/src/pages/ThreadsPage.test.tsx`・`SearchPage.attachments.test.tsx`。E2Eは`e2e/attachment-only-post.spec.ts`（シードは`e2e/seeds/attachment-only-post.sql`・`attachment-only-post-cleanup.sql`）
 - 退職者の併記（Issue #238）：`backend/src/db/message.repository.author-active.db.test.ts`（`isActive`の値・SQLの数・実行計画）、`backend/src/routes/messages.retired-author.test.ts`、`frontend/src/features/messages/messages.retired-author.test.tsx`、`frontend/src/features/channels/channel-detail.retired-author.test.tsx`。既存の`backend/src/routes/messages.test.ts`・`messages.dm.test.ts`、`frontend/src/features/messages/messages.dm-props.test.tsx`、`frontend/src/test/message-handlers.ts`は、期待・応答に`isActive`を足した。E2Eは`e2e/messages-retired.spec.ts`（シードは`e2e/seeds/messages-retired.sql`・`messages-retired-cleanup.sql`）
 
+- 投稿者のプロフィールカード（Issue #243。C-216）：`frontend/src/features/channels/channel-detail.profile-card.test.tsx`（カードの内容・取得失敗・自分とセッション未確定時のDMの非表示・退職者・改名後も行の名前を維持・同名の別人をIDで特定・HTMLの入れ子）、`frontend/src/features/messages/messages.profile-card-opt-in.test.tsx`（入口を渡さない場合の描画・`retiredAuthorIds`・操作の差し込み）。E2Eは`e2e/messages-profile-card.spec.ts`（クリック・Enter・Esc・フォーカスの戻り・投稿時点の名前の維持・自分へのDMの非表示・IDで本人のカードとDMへ進む流れ）。シードは`e2e/seeds/messages-profile-card.sql`・`messages-profile-card-cleanup.sql`
+
 ## 未実施・未決定として記録するもの
 
 | 項目 | 状態 |
 | --- | --- |
+| **既知の制限（#243。U3・C-216）**：カードを開いたときの読み上げ | カードの`popover`は、DOM上で新着を読み上げる一覧（`role="log"`・`aria-live="polite"`）の中に置かれる。そのため、開いてカードの中身が入ると、読み上げの道具では新着として読み上げられるおそれがある。**実際の読み上げは未検証**。利用者が2026-12-01に「今回は受け入れて、文書に書く」と決定した。直すには共通部品の変更が必要で、必要なら別のIssueで扱う |
+| 投稿者の名前からのカード（S-06・S-17・スレッド） | #243の対象外。チャンネルのメッセージ一覧だけで実装した。DM・案件の部屋・スレッドの投稿者の名前は文字のまま（S-05内のスレッドを含む）。これらへ入口を追加する時期は未決定 |
 | 親#133の残りの受け入れ条件（未読、下書き、退職者の併記） | 親に残す。このIssueでは作っていない。**未読は後からIssue #237で実装した**（[unread.md](unread.md)）。**DMの「退職者」の併記だけはIssue #136で実装した**（チャンネルは#133に残す。[dms.md](dms.md)）。**チャンネルの「退職者」の併記は、後からIssue #238で実装した**（上の「退職者の併記（Issue #238）」） |【Issue #239で下書きを実装した（[drafts.md](drafts.md)）。スレッド・案件の下書きは各Issueに残す】
 | **既知の制限（#238）**：開いている間に投稿者が無効になったときの併記 | ポーリング（`after`）は表示済みの行を取り直さない。このため、メッセージ一覧を開いている間に投稿者が無効になると、表示済みの行には「（退職者）」が付かず、キャッシュが残る間は、ほかの画面へ移って戻っても同じ。再読み込み（開き直してキャッシュが作り直される）で反映される。追従は#117（リアルタイム化）で扱う |
 | 無効にした部署のチャンネルの読み取り専用 | 範囲外。部署の無効化が未実装のため。実装したら、条件付きのINSERTの条件に**部署が有効であること**を足す |
@@ -332,7 +350,8 @@ DMの権限（`perm.dm.message.send`）は、**SQLに入れない**。固定ロ�
 - Issue #155の155-A：メッセージの検索。本文を書く batch の末尾に索引の組を足した。詳細は[search.md](search.md)。ADR-0031、決定記録C-200
 - Issue #201：本Issue。親Issue #133。#200（チャンネル。`channel.repository`・EP-2-06・S-05が重なる）が先行。DM・スレッド・案件（#133の後続）が「最後のID以降」の部品を使う
 - Issue #136：DMの部屋の一覧・投稿を、この設計の上に足した（`insertIfOrdered`のDMの条件、判定の順のDMの枝、`RoomMessages`の任意のprops）。詳細は[dms.md](dms.md)。決定記録C-168
-- Issue #238：チャンネルの退職者の併記（`author.isActive`）。関連：#242（DMの`retiredAuthorIds`の整理）、#243（有効な投稿者の名前へのプロフィールカード）、#117（開いている間の追従）
+- Issue #238：チャンネルの退職者の併記（`author.isActive`）。関連：#242（DMの`retiredAuthorIds`の整理）、#243（有効な投稿者の名前へのプロフィールカード。チャンネルのメッセージ一覧だけで実装済み）、#117（開いている間の追従）
+- Issue #243：チャンネルのメッセージ一覧の有効な投稿者名からS-27を開き、自分以外にはDMの操作を出す。表示名のスナップショットと退職者の制限は保つ。決定記録C-216
 - [channels.md](channels.md)（#200）、[department-management.md](department-management.md)（#196。`rooms`・`channels`・`channel_members`の約束）
 - ADR-0004：ポーリングから始める／ADR-0006：ID・カーソル／ADR-0012：サーバー側で毎回認可する／ADR-0015：共通部品を使う／ADR-0020：ミューテーション・E2Eの実行範囲
 - 要件：1-1 AC-1〜6、1-9 AC-1、2-3 AC-4、S-05。EP-1-01・EP-1-02・EP-2-06。【Issue #134：1-3・1-5。[message-edit-markdown.md](message-edit-markdown.md)、ADR-0026、C-171】
