@@ -10,7 +10,7 @@ function readUserId(queryClient: QueryClient): string | undefined {
   return queryClient.getQueryData<SessionInfo>(authKeys.session)?.user.id;
 }
 
-function isSessionKey(queryKey: readonly unknown[]): boolean {
+export function isSessionKey(queryKey: readonly unknown[]): boolean {
   return JSON.stringify(queryKey) === JSON.stringify(authKeys.session);
 }
 

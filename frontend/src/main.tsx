@@ -16,6 +16,7 @@ import {
   createSessionUserMismatchHandler,
   expectedUserIdFor,
   installDocumentUser,
+  installSessionTrust,
   installUserSwitchGuard,
   isSessionUserConfirmationRequest,
   reportOtherUser,
@@ -79,6 +80,7 @@ setSessionUserMismatchHandler(
 );
 // 利用者が替わったら、前の利用者のキャッシュを捨てる（読み込み直すまでの二重の守り。アプリの間ずっと有効なので解除しない）
 installUserSwitchGuard(queryClient, onOtherUser);
+installSessionTrust(queryClient);
 // 資格を失って読み込み直した前の文書の知らせを、描画の前に読んで消す（#338）
 takeAccessLossNotice(queryClient);
 // ほかのタブで確定した資格の喪失の合図を受ける（#341。アプリの間ずっと有効なので解除しない）。

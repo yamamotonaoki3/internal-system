@@ -150,6 +150,8 @@
     "frontend/src/services/api-client.ts",
     "frontend/src/features/auth/api/auth-api.ts",
     "frontend/src/features/auth/session-user-mismatch-handler.ts",
+    "frontend/src/features/auth/session-trust.ts",
+    "frontend/src/features/auth/components/RequireAuth.tsx",
     "frontend/src/features/cases/api/case-api.ts",
     "!**/*.test.ts",
     "!**/*.test.tsx"
