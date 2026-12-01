@@ -4,8 +4,10 @@
 // 削除済みの投稿は、返信が残っているときだけ付ける（既存の返信を見られる）。
 // 本文のない投稿（添付だけ。API の body が空文字。#270）は、本文の段を出さない。
 // 添付（#140）は本文の下に出す。削除済みには出さない。自分の投稿（canModify）の添付には、1件ずつの削除を付ける（#270）。
-import { useState } from "react";
+// 呼び出し側が renderAuthorProfileActions を渡したときだけ、有効な投稿者の名前からカードを開く（#243。チャンネルだけ）。カードは div を含むため、そのときは行の頭を p ではなく div で包む。
+import { useState, type ReactNode } from "react";
 import { Button } from "../../../components/Button";
+import { ProfileCardTrigger } from "../../profile";
 import type { RoomMessage } from "../api/message-api";
 import { formatMessageTime } from "../format-time";
 import { DeleteMessageDialog } from "./DeleteMessageDialog";
@@ -18,6 +20,8 @@ type MessageItemProps = {
   message: RoomMessage;
   /** 「（退職者）」を併記するか */
   retired: boolean;
+  /** あれば、退職者でない投稿者の名前をプロフィールカード（S-27）を開くボタンにし、戻り値をカードに足す。なければ文字だけ（DM・案件の部屋・スレッドは今のまま） */
+  renderAuthorProfileActions?: (author: RoomMessage["author"]) => ReactNode;
   /** 自分の投稿を編集・削除できる状態か（投稿者が自分で、部屋が許すとき）。削除済みには出さない */
   canModify: boolean;
   /** スレッドを開く（親のメッセージの ID を渡す）。なければスレッドのボタンを出さない */
@@ -30,6 +34,25 @@ type MessageItemProps = {
   /** 削除が成功したあとに呼ぶ（画面ごとの取り直しのため。省略できる） */
   onDeleted?: () => void;
 };
+
+function MessageAuthor({
+  author,
+  retired,
+  renderAuthorProfileActions,
+}: Pick<MessageItemProps, "retired" | "renderAuthorProfileActions"> & {
+  author: RoomMessage["author"];
+}) {
+  const linkAuthor = !retired && renderAuthorProfileActions !== undefined;
+  return linkAuthor ? (
+    <ProfileCardTrigger
+      userId={author.id}
+      displayName={author.displayName}
+      actions={renderAuthorProfileActions(author)}
+    />
+  ) : (
+    <span className="font-bold">{author.displayName}</span>
+  );
+}
 
 function ThreadButton({
   message,
@@ -131,6 +154,7 @@ function MessageContent({
 export function MessageItem({
   message,
   retired,
+  renderAuthorProfileActions,
   canModify,
   onOpenThread,
   canReact = false,
@@ -141,10 +165,16 @@ export function MessageItem({
   const [mode, setMode] = useState<"view" | "edit" | "delete">("view");
   const [localPickerOpen, setLocalPickerOpen] = useState(false);
   const close = () => setMode("view");
+  const Header: "p" | "div" =
+    renderAuthorProfileActions === undefined ? "p" : "div";
   return (
     <li className="mb-3">
-      <p className="text-sm">
-        <span className="font-bold">{message.author.displayName}</span>
+      <Header className="text-sm">
+        <MessageAuthor
+          author={message.author}
+          retired={retired}
+          renderAuthorProfileActions={renderAuthorProfileActions}
+        />
         {retired && <span className="text-text-muted">（退職者）</span>}{" "}
         <time dateTime={message.createdAt} className="text-text-muted">
           {formatMessageTime(message.createdAt)}
@@ -152,7 +182,7 @@ export function MessageItem({
         {message.editedAt !== null && (
           <span className="text-text-muted">（編集済み）</span>
         )}
-      </p>
+      </Header>
       <MessageContent
         message={message}
         editing={mode === "edit"}
