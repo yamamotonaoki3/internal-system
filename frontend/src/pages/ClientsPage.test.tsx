@@ -116,7 +116,11 @@ describe("#412: 取引先の操作名と重複の表示", () => {
     await waitFor(() => expect(code.getAttribute("aria-invalid")).toBe("true"));
     const describedBy = code.getAttribute("aria-describedby");
     expect(describedBy).toBeTruthy();
-    expect(document.getElementById(describedBy ?? "")?.textContent).toBe(
+    expect(
+      (describedBy ?? "")
+        .split(/\s+/)
+        .map((id) => document.getElementById(id)?.textContent),
+    ).toContain(
       "同じ取引先コードの取引先があります。別のコードを入力してください",
     );
     expect(name.getAttribute("aria-invalid")).not.toBe("true");

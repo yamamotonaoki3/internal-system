@@ -141,7 +141,11 @@ describe("#207 AC-1: ClientForm の保存失敗の示し方", () => {
 function expectLinkedError(field: HTMLElement, message: string) {
   const describedBy = field.getAttribute("aria-describedby");
   expect(describedBy).toBeTruthy();
-  expect(document.getElementById(describedBy ?? "")?.textContent).toBe(message);
+  expect(
+    (describedBy ?? "")
+      .split(/\s+/)
+      .map((id) => document.getElementById(id)?.textContent),
+  ).toContain(message);
 }
 
 describe("#412 AC-3: 重複を描画中の入力欄に結び付ける", () => {
