@@ -20,6 +20,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AccessLossBoundary } from "../features/access-loss";
 import { getPageRestoreState } from "../features/access-loss/page-restore-guard";
 import { RequireAuth } from "../features/auth/components/RequireAuth";
+import { SessionCheckFailureNotice } from "../features/auth/components/SessionCheckFailureNotice";
 import { restoreBeforeUnload } from "../features/leave-guard";
 import { TEST_USER } from "../test/auth-handlers";
 import {
@@ -243,6 +244,7 @@ async function renderCaseScreen(
               path="/cases/:caseId"
               element={
                 <RequireAuth>
+                  <SessionCheckFailureNotice />
                   <CaseDetailPage />
                 </RequireAuth>
               }
@@ -392,6 +394,15 @@ describe("#391 AC-1・AC-2・AC-3 計画 8-4 すべての通信が失敗する�
 });
 
 describe("#391 AC-4 計画 8-4 対照", () => {
+  function expectSessionFailureNotice() {
+    expect(
+      screen.getByText(
+        "ログイン状態の確認に失敗しました。通信の状態を確かめて、もう一度お試しください。入力した内容は残っています。",
+      ),
+    ).toBeTruthy();
+    // 覆われている場合も、同じ知らせが文書の中に残っていることを確かめる。
+    expect(screen.getByText("確認し直す", { selector: "button" })).toBeTruthy();
+  }
   it("#355 AC-2・AC-6（#391 AC-4 の対照を置き換え）: 方針を登録していても、復元でない（覆っていない）ときのセッションの取得の通信の失敗は、待たされずに Query に届く。認証の枠は子を外さず、同じ入力要素と値が残る", async () => {
     const page = await renderCaseScreen(3913);
     const sessionBefore = page.client.getQueryData(["auth", "session"]);
@@ -404,6 +415,7 @@ describe("#391 AC-4 計画 8-4 対照", () => {
     expect(session?.status).toBe("error");
     expect(session?.data).toBe(sessionBefore);
     expectSameInput(page);
+    expectSessionFailureNotice();
     expect(screen.queryByText(SESSION_CHECK_FAILED)).toBeNull();
   });
 
@@ -420,6 +432,7 @@ describe("#391 AC-4 計画 8-4 対照", () => {
     expect(session?.status).toBe("error");
     expect(session?.data).toBe(sessionBefore);
     expectSameInput(page);
+    expectSessionFailureNotice();
     expect(screen.queryByText(SESSION_CHECK_FAILED)).toBeNull();
     expect(isCovered(page.wrapper)).toBe(true);
   });
@@ -436,6 +449,7 @@ describe("#391 AC-4 計画 8-4 対照", () => {
     expect(session?.status).toBe("error");
     expect(session?.data).toBe(sessionBefore);
     expectSameInput(page);
+    expectSessionFailureNotice();
     expect(screen.queryByText(SESSION_CHECK_FAILED)).toBeNull();
   });
 });
