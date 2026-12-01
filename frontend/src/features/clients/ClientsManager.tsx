@@ -5,6 +5,7 @@ import { Alert } from "../../components/Alert";
 import { Button } from "../../components/Button";
 import { TextField } from "../../components/TextField";
 import { isConflictError, type ApiError } from "../../services/api-client";
+import { useSignedInUserId } from "../auth";
 import {
   createClient,
   deactivateClient,
@@ -14,12 +15,14 @@ import {
   type ClientListOptions,
 } from "./client-api";
 import { ClientForm } from "./ClientForm";
+import { invalidateClientDependents } from "./invalidate-client-dependents";
 import { clientKeys } from "./query-keys";
 
 type Editor = { kind: "create" } | { kind: "rename"; client: Client } | null;
 
 export function ClientsManager() {
   const queryClient = useQueryClient();
+  const userId = useSignedInUserId();
   const [searchInput, setSearchInput] = useState("");
   const [search, setSearch] = useState("");
   const [searchError, setSearchError] = useState<string | null>(null);
@@ -51,7 +54,7 @@ export function ClientsManager() {
       return deactivateClient(action.client.id, action.client.version);
     },
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: clientKeys.all });
+      await invalidateClientDependents(queryClient, userId);
     },
   });
 

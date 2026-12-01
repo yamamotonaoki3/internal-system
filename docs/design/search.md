@@ -382,6 +382,8 @@ ADR-0026 の許可リストの書式の記号を除き、文字は残す。画�
 
 - `CaseSearchResults`を、`SearchPage`のメッセージの結果の上に置く。`q`だけで取り、`key`は語だけ（部屋・期間を変えても作り直さない）
 - 行：件名（`HighlightedExcerpt`で一致を強調。文字として描く）・案件番号・状態（進行中／終了）・取引先名・担当部署の名前・納期。件名を押すと`/cases/<案件の ID>`（S-17）
+- 取引先名は `frontend/src/features/search/components/CaseSearchResults.tsx` の `CaseRow` で、`features/cases/index.ts` から公開した `nameWithMark`（定義は `features/cases/labels.ts`）を使って表示する。`client.isActive` が `false` なら名前の直後に「（無効）」を付け、`true` なら名前だけを出す（#409）
+- 担当部署には付けない（#409 の範囲の外。要件 5-7 AC-4 は取引先について）
 - 状態：読み込み中（「案件を読み込み中です」）・0件（「一致する案件はありません」）・失敗と再試行（「案件を検索できませんでした」。失敗したら取得済みの行も出さない。再試行は1ページ目から）・さらに表示。応答が zod の検証に合わないときも失敗として扱う
 - 取得の決まりはメッセージの区画と同じ（毎回1ページ目から取り直す・`signal`で取り消す・`staleTime: 0`・`gcTime: 0`・`retry: false`・`placeholderData`なし）。`isParticipant`がいまの参加で変わるため
 - **2つの区画は独立**：片方の取得・失敗・再試行・作り直しで、もう片方の取得は止まらず、表示も残る
@@ -417,6 +419,7 @@ ADR-0026 の許可リストの書式の記号を除き、文字は残す。画�
   - 単体：`backend/src/lib/case-number-search.test.ts`（`caseNumberSearchKey`）
   - API：`backend/src/routes/search.cases.test.ts`、`services/search.service.cases.test.ts`、`openapi.search.cases.test.ts`
   - 画面：`frontend/src/pages/SearchPage.cases.test.tsx`、`SearchPage.cases.accessLoss.test.tsx`、`frontend/src/features/cases/hooks/useCaseWrites.search-forget.cases.test.ts`。モックは`frontend/src/test/search-handlers.ts`
+  - #409 の画面：`frontend/src/pages/SearchPage.cases.inactive-client.test.tsx`（AC-2。無効な取引先には「（無効）」を付け、有効な取引先には付けない。担当部署だけが無効でも印を付けない）、`frontend/src/pages/ClientsPage.dependents.test.tsx`（AC-1。取引先の変更成功後に、検索の案件の区画も取り直しの対象にする。失敗時と利用者IDがない場合は対象にしない）
   - E2E：`e2e/search-cases.spec.ts`（[e2e.md](../testing/e2e.md)）
 - 添付だけの投稿（#270の2つ目。C-205）：`backend/src/db/search-index.attachments.db.test.ts`（本文なしの写しを作らない・目印の写しを消す・添付の名前の写しは作る・`reindexMessages`・編集で空にする／足す）、`backend/src/routes/search.attachments.test.ts`、画面`frontend/src/pages/SearchPage.attachments.test.tsx`
 - E2E：`e2e/search.spec.ts`（シードは`e2e/seeds/search.sql`、後始末は`search-cleanup.sql`。155-B の事例も同じ spec。155-C で、`search-cleanup.sql`に件名の写しの後始末を足した。[e2e.md](../testing/e2e.md)）
@@ -451,6 +454,7 @@ ADR-0026 の許可リストの書式の記号を除き、文字は残す。画�
 ## 関係するIssue・ADR
 
 - Issue #270の2つ目：本文のない投稿（添付だけの投稿）は本文の写しを作らない。決定記録C-205。目印は[messages.md](messages.md)の「添付だけの投稿と本文の目印」
+- Issue #409：検索の案件の結果に無効な取引先の印を表示する。取引先の変更成功後のキャッシュの取り直しは[client-management.md](client-management.md)を参照
 - Issue #155（155-A・155-B・155-C）、#356（全社員公開アーカイブの検索）・#357（TODO の検索）、#160（本番での確認と適用・実測）、#353（本番で索引を作る経路）、#350（本物の D1 での確認）、#323（資格を失ったときの後片付け）、#270（添付の削除。1つ目で実装し、索引の組を足した。添付だけの投稿は2つ目。決定記録C-204）
 - ADR-0010（FTS5 trigram）、ADR-0031（手で書く migration・既存の分の登録）、ADR-0026（マークダウンの許可リスト）、ADR-0030（利用者の切り替え）、ADR-0006（カーソル）、ADR-0012（毎回サーバー側で認可）
 - 決定記録 C-152・C-200・C-201（155-B）・C-202（155-C）、C-199（再編集の文の上限）、C-168（`instr`）、C-90（1〜100文字）、C-94・C-117（未参加の公開チャンネル・案件番号の前方一致）、C-120（案件番号の正規化）、C-87・C-89（結果の概要）
