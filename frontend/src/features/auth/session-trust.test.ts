@@ -107,6 +107,33 @@ afterEach(async () => {
 });
 
 describe("#355 T1 一時的な失敗と表示の判定", () => {
+  it.each([401, 403, 404, 409, 429])(
+    "#355 変異 T1 AC-3: HTTP %s は NETWORK_ERROR の印があっても、一時的な失敗ではない",
+    (status) => {
+      expect(isTransientSessionFailure({ status, code: "NETWORK_ERROR" })).toBe(
+        false,
+      );
+    },
+  );
+
+  it.each([
+    ["null", null],
+    ["undefined", undefined],
+    ["文字列", "[UNIT_TEST]355不明な失敗"],
+  ])(
+    "#355 変異 T2 AC-3: データと信頼があっても、失敗が %s なら例外を投げず隠す",
+    (_label, error) => {
+      expect(
+        sessionGateOf({
+          isError: true,
+          error,
+          data: SESSION_355,
+          trusted: true,
+        }),
+      ).toEqual({ kind: "unconfirmed" });
+    },
+  );
+
   it.each([
     ["通信の失敗・時間切れ", { status: 0, code: "NETWORK_ERROR" }],
     ["500", { status: 500, code: "INTERNAL_ERROR" }],
@@ -242,6 +269,272 @@ describe("#355 T1 一時的な失敗と表示の判定", () => {
 });
 
 describe("#355 T1 信頼の見張り", () => {
+  it("#355 変異 T3 AC-3: 確かめの処理中に Query を作り直し、成功を書いても、続く確かめの通信の失敗では隠す", async () => {
+    const { client, world } = await fetched();
+    watch(client);
+    const end = beginSessionConfirmation();
+    client.removeQueries({ queryKey: KEY, exact: true });
+    expect(client.getQueryState(KEY)).toBeUndefined();
+    client.setQueryData(KEY, SESSION_355);
+    expect(isSessionTrusted()).toBe(true);
+
+    world.answer = "network";
+    await client.refetchQueries({ queryKey: KEY, exact: true });
+    end();
+
+    expect(client.getQueryState(KEY)).toMatchObject({
+      status: "error",
+      fetchStatus: "idle",
+      data: SESSION_355,
+    });
+    expect(isSessionTrusted()).toBe(false);
+  });
+
+  it("#355 変異 T3 AC-3・AC-4: 確かめ終了後の取得を Query ごと取り除くと、作り直した Query の最初の通常取得の失敗には追跡を持ち越さない", async () => {
+    const { client, world } = await fetched();
+    watch(client);
+    const end = beginSessionConfirmation();
+    const hold = hold355();
+    world.holds.push(hold.promise);
+    const pending = client.refetchQueries({ queryKey: KEY, exact: true });
+    await waitFor(() => expect(world.holds).toHaveLength(0));
+    expect(client.getQueryState(KEY)?.fetchStatus).toBe("fetching");
+    end();
+    client.removeQueries({ queryKey: KEY, exact: true });
+    hold.release();
+    await pending;
+    expect(client.getQueryState(KEY)).toBeUndefined();
+
+    world.answer = "network";
+    expect(
+      await failureOf355(
+        client.fetchQuery({ queryKey: KEY, queryFn: fetchSession }),
+      ),
+    ).toMatchObject({ status: 0, code: "NETWORK_ERROR" });
+
+    const state = client.getQueryState(KEY);
+    expect(state).toMatchObject({
+      status: "error",
+      fetchStatus: "idle",
+      data: undefined,
+    });
+    expect(isSessionTrusted()).toBe(true);
+    expect(
+      sessionGateOf({
+        isError: true,
+        error: state?.error,
+        data: undefined,
+        trusted: isSessionTrusted(),
+      }),
+    ).toEqual({ kind: "unconfirmed" });
+  });
+
+  it("#355 変異 T4 AC-3: 別 Query と同じ接頭辞の Query が先にあっても、登録時のセッション取得を決着まで追う", async () => {
+    const world = respondSession355();
+    const client = client355();
+    client.setQueryData(["test", "other"], "[UNIT_TEST]355別Query");
+    client.setQueryData([...KEY, "other"], "[UNIT_TEST]355同じ接頭辞");
+    await client.fetchQuery({ queryKey: KEY, queryFn: fetchSession });
+    const hold = hold355();
+    world.answer = "network";
+    world.holds.push(hold.promise);
+    const pending = client.refetchQueries({ queryKey: KEY, exact: true });
+    await waitFor(() => expect(world.holds).toHaveLength(0));
+    expect(client.getQueryState(KEY)?.fetchStatus).toBe("fetching");
+
+    watch(client);
+    expect(isSessionTrusted()).toBe(true);
+    hold.release();
+    await pending;
+
+    expect(client.getQueryState(KEY)).toMatchObject({
+      status: "error",
+      fetchStatus: "idle",
+    });
+    expect(isSessionTrusted()).toBe(false);
+  });
+
+  it("#355 変異 T5 AC-3: 登録時から隠す状態なら、通常の403と確かめの通信の失敗では再通知せず、成功で一度だけ通知する", async () => {
+    const { client, world } = await fetched();
+    world.answer = 403;
+    await client.refetchQueries({ queryKey: KEY, exact: true });
+    watch(client);
+    expect(isSessionTrusted()).toBe(false);
+    const listener = vi.fn();
+    stops.push(subscribeSessionTrust(listener));
+
+    await client.refetchQueries({ queryKey: KEY, exact: true });
+    expect(isSessionTrusted()).toBe(false);
+    expect(listener).not.toHaveBeenCalled();
+
+    const end = beginSessionConfirmation();
+    world.answer = "network";
+    await client.refetchQueries({ queryKey: KEY, exact: true });
+    end();
+    expect(isSessionTrusted()).toBe(false);
+    expect(listener).not.toHaveBeenCalled();
+
+    world.answer = "success";
+    await client.refetchQueries({ queryKey: KEY, exact: true });
+    expect(isSessionTrusted()).toBe(true);
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it("#355 変異 T6 AC-2・AC-3: 古い登録の解除は、新しい登録の信頼と進行中の確かめを変えず、その後の通常の一時的な失敗では表示を保つ", async () => {
+    const { client: first, world } = await fetched();
+    const oldStop = watch(first);
+    const second = client355();
+    second.setQueryData(KEY, SESSION_355);
+    watch(second);
+    const end = beginSessionConfirmation();
+    const hold = hold355();
+    world.answer = "network";
+    world.holds.push(hold.promise);
+    const pending = second.refetchQueries({ queryKey: KEY, exact: true });
+    await waitFor(() => expect(world.holds).toHaveLength(0));
+    const listener = vi.fn();
+    stops.push(subscribeSessionTrust(listener));
+
+    oldStop();
+    expect(isSessionTrusted()).toBe(true);
+    expect(listener).not.toHaveBeenCalled();
+    expect(second.getQueryState(KEY)?.fetchStatus).toBe("fetching");
+    hold.release();
+    await pending;
+    end();
+    expect(second.getQueryState(KEY)?.status).toBe("error");
+    expect(isSessionTrusted()).toBe(false);
+
+    world.answer = "success";
+    await second.refetchQueries({ queryKey: KEY, exact: true });
+    expect(isSessionTrusted()).toBe(true);
+    world.answer = "network";
+    await second.refetchQueries({ queryKey: KEY, exact: true });
+    expect(second.getQueryState(KEY)?.status).toBe("error");
+    expect(isSessionTrusted()).toBe(true);
+  });
+
+  it("#355 変異 T7 AC-3: 聞き手Aだけを繰り返し解除しても、信頼の変更は聞き手Bだけに一度届く", async () => {
+    const { client, world } = await fetched();
+    watch(client);
+    const listenerA = vi.fn();
+    const listenerB = vi.fn();
+    const stopA = subscribeSessionTrust(listenerA);
+    stops.push(stopA, subscribeSessionTrust(listenerB));
+
+    stopA();
+    stopA();
+    world.answer = 403;
+    await client.refetchQueries({ queryKey: KEY, exact: true });
+
+    expect(isSessionTrusted()).toBe(false);
+    expect(listenerA).not.toHaveBeenCalled();
+    expect(listenerB).toHaveBeenCalledTimes(1);
+  });
+
+  it("#355 変異 T8 AC-3: 再登録の前の確かめの終わりを初めて知らせても、新しい登録の取得を追跡し、その通信の失敗で隠す", async () => {
+    const { client: first, world } = await fetched();
+    watch(first);
+    const oldEnd = beginSessionConfirmation();
+    const second = client355();
+    second.setQueryData(KEY, SESSION_355);
+    watch(second);
+    const end = beginSessionConfirmation();
+    const hold = hold355();
+    world.answer = "network";
+    world.holds.push(hold.promise);
+    const pending = second.refetchQueries({ queryKey: KEY, exact: true });
+    await waitFor(() => expect(world.holds).toHaveLength(0));
+    expect(first.getQueryState(KEY)?.fetchStatus).toBe("idle");
+
+    oldEnd();
+    expect(second.getQueryState(KEY)?.fetchStatus).toBe("fetching");
+    expect(isSessionTrusted()).toBe(true);
+    hold.release();
+    await pending;
+    end();
+
+    expect(second.getQueryState(KEY)?.status).toBe("error");
+    expect(isSessionTrusted()).toBe(false);
+  });
+
+  it.each(["fetching", "paused"] as const)(
+    "#355 変異 T9 AC-3: 確かめの終わりでは別 Query の idle を使わず、本物のセッションの %s が通信の失敗で決着するまで追う",
+    async (state) => {
+      const world = respondSession355();
+      const client = client355();
+      client.setQueryData(["test", "other"], "[UNIT_TEST]355別Query");
+      client.setQueryData([...KEY, "other"], "[UNIT_TEST]355同じ接頭辞");
+      await client.fetchQuery({ queryKey: KEY, queryFn: fetchSession });
+      mountClient(client);
+      watch(client);
+      const end = beginSessionConfirmation();
+      const hold = hold355();
+      world.answer = "network";
+      world.holds.push(hold.promise);
+      if (state === "paused") onlineManager.setOnline(false);
+      const pending = client.refetchQueries({ queryKey: KEY, exact: true });
+      expect(client.getQueryState(KEY)?.fetchStatus).toBe(state);
+
+      end();
+      expect(isSessionTrusted()).toBe(true);
+      onlineManager.setOnline(true);
+      await waitFor(() => expect(world.holds).toHaveLength(0));
+      hold.release();
+      await pending;
+      await waitFor(() =>
+        expect(client.getQueryState(KEY)).toMatchObject({
+          status: "error",
+          fetchStatus: "idle",
+        }),
+      );
+      expect(isSessionTrusted()).toBe(false);
+    },
+  );
+
+  it("#355 変異 T10 AC-4: Query がないまま確かめを始めて終えても、例外を投げず確認中になる", () => {
+    const client = client355();
+    watch(client);
+    const end = beginSessionConfirmation();
+
+    expect(end).not.toThrow();
+    expect(client.getQueryState(KEY)).toBeUndefined();
+    expect(
+      sessionGateOf({
+        isError: false,
+        error: null,
+        data: undefined,
+        trusted: isSessionTrusted(),
+      }),
+    ).toEqual({ kind: "checking" });
+  });
+
+  it("#355 変異 T10 AC-2・AC-3: データありの idle で確かめを終えた後は、次の通常取得の通信の失敗でも信頼と表示を保つ", async () => {
+    const { client, world } = await fetched();
+    watch(client);
+    expect(client.getQueryState(KEY)?.fetchStatus).toBe("idle");
+    const end = beginSessionConfirmation();
+    end();
+    world.answer = "network";
+
+    await client.refetchQueries({ queryKey: KEY, exact: true });
+
+    expect(client.getQueryState(KEY)).toMatchObject({
+      status: "error",
+      fetchStatus: "idle",
+      data: SESSION_355,
+    });
+    expect(isSessionTrusted()).toBe(true);
+    expect(
+      sessionGateOf({
+        isError: true,
+        error: client.getQueryState(KEY)?.error,
+        data: SESSION_355,
+        trusted: isSessionTrusted(),
+      }),
+    ).toEqual({ kind: "ready", session: SESSION_355 });
+  });
+
   it("#355 AC-3: 見張りを登録していない間、isSessionTrusted は false", () => {
     expect(isSessionTrusted()).toBe(false);
     const stop = watch(client355());
