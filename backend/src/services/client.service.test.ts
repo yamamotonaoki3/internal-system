@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import type { ClientRepository } from "../db/client.repository";
+import {
+  DuplicateClientError,
+  type ClientRepository,
+} from "../db/client.repository";
 import type { RoleAssignmentRepository } from "../db/role-assignment.repository";
 import { ROLE_IDS } from "../lib/permissions";
+import { AppError } from "../lib/app-error";
 import { createClientService } from "./client.service";
 
 const actor = { userId: "testuser_192_cas", traceId: "unit_test_192_cas" };
@@ -83,6 +87,25 @@ function serviceFor207(found: typeof current) {
 }
 
 describe("#207 AC-1: client.service の保存内容と拒否", () => {
+  it("#412 AC-3: 見分けられない重複は、fields を付けずに従来の文言の 409", async () => {
+    const { repository, service } = serviceFor207(current);
+    const duplicate = new DuplicateClientError(null);
+    repository.create.mockRejectedValueOnce(duplicate);
+    const saving = service.create(actor, {
+      code: "QAA",
+      name: "[UNIT_TEST_412]UnknownDuplicate",
+    });
+    await expect(saving).rejects.toBeInstanceOf(AppError);
+    await expect(saving).rejects.toMatchObject({
+      code: "CONFLICT",
+      status: 409,
+      userMessage:
+        "同じ名前またはコードの取引先があります。内容を確かめてください",
+      cause: duplicate,
+    });
+    await expect(saving).rejects.toHaveProperty("details", {});
+  });
+
   it("#207 AC-1: 登録は前後の空白を除いた名前で保存する", async () => {
     const { repository, service } = serviceFor207(current);
     await service.create(actor, {

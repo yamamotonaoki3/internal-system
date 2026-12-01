@@ -166,7 +166,11 @@ function expectInvalidated(queryClient: QueryClient, invalidated: boolean) {
 
 async function changeName() {
   const row = await screen.findByRole("row", { name: /TST/ });
-  fireEvent.click(within(row).getByRole("button", { name: "名前を変更" }));
+  fireEvent.click(
+    within(row).getByRole("button", {
+      name: "テスト商事 [UNIT_TEST]の名前を変更",
+    }),
+  );
   const editor = screen.getByRole("region", { name: "取引先名の変更" });
   fireEvent.change(within(editor).getByRole("textbox", { name: "取引先名" }), {
     target: { value: "変更後テスト商事 [UNIT_TEST]" },
@@ -242,7 +246,11 @@ describe("#409 AC-1 取引先の変更による関連キャッシュの取り直
     const { queryClient } = renderPage();
     const row = await screen.findByRole("row", { name: /TST/ });
     expectInvalidated(queryClient, false);
-    fireEvent.click(within(row).getByRole("button", { name: "無効にする" }));
+    fireEvent.click(
+      within(row).getByRole("button", {
+        name: "テスト商事 [UNIT_TEST]を無効にする",
+      }),
+    );
     await expectDeactivated();
     expectInvalidated(queryClient, true);
     expect(
@@ -305,7 +313,11 @@ describe("#409 AC-1 取引先の変更による関連キャッシュの取り直
     const row = await screen.findByRole("row", { name: /TST/ });
     expect(queryClient.getQueryState(authKeys.session)).toBeUndefined();
     expectInvalidated(queryClient, false);
-    fireEvent.click(within(row).getByRole("button", { name: "無効にする" }));
+    fireEvent.click(
+      within(row).getByRole("button", {
+        name: "テスト商事 [UNIT_TEST]を無効にする",
+      }),
+    );
     await expectDeactivated();
     expect(
       queryClient.getQueryState(caseRequestChoiceKeys.clients)?.isInvalidated,

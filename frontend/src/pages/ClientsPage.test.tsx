@@ -62,6 +62,72 @@ function list(items: Client[], nextCursor: string | null = null) {
   );
 }
 
+describe("#412: 取引先の操作名と重複の表示", () => {
+  it("#412 AC-2: 操作のボタンの読み上げの名前に、取引先名が入る", async () => {
+    list([alpha, internal]);
+    renderPage();
+    const row = await screen.findByRole("row", { name: /ABC/ });
+    expect(
+      within(row).getByRole("button", { name: "testclient_alphaの名前を変更" })
+        .textContent,
+    ).toBe("名前を変更");
+    expect(
+      within(row).getByRole("button", { name: "testclient_alphaを無効にする" })
+        .textContent,
+    ).toBe("無効にする");
+    const intRow = screen.getByRole("row", { name: /INT/ });
+    expect(
+      within(intRow).getByRole("button", { name: "社内の名前を変更" })
+        .textContent,
+    ).toBe("名前を変更");
+    expect(
+      within(intRow).queryByRole("button", { name: "社内を無効にする" }),
+    ).toBeNull();
+  });
+
+  it("#412 AC-3: 登録の重複 409 は、該当の欄に出て、フォームは開いたまま", async () => {
+    list([internal]);
+    server.use(
+      http.post("/api/admin/clients", () =>
+        HttpResponse.json(
+          {
+            code: "CONFLICT",
+            message:
+              "同じ取引先コードの取引先があります。別のコードを入力してください",
+            fields: ["code"],
+          },
+          { status: 409 },
+        ),
+      ),
+    );
+    renderPage();
+    await screen.findByText("社内");
+    fireEvent.click(screen.getByRole("button", { name: "取引先を登録" }));
+    const editor = screen.getByRole("region", { name: "取引先の登録" });
+    const code = within(editor).getByRole("textbox", {
+      name: "取引先コード",
+    }) as HTMLInputElement;
+    const name = within(editor).getByRole("textbox", {
+      name: "取引先名",
+    }) as HTMLInputElement;
+    fireEvent.change(code, { target: { value: "ABC" } });
+    fireEvent.change(name, { target: { value: "[UNIT_TEST_412]登録待ち" } });
+    fireEvent.click(within(editor).getByRole("button", { name: "登録" }));
+    await waitFor(() => expect(code.getAttribute("aria-invalid")).toBe("true"));
+    const describedBy = code.getAttribute("aria-describedby");
+    expect(describedBy).toBeTruthy();
+    expect(document.getElementById(describedBy ?? "")?.textContent).toBe(
+      "同じ取引先コードの取引先があります。別のコードを入力してください",
+    );
+    expect(name.getAttribute("aria-invalid")).not.toBe("true");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("region", { name: "取引先の登録" })).toBe(editor);
+    expect(code.value).toBe("ABC");
+    expect(name.value).toBe("[UNIT_TEST_412]登録待ち");
+    expect(screen.queryByRole("row", { name: /登録待ち/ })).toBeNull();
+  });
+});
+
 describe("#192 取引先管理画面（5-7）", () => {
   it("#192 AC-7（5-7 AC-11）: 読込中と空一覧を区別する", async () => {
     let release: (() => void) | undefined;
@@ -352,7 +418,9 @@ describe("#298 AC-5: 無効化の 409 は、コードが CONFLICT のときだ�
     );
     renderPage();
     const row = await screen.findByRole("row", { name: /ABC/ });
-    fireEvent.click(within(row).getByRole("button", { name: "無効にする" }));
+    fireEvent.click(
+      within(row).getByRole("button", { name: "testclient_alphaを無効にする" }),
+    );
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain(
       "無効にできませんでした。時間をおいて、もう一度お試しください。",
@@ -420,7 +488,11 @@ describe("#192 AC-7（5-7 AC-2・AC-6）: 失敗時の入力と一覧", () => {
       );
       renderPage();
       const row = await screen.findByRole("row", { name: /ABC/ });
-      fireEvent.click(within(row).getByRole("button", { name: "無効にする" }));
+      fireEvent.click(
+        within(row).getByRole("button", {
+          name: "testclient_alphaを無効にする",
+        }),
+      );
       const alert = await screen.findByRole("alert");
       expect(alert.textContent).not.toContain(
         "internal_details_must_not_appear",
@@ -437,12 +509,12 @@ describe("#192 AC-7（5-7 AC-2・AC-6）: 失敗時の入力と一覧", () => {
       ).toBeTruthy();
       expect(
         within(screen.getByRole("row", { name: /ABC/ })).getByRole("button", {
-          name: "無効にする",
+          name: "testclient_alphaを無効にする",
         }),
       ).toBeTruthy();
       fireEvent.click(
         within(screen.getByRole("row", { name: /ABC/ })).getByRole("button", {
-          name: "無効にする",
+          name: "testclient_alphaを無効にする",
         }),
       );
       await waitFor(() => expect(requests).toHaveLength(2));
@@ -590,7 +662,9 @@ describe("#192 AC-2・AC-3・AC-7（5-7 AC-2・AC-3・AC-6）: 保存失敗後�
     );
     renderPage();
     const row = await screen.findByRole("row", { name: /ABC/ });
-    fireEvent.click(within(row).getByRole("button", { name: "名前を変更" }));
+    fireEvent.click(
+      within(row).getByRole("button", { name: "testclient_alphaの名前を変更" }),
+    );
     const name = screen.getByRole("textbox", { name: "取引先名" });
     fireEvent.change(name, { target: { value: "testclient_renamed" } });
     fireEvent.click(screen.getByRole("button", { name: "保存" }));
@@ -695,7 +769,9 @@ describe("#192 AC-7（5-7 AC-4）: 更新中の多重操作", () => {
     );
     renderPage();
     const row = await screen.findByRole("row", { name: /ABC/ });
-    const button = within(row).getByRole("button", { name: "無効にする" });
+    const button = within(row).getByRole("button", {
+      name: "testclient_alphaを無効にする",
+    });
     fireEvent.click(button);
     await waitFor(() =>
       expect((button as HTMLButtonElement).disabled).toBe(true),
@@ -728,7 +804,9 @@ describe("#192 AC-3・AC-4・AC-7（5-7 AC-3・AC-9）: 名前変更の利用者
     );
     renderPage();
     const row = await screen.findByRole("row", { name: /INT/ });
-    fireEvent.click(within(row).getByRole("button", { name: "名前を変更" }));
+    fireEvent.click(
+      within(row).getByRole("button", { name: "社内の名前を変更" }),
+    );
     expect(screen.getByText("取引先コード：INT")).toBeTruthy();
     expect(screen.queryByRole("textbox", { name: "取引先コード" })).toBeNull();
     const name = screen.getByRole("textbox", {
@@ -767,7 +845,9 @@ describe("#192 AC-3・AC-4・AC-7（5-7 AC-3・AC-9）: 名前変更の利用者
     renderPage();
     const alphaRow = await screen.findByRole("row", { name: /ABC/ });
     fireEvent.click(
-      within(alphaRow).getByRole("button", { name: "名前を変更" }),
+      within(alphaRow).getByRole("button", {
+        name: "testclient_alphaの名前を変更",
+      }),
     );
     const name = screen.getByRole("textbox", {
       name: "取引先名",
@@ -780,7 +860,7 @@ describe("#192 AC-3・AC-4・AC-7（5-7 AC-3・AC-9）: 名前変更の利用者
     ).toBeNull();
     fireEvent.click(
       within(screen.getByRole("row", { name: /BET/ })).getByRole("button", {
-        name: "名前を変更",
+        name: "testclient_betaの名前を変更",
       }),
     );
     expect(
@@ -797,10 +877,14 @@ describe("#192 AC-3・AC-4・AC-7（5-7 AC-3・AC-9）: 名前変更の利用者
     const activeRow = await screen.findByRole("row", { name: /ABC/ });
     const inactiveRow = screen.getByRole("row", { name: /OLD/ });
     expect(
-      within(activeRow).getByRole("button", { name: "名前を変更" }),
+      within(activeRow).getByRole("button", {
+        name: "testclient_alphaの名前を変更",
+      }),
     ).toBeTruthy();
     expect(
-      within(inactiveRow).queryByRole("button", { name: "名前を変更" }),
+      within(inactiveRow).queryByRole("button", {
+        name: "testclient_oldの名前を変更",
+      }),
     ).toBeNull();
   });
 });

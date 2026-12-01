@@ -96,6 +96,98 @@ afterEach(async () => {
   await cleanupRoleTestData();
 });
 
+describe("#412 AC-3: 重複とほかの競合を区別する", () => {
+  it("#412 AC-3: 版の競合・INT の無効化の 409 には fields を付けない", async () => {
+    const client = await create("QAA", "[UNIT_TEST_412]Version");
+    const renamed = await call("PATCH", `${BASE}/${client.id}`, {
+      name: "[UNIT_TEST_412]Renamed",
+      version: 1,
+    });
+    expect(renamed.status).toBe(200);
+    const internal = (await page()).items.find((item) => item.code === "INT");
+    expect(internal).toBeDefined();
+    const conflicts = [
+      await call("PATCH", `${BASE}/${client.id}`, {
+        name: "[UNIT_TEST_412]Stale",
+        version: 1,
+      }),
+      await call("PATCH", `${BASE}/${client.id}/status`, {
+        active: false,
+        version: 1,
+      }),
+      await call("PATCH", `${BASE}/${internal!.id}/status`, {
+        active: false,
+        version: internal!.version,
+      }),
+    ];
+    expect(
+      (
+        await call("PATCH", `${BASE}/${client.id}/status`, {
+          active: false,
+          version: 2,
+        })
+      ).status,
+    ).toBe(200);
+    conflicts.push(
+      await call("PATCH", `${BASE}/${client.id}`, {
+        name: "[UNIT_TEST_412]Inactive",
+        version: 3,
+      }),
+      await call("PATCH", `${BASE}/${client.id}/status`, {
+        active: false,
+        version: 3,
+      }),
+    );
+    for (const response of conflicts) {
+      expect(response.status).toBe(409);
+      const body = (await response.json()) as Record<string, unknown>;
+      expect(body.code).toBe("CONFLICT");
+      expect("fields" in body).toBe(false);
+    }
+  });
+
+  it("#412 AC-3: 同じコードの同時の登録は 1 件だけ成功し、負けた側は fields が code の 409", async () => {
+    const counts = () =>
+      env.DB.prepare(
+        "SELECT (SELECT COUNT(*) FROM clients) AS clients, (SELECT COUNT(*) FROM audit_logs WHERE action = 'client.create') AS audits",
+      ).first<{ clients: number; audits: number }>();
+    const before = await counts();
+    expect(before).not.toBeNull();
+    const responses = await Promise.all([
+      call("POST", BASE, {
+        code: "QAA",
+        name: "[UNIT_TEST_412]ConcurrentFirst",
+      }),
+      call("POST", BASE, {
+        code: "QAA",
+        name: "[UNIT_TEST_412]ConcurrentSecond",
+      }),
+    ]);
+    // 失敗時にも、実際に作られた全行を既存の afterEach で後始末する。
+    for (const response of responses) {
+      if (response.status === 201) {
+        const created = (await response.clone().json()) as Client;
+        createdIds.add(created.id);
+      }
+    }
+    expect(responses.map((response) => response.status).sort()).toEqual([
+      201, 409,
+    ]);
+    const conflict = responses.find((response) => response.status === 409);
+    expect(conflict).toBeDefined();
+    expect(await conflict!.json()).toEqual({
+      code: "CONFLICT",
+      message:
+        "同じ取引先コードの取引先があります。別のコードを入力してください",
+      fields: ["code"],
+    });
+    expect(await counts()).toEqual({
+      clients: before!.clients + 1,
+      audits: before!.audits + 1,
+    });
+  });
+});
+
 describe("#192 取引先検索と競合", () => {
   it("#192 AC-5（5-7 AC-11）: 名前とコードの途中を大小文字非区別で検索する", async () => {
     const first = await create("ABC", "[UNIT_TEST]Alpha_One");

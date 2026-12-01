@@ -2,7 +2,12 @@
 import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it } from "vitest";
 import { testId } from "../../test/role-fixtures";
-import { withClients } from "./client.repository";
+import {
+  createClientRepository,
+  DuplicateClientError,
+  withClients,
+} from "./client.repository";
+import { withDatabase } from "./database";
 
 const NOW = "2026-11-07T00:00:00.000Z";
 const TAG = "[UNIT_TEST]";
@@ -27,6 +32,81 @@ afterEach(async () => {
   createdIds.clear();
 });
 describe("#192 取引先の永続制約（D1）", () => {
+  it("#412 AC-3: Repository の登録・改名の重複は、DuplicateClientError の field で列が分かる", async () => {
+    await withDatabase(env, async (db) => {
+      const repository = createClientRepository(db);
+      const write = {
+        actorId: "testuser_412_repository",
+        traceId: "unit_test_412_repository",
+      };
+      const firstId = testId("C412");
+      const secondId = testId("C412");
+      createdIds.add(firstId);
+      createdIds.add(secondId);
+      await repository.create(
+        {
+          id: firstId,
+          code: "QAA",
+          name: "[UNIT_TEST_412]First",
+          nameNormalized: "[unit_test_412]first",
+        },
+        write,
+      );
+      await repository.create(
+        {
+          id: secondId,
+          code: "QAB",
+          name: "[UNIT_TEST_412]Second",
+          nameNormalized: "[unit_test_412]second",
+        },
+        write,
+      );
+      for (const item of [
+        {
+          code: "QAA",
+          name: "[UNIT_TEST_412]Another",
+          nameNormalized: "[unit_test_412]another",
+          field: "code",
+        },
+        {
+          code: "QAC",
+          name: "[UNIT_TEST_412]First",
+          nameNormalized: "[unit_test_412]first",
+          field: "name",
+        },
+      ]) {
+        const id = testId("C412");
+        createdIds.add(id);
+        const duplicate = repository.create(
+          {
+            id,
+            code: item.code,
+            name: item.name,
+            nameNormalized: item.nameNormalized,
+          },
+          write,
+        );
+        await expect(duplicate).rejects.toBeInstanceOf(DuplicateClientError);
+        await expect(duplicate).rejects.toMatchObject({
+          field: item.field,
+          cause: expect.any(Error),
+        });
+      }
+      const rename = repository.rename(
+        secondId,
+        1,
+        "[UNIT_TEST_412]First",
+        "[unit_test_412]first",
+        write,
+      );
+      await expect(rename).rejects.toBeInstanceOf(DuplicateClientError);
+      await expect(rename).rejects.toMatchObject({
+        field: "name",
+        cause: expect.any(Error),
+      });
+    });
+  });
+
   it("#192 AC-4（5-7 AC-5・AC-9・AC-10）: 空DBのマイグレーション後に有効なINTがちょうど1件ある", async () => {
     const rows = await env.DB.prepare(
       "SELECT code, name, is_active FROM clients WHERE code = 'INT'",
