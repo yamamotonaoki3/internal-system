@@ -22,6 +22,7 @@ Issue #192のバックエンドと管理画面を実装済み。2026-11-08の最
 | `backend/src/index.ts` | `/api/admin/clients`と`/api/clients`へ各routeを登録 |
 | `docs/api/openapi.json`、`backend/src/openapi.test.ts` | 取引先6操作のAPI仕様と実routeとの契約確認 |
 | `frontend/src/features/clients/` | API呼び出し、一覧・登録・名前変更・無効化の画面部品 |
+| `frontend/src/features/clients/invalidate-client-dependents.ts` | `invalidateClientDependents`が取引先の変更成功後に、取引先・申請候補・申請・案件・検索の案件の区画のキャッシュを取り直す（#409） |
 | `frontend/src/pages/ClientsPage.tsx` | S-36の画面構成 |
 | `frontend/src/features/app-shell/navigation.ts`、`frontend/src/App.tsx` | 管理メニューと画面ルート |
 | `frontend/src/features/auth/api/auth-api.ts`、`backend/src/routes/auth.ts`、`backend/src/services/authorizer.ts` | セッション取得に `canManageClients` が判定した管理権限を含め、画面の管理ルートガードに渡す |
@@ -68,14 +69,27 @@ Issue #192のバックエンドと管理画面を実装済み。2026-11-08の最
 | `withClientService(env, run)` | Workers環境、serviceを受け取る処理 | `createClientService`を構成してcallbackの結果を返す |
 | `consumeClientApiRateLimit(env, input)` | Workers環境、利用者・bucket・現在時刻・上限 | 固定窓へ原子的に加算した結果。次窓までのRetry-After計算に必要な保存済み窓を含む |
 | `canManageClients(env, userId, traceId)` | Workers環境、利用者ID、trace ID | `perm.client.manage`の会社scope判定 |
+| `invalidateClientDependents` | `QueryClient`、利用者ID（`undefined`可） | 対象のキャッシュに取り直しの印を付け、表示中のクエリの再取得の完了を待つ。利用者IDがなければ検索だけを除く |
 
 `clientRateLimit(bucket)` は `backend/src/routes/clients.ts` のroute middleware。次の固定窓までの残秒はRepositoryが返す実際の保存窓から算出し、429 `AppError` の `retryAfterSeconds` として渡す。レート状態の保存に失敗したときは `consumeClientApiRateLimit` から伝わるエラーを、routeが安全なERRORログに記録して503 `SERVICE_UNAVAILABLE` を返す。routes層からDB Repositoryを直接importせず、`withClientService`・`consumeClientApiRateLimit`・`canManageClients`のDB境界はservices層に置く。
 
-フロントエンドでは `client-api.ts` の `fetchAdminClients`・`createClient`・`renameClient`・`deactivateClient`・`fetchClientCandidates` がAPIを呼び、`query-keys.ts` の `clientKeys` がキャッシュキーを定義する。`ClientsManager` が一覧の検索・状態・ページ送り、登録・改名・無効化を組み立て、`ClientForm` が入力を扱う。更新成功後は取引先関連queryをinvalidateする。`ClientsPage` は `ClientsManager` を配置する。登録・改名で409が返った場合はサーバーの安全な案内を表示し、フォームを閉じず入力値を保つ。
+フロントエンドでは `client-api.ts` の `fetchAdminClients`・`createClient`・`renameClient`・`deactivateClient`・`fetchClientCandidates` がAPIを呼び、`query-keys.ts` の `clientKeys` がキャッシュキーを定義する。`ClientsManager` が一覧の検索・状態・ページ送り、登録・改名・無効化を組み立て、`ClientForm` が入力を扱う。`ClientsPage` は `ClientsManager` を配置する。登録・改名で409が返った場合はサーバーの安全な案内を表示し、フォームを閉じず入力値を保つ。
+
+取引先の登録・名前変更・無効化が成功したら、`ClientsManager` の `onSuccess` から `invalidate-client-dependents.ts` の `invalidateClientDependents` を呼ぶ（#409）。対象は `clientKeys.all`（取引先の一覧・候補）、`caseRequestChoiceKeys.clients`（申請の取引先候補）、`caseRequestKeys.all`（自分の申請・審査の一覧など）、`caseKeys.all`（案件の一覧・概要・詳細など）、`searchKeys.casesAll(userId)`（検索の案件の区画）。対象のキャッシュに取り直しの印を付け、表示中のクエリは即時に取り直して完了を待ち、表示していないクエリは次に開いたときに取り直す。取引先の変更に失敗したときは呼ばず、関連キャッシュを取り直さない。
+
+利用者IDは `useSignedInUserId` でセッションのキャッシュから読み、`invalidateClientDependents` に渡す。`undefined` のときは検索だけを対象から外し、取引先・申請候補・申請・案件は対象に含める。ほかの機能のキーは `frontend/src/features/case-requests/index.ts`・`cases/index.ts`・`search/index.ts`、`useSignedInUserId` は `auth/index.ts` の公開部分から読み、参照先の機能は取引先の機能を参照しないため循環しない。
 
 `App.tsx` の `ClientManageRoute` はセッション取得中に待機表示を出し、権限がない場合は `NotFoundPage` を表示する。`auth-api.ts` の `SessionInfo` は `GET /api/auth/session` 専用の読み取り専用 `permissions` を持ち、ログインAPIの応答形は従来どおりに保つ。パスワード変更後の `usePasswordChange` は同じ利用者のsession cacheに現在の権限を保ってからGET sessionを再取得し、再検証の結果を反映する。再取得中に別利用者へ切り替わった場合は、前利用者の応答で新利用者のsession cacheを上書きしない。`navigation.ts` の管理メニュー項目は `perm.client.manage` を要求し、`SidebarNav` が権限に応じて表示する。画面側のチェックはサーバー認可の代替ではない。
 
 ## テストの場所
+
+Issue #409で追加した画面のテストと補助ファイルは次のとおり。
+
+| ファイル | 確かめること・役割 |
+| --- | --- |
+| `frontend/src/pages/ClientsPage.dependents.test.tsx` | #409 AC-1：登録・改名・無効化の成功後に、取引先候補・申請候補・自分の申請・審査・案件の一覧と概要と詳細・検索の案件の区画に取り直しの印が付くこと、無関係なキーは変わらないこと。改名の失敗（409・422・500）では関連キャッシュを取り直さないこと、利用者IDがないときは検索を除くこと、表示中の申請候補に新しい名前が反映されること |
+| `frontend/src/test/client-dependents-harness.tsx` | `ClientChoicesProbe`が申請と同じ取得先・キーで候補を表示し、表示中の候補の取り直しを確かめる。画面のテスト向けに`clientKeys`を再公開する |
+| `frontend/src/pages/SearchPage.cases.inactive-client.test.tsx` | #409 AC-2：検索の案件の結果で、無効な取引先には「（無効）」を付け、有効な取引先には付けないこと。担当部署だけが無効でも印を付けないこと（[search.md](search.md)） |
 
 関連テストは `backend/src/routes/clients.test.ts`・`clients.behavior.test.ts`・`clients.security.test.ts`・`clients.rate-limit.test.ts`、`backend/src/db/client.repository.db.test.ts`・`client-rate-limit.repository.db.test.ts`・`client.audit-atomicity.test.ts`、`backend/src/services/client.service.test.ts`、`backend/src/lib/client-rules.test.ts`、`backend/src/openapi.test.ts`、`frontend/src/features/clients/client-api.test.ts`、`frontend/src/pages/ClientsPage.test.tsx`、`frontend/src/clients-route.test.tsx`、`frontend/src/features/app-shell/navigation.test.ts`・`SidebarNav.session.test.tsx`、`frontend/src/features/auth/hooks/usePasswordChange.test.tsx`、`e2e/clients.spec.ts`。E2Eは専用の架空role/user/client fixtureと自己cleanupを用い、setup前提を保持する。Playwright workerは1に固定する。INT初期行の確認を含む先行5テストファイル33件はテスト専用D1でGreen。レート制限の検証には別途 `clients.rate-limit.test.ts` と `client-rate-limit.repository.db.test.ts` を追加した。テスト専用DB以外へは適用していない。
 
@@ -88,6 +102,7 @@ Issue #192のバックエンドと管理画面を実装済み。2026-11-08の最
 ## 関係するIssue・ADR
 
 - Issue #192：取引先マスタ先行実装
+- Issue #409：取引先の変更成功後に申請・案件・検索も取り直し、検索の案件の結果にも無効な取引先の印を表示する
 - Issue #145：コード編集条件と案件・採番履歴への最終結合確認。#146・#147・#150完了後に全13ACを確認する
 - Issue #189：全体確認と完了判断
 - ADR-0006：安定IDとカーソルページング
