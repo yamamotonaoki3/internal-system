@@ -16,19 +16,17 @@ export function SessionCheckFailureNotice(): ReactNode {
   )
     return null;
   return (
-    <div role="status">
-      <Alert tone="warning">
-        <div className="flex items-start justify-between gap-2">
-          <p>{FAILURE_TEXT}</p>
-          <Button
-            variant="secondary"
-            disabled={session.isFetching}
-            onClick={() => void session.refetch()}
-          >
-            確認し直す
-          </Button>
-        </div>
-      </Alert>
-    </div>
+    <Alert tone="warning" role="status">
+      <div className="flex items-start justify-between gap-2">
+        <p>{FAILURE_TEXT}</p>
+        <Button
+          variant="secondary"
+          disabled={session.isFetching}
+          onClick={() => void session.refetch()}
+        >
+          確認し直す
+        </Button>
+      </div>
+    </Alert>
   );
 }
