@@ -57,11 +57,11 @@ Issue #120（親 #108）と #123 で実装した、ログイン（S-02）・ロ�
 | `frontend/src/pages/LoginPage.tsx` | 画面S-02（`/login`）。部品を組み合わせるだけ。ログイン済みなら`/`へ移る。未ログインでも見えるよう、`HealthStatus`と`SetupEntryLink`もここに置く |
 | `frontend/src/pages/HomePage.tsx` | ログイン後のホーム（`h1`「ホーム」と`WelcomeMessage`）。枠（`main`）と、ログイン済みの確認は、`App.tsx`のレイアウトルート（`RequireAuth`→`AppShell`）が持つ（#121。[app-shell.md](app-shell.md)） |
 | `frontend/src/features/auth/components/LoginForm.tsx` | 入力フォームと送信。401（`INVALID_CREDENTIALS`）・429・422・通信エラー・その他で文言を分ける。どちらが違うかは示さない |
-| `frontend/src/features/auth/components/RequireAuth.tsx` | `AppShell`を包む外側のガード。ログイン済みのときだけ中身を出す。`UNAUTHENTICATED`なら`/login`へ。確認中・確認できない・`mustChangePassword`は枠なしで`PageLayout`に包み、後者は`PasswordChangePending`からS-03のフォームを出す。成功の後の出力（初回のパスワード変更の分岐と子）は、同期で読んだ利用者のID（`useSignedInUserId`）をkeyにして作り直し、そのIDがセッションの内容と一致しない間は中身を出さず「確認中です」だけを出す（Issue #284。下の「利用者の切り替え」） |
-| `frontend/src/features/auth/user-switch-guard.ts` | 利用者の切り替えの見張り`installUserSwitchGuard`（`main.tsx`で1回だけ登録。解除の関数を返す）と、セッションの公開`publishSession`（古いセッションの取得を取り消してから書く。`useLogin`が使う）。`features/auth/index.ts`から公開する（Issue #284）。【Issue #298】`installUserSwitchGuard`は、第2引数`onOtherUser`（別の利用者に替わったときに呼ぶ関数。`main.tsx`が切り替えの読み込み直しの入口を渡す）を受け取り、別の利用者を見つけたとき、キャッシュを捨てる前に`reportOtherUser`を通して呼ぶ |
+| `frontend/src/features/auth/components/RequireAuth.tsx` | `AppShell`を包む外側のガード。ログイン済みのときだけ中身を出す。`UNAUTHENTICATED`なら`/login`へ。確認中・確認できない・`mustChangePassword`は枠なしで`PageLayout`に包み、後者は`PasswordChangePending`からS-03のフォームを出す。成功の後の出力（初回のパスワード変更の分岐と子）は、同期で読んだ利用者のID（`useSignedInUserId`）をkeyにして作り直し、そのIDがセッションの内容と一致しない間は中身を出さず「確認中です」だけを出す（Issue #284。下の「利用者の切り替え」） 【#355（C-215）：`sessionGateOf` と見張りの信頼で、一時的な取り直しの失敗で子を保つ場合と、隠す場合を分ける。初回変更の枝にも知らせを置く。下の「セッションの取り直しの失敗の分け方」】 |
+| `frontend/src/features/auth/user-switch-guard.ts` | 利用者の切り替えの見張り`installUserSwitchGuard`（`main.tsx`で1回だけ登録。解除の関数を返す）と、セッションの公開`publishSession`（古いセッションの取得を取り消してから書く。`useLogin`が使う）。`features/auth/index.ts`から公開する（Issue #284）。【Issue #298】`installUserSwitchGuard`は、第2引数`onOtherUser`（別の利用者に替わったときに呼ぶ関数。`main.tsx`が切り替えの読み込み直しの入口を渡す）を受け取り、別の利用者を見つけたとき、キャッシュを捨てる前に`reportOtherUser`を通して呼ぶ 【#355：セッションのキーの比較 `isSessionKey` を同じ認証機能の見張り `session-trust.ts` に公開し、比較の定義を共有する。切り替えの動きは変えない】 |
 | `frontend/src/services/api-client.ts` | 【Issue #298】要求のインターセプターで、`setExpectedUserIdProvider`に登録された関数が返す利用者の ID を、`X-Expected-User-Id`（名前は`shared/session-user-header.ts`）に付ける（`api-client`は機能を知らない）。応答のインターセプターで、409 `SESSION_USER_MISMATCH`を、`setSessionUserMismatchHandler`に登録された処理へ渡し、エラーはそのまま呼び出し元へ返す（もみ消さない）。判定の関数`isSessionUserMismatchError`を公開する（競合の`isConflictError`とは、コードで区別する）。【Issue #391（C-213）】読み取りの失敗を待たせるかを決める方針の登録口`setReadFailurePolicy`と、待たせない要求の印`readFailureMode: "immediate"`を足した。待たせた GET の送り直しも`apiClient`を通るので、想定の利用者のヘッダーは送る時点の値で付け直し、401・409 の処理は送り直しの内側で1回だけ動く（[access-loss.md](access-loss.md)の「覆いの間の通常の読み取りの失敗」） |
 | `frontend/src/features/auth/document-user.ts` | 【Issue #298。ADR-0035】文書（ページ）の利用者。`installDocumentUser`（`main.tsx`が、見張りより前に1回呼ぶ。解除の関数は覚えた利用者を忘れる）、`getDocumentUserId`、要求に付ける想定の利用者を決める`expectedUserIdFor`（GET `/auth/session`・POST `/auth/login`には付けない）、別の利用者に替わったと分かったときに入口を呼ぶ`reportOtherUser`（文書の間に1回だけ）。最初に確定した利用者を、401・ログアウト・切り替えでも変えない。【#391】セッションの取得のパスは、`auth-api.ts`の定数`SESSION_PATH`を参照する（動きは変えない） |
-| `frontend/src/features/auth/session-user-mismatch-handler.ts` | 【Issue #298】409 `SESSION_USER_MISMATCH`を受けたときの処理。`createSessionUserMismatchHandler`（`main.tsx`が`setSessionUserMismatchHandler`に渡す）・`confirmSessionUserAfterMismatch`（進行中の取り直しに合流する。資格の確かめ（`useCaseAccessLoss.ts`）も使う）。結果は`switched`・`same`・`unauthenticated`・`unknown`（型`SessionUserOutcome`）。`same`が続けて3回目で`unknown`、30 秒で数え直す。`features/access-loss`は取り込まず、入口は関数で渡される。【#391】`isSessionUserConfirmationRequest(request)`：409 の後の取り直しが進行中で、要求が GET の`SESSION_PATH`なら真（`index.ts`から公開。`main.tsx`が、覆いの間の読み取りの失敗の方針に渡し、その失敗を待たせない） |
+| `frontend/src/features/auth/session-user-mismatch-handler.ts` | 【Issue #298】409 `SESSION_USER_MISMATCH`を受けたときの処理。`createSessionUserMismatchHandler`（`main.tsx`が`setSessionUserMismatchHandler`に渡す）・`confirmSessionUserAfterMismatch`（進行中の取り直しに合流する。資格の確かめ（`useCaseAccessLoss.ts`）も使う）。結果は`switched`・`same`・`unauthenticated`・`unknown`（型`SessionUserOutcome`）。`same`が続けて3回目で`unknown`、30 秒で数え直す。`features/access-loss`は取り込まず、入口は関数で渡される。【#391】`isSessionUserConfirmationRequest(request)`：409 の後の取り直しが進行中で、要求が GET の`SESSION_PATH`なら真（`index.ts`から公開。`main.tsx`が、覆いの間の読み取りの失敗の方針に渡し、その失敗を待たせない） 【#355：`confirmSessionUserAfterMismatch` が `beginSessionConfirmation` で確かめの始まりと終わりを見張りに知らせる。合流・回数・結果の判定は変えない。取得の実際の決着までの追跡は `session-trust.ts` が持つ】 |
 | `frontend/src/lib/refetch-answer.ts` | 【Issue #298】取り直しの答えの見分け`refetchAnswerOf`。取り直しの間にその Query に届いた更新の種類（取得の成功・失敗・手での書き換え）から、`data`・`error`・`none`を返す。手での書き換えと取り消しの重なりを答えと見誤らない。`auth`と`cases`が共通で使う |
 | `frontend/src/features/auth/components/LogoutButton.tsx`・`PasswordChangePending.tsx`・`WelcomeMessage.tsx` | ログアウトのボタン（共通レイアウトではアバターメニュー内に置く）、初回変更フォームと成功後ホームへの移動、ようこそ表示と案内文 |【Issue #239：`LogoutButton`は、入力中の変更があるとき、ログアウトのAPIの前に確認を出す。失敗の案内は`LogoutFailureNotice`（共通レイアウト）、ログイン画面の案内は`DraftCleanupNotice`。詳細は[drafts.md](drafts.md)。元の記述は残す】
 | `frontend/src/features/auth/hooks/useSession.ts`・`useLogin.ts`・`useLogout.ts` | セッションの取得、ログイン、ログアウト（成功したら`queryClient.clear()`して`/login`へ） |【Issue #239：`useLogout`に`mutationKey`（`authKeys.logout`）を付け、成功時にその利用者の端末の下書きを消す。`useSignedInUserId`（キャッシュの`user.id`を購読して返す）を足した。元の記述は残す】
@@ -75,6 +75,10 @@ Issue #120（親 #108）と #123 で実装した、ログイン（S-02）・ロ�
 | `frontend/src/features/auth/schemas/login-form.ts` | 入力チェック（空でないこと） |
 | `frontend/src/features/auth/unauthenticated-handler.ts` | 401の共通処理。`code`が`UNAUTHENTICATED`のときだけ、セッションのキャッシュを捨てて`/login`へ移る（`INVALID_CREDENTIALS`では移らない）。`frontend/src/main.tsx`が`setUnauthenticatedHandler`で1回だけ登録する（そのためルーターを部品の外で作る） |
 | `frontend/src/components/SecretField.tsx` | 秘密の入力欄（表示の切り替え）。setupと共通にするため`features/setup/components/`から移した。表示切替の名前・`autoComplete`はpropsで渡す |
+| `frontend/src/features/auth/session-trust.ts` | 【#355。C-215】`isTransientSessionFailure`・`sessionGateOf` による表示の判定と、`installSessionTrust` による信頼・確かめ由来の取得の見張り。Query は読むだけ。状態と移り方は下の専用の節 |
+| `frontend/src/features/auth/components/SessionCheckFailureNotice.tsx` | 【#355】取得済みのセッションの取り直しの一時的な失敗を知らせる。`Alert` の `role="status"` と「確認し直す」。表示の条件・文言はこの部品が持ち、ほかの機能へは `index.ts` から公開 |
+| `frontend/src/main.tsx` | 【#355】確かめが始まりうる前、描画の前に、画面と同じ QueryClient で `installSessionTrust` を同期で 1 回だけ登録する。`features/auth/index.ts` を通す |
+| `frontend/src/App.tsx` | 【#355】権限つきの 7 つのガードは、取得済みのデータがあればその権限で表示を続ける。中身を隠すかは外側の認証の枠が決める |
 
 ## テーブル
 
@@ -179,7 +183,7 @@ Cookie はブラウザ全体で1つのため、別のタブで別の利用者が
    - `switched`：別の利用者が返った。3 の (b) として入口を呼ぶ
    - `same`：文書の利用者が返った。**続けて3回目で`unknown`にし**、セッションのクエリをエラー状態（`RequireAuth`が「ログイン状態を確認できませんでした」と再試行を出す）にする。数える単位は完了した取り直し。`same`以外の結果・`unknown`を返したとき・最後の`same`から30秒、409 が無かったとき、数を戻す
    - `unauthenticated`：401。`api-client.ts`の既存の401の処理が動く
-   - `unknown`：5xx・通信の失敗・取り消し・手での書き換えと重なって答えが分からないとき。中身を隠す（`RequireAuth`の既存の表示）。取り消しを理由に、セッションの状態を失敗にはしない
+   - `unknown`：5xx・通信の失敗・取り消し・手での書き換えとの重なりなどで、答えが分からない結果の名前。取得の失敗が Query に書かれたときは中身を隠す（C-209 (5)）。【#355】`session-trust.ts` が、確かめ由来の取得の失敗は一時的でも隠す状態を覚える。処理が終わっても一時停止した取得が残っていれば、その再開後の実際の決着まで追う。`unknown` 自体は Query の状態ではなく、取り消し・答えが無いことだけを理由に、セッションを失敗の状態にはしない
 6. **資格の確かめとの関係（#376）**：案件の画面の資格の確かめ（`features/cases/case-access-verification.ts`の`verifyBySummaryRefetch`。【#339で、`useCaseAccessLoss.ts`の`verifyParticipant`から移した。判定は変えない】）は、答えが 409 `SESSION_USER_MISMATCH`のとき、`confirmSessionUserAfterMismatch`の結果を待つ（[cases.md](cases.md)の「資格を失ったときの画面の切り替え（#308）」）。**別の利用者が確かで、切り替えの入口が動いているときだけ**喪失として扱わない（`switched`）。それ以外は確かめられない（`unverified`）として、中身を隠す。キャッシュの不在を、喪失の証拠にしない
 
 ### 画面の側：決まり
@@ -192,6 +196,102 @@ Cookie はブラウザ全体で1つのため、別のタブで別の利用者が
 - 画面の既存の 409 の分岐（競合の表示）は、ステータスではなく、コード`CONFLICT`で判定する（`isConflictError`。PR-2a）。食い違いの 409 は、競合の表示にならない
 - 取り直しの答えが得られないとき（オフライン・手での書き換えとの重なりなど）の資格の確かめは、`unverified`（中身を隠し、読み込み直しを促す）になる。以前は、キャッシュに残っていた値で判定していた
 - 守れない範囲：添付の配信・古い版の画面・文書の利用者が決まる前の通信（ADR-0035）。後追い：#380（不安定なテスト）・#382（取り直しが未ログインだったときの、内部の結果の名前）・#383（別のタブのログインの直後に、古いタブの 401 が、新しい Cookie を消すことがある。以前からの動き）【Issue #383（C-211。ADR-0037）で、古い 401 による削除は解消した（上の「セッション」）。遅れて届いたログアウトの応答が、新しい Cookie を消す場合などは、残る。元の記述は残す】
+
+## セッションの取り直しの失敗の分け方（Issue #355）
+
+決定記録 C-215 と [ADR-0040](../adr/0040-keep-screen-on-transient-session-refetch-failure.md) に従い、取得済みのセッションの通常の取り直しが一時的に失敗しても、認証の枠は子を外さず、失敗を知らせる。失敗は Query の失敗の状態に残す。取得済みのデータを成功として返す処理や、API の層で失敗を受け止める処理は足していない。
+
+### 判定の入口と、認証の枠
+
+`session-trust.ts` に、次の役割をまとめる。セッションのデータそのものは Query だけが持つ。
+
+| 関数 | 入力 | 出力・役割 |
+| --- | --- | --- |
+| `isTransientSessionFailure` | 種類が分からない失敗 | 形を確かめ、一時的な失敗かを返す。数値の `status` と文字列の `code` を持ち、状態 0・`NETWORK_ERROR`（通信の失敗・時間切れ）、または HTTP 500〜599 だけが対象。429 を含む 4xx、応答の検証の失敗、形の分からない失敗は対象外 |
+| `sessionGateOf` | Query の失敗の有無・失敗・取得済みのデータと、見張りの信頼の真偽値 | `checking`・`unauthenticated`・`unconfirmed`・`ready`。`ready` は、渡されたセッションをそのまま返す |
+| `installSessionTrust` | 画面と同じ QueryClient | セッションの Query の出来事を購読し、解除の関数を返す。前の登録を解除してから登録する |
+| `isSessionTrusted`・`subscribeSessionTrust` | なし／聞き手 | 信頼が `trusted` のときだけ真／購読の解除関数。信頼が実際に変わったときだけ聞き手を呼ぶ |
+| `beginSessionConfirmation` | なし | 409 の後の確かめの始まりを受け、終わりを知らせる関数を返す。取得の実際の決着まで追う |
+
+`RequireAuth` は `useSession`・`useSignedInUserId` と、`useSyncExternalStore` で読む信頼から、`sessionGateOf` の結果を次の順に表示する。
+
+| 条件 | 判定と表示 |
+| --- | --- |
+| 失敗でなく、データが無い | `checking`。「ログイン状態の確認」と「確認中です」 |
+| 失敗でなく、データがある | `ready` |
+| 失敗のコードが `UNAUTHENTICATED` | データ・信頼によらず `unauthenticated`。`/login` へ置き換えて移る |
+| 失敗だが、データがあり、見張りが `trusted` で、一時的な失敗 | `ready`。同じ子・入力要素・値・フォーカスを保ち、知らせを出す |
+| そのほかの失敗 | `unconfirmed`。中身を隠し、「ログイン状態を確認できませんでした。」と「再試行」を出す |
+
+`ready` の後も、同期で読んだ利用者の ID が無い・セッションと一致しない間は「確認中です」にする。一致すれば、その ID を key にした `Fragment` の中に、初回パスワード変更の画面、または子を出す。成功時と一時的な失敗で保つ時で、部品の種類・位置・key を変えない。知らせも決まった位置に置き、不要なときは部品の中で何も描画しないため、入力を作り直さない。
+
+`App.tsx` の 7 つのガード（`ClientManageRoute`・`DepartmentManageRoute`・`ChannelApprovalsRoute`・`CaseApprovalsRoute`・`AuditLogsRoute`・`ChannelAdminRoute`・`AccountManageRoute`）は、データがあれば取得済みの権限で表示を続ける。隠すかは外側の `RequireAuth` が決める。表示の制御であり、認可はサーバーが要求ごとに行う。
+
+### 見張りの状態と、確かめの追跡
+
+`session-trust.ts` は、モジュールに次の 2 種類の状態と確かめの印を持つ。Query には書き込まない。`refetch-answer.ts` が取得中の更新の種類で答えを見分けるため、見張りが更新を増やさないことが前提になる。
+
+| 状態 | 値 | 意味 |
+| --- | --- | --- |
+| 信頼 `trust` | `untracked`・`trusted`・`blocked` | 未登録／通常の一時的な失敗なら表示を保てる／失敗時は隠す。`blocked` の後は、通常の一時的な失敗が続いても信頼を戻さない |
+| 確かめの追跡 `confirmation` | `none`・`active`・`draining` | 追跡なし／409 の後の確かめの処理中／処理は終わったが、その時点で取得が `fetching`・`paused` のまま残っている |
+
+`confirmSessionUserAfterMismatch` が、新しい確かめを始めるときに `beginSessionConfirmation` を呼び、`finally` で終わりを知らせる。進行中の確かめへの合流では、始まりを重ねない。終わりの知らせは、`inFlight` の一致によらず呼ぶ。見張りは `inFlight` を読まず、確かめごとの印で古い終わりの知らせを無視する。同じ終わりを繰り返し知らせても、1 回だけ働く。
+
+- 始まりを受けたら `active` にする。未登録なら何もしない。
+- 終わりの時点で Query が無い・取得が `idle` なら `none`、取得が残っていれば `draining` にする。確かめの処理が `unknown` で終わっても、一時停止した取得が再開した後の答えまで追う。
+- `active` の間は、Query の `idle` だけでは追跡を外さない。確かめの中で、先の取得を取り消してから新しく取るため、取り消しによる戻しの `idle` が先に届くことがある。
+- 確かめの取得に合流した取得や、静かな取り消しで置き換えた取得も追う。由来が分からない取得は、確かめ由来として失敗時に隠す側に倒す。
+- Query が作り直されても追跡を持ち越す。見張りの解除・再登録では追跡と印を捨て、古い確かめの終わりで新しい追跡を外さない。
+
+`observeSession` は、`isSessionKey` でセッションの出来事だけを選び、次の順で扱う。「現在の Query」は、キャッシュから同じキーで見つかるものと同一の参照を指す。
+
+| 順 | 出来事 | 信頼の移り方 | 追跡の扱い |
+| --- | --- | --- | --- |
+| 1 | セッションの Query の `removed` | `trusted`。データが無いので、これだけで中身は出ない | `draining` なら `none`。`active` は、作り直した Query での確かめが続くため維持 |
+| 2 | 現在の Query と別の参照の `updated` | 変えない | 変えない。古い参照への更新を使わない |
+| 3 | 現在の Query の `success`（`publishSession` などの手での書き込みも含む） | `trusted` | 7 を適用 |
+| 4 | 現在の Query の取得の `error` で、追跡が `active`・`draining` | 一時的な失敗でも `blocked`（C-209 (5)） | 7 を適用 |
+| 5 | 現在の Query の更新後が失敗で、その失敗が一時的でない | `blocked`。`countSame` が書く 409 の印も含む | 7 を適用 |
+| 6 | そのほかの、現在の Query の `updated`（通常の一時的な失敗、取得の開始・一時停止・再開、取り消しによる戻しなど） | 変えない | 7 を適用 |
+| 7 | 3〜6 の判定の後、追跡が `draining` で、更新後の取得が `idle` | 上の判定を維持 | 成功・失敗・取り消しによる決着として `none` にし、印を捨てる |
+| 8 | `added`・観察者の出来事 | 変えない | 変えない |
+
+取り消しで前の状態に戻る場合は、取り消し自体を理由に新たに隠さない。すでに `blocked` なら維持する。失敗を判定してから追跡を外すため、取得が失敗して `idle` になった出来事を、通常の一時的な失敗と見誤らない。
+
+### 登録の順の前提
+
+`main.tsx` は、`installUserSwitchGuard` の後、描画の前に、`QueryClientProvider` と同じ QueryClient で `installSessionTrust` を 1 回だけ同期で呼ぶ。**409 の後の確かめが始まりうる前に登録することが前提**であり、登録の順が前後しても安全とは扱わない。登録は React の描画の外にあるので、StrictMode による描画・効果の繰り返しで重ならない。
+
+登録時は、Query が無い・失敗の状態でなければ `trusted`、すでに失敗なら経緯が分からないため `blocked` にする。取得が `fetching`・`paused` で残っていれば、由来が分からないため `draining` で始め、その決着の失敗は一時的でも隠す。未登録・解除後は `untracked` となり、失敗時に表示を保たない。解除は繰り返し呼べ、古い解除で新しい登録を外さない。
+
+### 失敗の知らせ
+
+`components/SessionCheckFailureNotice.tsx` は、Query が失敗・データあり・一時的な失敗のときだけ、警告の `Alert` に `role="status"` を付けて出す。信頼を判定する部品ではなく、隠すと決まった場合は、`RequireAuth` が子と一緒に外す。
+
+- 文：「ログイン状態の確認に失敗しました。通信の状態を確かめて、もう一度お試しください。入力した内容は残っています。」
+- ボタン：「確認し直す」。`session.refetch` を呼び、取得中は押せない。フォーカスの移動やスクロールは行わない。
+- 置き場所：`AppShell` のヘッダーの直下、`LogoutFailureNotice` の後・`AccessLossNotice` の前。初回パスワード変更は枠の外なので、`RequireAuth` の `PageLayout` 内の `PasswordChangePending` の前にも置く。
+- 失敗が続いても知らせは 1 つのまま。取り直しの成功で消える。閉じるための状態・ボタンや、時間による自動の取り直しは足さない。
+- **読み上げの既知の限界**：`role="status"` の領域を文と同時に差し込むため、読み上げの道具によっては読み上げないことがある。未検証。既存の知らせの部品と同じ書き方であり、見直すなら共通の知らせを別の Issue で扱う。
+
+### 表示の変化と、残る範囲
+
+| 結果・場面 | 取得済みのデータが無い | 表示中・一時的な失敗で保っている | すでに失敗で隠している |
+| --- | --- | --- | --- |
+| 同じ利用者で成功 | 中身を出す | 同じ中身を保ち、知らせを消す | 中身を作り直して出す |
+| 別の利用者で成功 | 最初に確定した利用者として扱う | 既存の切り替えの経路でキャッシュを捨て、読み込み直す | 同左 |
+| 通常の通信の失敗・時間切れ・HTTP 500〜599 | 既存の失敗の表示 | 信頼が `trusted` なら同じ中身と入力を保ち、知らせる | 隠したまま |
+| 401 `UNAUTHENTICATED` | `/login` へ | `/login` へ | `/login` へ |
+| 一時的でない失敗（403・404・409・429・応答の検証の失敗など） | 既存の失敗の表示 | 隠す | 隠したまま |
+| 409 の後の確かめの取得の失敗（一時停止からの再開・合流・置き換えを含む） | 既存の失敗の表示 | 一時的でも隠す。保存していない入力を失う（C-209 (5) は変えない） | 隠したまま |
+| 確かめが同じ利用者で 3 回続く | 既存の失敗の表示 | 既存の 409 の印で隠す | 隠したまま |
+| 一時停止した取得が残り、確かめの処理だけが `unknown` で終わる | Query の状態で判定 | 失敗はまだ書かれていないため表示を保ち、取得の決着で判定する | 隠したまま |
+| 取り消しで前の状態に戻る（失敗を書かない） | 戻った Query の状態で判定 | 取り消しだけでは新たに隠さない | 隠したまま |
+
+変えていないもの：401 の共通の処理、409 の合流・回数・結果の判定、別の利用者の検出と読み込み直し、最初の読み込みの失敗の表示、初回パスワード変更の強制、`fetchSession` の引数・Query の文脈と中断の信号を読まない形、`useSession` の設定（再試行なし）、#391 の覆いの間の待ちと送り直し。覆いが外れた後の通常のセッションの送り直しも、上の一時的な失敗の条件で表示を保つ（C-213 への補足）。
+
+案件の申請の `CaseRequestWorkspace.tsx` は変えない。入力は残るが、取り直しが成功するまで送信を押せない。案件の概要・詳細・TODO・添付などセッション以外の取得の失敗、通常の読み込み直し・タブを閉じる場合も、この変更の対象外。取得が成功するまで、表示名・権限・再認証の時刻などは古い情報のままで、認可はサーバーが要求ごとに行う。自然に起きる失敗の頻度、Safari・iOS は未確認であり、入力喪失をすべて解消したとは扱わない。
 
 ## 既定拒否とゲート
 
@@ -316,6 +416,7 @@ Cookie はブラウザ全体で1つのため、別のタブで別の利用者が
 | Issue #284の利用者の切り替え | 単体：`frontend/src/features/auth/user-switch-guard.test.ts`（QueryClientだけ）。画面：`frontend/src/user-switch.session-switch.test.tsx`（App全体）。枠：`frontend/src/test/user-switch-harness.tsx`（`main.tsx`と同じ組み立てのデータルーター・離れる前の確認・401の処理・見張りの登録）、`frontend/src/test/render-watch.tsx`（Profilerで描画の確定ごとに、前の利用者の識別の文字列が本文・入力欄の値・`aria-label`にないことを記録する見張り。検出力は`user-switch.session-switch.test.tsx`の見張りの確かめ（誤った見本の部品で記録が1件以上になること）で確かめる）。E2Eは足していない |
 | E2E | `e2e/login.spec.ts`、`e2e/sample-users.spec.ts`（架空データ`e2euser_`・`@example.com`） |
 | テスト用の部品 | `backend/test/auth-fixtures.ts`、`frontend/src/test/auth-handlers.ts` |
+| セッションの取り直しの一時的な失敗と表示の保持（Issue #355。C-215） | 単体：`frontend/src/features/auth/session-trust.test.ts`（失敗の分類・表示の判定・信頼の移り方・確かめ由来の取得の追跡・登録時に残る取得）。枠：`frontend/src/features/auth/components/RequireAuth.refetch-failure.test.tsx`（同じ入力要素・値・フォーカス、隠す条件、初回変更、未登録）。知らせ：`SessionCheckFailureNotice.test.tsx`（表示・確認し直す・取得中の制限。実際の読み上げは未検証）。App：`frontend/src/session-refetch-failure.app.test.tsx`（検索・投稿・再認証の入力）・`admin-routes.session-refetch-failure.test.tsx`（7 つのガード）。登録：`frontend/src/main.session-trust.test.tsx`（画面と同じ QueryClient で 1 回）。共通の準備：`frontend/src/test/session-refetch-harness.ts`（架空の応答の成功・失敗・保留）・`user-switch-harness.tsx`・`page-restore-harness.tsx`（本番と同じ見張りの登録）。#391 との接続：`frontend/src/pages/CaseAccessLossRestore.network.test.tsx`（通常時・方針なし・HTTP 500 の入力保持、覆いの間の待ち、409 後は隠す）。E2E：`e2e/bfcache-access-loss.spec.ts` の `#355 AC-2・AC-6（#391 AC-4 の対照を置き換え）`（[e2e.md](../testing/e2e.md)）。ミューテーションの対象は `session-trust.ts`・`RequireAuth.tsx` と `session-user-mismatch-handler.ts` の変えた行 |
 | 変異テスト | `stryker.config.json`の対象に、`password.ts`・`session-middleware.ts`・`source-key.ts`・`throttle-policy.ts`・`session-token.ts`・`auth.repository.ts`・`session.repository.ts`を足した |
 
 ## 申し送り
@@ -327,6 +428,8 @@ Cookie はブラウザ全体で1つのため、別のタブで別の利用者が
 - **運用**：本番の`LOGIN_THROTTLE_KEY`は利用者が`wrangler secret put`で入れる（`docs/secrets.md`）。Cron Triggersは利用者のデプロイ後に有効になる。`wrangler.jsonc`には`limits.cpu_ms`の設定がまだない。scryptの計算（1回約270〜530ミリ秒）がCPU時間の既定に収まるか、Workers Paidでの`cpu_ms`の扱いは、本番のデプロイ前に利用者が確認する（ADR-0007、spike-d1-hash.mdの6章）
 
 ## 関係するIssueとADR
+
+- Issue #355（関係 #337・#391。C-215）：通常のセッションの取り直しの一時的な失敗で画面と入力を保つ。[ADR-0040](../adr/0040-keep-screen-on-transient-session-refetch-failure.md)。C-209 (5) は維持し、C-213 の通常時と送り直し後のセッションの表示を補足する
 
 - Issue：#120（親 #108）、#123（本人パスワード変更・再認証）、依存 #119。後続：#121・#122・#127・無効化のIssue・各業務Issue
 - ADR：[0003](../adr/0003-auth-cookie-session.md)（Cookieのセッション）、[0007](../adr/0007-password-hash-scrypt.md)（scrypt）、[0008](../adr/0008-session-and-login-throttle.md)（セッションと試行制限・token維持と5分境界競合）、[0009](../adr/0009-admin-mfa-totp.md)（TOTP）、[0012](../adr/0012-zero-trust-principle.md)（ゼロトラスト）、[0013](../adr/0013-initial-setup-auth-and-pii-encryption.md)（初回セットアップ）、[0017](../adr/0017-password-composition-policy.md)（password構成規則）、[0030](../adr/0030-clear-cache-on-user-switch.md)（利用者の切り替えのキャッシュ）、[0035](../adr/0035-session-user-mismatch-header.md)（画面の想定する利用者と食い違う要求を409で断る）、[0037](../adr/0037-keep-cookie-on-invalid-session.md)（使えないセッションの通常の要求では、Cookieを消さない）、[0039](../adr/0039-hold-read-failures-during-page-restore.md)（復元の覆いの間は、通常の読み取りの失敗を待たせる。401・409 と、409 の後の確かめは待たせない）
