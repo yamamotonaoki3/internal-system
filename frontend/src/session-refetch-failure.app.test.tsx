@@ -103,8 +103,8 @@ describe("#355 T4 本番と同じ画面の入力", () => {
     const search = within(banner).getByRole<HTMLInputElement>("searchbox", {
       name: "検索する言葉",
     });
-    await user.type(search, "[UNIT_TEST]355検索語");
-    await user.type(composer, "[UNIT_TEST]355書きかけの投稿");
+    await user.type(search, "[[UNIT_TEST]355検索語");
+    await user.type(composer, "[[UNIT_TEST]355書きかけの投稿");
     await failSession(client, "network");
     expect(screen.getByRole("banner")).toBe(banner);
     expect(search.isConnected).toBe(true);

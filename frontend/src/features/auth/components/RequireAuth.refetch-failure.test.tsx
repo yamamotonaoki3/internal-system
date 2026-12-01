@@ -71,7 +71,7 @@ async function opened(tracked = true) {
   const app = renderGuarded(tracked);
   const input = await screen.findByLabelText<HTMLInputElement>("メモ");
   await waitFor(() => expect(app.client.isFetching()).toBe(0));
-  await app.user.type(input, "[UNIT_TEST]355書きかけのメモ");
+  await app.user.type(input, "[[UNIT_TEST]355書きかけのメモ");
   return { ...app, world, input };
 }
 
