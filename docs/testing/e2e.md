@@ -45,6 +45,7 @@
 | チャンネルを探す・参加（S-09。Issue #200） | `e2e/channels.spec.ts` | 下の「チャンネルのシナリオ」を参照 |
 | チャンネルのメッセージ（S-05。Issue #201） | `e2e/messages.spec.ts` | 下の「メッセージのシナリオ」を参照 |
 | チャンネルの退職者の併記（S-05。Issue #238） | `e2e/messages-retired.spec.ts` | 下の「退職者の併記のシナリオ」を参照 |
+| チャンネルの投稿者のプロフィールカード（S-05・S-27・S-06。Issue #243） | `e2e/messages-profile-card.spec.ts` | 1件。下の「投稿者のプロフィールカードのシナリオ」を参照 |
 | メッセージの編集・削除（S-05・S-06。Issue #134） | `e2e/messages-edit-delete.spec.ts` | 下の「編集・削除のシナリオ」を参照 |
 | メッセージのマークダウンの表示（S-05。Issue #134） | `e2e/messages-markdown.spec.ts` | 下の「マークダウンの表示のシナリオ」を参照 |
 | ダイレクトメッセージ（S-06・S-20・S-27・S-05・サイドバー。Issue #136） | `e2e/dms.spec.ts` | 下の「ダイレクトメッセージのシナリオ」を参照 |
@@ -133,6 +134,15 @@
 - このシードは全体管理者を入れない（全体管理者の一意制約に当たらない）。ログインは1回だけにする（ログインの試行制限）
 - 開いている間に投稿者が無効になった場合の追従は、既知の制限（再読み込みで反映。[messages.md](../design/messages.md)の「未実施・未決定」）で、このspecでは確かめない
 
+### 投稿者のプロフィールカードのシナリオ（開発サーバー。Issue #243）
+
+`e2e/messages-profile-card.spec.ts`。設計は [messages.md](../design/messages.md)。1件（追加は1ファイル・1件）。決定はC-216。
+
+- 利用者AがS-05を開き、有効な投稿者Bの投稿時点の表示名を押すと、そのIDで取得したカードに本名・部署・現在の表示名が出る。カードに現在の名前が届いた後も、行のボタンの名前は投稿時点のまま。Escで閉じると名前のボタンへフォーカスが戻り、Enterでも開ける。閉じた後も行の名前は変わらない。Bは参加者一覧にも現在の名前が出るため、「開く前に現在の名前がない」の確かめはメッセージ一覧（`role="log"`）だけに限る
+- Aが投稿し、自分の名前から開いたカードには「DMを送る」がない。Bのカードの「DMを送る」は、その投稿者と同じIDでDMを始め、S-06の上部にBの現在の名前が出る。退職者の名前の制限は`e2e/messages-retired.spec.ts`、同名の別人の取り違えとセッション未確定時の出し分けは画面のテストで確かめる
+- シード：`e2e/seeds/messages-profile-card.sql`（架空の部署`[E2E_TEST]部署243`、社員`e2euser_pc243_a`・`_b`、公開チャンネル1つ、Bの投稿。投稿時点と現在の表示名は別にする）。後始末：`e2e/seeds/messages-profile-card-cleanup.sql`。spec自身が`beforeAll`で後始末とシードを流し、`afterAll`でAが投稿したメッセージ・作ったDMの部屋も含めて後始末し、残数14項目が0であることを確かめる。識別子はこのspecの社員IDの接頭辞と部署名だけを起点にする。全体管理者は入れず、ログインはAの1回だけ
+- `e2e/console-guard.ts`の見張りを使い、`p`の中に`popover`の`div`がないことも確かめる。実際の読み上げの道具での確認は行わない。カードの中身が新着として読み上げられるおそれは、今回は受け入れた既知の制限（未検証。[messages.md](../design/messages.md)）
+
 ### 編集・削除のシナリオ（開発サーバー。Issue #134）
 
 `e2e/messages-edit-delete.spec.ts`。設計は [message-edit-markdown.md](../design/message-edit-markdown.md)。4件。
@@ -215,7 +225,7 @@
 - シード：`e2e/seeds/reactions.sql`（部署「[E2E_TEST] リアクション」、社員`e2euser_reaction_a`・`_b`〔`@example.com`。パスワードのハッシュは既存の行から参照し、値を書かない〕、公開チャンネル2つ、親の投稿・返信。本文は`[E2E_TEST]`で始める）。後始末：`e2e/seeds/reactions-cleanup.sql`（社員ID`e2euser_reaction_`と部署名`[E2E_TEST] リアクション`の識別子だけ。`message_reactions`を先に消し、残数を確かめる）。`beforeAll`・`afterAll`で流す。
 - `e2e/reaction-button.ts`の`notReactionButton`：リアクションのボタン・チップは名前に投稿者名・付けた人の名前を含むため、「退職者の行にボタンがない」を確かめる既存のE2E（`e2e/dms.spec.ts`・`e2e/messages-retired.spec.ts`）で、それらを除く（テストの意図は変えていない）。
 - 本番形の`e2e-prod/markdown-csp.spec.ts`は、`page.route`で差し替える応答に、新しい必須の項目（`reactions`）を足した。
-- 全件の件数（`npx playwright test --list`、2026-11-16）：24ファイル・117件。
+- 全件の件数（`npx playwright test --list`、2026-11-16）：24ファイル・117件。【#243で追記（2026-12-01）：`messages-profile-card.spec.ts`を1ファイル・1件追加した。元の件数は当時の記録として残す。現在の全体の件数は、この文書更新では再集計していない】
 - 全件を1回で流さず、spec ごとに実行する：`npm run test:e2e -- e2e/reactions.spec.ts`
 
 ### 共通レイアウトのシナリオ（開発サーバー。Issue #121）
