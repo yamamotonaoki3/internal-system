@@ -517,6 +517,8 @@ async function observedTransitions(page: Page) {
 
 /** 認証の枠（RequireAuth）が、セッションを確かめられなかったときに、中身の代わりに出す文言（frontend の文言を独立に書く） */
 const SESSION_CHECK_FAILED_TEXT = "ログイン状態を確認できませんでした。";
+const SESSION_CHECK_NOTICE_TEXT =
+  "ログイン状態の確認に失敗しました。通信の状態を確かめて、もう一度お試しください。入力した内容は残っています。";
 const DISCONNECTED = "net::ERR_INTERNET_DISCONNECTED";
 const detailPath = (caseId: string) => `/api/cases/${caseId}/detail`;
 const todosPath = (caseId: string) => `/api/cases/${caseId}/todos`;
@@ -1577,6 +1579,9 @@ test("#391 AC-1・AC-2・AC-3: 覆いの間に、セッション・概要・詳�
   ).toBeVisible();
   await expectCovered(page);
   // 隠れている中身は、入れ替わっていない（見張りの記録。同じ要素が文書に残り、認証の枠の失敗の画面は一度も出ていない）
+  await expect(
+    page.getByText(SESSION_CHECK_NOTICE_TEXT, { exact: true }),
+  ).toHaveCount(0);
   expect(await readKeepWatch(page)).toEqual([]);
   await expect(tagged(page, "title")).toBeHidden();
   await expect(tagged(page, "title")).toHaveValue(UNSAVED_TODO_TITLE);
@@ -1611,6 +1616,9 @@ test("#391 AC-1・AC-2・AC-3: 覆いの間に、セッション・概要・詳�
   ]);
 
   // ⑦ 同じ要素・値・選択範囲・フォーカス・スクロールが残り、文書は替わらない。中身は一度も入れ替わっていない
+  await expect(
+    page.getByText(SESSION_CHECK_NOTICE_TEXT, { exact: true }),
+  ).toHaveCount(0);
   const titleAfter = tagged(page, "title");
   await expect(titleAfter).toBeVisible();
   await expect(titleAfter).toHaveValue(UNSAVED_TODO_TITLE);
@@ -1642,8 +1650,8 @@ test("#391 AC-1・AC-2・AC-3: 覆いの間に、セッション・概要・詳�
 });
 
 // 対照：上のテストと同じ失敗の起こし方（合成の visibilitychange・次の 1 回だけを止めて abort）が、実ブラウザで、通常のセッションの取得に
-// 届いていることを示す（届いていなければ、上のテストは何も確かめずに通る）。覆っていないときは、これまでどおり認証の枠の失敗の画面になる
-test("#391 AC-4（対照）: 覆っていない（復元でない）ときに、通常のセッションの取り直しが通信の失敗になると、これまでどおり「ログイン状態を確認できませんでした」と再試行の画面になり、中身は外れる。文書は替わらない", async ({
+// 届いていることを、#355 の失敗の知らせが出ることで示す。中身の入力・フォーカスと文書は保つ。
+test("#355 AC-2・AC-6（#391 AC-4 の対照を置き換え）: 覆っていない（復元でない）ときに、通常のセッションの取り直しが通信の失敗になっても、中身は外れず、入力とフォーカスが残り、失敗の知らせが出る。「確認し直す」で知らせが消える。文書は替わらない", async ({
   browser,
 }) => {
   const { page, errors, dialogs } = await openAs(browser, a, {
@@ -1655,6 +1663,8 @@ test("#391 AC-4（対照）: 覆っていない（復元でない）ときに、
   await tag(composer, "composer");
   await placeMarker(page);
 
+  await installKeepWatch(page, ["composer"]);
+
   const stop = await stopNextGet(page, SESSION_PATH);
   stop.abort();
   const failure = nextFailedGet(page, SESSION_PATH);
@@ -1662,12 +1672,29 @@ test("#391 AC-4（対照）: 覆っていない（復元でない）ときに、
   await stop.arrived;
   expect(await failure).toBe(DISCONNECTED);
 
+  const notice = page
+    .getByRole("status")
+    .filter({ hasText: SESSION_CHECK_NOTICE_TEXT });
+  await expect(notice).toBeVisible();
+  await expect(tagged(page, "composer")).toHaveCount(1);
+  await expect(tagged(page, "composer")).toHaveValue(TYPED);
+  await expect(tagged(page, "composer")).toBeFocused();
   await expect(
     page.getByText(SESSION_CHECK_FAILED_TEXT, { exact: true }),
-  ).toBeVisible();
-  await expect(page.getByRole("button", { name: RETRY_BUTTON })).toBeVisible();
-  await expect(tagged(page, "composer")).toHaveCount(0);
+  ).toHaveCount(0);
+  expect(await readKeepWatch(page)).toEqual([]);
   await expectUncovered(page);
+
+  const confirmed = nextResponses(page, SESSION_PATH, 1);
+  await page.getByRole("button", { name: "確認し直す", exact: true }).click();
+  expect(await confirmed).toEqual([200]);
+  await expect(notice).toHaveCount(0);
+  await expect(
+    page.getByText(SESSION_CHECK_NOTICE_TEXT, { exact: true }),
+  ).toHaveCount(0);
+  await expect(tagged(page, "composer")).toHaveCount(1);
+  await expect(tagged(page, "composer")).toHaveValue(TYPED);
+  expect(await readKeepWatch(page)).toEqual([]);
   expect(await documentState(page)).toEqual({
     type: "navigate",
     marker: MARKER,

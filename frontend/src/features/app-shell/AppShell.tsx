@@ -3,7 +3,7 @@
 import { useCallback, useId, useRef, useState } from "react";
 import { Outlet } from "react-router";
 import { AccessLossNotice } from "../access-loss";
-import { LogoutFailureNotice } from "../auth";
+import { LogoutFailureNotice, SessionCheckFailureNotice } from "../auth";
 import { AvatarMenuProvider } from "./AvatarMenu";
 import { Drawer } from "./Drawer";
 import { Header } from "./Header";
@@ -34,6 +34,7 @@ export function AppShell() {
           drawerOpenerRef={drawerOpenerRef}
         />
         <LogoutFailureNotice />
+        <SessionCheckFailureNotice />
         <AccessLossNotice />
         <div className="flex flex-1">
           <Sidebar />

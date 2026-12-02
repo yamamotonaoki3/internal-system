@@ -17,6 +17,7 @@ import {
   createSessionUserMismatchHandler,
   expectedUserIdFor,
   installDocumentUser,
+  installSessionTrust,
   installUserSwitchGuard,
 } from "../features/auth";
 import { createUnauthenticatedHandler } from "../features/auth/unauthenticated-handler";
@@ -96,6 +97,7 @@ export function renderUserSwitchApp(
     createSessionUserMismatchHandler({ queryClient: client, onOtherUser }),
   );
   disposers.push(installUserSwitchGuard(client, onOtherUser));
+  disposers.push(installSessionTrust(client));
   const watch: RenderWatch = createRenderWatch(options.needles);
   const user = userEvent.setup();
   const routed = <RouterProvider router={router} />;

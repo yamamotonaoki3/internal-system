@@ -3,7 +3,7 @@
 //   - セッション・概要・詳細・TODO・添付を一度正常に取得し、未保存の TODO の題名（下書きを持たない入力）を入れる
 //   - 覆いの間（合成した pagehide の後）に、通常の取り直しの GET を、5種類それぞれ・すべて通信の失敗にする
 //   - 覆いの間、同じ子と入力要素がつながったままで、対象の Query に失敗が書かれない。再試行の成功と、通常の GET の送り直しの後も、同じ要素と値が残る
-//   - 対照：復元でない失敗では、既存のエラーの表示になる。方針を登録しない文書では、#391 で再現した入れ替わりが起きる（今の main と同じ）
+//   - #355 の対照：復元でないとき・方針を登録しない文書では、セッションの一時的な失敗が Query に届いても、同じ子と入力を保つ
 //   - 409 の接続：守りの概要の確かめが 409 で、その後のセッションの GET が通信の失敗でも、待たされず、守りは failed まで進み、再試行を出す。
 //     そのとき、セッションの Query は失敗になり、認証の枠の表示が入れ替わる（C-209 (5) の既知の動き。方式 B でも残る限界）
 // 判定と分岐の網羅は、単体（services/api-client.restore.test.ts・features/access-loss/page-restore-read-policy*.test.ts）に任せる。
@@ -20,6 +20,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AccessLossBoundary } from "../features/access-loss";
 import { getPageRestoreState } from "../features/access-loss/page-restore-guard";
 import { RequireAuth } from "../features/auth/components/RequireAuth";
+import { SessionCheckFailureNotice } from "../features/auth/components/SessionCheckFailureNotice";
 import { restoreBeforeUnload } from "../features/leave-guard";
 import { TEST_USER } from "../test/auth-handlers";
 import {
@@ -243,6 +244,7 @@ async function renderCaseScreen(
               path="/cases/:caseId"
               element={
                 <RequireAuth>
+                  <SessionCheckFailureNotice />
                   <CaseDetailPage />
                 </RequireAuth>
               }
@@ -392,31 +394,63 @@ describe("#391 AC-1・AC-2・AC-3 計画 8-4 すべての通信が失敗する�
 });
 
 describe("#391 AC-4 計画 8-4 対照", () => {
-  it("#391 AC-4（対照）: 方針を登録していても、復元でない（覆っていない）ときのセッションの取得の通信の失敗は、これまでどおり「ログイン状態を確認できませんでした」の表示になる", async () => {
+  function expectSessionFailureNotice() {
+    expect(
+      screen.getByText(
+        "ログイン状態の確認に失敗しました。通信の状態を確かめて、もう一度お試しください。入力した内容は残っています。",
+      ),
+    ).toBeTruthy();
+    // 覆われている場合も、同じ知らせが文書の中に残っていることを確かめる。
+    expect(screen.getByText("確認し直す", { selector: "button" })).toBeTruthy();
+  }
+  it("#355 AC-2・AC-6（#391 AC-4 の対照を置き換え）: 方針を登録していても、復元でない（覆っていない）ときのセッションの取得の通信の失敗は、待たされずに Query に届く。認証の枠は子を外さず、同じ入力要素と値が残る", async () => {
     const page = await renderCaseScreen(3913);
+    const sessionBefore = page.client.getQueryData(["auth", "session"]);
     page.net.queue.session.push("network");
     await act(async () => {
       await page.client.refetchQueries({ queryKey: ["auth", "session"] });
     });
-    expect(await screen.findByText(SESSION_CHECK_FAILED)).toBeTruthy();
-    expect(page.title.isConnected).toBe(false);
-    expect(page.client.getQueryState(["auth", "session"])?.status).toBe(
-      "error",
-    );
+    await afterLaterRoundTrip();
+    const session = page.client.getQueryState(["auth", "session"]);
+    expect(session?.status).toBe("error");
+    expect(session?.data).toBe(sessionBefore);
+    expectSameInput(page);
+    expectSessionFailureNotice();
+    expect(screen.queryByText(SESSION_CHECK_FAILED)).toBeNull();
   });
 
-  it("#391（対照・再現。今の main と同じ）: 方針を登録しない文書では、覆いの間のセッションの通常の取り直しの通信の失敗で、子が「ログイン状態を確認できませんでした」に入れ替わり、未保存の入力が外れる", async () => {
+  it("#355 AC-6（#391 の再現の対照を置き換え）: 方針を登録しない文書では、覆いの間のセッションの通常の取り直しの通信の失敗が、待たされずに Query に届く（方針が無ければ、失敗は届く）。認証の枠は子を外さない", async () => {
     const page = await renderCaseScreen(3914, { policy: false });
+    const sessionBefore = page.client.getQueryData(["auth", "session"]);
     firePageHide(true);
     page.net.queue.session.push("network");
     await act(async () => {
       await page.client.refetchQueries({ queryKey: ["auth", "session"] });
     });
-    await waitFor(() =>
-      expect(screen.getByText(SESSION_CHECK_FAILED)).toBeTruthy(),
-    );
-    expect(page.title.isConnected).toBe(false);
+    await afterLaterRoundTrip();
+    const session = page.client.getQueryState(["auth", "session"]);
+    expect(session?.status).toBe("error");
+    expect(session?.data).toBe(sessionBefore);
+    expectSameInput(page);
+    expectSessionFailureNotice();
+    expect(screen.queryByText(SESSION_CHECK_FAILED)).toBeNull();
     expect(isCovered(page.wrapper)).toBe(true);
+  });
+
+  it("#355 AC-1・AC-2: 取得済みのセッションの通常の取り直しが HTTP 500 で終わっても、認証の枠は子を外さず、同じ入力要素と値が残り、「ログイン状態を確認できませんでした。」に入れ替わらない", async () => {
+    const page = await renderCaseScreen(3551);
+    const sessionBefore = page.client.getQueryData(["auth", "session"]);
+    page.net.queue.session.push({ status: 500, code: "INTERNAL_ERROR" });
+    await act(async () => {
+      await page.client.refetchQueries({ queryKey: ["auth", "session"] });
+    });
+    await afterLaterRoundTrip();
+    const session = page.client.getQueryState(["auth", "session"]);
+    expect(session?.status).toBe("error");
+    expect(session?.data).toBe(sessionBefore);
+    expectSameInput(page);
+    expectSessionFailureNotice();
+    expect(screen.queryByText(SESSION_CHECK_FAILED)).toBeNull();
   });
 });
 
