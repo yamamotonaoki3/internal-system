@@ -106,6 +106,42 @@ describe("#207 AC-1: client.service の保存内容と拒否", () => {
     await expect(saving).rejects.toHaveProperty("details", {});
   });
 
+  it("#412 AC-3: 改名で見分けられない重複は、fields を付けずに従来の文言の 409", async () => {
+    const { repository, service } = serviceFor207(current);
+    const duplicate = new DuplicateClientError(null);
+    repository.rename.mockRejectedValueOnce(duplicate);
+    const saving = service.rename(actor, current.id, {
+      name: "[UNIT_TEST_412]UnknownRenameDuplicate",
+      version: 2,
+    });
+    await expect(saving).rejects.toBeInstanceOf(AppError);
+    await expect(saving).rejects.toMatchObject({
+      code: "CONFLICT",
+      status: 409,
+      userMessage: "同じ名前の取引先があります。別の名前を入力してください",
+      cause: duplicate,
+    });
+    await expect(saving).rejects.toHaveProperty("details", {});
+  });
+
+  it("#412 AC-3: 改名で code の重複が返っても、fields を付けずに従来の文言の 409", async () => {
+    const { repository, service } = serviceFor207(current);
+    const duplicate = new DuplicateClientError("code");
+    repository.rename.mockRejectedValueOnce(duplicate);
+    const saving = service.rename(actor, current.id, {
+      name: "[UNIT_TEST_412]UnexpectedCodeDuplicate",
+      version: 2,
+    });
+    await expect(saving).rejects.toBeInstanceOf(AppError);
+    await expect(saving).rejects.toMatchObject({
+      code: "CONFLICT",
+      status: 409,
+      userMessage: "同じ名前の取引先があります。別の名前を入力してください",
+      cause: duplicate,
+    });
+    await expect(saving).rejects.toHaveProperty("details", {});
+  });
+
   it("#207 AC-1: 登録は前後の空白を除いた名前で保存する", async () => {
     const { repository, service } = serviceFor207(current);
     await service.create(actor, {
