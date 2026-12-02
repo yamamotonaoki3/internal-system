@@ -9,6 +9,7 @@ export const AUDIT_ACTIONS = [
   "auth.rate_limited",
   "client.create",
   "client.rename",
+  "client.code_change",
   "client.deactivate",
   "department.create",
   "department.rename",

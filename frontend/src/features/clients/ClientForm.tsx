@@ -15,12 +15,36 @@ const formSchema = z.object({
   code: clientCodeSchema,
   name: clientNameSchema,
 });
+const formSchemas = {
+  create: formSchema,
+  rename: formSchema.pick({ name: true }),
+  code: formSchema.pick({ code: true }),
+};
 
-type FormValues = z.infer<typeof formSchema>;
+type FormValues = { code?: string; name?: string };
 type ClientFormProps = {
-  client?: Client;
-  onSave: (values: FormValues) => Promise<void>;
   onCancel: () => void;
+} & (
+  | {
+      mode: "create";
+      onSave: (values: z.infer<typeof formSchemas.create>) => Promise<void>;
+    }
+  | {
+      mode: "rename";
+      client: Client;
+      onSave: (values: z.infer<typeof formSchemas.rename>) => Promise<void>;
+    }
+  | {
+      mode: "code";
+      client: Client;
+      onSave: (values: z.infer<typeof formSchemas.code>) => Promise<void>;
+    }
+);
+
+const FORM_FIELDS: Record<ClientFormProps["mode"], (keyof FormValues)[]> = {
+  create: ["code", "name"],
+  rename: ["name"],
+  code: ["code"],
 };
 
 function isApiError(error: unknown): error is ApiError {
@@ -32,41 +56,49 @@ function isApiError(error: unknown): error is ApiError {
   );
 }
 
-export function ClientForm({ client, onSave, onCancel }: ClientFormProps) {
+export function ClientForm(props: ClientFormProps) {
+  const { mode, onCancel } = props;
+  const schema: z.ZodType<FormValues, FormValues> = formSchemas[mode];
   const {
     register,
     handleSubmit,
     setError,
     formState: { errors, isSubmitting },
   } = useForm<FormValues>({
-    resolver: zodResolver(formSchema),
-    defaultValues: { code: client?.code ?? "", name: client?.name ?? "" },
+    resolver: zodResolver(schema),
+    defaultValues:
+      props.mode === "create"
+        ? { code: "", name: "" }
+        : props.mode === "rename"
+          ? { name: props.client.name }
+          : { code: props.client.code },
   });
-  const fields: (keyof FormValues)[] = client ? ["name"] : ["code", "name"];
+  const fields = FORM_FIELDS[mode];
 
   const submit = async (values: FormValues) => {
     try {
-      await onSave(values);
+      if (props.mode === "create")
+        await props.onSave(formSchemas.create.parse(values));
+      else if (props.mode === "rename")
+        await props.onSave(formSchemas.rename.parse(values));
+      else await props.onSave(formSchemas.code.parse(values));
     } catch (error) {
       if (!isApiError(error)) throw error;
-      const errorFields = error.fields ?? [];
+      const errorFields = (error.fields ?? []).filter(
+        (field): field is keyof FormValues =>
+          fields.some((name) => name === field),
+      );
       if (error.status === 422 && errorFields.length) {
         for (const field of errorFields) {
-          if (field === "code" || field === "name") {
-            setError(field, {
-              message: error.message || "入力内容を確認してください",
-            });
-          }
+          setError(field, {
+            message: error.message || "入力内容を確認してください",
+          });
         }
         return;
       }
       if (isConflictError(error)) {
-        const duplicateFields = errorFields.filter(
-          (field): field is keyof FormValues =>
-            fields.some((name) => name === field),
-        );
-        if (duplicateFields.length > 0) {
-          duplicateFields.forEach((field, index) => {
+        if (errorFields.length > 0) {
+          errorFields.forEach((field, index) => {
             setError(
               field,
               {
@@ -96,13 +128,22 @@ export function ClientForm({ client, onSave, onCancel }: ClientFormProps) {
 
   return (
     <form onSubmit={handleSubmit(submit)} noValidate>
-      {client && <p className="mb-4">取引先コード：{client.code}</p>}
+      {props.mode === "rename" && (
+        <p className="mb-4">取引先コード：{props.client.code}</p>
+      )}
+      {props.mode === "code" && (
+        <p className="mb-4">取引先名：{props.client.name}</p>
+      )}
       {fields.map((field) =>
         field === "code" ? (
           <TextField
             key={field}
             label="取引先コード"
-            hint="英大文字3文字で入力してください"
+            hint={
+              mode === "code"
+                ? "英大文字3文字で入力してください。案件で使ったり案件番号を発行したりした後は変更できません"
+                : "英大文字3文字で入力してください"
+            }
             maxLength={3}
             error={
               errors.code?.type === "server"
@@ -136,7 +177,7 @@ export function ClientForm({ client, onSave, onCancel }: ClientFormProps) {
       )}
       <div className="flex gap-2">
         <Button type="submit" disabled={isSubmitting}>
-          {isSubmitting ? "保存中" : client ? "保存" : "登録"}
+          {isSubmitting ? "保存中" : mode === "create" ? "登録" : "保存"}
         </Button>
         <Button variant="secondary" onClick={onCancel} disabled={isSubmitting}>
           キャンセル

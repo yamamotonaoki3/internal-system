@@ -987,7 +987,7 @@
       "post": {
         "operationId": "createClient",
         "summary": "取引先を登録する",
-        "description": "取引先の登録・改名・無効化を利用者ごとに合算してUTC固定1分窓30回まで受け付ける。認証後、入力検証と権限判定の前に数える。",
+        "description": "取引先の登録・改名・コード変更・無効化の4操作を利用者ごとに合算してUTC固定1分窓30回まで受け付ける。認証後、入力検証と権限判定の前に数える。",
         "requestBody": {
           "required": true,
           "content": {
@@ -1073,7 +1073,7 @@
       "patch": {
         "operationId": "renameClient",
         "summary": "取引先の名前を変更する",
-        "description": "取引先の登録・改名・無効化を利用者ごとに合算してUTC固定1分窓30回まで受け付ける。認証後、入力検証と権限判定の前に数える。",
+        "description": "取引先の登録・改名・コード変更・無効化の4操作を利用者ごとに合算してUTC固定1分窓30回まで受け付ける。認証後、入力検証と権限判定の前に数える。",
         "parameters": [
           {
             "name": "id",
@@ -1168,11 +1168,187 @@
         }
       }
     },
+    "/api/admin/clients/{id}/code": {
+      "patch": {
+        "operationId": "changeClientCode",
+        "summary": "未使用の取引先コードを変更する",
+        "description": "全体管理者だけが操作できる。認可を、取引先・案件の読み取りや状態の判定より先に行う。有効・無効を問わず、INT以外で、案件から現在の取引先・採番元として参照されず、全年度の案件番号の発行履歴がない場合に変更できる。判定は不存在、INT、版、同じコード、案件の参照、発行履歴の順。同じコードで版が合えば更新・監査なしの200（INTは除く）。変更時は版を1進め、client.code_changeの監査と一緒に確定する。既存の案件番号は変えない。取引先の登録・改名・コード変更・無効化の4操作を利用者ごとに合算してUTC固定1分窓30回まで受け付け、認証後、入力検証と権限判定の前に数える。",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClientCodeChange"
+              },
+              "example": {
+                "code": "QWB",
+                "version": 1
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "変更後の基本の管理DTO。同じコードの場合は現在のDTO。codeLockは含まない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientAdmin"
+                },
+                "example": {
+                  "id": "00000000000000000000000410",
+                  "code": "QWB",
+                  "name": "[EXAMPLE_410]取引先",
+                  "active": true,
+                  "version": 2
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "権限不足、または許可されないOrigin。取引先の存在・状態や禁止理由を含めない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "forbidden": {
+                    "summary": "全体管理者ではない",
+                    "value": {
+                      "code": "FORBIDDEN",
+                      "message": "この操作を行う権限がありません"
+                    }
+                  },
+                  "origin": {
+                    "summary": "許可されないOrigin",
+                    "value": {
+                      "code": "FORBIDDEN_ORIGIN",
+                      "message": "この操作は許可されていません"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "取引先がない（認可の後に判定）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "missing": {
+                    "value": {
+                      "code": "NOT_FOUND",
+                      "message": "取引先が見つかりません"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "INT・案件の参照・発行履歴ではreasonとfields: [\"code\"]を返す（C-218）。両方あれば案件の参照を優先する。コードの重複を見分けられた場合はfieldsだけを返す（C-217）。重複を見分けられない場合と版の競合ではreason・fieldsを付けない。更新0件なら同じ順で読み直し、理由がなくても版の競合を返す。SESSION_USER_MISMATCH（共通のSessionUserMismatchと同じ形、Cache-Control: no-store）も409になる。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientCodeChangeConflict"
+                },
+                "examples": {
+                  "reservedCode": {
+                    "summary": "社内の予約コード",
+                    "value": {
+                      "code": "CONFLICT",
+                      "message": "社内の取引先（INT）のコードは変更できません",
+                      "reason": "reserved_code",
+                      "fields": [
+                        "code"
+                      ]
+                    }
+                  },
+                  "clientInUse": {
+                    "summary": "案件が参照している",
+                    "value": {
+                      "code": "CONFLICT",
+                      "message": "この取引先は案件で使われているため、コードは変更できません",
+                      "reason": "client_in_use",
+                      "fields": [
+                        "code"
+                      ]
+                    }
+                  },
+                  "caseNumberIssued": {
+                    "summary": "過年度を含めて発行履歴がある",
+                    "value": {
+                      "code": "CONFLICT",
+                      "message": "この取引先で案件番号を発行したことがあるため、コードは変更できません",
+                      "reason": "case_number_issued",
+                      "fields": [
+                        "code"
+                      ]
+                    }
+                  },
+                  "duplicateCode": {
+                    "summary": "INTへの変更を含むコードの重複",
+                    "value": {
+                      "code": "CONFLICT",
+                      "message": "同じ取引先コードの取引先があります。別のコードを入力してください",
+                      "fields": [
+                        "code"
+                      ]
+                    }
+                  },
+                  "unknownDuplicate": {
+                    "summary": "重複した欄を見分けられない",
+                    "value": {
+                      "code": "CONFLICT",
+                      "message": "同じ名前またはコードの取引先があります。内容を確かめてください"
+                    }
+                  },
+                  "versionConflict": {
+                    "summary": "版が競合した",
+                    "value": {
+                      "code": "CONFLICT",
+                      "message": "他の人が先に更新しました。読み込み直してください"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        }
+      }
+    },
     "/api/admin/clients/{id}/status": {
       "patch": {
         "operationId": "deactivateClient",
         "summary": "取引先を無効にする",
-        "description": "取引先の登録・改名・無効化を利用者ごとに合算してUTC固定1分窓30回まで受け付ける。認証後、入力検証と権限判定の前に数える。",
+        "description": "取引先の登録・改名・コード変更・無効化の4操作を利用者ごとに合算してUTC固定1分窓30回まで受け付ける。認証後、入力検証と権限判定の前に数える。",
         "parameters": [
           {
             "name": "id",
@@ -6087,7 +6263,7 @@
             }
           },
           "409": {
-            "description": "終了した案件（CONFLICT。reason: closed）、ほかの人が先に変更した（reason: stale）、自動参加させる人が続けて変わった（reason: retry）。加えて、画面の想定する利用者と Cookie のセッションの利用者が食い違うとき（要求ヘッダー X-Expected-User-Id。SESSION_USER_MISMATCH。共通の応答 SessionUserMismatch と同じ形で、Cache-Control: no-store）も 409 になる",
+            "description": "終了した案件（CONFLICT。reason: closed）、ほかの人が先に変更した（reason: stale）、付け替え元・先のコードまたは自動参加させる人の変化により、共通の上限1回のやり直しでも前提が崩れた（reason: retry）。加えて、画面の想定する利用者と Cookie のセッションの利用者が食い違うとき（要求ヘッダー X-Expected-User-Id。SESSION_USER_MISMATCH。共通の応答 SessionUserMismatch と同じ形で、Cache-Control: no-store）も 409 になる",
             "content": {
               "application/json": {
                 "schema": {
@@ -9976,6 +10152,53 @@
           }
         }
       },
+      "ClientAdminListItem": {
+        "type": "object",
+        "required": [
+          "id",
+          "code",
+          "name",
+          "active",
+          "version",
+          "codeLock"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+          },
+          "code": {
+            "type": "string",
+            "pattern": "^[A-Z]{3}$"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 50
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "codeLock": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "reserved",
+              "in_use",
+              "number_issued",
+              null
+            ],
+            "description": "管理一覧だけの変更禁止理由。INT、案件の参照、全年度の発行履歴の順。条件がなければnull（無効な取引先を含む）"
+          }
+        }
+      },
       "ClientPublic": {
         "type": "object",
         "required": [
@@ -10039,7 +10262,7 @@
           "items": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/ClientAdmin"
+              "$ref": "#/components/schemas/ClientAdminListItem"
             }
           },
           "nextCursor": {
@@ -10131,6 +10354,45 @@
             "minimum": 1
           }
         }
+      },
+      "ClientCodeChange": {
+        "type": "object",
+        "required": [
+          "code",
+          "version"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "type": "string",
+            "pattern": "^[A-Z]{3}$"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      },
+      "ClientCodeChangeConflict": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Error"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "reserved_code",
+                  "client_in_use",
+                  "case_number_issued"
+                ],
+                "description": "変更禁止の理由。この場合はfields: [\"code\"]も返す。重複・版の競合では付けない"
+              }
+            }
+          }
+        ]
       },
       "ClientDeactivate": {
         "type": "object",
@@ -10468,7 +10730,7 @@
             "items": {
               "type": "string"
             },
-            "description": "入力が正しくない項目の名前（VALIDATION_ERROR のとき）。取引先の登録・名前の変更の重複の 409（CONFLICT）では、見分けられた重複の欄の名前（C-217）"
+            "description": "入力が正しくない項目の名前（VALIDATION_ERROR のとき）。取引先の登録・名前の変更・コード変更の重複の 409（CONFLICT）では、見分けられた重複の欄の名前（C-217）。コード変更の禁止理由（予約コード・案件の参照・発行履歴）の 409 でもcodeを返す（C-218）"
           }
         }
       },
@@ -12329,6 +12591,7 @@
               "auth.rate_limited",
               "client.create",
               "client.rename",
+              "client.code_change",
               "client.deactivate",
               "department.create",
               "department.rename",
@@ -12445,6 +12708,7 @@
               "auth.rate_limited",
               "client.create",
               "client.rename",
+              "client.code_change",
               "client.deactivate",
               "department.create",
               "department.rename",

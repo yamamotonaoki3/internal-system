@@ -8,8 +8,11 @@ const clientSchema = z.object({
   active: z.boolean(),
   version: z.number().int(),
 });
+const adminListItemSchema = clientSchema.extend({
+  codeLock: z.enum(["reserved", "in_use", "number_issued"]).nullable(),
+});
 const adminPageSchema = z.object({
-  items: z.array(clientSchema),
+  items: z.array(adminListItemSchema),
   nextCursor: z.string().nullable(),
 });
 const candidatePageSchema = z.object({
@@ -18,6 +21,7 @@ const candidatePageSchema = z.object({
 });
 
 export type Client = z.infer<typeof clientSchema>;
+export type AdminClient = z.infer<typeof adminListItemSchema>;
 export type ClientAdminPage = z.infer<typeof adminPageSchema>;
 export type ClientCandidatePage = z.infer<typeof candidatePageSchema>;
 export type ClientListOptions = {
@@ -62,6 +66,17 @@ export async function deactivateClient(
       active: false,
       version,
     },
+  );
+  return clientSchema.parse(response.data);
+}
+
+export async function changeClientCode(
+  id: string,
+  input: { code: string; version: number },
+): Promise<Client> {
+  const response = await apiClient.patch(
+    `/admin/clients/${encodeURIComponent(id)}/code`,
+    input,
   );
   return clientSchema.parse(response.data);
 }

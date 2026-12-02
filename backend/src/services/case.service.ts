@@ -395,6 +395,10 @@ const samePublicFields = (a: CaseEditFacts, b: CaseEditFacts) =>
   a.client.id === b.client.id &&
   sameMembers(a.departmentIds, b.departmentIds);
 
+const sameEditClientCodes = (a: CaseEditFacts, b: CaseEditFacts) =>
+  a.client.code === b.client.code &&
+  a.requestedClient?.code === b.requestedClient?.code;
+
 /**
  * 再編集の判定（最初の判定と読み直しで同じ）。body は形の検証を通った後のもの（件名は整形後）。
  * 404 → 403（資格なし）→ 403（非参加者の説明・版）→ 409 closed → 409 stale → 422 取引先 → 422 部署。
@@ -709,7 +713,8 @@ export function createCaseService(
     /**
      * 案件の内容の再編集（EP-5-20）。body は検証前の本文（403 までの判定の後に形を確かめる。存在の非開示）。
      * 前提が崩れたら読み直して理由を返す。読んだ公開項目が版を進めずに変わっていれば 409 stale。
-     * どれでもなく自動参加させる人の集合だけが違えば、読み直した材料で1回だけやり直し、それでも崩れたら 409 retry
+     * どれでもなく、付け替え元・先のコードか自動参加させる人の集合が違えば、共通の上限1回で材料を読み直してやり直す。
+     * それでも前提が崩れ、さらにやり直しが必要なら 409 retry
      */
     async edit(
       actor: CaseActor,
@@ -758,7 +763,11 @@ export function createCaseService(
           raiseIf(actor, action, caseId, decideEdit(again, edit, actor.userId));
           if (!samePublicFields(present(again), present(facts)))
             throw conflictError("stale");
+          const codesChanged =
+            plan.client !== undefined &&
+            !sameEditClientCodes(present(again), present(facts));
           if (
+            !codesChanged &&
             sameMembers(present(again).joinUserIds, present(facts).joinUserIds)
           )
             throw error;

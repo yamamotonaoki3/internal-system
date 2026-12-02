@@ -7,10 +7,12 @@ import { TextField } from "../../components/TextField";
 import { isConflictError, type ApiError } from "../../services/api-client";
 import { useSignedInUserId } from "../auth";
 import {
+  changeClientCode,
   createClient,
   deactivateClient,
   fetchAdminClients,
   renameClient,
+  type AdminClient,
   type Client,
   type ClientListOptions,
 } from "./client-api";
@@ -18,7 +20,69 @@ import { ClientForm } from "./ClientForm";
 import { invalidateClientDependents } from "./invalidate-client-dependents";
 import { clientKeys } from "./query-keys";
 
-type Editor = { kind: "create" } | { kind: "rename"; client: Client } | null;
+type Editor =
+  | { kind: "create" }
+  | { kind: "rename"; client: Client }
+  | { kind: "code"; client: Client };
+type ClientAction =
+  | { kind: "create"; code: string; name: string }
+  | { kind: "rename"; client: Client; name: string }
+  | { kind: "code"; client: Client; code: string }
+  | { kind: "deactivate"; client: Client };
+
+const EDITOR_TITLES: Record<Editor["kind"], string> = {
+  create: "取引先の登録",
+  rename: "取引先名の変更",
+  code: "取引先コードの変更",
+};
+const CODE_LOCK_LABELS: Record<NonNullable<AdminClient["codeLock"]>, string> = {
+  reserved: "社内の取引先のため変更不可",
+  in_use: "案件で使用中のため変更不可",
+  number_issued: "案件番号の発行済みのため変更不可",
+};
+
+function EditorForm({
+  editor,
+  onSave,
+  onCancel,
+}: {
+  editor: Editor;
+  onSave: (action: ClientAction) => Promise<void>;
+  onCancel: () => void;
+}) {
+  if (editor.kind === "create")
+    return (
+      <ClientForm
+        key="create"
+        mode="create"
+        onSave={(values) => onSave({ kind: "create", ...values })}
+        onCancel={onCancel}
+      />
+    );
+  if (editor.kind === "rename")
+    return (
+      <ClientForm
+        key={`rename:${editor.client.id}`}
+        mode="rename"
+        client={editor.client}
+        onSave={(values) =>
+          onSave({ kind: "rename", client: editor.client, ...values })
+        }
+        onCancel={onCancel}
+      />
+    );
+  return (
+    <ClientForm
+      key={`code:${editor.client.id}`}
+      mode="code"
+      client={editor.client}
+      onSave={(values) =>
+        onSave({ kind: "code", client: editor.client, ...values })
+      }
+      onCancel={onCancel}
+    />
+  );
+}
 
 function CellLabel({ children }: { children: string }) {
   return <span className="mr-1 font-bold md:hidden">{children}：</span>;
@@ -32,7 +96,7 @@ export function ClientsManager() {
   const [searchError, setSearchError] = useState<string | null>(null);
   const [status, setStatus] = useState<ClientListOptions["status"]>("all");
   const [cursor, setCursor] = useState<string>();
-  const [editor, setEditor] = useState<Editor>(null);
+  const [editor, setEditor] = useState<Editor | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const clients = useQuery({
     queryKey: clientKeys.admin(search, status ?? "all", cursor),
@@ -42,12 +106,7 @@ export function ClientsManager() {
   });
 
   const update = useMutation({
-    mutationFn: async (
-      action:
-        | { kind: "create"; code: string; name: string }
-        | { kind: "rename"; client: Client; name: string }
-        | { kind: "deactivate"; client: Client },
-    ) => {
+    mutationFn: async (action: ClientAction) => {
       if (action.kind === "create")
         return createClient({ code: action.code, name: action.name });
       if (action.kind === "rename")
@@ -55,24 +114,24 @@ export function ClientsManager() {
           name: action.name,
           version: action.client.version,
         });
+      if (action.kind === "code")
+        return changeClientCode(action.client.id, {
+          code: action.code,
+          version: action.client.version,
+        });
       return deactivateClient(action.client.id, action.client.version);
     },
     onSuccess: async () => {
       await invalidateClientDependents(queryClient, userId);
     },
+    onError: async (error, action) => {
+      if (action.kind === "code" && isConflictError(error))
+        await queryClient.invalidateQueries({ queryKey: clientKeys.all });
+    },
   });
 
-  const save = async (values: { code: string; name: string }) => {
-    if (!editor) return;
-    if (editor.kind === "create") {
-      await update.mutateAsync({ kind: "create", ...values });
-    } else {
-      await update.mutateAsync({
-        kind: "rename",
-        client: editor.client,
-        name: values.name,
-      });
-    }
+  const save = async (action: ClientAction) => {
+    await update.mutateAsync(action);
     setEditor(null);
   };
 
@@ -109,16 +168,13 @@ export function ClientsManager() {
       {editor && (
         <section
           className="mb-6 rounded-md border border-border-strong p-4"
-          aria-label={
-            editor.kind === "create" ? "取引先の登録" : "取引先名の変更"
-          }
+          aria-label={EDITOR_TITLES[editor.kind]}
         >
           <h2 className="mb-3 text-lg font-bold">
-            {editor.kind === "create" ? "取引先の登録" : "取引先名の変更"}
+            {EDITOR_TITLES[editor.kind]}
           </h2>
-          <ClientForm
-            key={editor.kind === "create" ? "create" : editor.client.id}
-            client={editor.kind === "rename" ? editor.client : undefined}
+          <EditorForm
+            editor={editor}
             onSave={save}
             onCancel={() => setEditor(null)}
           />
@@ -206,6 +262,11 @@ export function ClientsManager() {
                   <td className="p-2 align-top max-md:block min-w-0">
                     <CellLabel>コード</CellLabel>
                     {client.code}
+                    {client.codeLock !== null && (
+                      <p className="mt-1 text-sm">
+                        {CODE_LOCK_LABELS[client.codeLock]}
+                      </p>
+                    )}
                   </td>
                   <td className="p-2 align-top max-md:block min-w-0">
                     <CellLabel>取引先名</CellLabel>
@@ -218,6 +279,19 @@ export function ClientsManager() {
                   <td className="p-2 align-top max-md:block">
                     <CellLabel>操作</CellLabel>
                     <div className="flex flex-wrap gap-2">
+                      {client.codeLock === null && (
+                        <Button
+                          variant="ghost"
+                          aria-label={`${client.name}のコードを変更`}
+                          onClick={() => {
+                            setActionError(null);
+                            setEditor({ kind: "code", client });
+                          }}
+                          disabled={update.isPending}
+                        >
+                          コードを変更
+                        </Button>
+                      )}
                       {client.active && (
                         <Button
                           variant="ghost"
