@@ -19,6 +19,11 @@ import {
 import { loadConfig } from "../config";
 import { app } from "../index";
 import { ROLE_IDS } from "../lib/permissions";
+import {
+  cleanupCodeChangeData,
+  codeClientSnapshot,
+  insertCodeClient,
+} from "../../test/client-code-change-fixtures";
 
 const ORIGIN = loadConfig(env).allowedOrigins[0] ?? "";
 let adminId: string;
@@ -73,6 +78,7 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+  await cleanupCodeChangeData();
   await cleanupAuthTestData();
   const table = await env.DB.prepare(
     "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'client_api_rate_limits'",
@@ -98,6 +104,59 @@ afterEach(async () => {
   createdIds.clear();
   await cleanupRoleTestData();
 });
+
+it(
+  "#410 AC-4: B-8 コード変更も既存の書き込みと合算30回を数え、31回目は429で変更しない",
+  { timeout: 45_000 },
+  async () => {
+    const client = await insertCodeClient();
+    const before = await codeClientSnapshot(client.id);
+    for (let i = 0; i < 27; i += 1)
+      expect(
+        (await request("POST", "/api/admin/clients", adminToken, {})).status,
+      ).toBe(422);
+    expect(
+      (
+        await request(
+          "PATCH",
+          `/api/admin/clients/${client.id}`,
+          adminToken,
+          {},
+        )
+      ).status,
+    ).toBe(422);
+    expect(
+      (
+        await request(
+          "PATCH",
+          `/api/admin/clients/${client.id}/status`,
+          adminToken,
+          {},
+        )
+      ).status,
+    ).toBe(422);
+    expect(
+      (
+        await request(
+          "PATCH",
+          `/api/admin/clients/${client.id}/code`,
+          adminToken,
+          {},
+        )
+      ).status,
+    ).toBe(422);
+    const blocked = await request(
+      "PATCH",
+      `/api/admin/clients/${client.id}/code`,
+      adminToken,
+      { code: "QWB", version: 1 },
+    );
+    expect(blocked.status).toBe(429);
+    expect(blocked.headers.get("Retry-After")).toBe("50");
+    expect(await blocked.json()).toMatchObject({ code: "RATE_LIMITED" });
+    expect(await codeClientSnapshot(client.id)).toEqual(before);
+  },
+);
 
 describe("#192 AC-1・AC-6（X-8）: 取引先APIの利用者別制限", () => {
   it(

@@ -19,6 +19,11 @@ import {
 import { loadConfig } from "../config";
 import { app } from "../index";
 import { ROLE_IDS } from "../lib/permissions";
+import {
+  cleanupCodeChangeData,
+  codeChangeAudits,
+  insertCodeClient,
+} from "../../test/client-code-change-fixtures";
 
 const BASE = "/api/admin/clients";
 const ORIGIN = loadConfig(env).allowedOrigins[0] ?? "";
@@ -85,6 +90,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   vi.restoreAllMocks();
+  await cleanupCodeChangeData();
   await cleanupAuthTestData();
   for (const id of createdIds) {
     await env.DB.prepare("DELETE FROM audit_logs WHERE target_id = ?")
@@ -94,6 +100,69 @@ afterEach(async () => {
   }
   createdIds.clear();
   await cleanupRoleTestData();
+});
+
+describe("#410 コード変更の同時要求", () => {
+  it("#410 AC-3: B-6 同じ取引先の同じ版の2要求は200と409で、保存と監査は1件だけ", async () => {
+    const client = await insertCodeClient();
+    const responses = await Promise.all([
+      call("PATCH", `${BASE}/${client.id}/code`, { code: "QWB", version: 1 }),
+      call("PATCH", `${BASE}/${client.id}/code`, { code: "QWC", version: 1 }),
+    ]);
+    expect(responses.map((r) => r.status).sort()).toEqual([200, 409]);
+    const winner = responses.find((r) => r.status === 200)!;
+    const saved = (await winner.json()) as Client;
+    expect(["QWB", "QWC"]).toContain(saved.code);
+    expect(saved.version).toBe(2);
+    const loser = responses.find((r) => r.status === 409)!;
+    expect(await loser.json()).toEqual({
+      code: "CONFLICT",
+      message: "他の人が先に更新しました。読み込み直してください",
+    });
+    expect(
+      await env.DB.prepare("SELECT code, version FROM clients WHERE id = ?")
+        .bind(client.id)
+        .first(),
+    ).toEqual({ code: saved.code, version: 2 });
+    expect(await codeChangeAudits(client.id)).toHaveLength(1);
+  });
+
+  it("#410 AC-3: B-6 別々の取引先から同じコードへの2要求は一方だけ確定し、敗者はcode欄の409", async () => {
+    const first = await insertCodeClient();
+    const second = await insertCodeClient("QWC");
+    const responses = await Promise.all(
+      [first, second].map((client) =>
+        call("PATCH", `${BASE}/${client.id}/code`, { code: "QWB", version: 1 }),
+      ),
+    );
+    expect(responses.map((r) => r.status).sort()).toEqual([200, 409]);
+    expect(await responses.find((r) => r.status === 409)!.json()).toEqual({
+      code: "CONFLICT",
+      message:
+        "同じ取引先コードの取引先があります。別のコードを入力してください",
+      fields: ["code"],
+    });
+    const rows = (
+      await env.DB.prepare(
+        "SELECT id, code, version FROM clients WHERE id IN (?, ?) ORDER BY id",
+      )
+        .bind(first.id, second.id)
+        .all<{ id: string; code: string; version: number }>()
+    ).results;
+    expect(rows.filter((r: { code: string }) => r.code === "QWB")).toHaveLength(
+      1,
+    );
+    const unchanged = rows.find((r: { code: string }) => r.code !== "QWB")!;
+    expect(unchanged).toEqual({
+      id: unchanged.id,
+      code: unchanged.id === first.id ? "QWA" : "QWC",
+      version: 1,
+    });
+    expect([
+      ...(await codeChangeAudits(first.id)),
+      ...(await codeChangeAudits(second.id)),
+    ]).toHaveLength(1);
+  });
 });
 
 describe("#412 AC-3: 重複とほかの競合を区別する", () => {

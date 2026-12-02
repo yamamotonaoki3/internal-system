@@ -25,6 +25,7 @@ function seedFile(
 }
 
 test.beforeAll(async () => {
+  await seedFile("clients-cleanup.sql");
   await seedFile("clients.sql");
 });
 test.afterAll(async () => {
@@ -32,6 +33,19 @@ test.afterAll(async () => {
   for (const field of [
     "remaining_clients_192",
     "remaining_clients_412",
+    "remaining_clients_410",
+    "remaining_cases_410",
+    "remaining_sequences_410",
+    "remaining_channels_410",
+    "remaining_rooms_410",
+    "remaining_case_departments_410",
+    "remaining_case_members_410",
+    "remaining_read_positions_410",
+    "remaining_notifications_410",
+    "remaining_audits_410",
+    "remaining_search_410",
+    "remaining_todos_410",
+    "remaining_todo_events_410",
     "remaining_audits",
     "remaining_users",
     "remaining_sessions",
@@ -45,6 +59,66 @@ test.afterAll(async () => {
     ].map((match) => Number(match[1]));
     expect(values, `${field} の結果があり、残数が 0`).toEqual([0]);
   }
+});
+
+test("#410 AC-1・AC-2: E-1 管理者は未使用のコードを変え、案件で使う取引先には理由が出る", async ({
+  page,
+}) => {
+  allowSessionCheck401(page);
+  await page.goto("/login");
+  await page
+    .getByLabel("ユーザーID", { exact: true })
+    .fill("e2euser_client_admin");
+  await page.getByLabel("パスワード", { exact: true }).fill("TestPass123!");
+  await page.getByRole("button", { name: "ログイン", exact: true }).click();
+  await expect(page).toHaveURL(/\/$/);
+  await page.goto("/clients");
+  await expect(page.getByRole("heading", { name: "取引先管理" })).toBeVisible();
+  const used = page.getByRole("row", {
+    name: /ECU.*\[E2E_CLIENT_410\]testclient_used/,
+  });
+  await expect(used).toBeVisible();
+  await expect(used.getByText("案件で使用中のため変更不可")).toBeVisible();
+  await expect(
+    used.getByRole("button", {
+      name: "[E2E_CLIENT_410]testclient_usedのコードを変更",
+      exact: true,
+    }),
+  ).toHaveCount(0);
+  const free = page.getByRole("row", {
+    name: /ECT.*\[E2E_CLIENT_410\]testclient_free/,
+  });
+  await expect(free).toBeVisible();
+  await page.evaluate(() =>
+    Reflect.set(window, "__client410Document", "present"),
+  );
+  await free
+    .getByRole("button", {
+      name: "[E2E_CLIENT_410]testclient_freeのコードを変更",
+      exact: true,
+    })
+    .click();
+  const editor = page.getByRole("region", { name: "取引先コードの変更" });
+  await expect(
+    editor.getByRole("textbox", { name: "取引先コード" }),
+  ).toHaveValue("ECT");
+  await editor.getByRole("textbox", { name: "取引先コード" }).fill("ECV");
+  const saved = page.waitForResponse(
+    (r) =>
+      r.request().method() === "PATCH" &&
+      new URL(r.url()).pathname ===
+        "/api/admin/clients/01JTE2E0000000000000003410/code",
+  );
+  await editor.getByRole("button", { name: "保存", exact: true }).click();
+  expect((await saved).status()).toBe(200);
+  await expect(editor).toHaveCount(0);
+  await expect(
+    page.getByRole("row", { name: /ECV.*\[E2E_CLIENT_410\]testclient_free/ }),
+  ).toBeVisible();
+  await expect(free).toHaveCount(0);
+  expect(
+    await page.evaluate(() => Reflect.get(window, "__client410Document")),
+  ).toBe("present");
 });
 
 test("#192 AC-2・AC-3・AC-4・AC-5・AC-7: 管理者は画面で登録・部分検索・改名・無効化できる", async ({

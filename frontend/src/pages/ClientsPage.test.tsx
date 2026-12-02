@@ -8,7 +8,15 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { HttpResponse, http } from "msw";
 import { MemoryRouter } from "react-router";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import userEvent from "@testing-library/user-event";
+import {
+  caseRequestChoiceKeys,
+  caseRequestKeys,
+} from "../features/case-requests";
+import { caseKeys } from "../features/cases";
+import { searchKeys } from "../features/search";
+import { clientKeys } from "../test/client-dependents-harness";
 import { server } from "../test/server";
 import { ClientsPage } from "./ClientsPage";
 
@@ -18,6 +26,7 @@ type Client = {
   name: string;
   active: boolean;
   version: number;
+  codeLock?: "reserved" | "in_use" | "number_issued" | null;
 };
 const internal: Client = {
   id: "client_int",
@@ -25,6 +34,7 @@ const internal: Client = {
   name: "社内",
   active: true,
   version: 1,
+  codeLock: "reserved",
 };
 const alpha: Client = {
   id: "client_alpha",
@@ -32,6 +42,7 @@ const alpha: Client = {
   name: "testclient_alpha",
   active: true,
   version: 1,
+  codeLock: null,
 };
 const inactive: Client = {
   id: "client_old",
@@ -39,19 +50,21 @@ const inactive: Client = {
   name: "testclient_old",
   active: false,
   version: 2,
+  codeLock: null,
 };
 
 function renderPage() {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  return render(
+  const rendered = render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
         <ClientsPage />
       </QueryClientProvider>
     </MemoryRouter>,
   );
+  return { ...rendered, queryClient };
 }
 
 function list(items: Client[], nextCursor: string | null = null) {
@@ -835,6 +848,7 @@ describe("#192 AC-3・AC-4・AC-7（5-7 AC-3・AC-9）: 名前変更の利用者
       name: "testclient_beta",
       active: true,
       version: 1,
+      codeLock: null,
     };
     let patches = 0;
     server.use(
@@ -891,6 +905,307 @@ describe("#192 AC-3・AC-4・AC-7（5-7 AC-3・AC-9）: 名前変更の利用者
       }),
     ).toBeNull();
   });
+});
+
+describe("#410 コード変更の行と編集フォーム", () => {
+  const target = {
+    id: "testclient_410",
+    code: "QWA",
+    name: "[UNIT_TEST_410]対象",
+    active: true,
+    version: 1,
+    codeLock: null,
+  };
+  it.each([true, false])(
+    "#410 AC-1: F-2 有効状態 %s の変更可能な行から保存するとコードと版を送り、再読込なしで閉じて反映する",
+    async (active) => {
+      let current = { ...target, active };
+      const posted: unknown[] = [];
+      server.use(
+        http.get("/api/admin/clients", () =>
+          HttpResponse.json({ items: [current], nextCursor: null }),
+        ),
+        http.patch(
+          "/api/admin/clients/testclient_410/code",
+          async ({ request }) => {
+            posted.push(await request.json());
+            current = { ...current, code: "QWB", version: 2 };
+            return HttpResponse.json({
+              id: current.id,
+              code: current.code,
+              name: current.name,
+              active: current.active,
+              version: current.version,
+            });
+          },
+        ),
+      );
+      renderPage();
+      const button = await screen.findByRole("button", {
+        name: "[UNIT_TEST_410]対象のコードを変更",
+      });
+      expect(button.textContent).toBe("コードを変更");
+      fireEvent.click(button);
+      const editor = screen.getByRole("region", { name: "取引先コードの変更" });
+      expect(
+        within(editor).getByRole("heading", { name: "取引先コードの変更" }),
+      ).toBeTruthy();
+      fireEvent.change(
+        within(editor).getByRole("textbox", { name: "取引先コード" }),
+        { target: { value: "QWB" } },
+      );
+      fireEvent.click(within(editor).getByRole("button", { name: "保存" }));
+      expect(
+        await screen.findByRole("row", { name: /QWB.*\[UNIT_TEST_410\]/ }),
+      ).toBeTruthy();
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("region", { name: "取引先コードの変更" }),
+        ).toBeNull(),
+      );
+      expect(posted).toEqual([{ code: "QWB", version: 1 }]);
+      expect(screen.queryByRole("row", { name: /QWA/ })).toBeNull();
+    },
+  );
+
+  it.each([
+    { lock: "reserved", text: "社内の取引先のため変更不可" },
+    { lock: "in_use", text: "案件で使用中のため変更不可" },
+    { lock: "number_issued", text: "案件番号の発行済みのため変更不可" },
+  ] as const)(
+    "#410 AC-2: F-3 $lock の行には変更ボタンを出さず理由をコードのセルに表示する",
+    async ({ lock, text }) => {
+      list([{ ...target, codeLock: lock }]);
+      renderPage();
+      const row = await screen.findByRole("row", { name: /QWA/ });
+      expect(
+        within(row).queryByRole("button", {
+          name: "[UNIT_TEST_410]対象のコードを変更",
+        }),
+      ).toBeNull();
+      expect(
+        within(within(row).getAllByRole("cell")[0]!).getByText(text),
+      ).toBeTruthy();
+    },
+  );
+
+  it("#410 AC-2: F-5 409では取引先のキーだけを取り直し、禁止理由を更新してボタンを消す", async () => {
+    let locked = false;
+    let reads = 0;
+    const message =
+      "この取引先は案件で使われているため、コードは変更できません";
+    server.use(
+      http.get("/api/admin/clients", () => {
+        reads += 1;
+        return HttpResponse.json({
+          items: [{ ...target, codeLock: locked ? "in_use" : null }],
+          nextCursor: null,
+        });
+      }),
+      http.patch("/api/admin/clients/testclient_410/code", () => {
+        locked = true;
+        return HttpResponse.json(
+          {
+            code: "CONFLICT",
+            message,
+            reason: "client_in_use",
+            fields: ["code"],
+          },
+          { status: 409 },
+        );
+      }),
+    );
+    const { queryClient } = renderPage();
+    const keys = [
+      caseRequestChoiceKeys.clients,
+      caseRequestKeys.mine("testuser_410"),
+      caseRequestKeys.review("testuser_410", "pending"),
+      caseKeys.list("testuser_410", "joined", "active"),
+      searchKeys.cases("testuser_410", "確認", 1),
+    ];
+    for (const key of keys)
+      queryClient.setQueryData(key, { marker: "[UNIT_TEST_410]変更前" });
+    queryClient.setQueryData(clientKeys.candidates, {
+      items: [],
+      nextCursor: null,
+    });
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    try {
+      fireEvent.click(
+        await screen.findByRole("button", {
+          name: "[UNIT_TEST_410]対象のコードを変更",
+        }),
+      );
+      fireEvent.change(screen.getByRole("textbox", { name: "取引先コード" }), {
+        target: { value: "QWB" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "保存" }));
+      expect(await screen.findByText(message)).toBeTruthy();
+      expect(
+        await screen.findByText("案件で使用中のため変更不可"),
+      ).toBeTruthy();
+      await waitFor(() => expect(reads).toBe(2));
+      expect(
+        screen.queryByRole("button", {
+          name: "[UNIT_TEST_410]対象のコードを変更",
+        }),
+      ).toBeNull();
+      expect(invalidate).toHaveBeenCalledExactlyOnceWith({
+        queryKey: clientKeys.all,
+      });
+      expect(
+        queryClient.getQueryState(clientKeys.candidates)?.isInvalidated,
+      ).toBe(true);
+      for (const key of keys)
+        expect(
+          queryClient.getQueryState(key)?.isInvalidated,
+          JSON.stringify(key),
+        ).toBe(false);
+    } finally {
+      invalidate.mockRestore();
+      queryClient.clear();
+    }
+  });
+
+  it.each(["名前からコード", "コードから名前"])(
+    "#410 AC-1: F-8 同じ取引先で%sへ切り替えると入力・エラーが残らず、両方保存できる",
+    async (direction) => {
+      let current = { ...target };
+      const calls: { operation: string; body: unknown }[] = [];
+      const firstIsName = direction === "名前からコード";
+      server.use(
+        http.get("/api/admin/clients", () =>
+          HttpResponse.json({ items: [current], nextCursor: null }),
+        ),
+        http.patch(
+          "/api/admin/clients/testclient_410/code",
+          async ({ request }) => {
+            calls.push({ operation: "code", body: await request.json() });
+            current = { ...current, code: "QWB", version: current.version + 1 };
+            return HttpResponse.json(current);
+          },
+        ),
+        http.patch("/api/admin/clients/testclient_410", async ({ request }) => {
+          const body = await request.json();
+          if (
+            firstIsName &&
+            typeof body === "object" &&
+            body !== null &&
+            "name" in body &&
+            body.name === "[UNIT_TEST_410]書きかけ"
+          )
+            return HttpResponse.json(
+              {
+                code: "CONFLICT",
+                fields: ["name"],
+                message: "[UNIT_TEST_410]名前を確認してください",
+              },
+              { status: 409 },
+            );
+          calls.push({ operation: "rename", body });
+          current = {
+            ...current,
+            name: "[UNIT_TEST_410]保存名",
+            version: current.version + 1,
+          };
+          return HttpResponse.json(current);
+        }),
+      );
+      renderPage();
+      const user = userEvent.setup();
+      const label1 = firstIsName ? "取引先名" : "取引先コード";
+      const label2 = firstIsName ? "取引先コード" : "取引先名";
+      await user.click(
+        await screen.findByRole("button", {
+          name: `[UNIT_TEST_410]対象の${firstIsName ? "名前" : "コード"}を変更`,
+        }),
+      );
+      const first = screen.getByRole("textbox", { name: label1 });
+      await user.clear(first);
+      await user.type(first, firstIsName ? "[[UNIT_TEST_410]書きかけ" : "ab");
+      await user.click(screen.getByRole("button", { name: "保存" }));
+      await waitFor(() =>
+        expect(first.getAttribute("aria-invalid")).toBe("true"),
+      );
+      await user.click(
+        screen.getByRole("button", {
+          name: `[UNIT_TEST_410]対象の${firstIsName ? "コード" : "名前"}を変更`,
+        }),
+      );
+      let second = screen.getByRole("textbox", {
+        name: label2,
+      }) as HTMLInputElement;
+      expect(second.value).toBe(firstIsName ? "QWA" : "[UNIT_TEST_410]対象");
+      expect(second.getAttribute("aria-invalid")).not.toBe("true");
+      expect(screen.queryByRole("textbox", { name: label1 })).toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
+      await user.click(
+        screen.getByRole("button", {
+          name: `[UNIT_TEST_410]対象の${firstIsName ? "名前" : "コード"}を変更`,
+        }),
+      );
+      const reset = screen.getByRole("textbox", {
+        name: label1,
+      }) as HTMLInputElement;
+      expect(reset.value).toBe(firstIsName ? "[UNIT_TEST_410]対象" : "QWA");
+      expect(reset.getAttribute("aria-invalid")).not.toBe("true");
+      expect(
+        screen.queryByText("[UNIT_TEST_410]名前を確認してください"),
+      ).toBeNull();
+      await user.click(
+        screen.getByRole("button", {
+          name: `[UNIT_TEST_410]対象の${firstIsName ? "コード" : "名前"}を変更`,
+        }),
+      );
+      second = screen.getByRole("textbox", {
+        name: label2,
+      }) as HTMLInputElement;
+      await user.clear(second);
+      await user.type(second, firstIsName ? "QWB" : "[[UNIT_TEST_410]保存名");
+      await user.click(screen.getByRole("button", { name: "保存" }));
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("region", {
+            name: firstIsName ? "取引先コードの変更" : "取引先名の変更",
+          }),
+        ).toBeNull(),
+      );
+      await user.click(
+        screen.getByRole("button", {
+          name: `${current.name}の${firstIsName ? "名前" : "コード"}を変更`,
+        }),
+      );
+      const final = screen.getByRole("textbox", { name: label1 });
+      await user.clear(final);
+      await user.type(final, firstIsName ? "[[UNIT_TEST_410]保存名" : "QWB");
+      await user.click(screen.getByRole("button", { name: "保存" }));
+      await waitFor(() => expect(calls).toHaveLength(2));
+      expect(calls).toEqual(
+        firstIsName
+          ? [
+              { operation: "code", body: { code: "QWB", version: 1 } },
+              {
+                operation: "rename",
+                body: { name: "[UNIT_TEST_410]保存名", version: 2 },
+              },
+            ]
+          : [
+              {
+                operation: "rename",
+                body: { name: "[UNIT_TEST_410]保存名", version: 1 },
+              },
+              { operation: "code", body: { code: "QWB", version: 2 } },
+            ],
+      );
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("region", {
+            name: firstIsName ? "取引先名の変更" : "取引先コードの変更",
+          }),
+        ).toBeNull(),
+      );
+    },
+  );
 });
 
 describe("#192 AC-2・AC-7（5-7 AC-2）: 登録中の多重操作", () => {
