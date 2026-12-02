@@ -19,6 +19,16 @@ import { authKeys } from "./features/auth";
 import { fetchSession } from "./features/auth/api/auth-api";
 import { installDomStubs, type DomStubs } from "./test/app-shell-harness";
 import { TEST_PASSWORD, respondPublicStatus } from "./test/auth-handlers";
+import {
+  FOLDER_DEPARTMENT,
+  FOLDER_PERMISSION,
+  OTHER_FOLDER_DEPARTMENT,
+  channelFolder,
+  folderChannel,
+  folderPage,
+  respondFolderDepartments,
+  respondFolderLists,
+} from "./test/channel-folder-handlers";
 import { dmDetail, dmItem, dmRoomId } from "./test/dm-handlers";
 import { message, reply, type TestMessage } from "./test/message-handlers";
 import { createRenderWatch } from "./test/render-watch";
@@ -964,4 +974,184 @@ describe("#298 AC-4（計画 8-1 の AC-4 (ii)・(iii)）: 401 の後のログ�
     });
     expect(requestUserSwitchReload).toHaveBeenCalledTimes(1);
   });
+});
+
+describe("#418 2-7 AC-1・AC-3: FE-09 S-32 の利用者切り替え", () => {
+  it.each([
+    { label: "一般社員", permissions: [] },
+    { label: "自部署のオーナー", permissions: [FOLDER_PERMISSION] },
+  ])(
+    "#418 2-7 AC-1・AC-3: FE-09 全体管理者から$labelへ替わると、旧scope・ダイアログ・入力・非公開一覧がどの確定にも描かれない",
+    async ({ permissions }) => {
+      const world = respondWorld(USER_A);
+      const gate = deferred();
+      const adminFolderName = "[UNIT_TEST_418]管理者のフォルダ";
+      const privateName = "[UNIT_TEST_418]管理者だけの非公開";
+      const draft = "[UNIT_TEST_418]管理者の入力中";
+      const ownerFolderName = "[UNIT_TEST_418]切替後の自部署";
+      const needles = [
+        adminFolderName,
+        privateName,
+        draft,
+        OTHER_FOLDER_DEPARTMENT.name,
+      ];
+      server.use(
+        http.get("/api/auth/session", () =>
+          HttpResponse.json({
+            ...sessionOf(world.user ?? USER_B),
+            permissions:
+              world.user === USER_A
+                ? [FOLDER_PERMISSION, "perm.workspace.create"]
+                : permissions,
+          }),
+        ),
+        http.get("/api/me/profile", async () => {
+          const user = world.user ?? USER_B;
+          if (user === USER_B) await gate.promise;
+          return HttpResponse.json({
+            ...user,
+            legalName: "testuser_418_switch",
+            email: "testuser_418_switch@example.com",
+            department: FOLDER_DEPARTMENT,
+            jobTitle: null,
+            extension: null,
+            status: { kind: "available", returnAt: null, message: null },
+          });
+        }),
+      );
+      respondFolderDepartments();
+      const reads = respondFolderLists(async () => {
+        if (world.user === USER_A)
+          return folderPage([
+            channelFolder(1, {
+              name: adminFolderName,
+              channels: [
+                folderChannel(1, {
+                  name: privateName,
+                  visibility: "private",
+                  joined: false,
+                }),
+              ],
+            }),
+          ]);
+        await gate.promise;
+        return folderPage([channelFolder(2, { name: ownerFolderName })]);
+      });
+      const app = renderUserSwitchApp("/channel-folders?scope=company", {
+        needles,
+      });
+      await screen.findByRole("region", {
+        name: `フォルダ「${adminFolderName}」`,
+      });
+      await app.user.selectOptions(
+        screen.getByLabelText("管理対象"),
+        OTHER_FOLDER_DEPARTMENT.id,
+      );
+      await waitFor(() =>
+        expect(reads.at(-1)?.pathname).toBe(
+          `/api/departments/${OTHER_FOLDER_DEPARTMENT.id}/channel-folders`,
+        ),
+      );
+      await app.user.click(
+        screen.getByRole("button", {
+          name: `フォルダ「${adminFolderName}」の名前を変更`,
+        }),
+      );
+      const dialog = await screen.findByRole("dialog", {
+        name: `フォルダ「${adminFolderName}」の名前を変更`,
+      });
+      const input = within(dialog).getByRole<HTMLInputElement>("textbox", {
+        name: "フォルダ名",
+      });
+      await app.user.clear(input);
+      await app.user.type(input, literal(draft));
+      expect(input.value).toBe(draft);
+      expect(shows(privateName)).toBe(true);
+
+      // 確定ごとの見張りに加え、同じ区間に追加後すぐ消えたノードも記録する。
+      const addedOldContent: string[] = [];
+      const observer = new MutationObserver((records) => {
+        for (const record of records) {
+          for (const node of record.addedNodes) {
+            if (!(node instanceof Element)) continue;
+            const fields = node.querySelectorAll("input, textarea");
+            const values = [...fields].flatMap((field) =>
+              field instanceof HTMLInputElement ||
+              field instanceof HTMLTextAreaElement
+                ? [field.value]
+                : [],
+            );
+            if (
+              node instanceof HTMLInputElement ||
+              node instanceof HTMLTextAreaElement
+            )
+              values.push(node.value);
+            const text = [
+              node.textContent ?? "",
+              ...values,
+              node.getAttribute("aria-label") ?? "",
+            ].join("\n");
+            for (const needle of needles)
+              if (text.includes(needle)) addedOldContent.push(needle);
+          }
+        }
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+      try {
+        world.user = USER_B;
+        world.hold = gate.promise;
+        app.watch.arm();
+        act(() => {
+          app.client.setQueryData(authKeys.session, {
+            ...sessionOf(USER_B),
+            permissions,
+          });
+        });
+        expect(app.watch.hits).toEqual([]);
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(requestUserSwitchReload).toHaveBeenCalledTimes(1);
+        gate.release();
+        if (permissions.length === 0) {
+          await screen.findByText("この画面を使う権限がありません");
+          expect(
+            screen.queryByRole("combobox", { name: "管理対象" }),
+          ).toBeNull();
+        } else {
+          await screen.findByRole("region", {
+            name: `フォルダ「${ownerFolderName}」`,
+          });
+          const scope = screen.getByRole("combobox", {
+            name: "管理対象",
+          });
+          if (!(scope instanceof HTMLSelectElement))
+            throw new Error("管理対象の欄が select ではありません");
+          expect(scope.value).toBe(FOLDER_DEPARTMENT.id);
+          expect(
+            [...scope.options].map((option) => option.textContent),
+          ).toEqual([FOLDER_DEPARTMENT.name]);
+          expect(app.router.state.location.search).toContain(
+            `scope=${FOLDER_DEPARTMENT.id}`,
+          );
+          await app.user.click(
+            screen.getByRole("button", { name: "フォルダを作成" }),
+          );
+          const newDialog = await screen.findByRole("dialog", {
+            name: "フォルダを作成",
+          });
+          expect(
+            within(newDialog).getByRole<HTMLInputElement>("textbox", {
+              name: "フォルダ名",
+            }).value,
+          ).toBe("");
+        }
+        await waitFor(() => expect(app.client.isFetching()).toBe(0));
+        expect(app.watch.commits()).toBeGreaterThan(0);
+        expect(app.watch.hits).toEqual([]);
+        expect(addedOldContent).toEqual([]);
+      } finally {
+        gate.release();
+        observer.disconnect();
+      }
+    },
+  );
 });

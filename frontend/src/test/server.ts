@@ -9,6 +9,23 @@ export const server = setupServer(
   http.get("/api/channels", () =>
     HttpResponse.json({ items: [], nextCursor: null }),
   ),
+  // #418：フォルダ一覧の既定値は空にし、管理資格は個別のテストで明示する。
+  http.get("/api/company/channel-folders", () =>
+    HttpResponse.json({
+      items: [],
+      unfiledChannels: [],
+      nextCursor: null,
+      canManage: false,
+    }),
+  ),
+  http.get("/api/departments/:departmentId/channel-folders", () =>
+    HttpResponse.json({
+      items: [],
+      unfiledChannels: [],
+      nextCursor: null,
+      canManage: false,
+    }),
+  ),
   http.get("/api/rooms/:roomId/messages", () =>
     HttpResponse.json({ items: [], nextCursor: null, hasMore: false }),
   ),
