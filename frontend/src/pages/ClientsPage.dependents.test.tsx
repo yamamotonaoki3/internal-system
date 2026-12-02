@@ -105,7 +105,10 @@ function respondClients() {
   const candidateNames: string[] = [];
   server.use(
     http.get("/api/admin/clients", () =>
-      HttpResponse.json({ items, nextCursor: null }),
+      HttpResponse.json({
+        items: items.map((item) => ({ ...item, codeLock: null })),
+        nextCursor: null,
+      }),
     ),
     http.post("/api/admin/clients", async ({ request }) => {
       expect(await request.json()).toEqual({
@@ -355,4 +358,44 @@ describe("#409 AC-1 取引先の変更による関連キャッシュの取り直
     ).toBeTruthy();
     expect(choices.queryByText("テスト商事 [UNIT_TEST]")).toBeNull();
   });
+});
+
+it("#410 AC-1: F-6 コード変更に成功したら取引先候補・申請・審査・案件・検索のキーを取り直す", async () => {
+  let current = { ...client, name: "[UNIT_TEST_410]関連一覧" };
+  const sent: unknown[] = [];
+  server.use(
+    http.get("/api/admin/clients", () =>
+      HttpResponse.json({
+        items: [{ ...current, codeLock: null }],
+        nextCursor: null,
+      }),
+    ),
+    http.patch("/api/admin/clients/client_409/code", async ({ request }) => {
+      sent.push(await request.json());
+      current = { ...current, code: "QWB", version: 2 };
+      return HttpResponse.json(current);
+    }),
+  );
+  const { queryClient } = renderPage();
+  expectInvalidated(queryClient, false);
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "[UNIT_TEST_410]関連一覧のコードを変更",
+    }),
+  );
+  fireEvent.change(screen.getByRole("textbox", { name: "取引先コード" }), {
+    target: { value: "QWB" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "保存" }));
+  expect(await screen.findByRole("row", { name: /QWB/ })).toBeTruthy();
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("region", { name: "取引先コードの変更" }),
+    ).toBeNull(),
+  );
+  expect(sent).toEqual([{ code: "QWB", version: 1 }]);
+  expectInvalidated(queryClient, true);
+  expect(queryClient.getQueryState(clientKeys.candidates)?.isInvalidated).toBe(
+    true,
+  );
 });

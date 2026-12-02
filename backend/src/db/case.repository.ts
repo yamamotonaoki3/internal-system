@@ -724,7 +724,8 @@ function editAuditDetail(input: CaseEditWriteInput): AuditDetail {
 
 /**
  * 再編集の前提（1つの SQL。案件があることも含む）：進行中・衝突の検知（版、または概要で見た件名・取引先・担当部署の集合）・
- * 操作者の資格・各変更の条件（説明は有効な参加者だけ・新しい取引先が有効・担当部署が読んだまま・足す部署が有効・自動参加させる人が読んだまま）
+ * 操作者の資格・各変更の条件（説明は有効な参加者だけ・新しい取引先が有効かつ前後のコードが読んだまま・
+ * 担当部署が読んだまま・足す部署が有効・自動参加させる人が読んだまま）
  */
 function editCondition(input: CaseEditWriteInput): SQL {
   const { caseId, actorId, basis } = input;
@@ -748,7 +749,10 @@ function editCondition(input: CaseEditWriteInput): SQL {
   if (input.description !== undefined) parts.push(isParticipant);
   if (input.client !== undefined && input.client.id !== input.before.client.id)
     parts.push(
-      sql`EXISTS (SELECT 1 FROM clients nc WHERE nc.id = ${input.client.id} AND nc.is_active = 1)`,
+      sql`EXISTS (SELECT 1 FROM clients nc WHERE nc.id = ${input.client.id}
+        AND nc.is_active = 1 AND nc.code = ${input.client.code})`,
+      sql`EXISTS (SELECT 1 FROM clients oc WHERE oc.id = k.client_id
+        AND oc.code = ${input.before.client.code})`,
     );
   if (input.departmentIds !== undefined) {
     const { added } = departmentDiff(input);

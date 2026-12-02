@@ -17,6 +17,16 @@ export type ClientAdmin = {
   active: boolean;
   version: number;
 };
+export type ClientCodeLock = "reserved" | "in_use" | "number_issued";
+export type ClientAdminListItem = ClientAdmin & {
+  codeLock: ClientCodeLock | null;
+};
+export type ClientCodeChange = {
+  id: string;
+  version: number;
+  expectedCode: string;
+  code: string;
+};
 export type ClientPublic = Omit<ClientAdmin, "version">;
 export type ClientCandidate = Pick<ClientAdmin, "id" | "code" | "name">;
 export type ClientStatus = "all" | "active" | "inactive";
@@ -75,6 +85,17 @@ const adminColumns = {
   version: clients.version,
 };
 
+// 選択項目でも外側の列の表名を残し、内側の同名の列との取り違えを防ぐ（#294）。
+const codeInUse = sql`EXISTS (SELECT 1 FROM cases k
+  WHERE k.client_id = ${sql`${clients.id}`} OR k.number_client_id = ${sql`${clients.id}`})`;
+const codeNumberIssued = sql`EXISTS (SELECT 1 FROM case_number_sequences s
+  WHERE s.client_id = ${sql`${clients.id}`})`;
+const codeLock = sql<ClientCodeLock | null>`CASE
+  WHEN ${sql`${clients.code}`} = 'INT' THEN 'reserved'
+  WHEN ${codeInUse} THEN 'in_use'
+  WHEN ${codeNumberIssued} THEN 'number_issued'
+  ELSE NULL END`;
+
 function listWhere(options: ClientListOptions): SQL | undefined {
   const conditions: SQL[] = [];
   if (options.status && options.status !== "all")
@@ -101,8 +122,8 @@ function listWhere(options: ClientListOptions): SQL | undefined {
 export function createClientRepository(db: Database) {
   return {
     async listAdmin(options: ClientListOptions) {
-      const rows = await db
-        .select(adminColumns)
+      const rows: ClientAdminListItem[] = await db
+        .select({ ...adminColumns, codeLock })
         .from(clients)
         .where(listWhere(options))
         .orderBy(asc(clients.code), asc(clients.id))
@@ -143,6 +164,74 @@ export function createClientRepository(db: Database) {
         .where(eq(clients.id, id))
         .limit(1);
       return rows[0] ?? null;
+    },
+    async findCodeLock(id: string): Promise<{
+      reserved: boolean;
+      inUse: boolean;
+      numberIssued: boolean;
+    } | null> {
+      const rows = await db
+        .select({
+          reserved: sql`${sql`${clients.code}`} = 'INT'`.mapWith(Boolean),
+          inUse: codeInUse.mapWith(Boolean),
+          numberIssued: codeNumberIssued.mapWith(Boolean),
+        })
+        .from(clients)
+        .where(eq(clients.id, id))
+        .limit(1);
+      return rows[0] ?? null;
+    },
+    async changeCode(
+      input: ClientCodeChange,
+      write: ClientWrite,
+    ): Promise<ClientAdmin | null> {
+      try {
+        const [rows] = await db.batch([
+          db
+            .update(clients)
+            .set({
+              code: input.code,
+              version: sql`${clients.version} + 1`,
+              updatedAt: sql`strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
+            })
+            .where(
+              and(
+                eq(clients.id, input.id),
+                eq(clients.version, input.version),
+                eq(clients.code, input.expectedCode),
+                sql`${clients.code} <> 'INT'`,
+                sql`NOT ${codeInUse}`,
+                sql`NOT ${codeNumberIssued}`,
+              ),
+            )
+            .returning(adminColumns),
+          auditLogInsert(
+            db,
+            {
+              actorId: write.actorId,
+              action: "client.code_change",
+              targetType: "client",
+              targetId: input.id,
+              result: "success",
+              traceId: write.traceId,
+              detail: {
+                previousVersion: input.version,
+                nextVersion: input.version + 1,
+                codeBefore: input.expectedCode,
+                codeAfter: input.code,
+              },
+            },
+            { onlyWhen: sql`changes() = 1` },
+          ),
+        ]);
+        return rows[0] ?? null;
+      } catch (error) {
+        if (isUniqueViolation(error))
+          throw new DuplicateClientError(duplicateFieldOf(error), {
+            cause: error,
+          });
+        throw error;
+      }
     },
     async create(
       input: { id: string; code: string; name: string; nameNormalized: string },

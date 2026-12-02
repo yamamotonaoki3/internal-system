@@ -81,6 +81,11 @@ import {
   type CaseEditWriteInput,
 } from "./case.repository";
 import { withDatabase, type Database } from "./database";
+import { withClients } from "./client.repository";
+import {
+  cleanupCodeChangeData,
+  insertCodeClient,
+} from "../../test/client-code-change-fixtures";
 
 const EDIT_NOW = "2026-11-20T02:00:00.000Z";
 const TITLE = "[UNIT_TEST]150C再編集の前の件名";
@@ -188,6 +193,106 @@ async function inputFor(change: Change = {}): Promise<CaseEditWriteInput> {
 
 const edit = (input: CaseEditWriteInput) =>
   withCases(env, (r) => r.editCase(input));
+
+describe("#410 再編集の監査に使う両側のコード", () => {
+  afterEach(async () => {
+    await cleanupCodeChangeData();
+  });
+  const changeCode = (id: string, expectedCode: string, code: string) =>
+    withClients(env, (r) =>
+      r.changeCode(
+        { id, version: 1, expectedCode, code },
+        { actorId: "testuser_410_edit", traceId: casereqTraceId() },
+      ),
+    );
+
+  it("#410 AC-3・AC-4: D-9 参照が外れて戻った付け替え元の古いコードでは expected と版の両方で取り消す", async () => {
+    const source = await insertCodeClient("QWW");
+    const via = await insertCodeClient("QWY");
+    const destination = await insertCodeClient("QWX");
+    await edit(await inputFor({ clientId: source.id }));
+    expect(await caseEditRow(room.id)).toMatchObject({
+      number_client_id: w.clientA.id,
+      client_id: source.id,
+    });
+    expect(
+      await env.DB.prepare(
+        "SELECT COUNT(*) AS n FROM case_number_sequences WHERE client_id = ?",
+      )
+        .bind(source.id)
+        .first(),
+    ).toEqual({ n: 0 });
+    const heldExpected = await inputFor({
+      clientId: destination.id,
+      basis: "expected",
+    });
+    const heldVersion = await inputFor({ clientId: destination.id });
+    expect(heldExpected.before.client.code).toBe("QWW");
+    await edit(await inputFor({ clientId: via.id }));
+    expect(await changeCode(source.id, "QWW", "QWV")).toMatchObject({
+      code: "QWV",
+      version: 2,
+    });
+    await edit(await inputFor({ clientId: source.id }));
+    const before = await caseEditSnapshot();
+    for (const held of [heldExpected, heldVersion]) {
+      await expect(edit(held)).rejects.toBeInstanceOf(CaseStateChangedError);
+      expect(await caseEditSnapshot()).toEqual(before);
+    }
+    await edit(await inputFor({ clientId: destination.id, basis: "expected" }));
+    const audits = await caseEditAudits();
+    expect(JSON.parse(audits.at(-1)!.detail!)).toMatchObject({
+      clientIdBefore: source.id,
+      clientCodeBefore: "QWV",
+      clientIdAfter: destination.id,
+      clientCodeAfter: "QWX",
+    });
+    expect(await caseEditRow(room.id)).toMatchObject({
+      client_id: destination.id,
+      number_client_id: w.clientA.id,
+      case_number: room.caseNumber,
+    });
+  });
+
+  it.each(["expected", "version"] as const)(
+    "#410 AC-3・AC-4: D-10 付け替え先を読んだ後のコード変更は %s の書き込みと監査を取り消す",
+    async (basis) => {
+      const destination = await insertCodeClient("QWX");
+      const held = await inputFor({ clientId: destination.id, basis });
+      expect(held.client?.code).toBe("QWX");
+      expect(await changeCode(destination.id, "QWX", "QWV")).toMatchObject({
+        code: "QWV",
+      });
+      const before = await caseEditSnapshot();
+      await expect(edit(held)).rejects.toBeInstanceOf(CaseStateChangedError);
+      expect(await caseEditSnapshot()).toEqual(before);
+      await edit(await inputFor({ clientId: destination.id, basis }));
+      const audits = await caseEditAudits();
+      expect(JSON.parse(audits.at(-1)!.detail!)).toMatchObject({
+        clientCodeBefore: "QZA",
+        clientCodeAfter: "QWV",
+      });
+    },
+  );
+
+  it.each([false, true])(
+    "#410 AC-3: D-10 無効な現在の取引先を変えない編集は、同じIDの指定 %s でも成功する",
+    async (sameId) => {
+      await setClientActive(w.clientA.id, false);
+      const input = await inputFor({
+        title: "[UNIT_TEST_410]件名だけ変更",
+        ...(sameId ? { clientId: w.clientA.id } : {}),
+      });
+      await expect(edit(input)).resolves.toBeUndefined();
+      expect(await caseEditRow(room.id)).toMatchObject({
+        title: "[UNIT_TEST_410]件名だけ変更",
+        client_id: w.clientA.id,
+        version: 2,
+        case_number: room.caseNumber,
+      });
+    },
+  );
+});
 
 beforeEach(async () => {
   vi.useFakeTimers({ toFake: ["Date"] });

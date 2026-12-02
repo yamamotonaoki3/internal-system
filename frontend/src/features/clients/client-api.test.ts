@@ -5,6 +5,8 @@ import {
   createClient,
   fetchAdminClients,
   fetchClientCandidates,
+  changeClientCode,
+  renameClient,
 } from "./client-api";
 
 describe("#192 AC-6（5-7 AC-4）: 申請候補API", () => {
@@ -47,6 +49,88 @@ describe("#192 AC-6（5-7 AC-4）: 申請候補API", () => {
       status: 403,
       code: "FORBIDDEN",
     });
+  });
+});
+
+describe("#410 コード変更と一覧専用の応答", () => {
+  const client = {
+    id: "testclient_410",
+    code: "QWB",
+    name: "[UNIT_TEST_410]対象",
+    active: true,
+    version: 2,
+  };
+  it("#410 AC-4: F-7 changeClientCodeは専用PATCHにコードと版を渡し、基本DTOを返す", async () => {
+    const calls: unknown[] = [];
+    server.use(
+      http.patch(
+        "/api/admin/clients/testclient_410/code",
+        async ({ request }) => {
+          calls.push(await request.json());
+          return HttpResponse.json(client);
+        },
+      ),
+    );
+    await expect(
+      changeClientCode(client.id, { code: "QWB", version: 1 }),
+    ).resolves.toEqual(client);
+    expect(calls).toEqual([{ code: "QWB", version: 1 }]);
+  });
+
+  it("#410 AC-4: F-7 コード変更の応答の型が不正なら成功として扱わない", async () => {
+    server.use(
+      http.patch("/api/admin/clients/testclient_410/code", () =>
+        HttpResponse.json({ ...client, version: "2" }),
+      ),
+    );
+    await expect(
+      changeClientCode(client.id, { code: "QWB", version: 1 }),
+    ).rejects.toThrow();
+  });
+
+  it.each([undefined, "unknown", false])(
+    "#410 AC-4: F-7 管理一覧でcodeLockが欠落または列挙外 %s なら失敗する",
+    async (codeLock) => {
+      server.use(
+        http.get("/api/admin/clients", () =>
+          HttpResponse.json({
+            items: [
+              { ...client, ...(codeLock === undefined ? {} : { codeLock }) },
+            ],
+            nextCursor: null,
+          }),
+        ),
+      );
+      await expect(fetchAdminClients()).rejects.toThrow();
+    },
+  );
+
+  it.each([null, "reserved", "in_use", "number_issued"])(
+    "#410 AC-4: F-7 管理一覧のcodeLock %s を検証して保持する",
+    async (codeLock) => {
+      const response = { items: [{ ...client, codeLock }], nextCursor: null };
+      server.use(
+        http.get("/api/admin/clients", () => HttpResponse.json(response)),
+      );
+      await expect(fetchAdminClients()).resolves.toEqual(response);
+    },
+  );
+
+  it("#410 AC-4: F-7 登録・改名の基本DTOはcodeLock無しで検証できる", async () => {
+    server.use(
+      http.post("/api/admin/clients", () =>
+        HttpResponse.json(client, { status: 201 }),
+      ),
+      http.patch("/api/admin/clients/testclient_410", () =>
+        HttpResponse.json(client),
+      ),
+    );
+    await expect(
+      createClient({ code: "QWB", name: "[UNIT_TEST_410]対象" }),
+    ).resolves.toEqual(client);
+    await expect(
+      renameClient(client.id, { name: "[UNIT_TEST_410]対象", version: 1 }),
+    ).resolves.toEqual(client);
   });
 });
 

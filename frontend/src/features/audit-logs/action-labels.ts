@@ -12,6 +12,7 @@ export const ACTION_LABELS: ReadonlyMap<string, string> = new Map([
   ["auth.rate_limited", "ログインの試行制限"],
   ["client.create", "取引先の登録"],
   ["client.rename", "取引先の改名"],
+  ["client.code_change", "取引先のコードの変更"],
   ["client.deactivate", "取引先の無効化"],
   ["department.create", "部署の作成"],
   ["department.rename", "部署の改名"],

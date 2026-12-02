@@ -19,6 +19,16 @@ import {
 import { loadConfig } from "../config";
 import { app } from "../index";
 import { ROLE_IDS } from "../lib/permissions";
+import {
+  cleanupCodeChangeData,
+  codeChangeAudits,
+  codeClientSnapshot,
+  insertCodeClient,
+} from "../../test/client-code-change-fixtures";
+import {
+  insertCase,
+  setCaseNumberSequence,
+} from "../../test/case-approval-fixtures";
 
 const ORIGIN = loadConfig(env).allowedOrigins[0] ?? "";
 const BASE = "/api/admin/clients";
@@ -40,12 +50,18 @@ async function clientCounts() {
 async function request(
   method: string,
   path: string,
-  options: { token?: string; body?: unknown; origin?: string } = {},
+  options: {
+    token?: string;
+    body?: unknown;
+    origin?: string;
+    traceId?: string;
+  } = {},
 ) {
   const headers: Record<string, string> = {
     Origin: options.origin ?? ORIGIN,
     "CF-Connecting-IP": TEST_IP,
-    "X-Request-Id": `${AUTH_TRACE_PREFIX}${crypto.randomUUID()}`,
+    "X-Request-Id":
+      options.traceId ?? `${AUTH_TRACE_PREFIX}${crypto.randomUUID()}`,
   };
   if (options.token) headers.Cookie = `${SESSION_COOKIE}=${options.token}`;
   if (options.body !== undefined) headers["Content-Type"] = "application/json";
@@ -96,6 +112,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  await cleanupCodeChangeData();
   await cleanupAuthTestData();
   for (const id of createdIds) {
     await env.DB.prepare("DELETE FROM audit_logs WHERE target_id = ?")
@@ -105,6 +122,220 @@ afterEach(async () => {
   }
   createdIds.clear();
   await cleanupRoleTestData();
+});
+
+describe("#410 コード変更のAPI契約", () => {
+  const patchCode = (id: string, body: unknown = { code: "QWB", version: 1 }) =>
+    request("PATCH", `${BASE}/${id}/code`, { token: adminToken, body });
+  async function actorId() {
+    const row = await env.DB.prepare(
+      "SELECT id FROM users WHERE login_id = 'testuser_client_admin'",
+    ).first<{ id: string }>();
+    if (!row) throw new Error("テストの操作者がありません");
+    return row.id;
+  }
+  it.each([true, false])(
+    "#410 AC-1・AC-4: B-1 有効状態 %s のコード変更は基本DTOと版を返し、一覧と監査に反映する",
+    async (active) => {
+      const client = await insertCodeClient("QWA", active);
+      const traceId = `${AUTH_TRACE_PREFIX}unit_test_410_code`;
+      const response = await request("PATCH", `${BASE}/${client.id}/code`, {
+        token: adminToken,
+        traceId,
+        body: { code: "QWB", version: 1 },
+      });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        ...client,
+        code: "QWB",
+        version: 2,
+      });
+      const listed = await request("GET", `${BASE}?q=UNIT_TEST_410`, {
+        token: adminToken,
+      });
+      expect(listed.status).toBe(200);
+      expect(await listed.json()).toEqual({
+        items: [{ ...client, code: "QWB", version: 2, codeLock: null }],
+        nextCursor: null,
+      });
+      const audits = await codeChangeAudits(client.id);
+      expect(audits).toHaveLength(1);
+      expect(audits[0]).toMatchObject({
+        actor_id: await actorId(),
+        trace_id: traceId,
+        action: "client.code_change",
+        target_id: client.id,
+        target_type: "client",
+        result: "success",
+      });
+    },
+  );
+
+  it.each(["参照", "過年度"])(
+    "#410 AC-2: B-2 %s の禁止理由・欄・文言の409を返し、行と監査を保つ",
+    async (kind) => {
+      const client = await insertCodeClient();
+      if (kind === "参照")
+        await insertCase({
+          clientId: client.id,
+          caseNumber: "QWA-261202-0001",
+          title: "[UNIT_TEST_410]参照",
+          createdBy: await actorId(),
+        });
+      else await setCaseNumberSequence(client.id, 2025, 1);
+      const before = await codeClientSnapshot(client.id);
+      const response = await patchCode(client.id);
+      expect(response.status).toBe(409);
+      expect(await response.json()).toEqual({
+        code: "CONFLICT",
+        message:
+          kind === "参照"
+            ? "この取引先は案件で使われているため、コードは変更できません"
+            : "この取引先で案件番号を発行したことがあるため、コードは変更できません",
+        reason: kind === "参照" ? "client_in_use" : "case_number_issued",
+        fields: ["code"],
+      });
+      expect(await codeClientSnapshot(client.id)).toEqual(before);
+    },
+  );
+
+  it("#410 AC-2: B-3 INT自体の変更は予約の409、INTへの変更は重複の409", async () => {
+    const internal = await env.DB.prepare(
+      "SELECT id, version FROM clients WHERE code = 'INT'",
+    ).first<{ id: string; version: number }>();
+    expect(internal).not.toBeNull();
+    const reserved = await patchCode(internal!.id, {
+      code: "QWB",
+      version: internal!.version,
+    });
+    expect(reserved.status).toBe(409);
+    expect(await reserved.json()).toEqual({
+      code: "CONFLICT",
+      message: "社内の取引先（INT）のコードは変更できません",
+      reason: "reserved_code",
+      fields: ["code"],
+    });
+    const client = await insertCodeClient();
+    const duplicate = await patchCode(client.id, { code: "INT", version: 1 });
+    expect(duplicate.status).toBe(409);
+    expect(await duplicate.json()).toEqual({
+      code: "CONFLICT",
+      message:
+        "同じ取引先コードの取引先があります。別のコードを入力してください",
+      fields: ["code"],
+    });
+  });
+
+  it("#410 AC-2: B-4 版の409に理由・欄を付けず、不存在は404、不正IDは422", async () => {
+    const client = await insertCodeClient();
+    const before = await codeClientSnapshot(client.id);
+    const stale = await patchCode(client.id, { code: "QWB", version: 2 });
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toEqual({
+      code: "CONFLICT",
+      message: "他の人が先に更新しました。読み込み直してください",
+    });
+    const missing = await patchCode("00000000000000000000000410");
+    expect(missing.status).toBe(404);
+    expect(await missing.json()).toEqual({
+      code: "NOT_FOUND",
+      message: "取引先が見つかりません",
+    });
+    const invalid = await patchCode("not-an-id");
+    expect(invalid.status).toBe(422);
+    expect(await invalid.json()).toMatchObject({
+      code: "VALIDATION_ERROR",
+      fields: ["id"],
+    });
+    expect(await codeClientSnapshot(client.id)).toEqual(before);
+  });
+
+  it.each([
+    { label: "小文字", body: { code: "abc", version: 1 } },
+    { label: "2文字", body: { code: "AB", version: 1 } },
+    { label: "4文字", body: { code: "ABCD", version: 1 } },
+    { label: "数字", body: { code: "AB1", version: 1 } },
+    { label: "形式外の文字", body: { code: "' OR 1=1 --", version: 1 } },
+    { label: "余分な項目", body: { code: "QWB", version: 1, active: true } },
+    { label: "版なし", body: { code: "QWB" } },
+    { label: "ゼロの版", body: { code: "QWB", version: 0 } },
+    { label: "小数の版", body: { code: "QWB", version: 1.5 } },
+  ])("#410 AC-2: B-5 $label は422で行も監査も変えない", async ({ body }) => {
+    const client = await insertCodeClient();
+    const before = await codeClientSnapshot(client.id);
+    const response = await patchCode(client.id, body);
+    expect(response.status).toBe(422);
+    expect(await response.json()).toMatchObject({ code: "VALIDATION_ERROR" });
+    expect(await codeClientSnapshot(client.id)).toEqual(before);
+  });
+
+  it("#410 AC-2・AC-4: B-9 codeLockは管理一覧だけに含み、社員・候補・更新の応答に含まない", async () => {
+    const free = await insertCodeClient();
+    const inactive = await insertCodeClient("QWC", false);
+    const used = await insertCodeClient("QWD");
+    const issued = await insertCodeClient("QWE");
+    await insertCase({
+      clientId: used.id,
+      caseNumber: "QWD-261202-0001",
+      title: "[UNIT_TEST_410]使用中",
+      createdBy: await actorId(),
+    });
+    await setCaseNumberSequence(issued.id, 2025, 1);
+    const response = await request("GET", `${BASE}?limit=100`, {
+      token: adminToken,
+    });
+    expect(response.status).toBe(200);
+    const admin = (await response.json()) as {
+      items: Record<string, unknown>[];
+    };
+    for (const [id, lock] of [
+      [free.id, null],
+      [inactive.id, null],
+      [used.id, "in_use"],
+      [issued.id, "number_issued"],
+    ] as const)
+      expect(admin.items.find((c) => c.id === id)).toHaveProperty(
+        "codeLock",
+        lock,
+      );
+    expect(admin.items.find((c) => c.code === "INT")).toHaveProperty(
+      "codeLock",
+      "reserved",
+    );
+    for (const token of [ownerToken, memberToken]) {
+      for (const path of ["/api/clients", "/api/clients/candidates"]) {
+        const listed = await request("GET", path, { token });
+        expect(listed.status).toBe(200);
+        const body = (await listed.json()) as {
+          items: Record<string, unknown>[];
+        };
+        expect(body.items.length).toBeGreaterThan(0);
+        for (const item of body.items)
+          expect(item).not.toHaveProperty("codeLock");
+      }
+    }
+    const created = await request("POST", BASE, {
+      token: adminToken,
+      body: { code: "QWF", name: "[UNIT_TEST_410]登録" },
+    });
+    expect(created.status).toBe(201);
+    expect(await created.json()).not.toHaveProperty("codeLock");
+    const renamed = await request("PATCH", `${BASE}/${free.id}`, {
+      token: adminToken,
+      body: { name: "[UNIT_TEST_410]改名", version: 1 },
+    });
+    expect(renamed.status).toBe(200);
+    expect(await renamed.json()).not.toHaveProperty("codeLock");
+    const changed = await patchCode(free.id, { code: "QWB", version: 2 });
+    expect(changed.status).toBe(200);
+    expect(await changed.json()).not.toHaveProperty("codeLock");
+    const deactivated = await request("PATCH", `${BASE}/${free.id}/status`, {
+      token: adminToken,
+      body: { active: false, version: 3 },
+    });
+    expect(deactivated.status).toBe(200);
+    expect(await deactivated.json()).not.toHaveProperty("codeLock");
+  });
 });
 
 describe("#412 AC-3: 重複した入力欄の API 契約", () => {

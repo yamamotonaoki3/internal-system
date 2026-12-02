@@ -106,6 +106,12 @@ const statusSchema = z
     version: z.number().int().min(1),
   })
   .strict();
+const codeChangeSchema = z
+  .object({
+    code: clientCodeSchema,
+    version: z.number().int().min(1),
+  })
+  .strict();
 
 function actorOf(c: Context<{ Bindings: Env }>): ClientActor {
   const principal = c.get("principal");
@@ -140,6 +146,23 @@ export function adminClientRoutes() {
         const actor = actorOf(c);
         const client = await withClientService(c.env, (service) =>
           service.rename(actor, c.req.valid("param").id, c.req.valid("json")),
+        );
+        return c.json(client);
+      },
+    )
+    .patch(
+      "/:id/code",
+      writeRateLimit,
+      validate("param", idSchema),
+      validate("json", codeChangeSchema),
+      async (c) => {
+        const actor = actorOf(c);
+        const client = await withClientService(c.env, (service) =>
+          service.changeCode(
+            actor,
+            c.req.valid("param").id,
+            c.req.valid("json"),
+          ),
         );
         return c.json(client);
       },

@@ -20,6 +20,7 @@ import {
   CaseStateChangedError,
   type CaseEditFacts,
   type CaseRepository,
+  type CaseEditWriteInput,
 } from "../db/case.repository";
 import type {
   RoleAssignmentRepository,
@@ -74,6 +75,150 @@ const expected = () => ({
   title: TITLE,
   clientId: CLIENT_A,
   departmentIds: [DEPT_S],
+});
+
+describe("#410 両側のコードと自動参加の再試行", () => {
+  function codeFacts(
+    side: "元" | "先" | "両方",
+    changed: boolean,
+    joined = false,
+  ) {
+    return factsOf({
+      client: {
+        id: CLIENT_A,
+        code: changed && side !== "先" ? "QWC" : "QZA",
+        name: "[UNIT_TEST_410]元",
+      },
+      requestedClient: {
+        id: CLIENT_B,
+        code: changed && side !== "元" ? "QWD" : "QZB",
+        name: "[UNIT_TEST_410]先",
+        isActive: true,
+      },
+      joinUserIds: joined ? [OWNER_D2] : [OWNER_D],
+    });
+  }
+  const body = {
+    version: 2,
+    clientId: CLIENT_B,
+    departmentIds: [DEPT_S, DEPT_D],
+  };
+
+  it.each(["元", "先", "両方"] as const)(
+    "#410 AC-3・AC-4: S-6 %s のコードだけが変わると1回読み直して新しい前後のコードを監査の入力に渡す",
+    async (side) => {
+      current = () => codeFacts(side, false);
+      repository.editCase.mockImplementationOnce(async () => {
+        current = () => codeFacts(side, true);
+        throw new CaseStateChangedError();
+      });
+      await expect(service().edit(actor, CASE_ID, body)).resolves.toEqual({
+        caseId: CASE_ID,
+        titleFormatted: false,
+      });
+      expect(repository.editCase).toHaveBeenCalledTimes(2);
+      const second: CaseEditWriteInput = repository.editCase.mock.calls[1]![0];
+      expect(second.before.client.code).toBe(side === "先" ? "QZA" : "QWC");
+      expect(second.client?.code).toBe(side === "元" ? "QZB" : "QWD");
+      expect(second.joinUserIds).toEqual([OWNER_D]);
+    },
+  );
+
+  it.each(["元", "先", "両方"] as const)(
+    "#410 AC-3・AC-4: S-6 %s のコードと参加者が同時に変わっても共通の1回で両方を読み直す",
+    async (side) => {
+      current = () => codeFacts(side, false);
+      repository.editCase.mockImplementationOnce(async () => {
+        current = () => codeFacts(side, true, true);
+        throw new CaseStateChangedError();
+      });
+      await service().edit(actor, CASE_ID, body);
+      expect(repository.editCase).toHaveBeenCalledTimes(2);
+      const second: CaseEditWriteInput = repository.editCase.mock.calls[1]![0];
+      expect(second.before.client.code).toBe(side === "先" ? "QZA" : "QWC");
+      expect(second.client?.code).toBe(side === "元" ? "QZB" : "QWD");
+      expect(second.joinUserIds).toEqual([OWNER_D2]);
+    },
+  );
+
+  it.each(["元", "先", "両方"] as const)(
+    "#410 AC-3・AC-4: S-6 1回目が参加者、2回目が%sのコードの変化でも409 retryで3回目を送らない",
+    async (side) => {
+      current = () => codeFacts(side, false);
+      repository.editCase.mockImplementationOnce(async () => {
+        current = () => codeFacts(side, false, true);
+        throw new CaseStateChangedError();
+      });
+      repository.editCase.mockImplementationOnce(async () => {
+        current = () => codeFacts(side, true, true);
+        throw new CaseStateChangedError();
+      });
+      const error = await rejectionOf(service().edit(actor, CASE_ID, body));
+      expect(error).toBeInstanceOf(AppError);
+      expect(error).toMatchObject({
+        status: 409,
+        code: "CONFLICT",
+        details: { reason: "retry" },
+      });
+      expect(repository.editCase).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("#410 AC-3: S-6 コードも参加者も変わらなければ元の前提エラーを返す", async () => {
+    current = () => codeFacts("両方", false);
+    const failure = new CaseStateChangedError();
+    repository.editCase.mockRejectedValue(failure);
+    expect(await rejectionOf(service().edit(actor, CASE_ID, body))).toBe(
+      failure,
+    );
+    expect(repository.editCase).toHaveBeenCalledTimes(1);
+  });
+
+  it("#410 AC-3: 変異 M6 取引先を変えない編集は、コード差だけでは再試行せず元の前提エラーを返す", async () => {
+    current = () => managerFacts({ requestedClient: null });
+    const failure = new CaseStateChangedError();
+    repository.editCase.mockImplementationOnce(async () => {
+      // expected の方式では、公開項目が元に戻れば、途中で進んだ版だけでは競合にしない。
+      current = () =>
+        managerFacts({
+          version: 4,
+          client: {
+            id: CLIENT_A,
+            code: "QWC",
+            name: "[UNIT_TEST_410]元",
+          },
+          requestedClient: null,
+        });
+      throw failure;
+    });
+
+    await expect(
+      service().edit(actor, CASE_ID, {
+        expected: expected(),
+        title: "[UNIT_TEST_410]取引先を変えない件名の編集",
+      }),
+    ).rejects.toBe(failure);
+    expect(repository.editCase).toHaveBeenCalledTimes(1);
+  });
+
+  it("#410 AC-3: S-6 件名の変化はコード・参加者のやり直しより先に409 staleにする", async () => {
+    current = () => codeFacts("両方", false);
+    repository.editCase.mockImplementationOnce(async () => {
+      current = () => ({
+        ...codeFacts("両方", true, true),
+        title: "[UNIT_TEST_410]別の件名",
+      });
+      throw new CaseStateChangedError();
+    });
+    expect(
+      await rejectionOf(service().edit(actor, CASE_ID, body)),
+    ).toMatchObject({
+      status: 409,
+      code: "CONFLICT",
+      details: { reason: "stale" },
+    });
+    expect(repository.editCase).toHaveBeenCalledTimes(1);
+  });
 });
 
 let current: () => CaseEditFacts | null;

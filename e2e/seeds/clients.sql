@@ -26,3 +26,17 @@ VALUES (
   '[E2E_CLIENT_412]WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW',
   '[e2e_client_412]wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww', 1, 1
 );
+
+-- #410：未使用と、案件が参照している取引先。clients-cleanup.sql の専用IDと組で使う。
+INSERT INTO clients (id, code, name, name_normalized, is_active, version)
+VALUES
+  ('01JTE2E0000000000000003410', 'ECT', '[E2E_CLIENT_410]testclient_free', '[e2e_client_410]testclient_free', 1, 1),
+  ('01JTE2E0000000000000004410', 'ECU', '[E2E_CLIENT_410]testclient_used', '[e2e_client_410]testclient_used', 1, 1);
+INSERT INTO rooms (id, kind, created_at)
+VALUES ('01JTE2E0000000000000005410', 'channel', '2026-12-02T00:00:00.000Z');
+INSERT INTO channels (room_id, department_id, name, name_normalized, description, visibility, purpose, created_by, version, created_at, updated_at)
+VALUES ('01JTE2E0000000000000005410', NULL, 'ECU-261202-0001', 'case:ecu-261202-0001', '[E2E_CLIENT_410]', 'private', 'case', '01JTE2E0000000000000000192', 1, '2026-12-02T00:00:00.000Z', '2026-12-02T00:00:00.000Z');
+INSERT INTO cases (id, case_number, number_client_id, client_id, channel_id, request_id, title, description, due_date, status, created_by, approved_by, version, created_at, updated_at)
+VALUES ('01JTE2E0000000000000006410', 'ECU-261202-0001', '01JTE2E0000000000000004410', '01JTE2E0000000000000004410', '01JTE2E0000000000000005410', '01JTE2E0000000000000007410', '[E2E_CLIENT_410]testcase_used', '', NULL, 'active', '01JTE2E0000000000000000192', '01JTE2E0000000000000000192', 1, '2026-12-02T00:00:00.000Z', '2026-12-02T00:00:00.000Z');
+INSERT INTO case_number_sequences (client_id, year, last_number)
+VALUES ('01JTE2E0000000000000004410', 2026, 1);

@@ -357,6 +357,49 @@ const actual = [
 ].sort();
 
 describe("API の仕様書（docs/api/openapi.json）", () => {
+  it("#410 AC-5: B-10 コード変更のルートとOpenAPIの入力・成功・拒否の契約が一致する", () => {
+    const name = "PATCH /api/admin/clients/{id}/code";
+    expect(actual).toContain(name);
+    const entry = operations.find((operation) => operation.name === name);
+    expect(entry).toBeDefined();
+    for (const code of ["200", "401", "403", "404", "409", "422", "429", "503"])
+      expect(Object.keys(entry?.operation.responses ?? {})).toContain(code);
+    const objectAt = (node: unknown, key: string): JsonObject => {
+      const parent = resolveRef(spec, node);
+      if (!isObject(parent)) throw new Error(`仕様の ${key} の親がありません`);
+      const child = resolveRef(spec, parent[key]);
+      if (!isObject(child)) throw new Error(`仕様の ${key} がありません`);
+      return child;
+    };
+    const body = objectAt(
+      objectAt(
+        objectAt(objectAt(entry?.operation, "requestBody"), "content"),
+        "application/json",
+      ),
+      "schema",
+    );
+    expect(body.required).toEqual(expect.arrayContaining(["code", "version"]));
+    expect(body.additionalProperties).toBe(false);
+    const properties = objectAt({ value: body.properties }, "value");
+    expect(objectAt(properties, "code").pattern).toBe("^[A-Z]{3}$");
+    expect(objectAt(properties, "version")).toMatchObject({
+      type: "integer",
+      minimum: 1,
+    });
+    const success = objectAt(
+      objectAt(
+        objectAt(objectAt(entry?.operation.responses, "200"), "content"),
+        "application/json",
+      ),
+      "schema",
+    );
+    expect(success.required).toEqual(
+      expect.arrayContaining(["id", "code", "name", "active", "version"]),
+    );
+    expect(objectAt({ value: success.properties }, "value")).not.toHaveProperty(
+      "codeLock",
+    );
+  });
   it("#123 0-3 AC-1/0-5 AC-1: 認証情報APIの成功と拒否の契約が書かれている", () => {
     for (const name of [
       "PUT /api/me/password",
@@ -1740,8 +1783,8 @@ describe("#298 AC-9 API の仕様書：利用者の食い違い（SESSION_USER_M
     ).toContain("X-Expected-User-Id");
   });
 
-  it("#298 AC-9: 全108操作に 409 があり、SESSION_USER_MISMATCH を説明している", () => {
-    expect(operations).toHaveLength(108);
+  it("#298 AC-9: 全109操作に 409 があり、SESSION_USER_MISMATCH を説明している", () => {
+    expect(operations).toHaveLength(109);
     const missing = operations
       .filter(({ name }) => !text409(name).includes("SESSION_USER_MISMATCH"))
       .map(({ name }) => name);

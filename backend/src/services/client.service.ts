@@ -2,6 +2,7 @@ import { clientNameKey } from "../../../shared/client-rules";
 import {
   DuplicateClientError,
   withClients,
+  type ClientAdmin,
   type ClientListOptions,
   type ClientRepository,
 } from "../db/client.repository";
@@ -58,6 +59,39 @@ export function createClientService(
 
   function conflict(message: string): AppError {
     return new AppError("CONFLICT", message);
+  }
+
+  function checkCodeChangeCurrent(
+    current: ClientAdmin | null,
+    version: number,
+  ): asserts current is ClientAdmin {
+    if (current === null)
+      throw new AppError("NOT_FOUND", "取引先が見つかりません");
+    if (current.code === "INT")
+      throw new AppError(
+        "CONFLICT",
+        "社内の取引先（INT）のコードは変更できません",
+        { reason: "reserved_code", fields: ["code"] },
+      );
+    if (current.version !== version)
+      throw conflict("他の人が先に更新しました。読み込み直してください");
+  }
+
+  function checkCodeLock(
+    lock: Awaited<ReturnType<ClientRepository["findCodeLock"]>>,
+  ): void {
+    if (lock?.inUse)
+      throw new AppError(
+        "CONFLICT",
+        "この取引先は案件で使われているため、コードは変更できません",
+        { reason: "client_in_use", fields: ["code"] },
+      );
+    if (lock?.numberIssued)
+      throw new AppError(
+        "CONFLICT",
+        "この取引先で案件番号を発行したことがあるため、コードは変更できません",
+        { reason: "case_number_issued", fields: ["code"] },
+      );
   }
 
   return {
@@ -139,6 +173,44 @@ export function createClientService(
         }
         throw error;
       }
+    },
+    async changeCode(
+      actor: ClientActor,
+      id: string,
+      input: { code: string; version: number },
+    ): Promise<ClientAdmin> {
+      await authorize(actor);
+      const current = await repository.findById(id);
+      checkCodeChangeCurrent(current, input.version);
+      if (input.code === current.code) return current;
+      checkCodeLock(await repository.findCodeLock(id));
+      let updated: ClientAdmin | null;
+      try {
+        updated = await repository.changeCode(
+          {
+            id,
+            version: input.version,
+            expectedCode: current.code,
+            code: input.code,
+          },
+          { actorId: actor.userId, traceId: actor.traceId },
+        );
+      } catch (error) {
+        if (error instanceof DuplicateClientError)
+          throw new AppError(
+            "CONFLICT",
+            error.field === "code"
+              ? "同じ取引先コードの取引先があります。別のコードを入力してください"
+              : "同じ名前またはコードの取引先があります。内容を確かめてください",
+            error.field === "code" ? { fields: ["code"] } : {},
+            { cause: error },
+          );
+        throw error;
+      }
+      if (updated !== null) return updated;
+      checkCodeChangeCurrent(await repository.findById(id), input.version);
+      checkCodeLock(await repository.findCodeLock(id));
+      throw conflict("他の人が先に更新しました。読み込み直してください");
     },
     async deactivate(
       actor: ClientActor,

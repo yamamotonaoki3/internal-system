@@ -19,6 +19,12 @@ import {
 import { loadConfig } from "../config";
 import { app } from "../index";
 import { ROLE_IDS } from "../lib/permissions";
+import {
+  cleanupCodeChangeData,
+  codeClientSnapshot,
+  insertCodeClient,
+} from "../../test/client-code-change-fixtures";
+import { setCaseNumberSequence } from "../../test/case-approval-fixtures";
 
 const BASE = "/api/admin/clients";
 const ORIGIN = loadConfig(env).allowedOrigins[0] ?? "";
@@ -33,9 +39,10 @@ async function call(
   path: string,
   token?: string,
   body?: unknown,
+  origin = ORIGIN,
 ) {
   const headers: Record<string, string> = {
-    Origin: ORIGIN,
+    Origin: origin,
     "CF-Connecting-IP": TEST_IP,
     "X-Request-Id": `${AUTH_TRACE_PREFIX}${crypto.randomUUID()}`,
   };
@@ -88,6 +95,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   vi.restoreAllMocks();
+  await cleanupCodeChangeData();
   await cleanupAuthTestData();
   for (const id of createdIds) {
     await env.DB.prepare("DELETE FROM clients WHERE id = ?").bind(id).run();
@@ -150,23 +158,13 @@ describe("#192 操作ごとの認可と公開範囲", () => {
     });
   });
 
-  it("#192 AC-3・AC-4（5-7 AC-3・AC-5）: コード編集ルートは公開されず、再有効化本文も受け付けない", async () => {
+  it("#192 AC-3・AC-4（5-7 AC-3・AC-5）: 再有効化本文は受け付けない", async () => {
     const created = await call("POST", BASE, adminToken, {
       code: "ABC",
       name: "[UNIT_TEST]取引先",
     });
     expect(created.status).toBe(201);
     const client = (await created.json()) as { id: string; version: number };
-    const codeEdit = await call(
-      "PATCH",
-      `${BASE}/${client.id}/code`,
-      adminToken,
-      {
-        code: "DEF",
-        version: 1,
-      },
-    );
-    expect(codeEdit.status).toBe(404);
     const activate = await call(
       "PATCH",
       `${BASE}/${client.id}/status`,
@@ -187,5 +185,81 @@ describe("#192 操作ごとの認可と公開範囲", () => {
       active: true,
       version: 1,
     });
+  });
+});
+
+describe("#410 コード変更と禁止理由の認可", () => {
+  it.each(["オーナー", "一般メンバー"])(
+    "#410 AC-4: B-7 %s はコードも禁止理由も扱えず、行と成功監査は変わらない",
+    async (role) => {
+      const client = await insertCodeClient();
+      await setCaseNumberSequence(client.id, 2025, 1);
+      const before = await codeClientSnapshot(client.id);
+      const token = role === "オーナー" ? ownerToken : memberToken;
+      const response = await call("PATCH", `${BASE}/${client.id}/code`, token, {
+        code: "QWB",
+        version: 1,
+      });
+      expect(response.status).toBe(403);
+      const body = (await response.json()) as Record<string, unknown>;
+      expect(body).toEqual({
+        code: "FORBIDDEN",
+        message: "この操作を行う権限がありません",
+      });
+      expect(body).not.toHaveProperty("reason");
+      expect(body).not.toHaveProperty("fields");
+      for (const secret of [
+        client.id,
+        client.code,
+        client.name,
+        "case_number_issued",
+        "client_in_use",
+        "codeLock",
+      ])
+        expect(JSON.stringify(body)).not.toContain(secret);
+      const admin = await call("GET", BASE, token);
+      expect(admin.status).toBe(403);
+      expect(await admin.text()).not.toContain("codeLock");
+      for (const path of ["/api/clients", "/api/clients/candidates"]) {
+        const listed = await call("GET", path, token);
+        expect(listed.status).toBe(200);
+        const page = (await listed.json()) as {
+          items: Record<string, unknown>[];
+        };
+        expect(page.items.some((item) => item.id === client.id)).toBe(true);
+        for (const item of page.items)
+          expect(item).not.toHaveProperty("codeLock");
+      }
+      expect(await codeClientSnapshot(client.id)).toEqual(before);
+    },
+  );
+
+  it("#410 AC-4: B-7 未認証は401、許可しないOriginは403で変更しない", async () => {
+    const client = await insertCodeClient();
+    const before = await codeClientSnapshot(client.id);
+    const body = { code: "QWB", version: 1 };
+    const unauthenticated = await call(
+      "PATCH",
+      `${BASE}/${client.id}/code`,
+      undefined,
+      body,
+    );
+    expect(unauthenticated.status).toBe(401);
+    expect(await unauthenticated.json()).toMatchObject({
+      code: "UNAUTHENTICATED",
+    });
+    const origin = await call(
+      "PATCH",
+      `${BASE}/${client.id}/code`,
+      adminToken,
+      body,
+      "https://origin.invalid",
+    );
+    expect(origin.status).toBe(403);
+    expect(await origin.json()).toEqual({
+      code: "FORBIDDEN_ORIGIN",
+      message: "この操作は許可されていません",
+    });
+    expect(await codeClientSnapshot(client.id)).toEqual(before);
   });
 });
