@@ -165,7 +165,11 @@ export function createClientRepository(db: Database) {
         .limit(1);
       return rows[0] ?? null;
     },
-    async findCodeLock(id: string) {
+    async findCodeLock(id: string): Promise<{
+      reserved: boolean;
+      inUse: boolean;
+      numberIssued: boolean;
+    } | null> {
       const rows = await db
         .select({
           reserved: sql`${sql`${clients.code}`} = 'INT'`.mapWith(Boolean),
