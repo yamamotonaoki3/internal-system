@@ -3,6 +3,8 @@ export type { SessionInfo } from "./api/auth-api";
 export { authKeys } from "./api/query-keys";
 export { DraftCleanupNotice } from "./components/DraftCleanupNotice";
 export { LogoutFailureNotice } from "./components/LogoutFailureNotice";
+export { SessionCheckFailureNotice } from "./components/SessionCheckFailureNotice";
+export { installSessionTrust } from "./session-trust";
 export { useSession } from "./hooks/useSession";
 export { useReauth } from "./hooks/useReauth";
 export { useSignedInUserId } from "./hooks/useSignedInUserId";

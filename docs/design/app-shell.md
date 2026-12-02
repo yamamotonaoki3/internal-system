@@ -47,7 +47,7 @@ Issue #121（親 #108）で実装した、ログイン後の全画面が使う�
 
 | ファイル | 役割 |
 | --- | --- |
-| `AppShell.tsx` | レイアウトルートの要素。スキップリンク・`Header`・`Sidebar`・`<main id="main-content" tabIndex={-1}>`（`<Outlet />`）・`MobileNav`・`Drawer`を並べ、`AvatarMenuProvider`で包む。ドロワーの開閉は`useState`で持つ。`body`の左右の余白（ログイン前の画面用）を打ち消して画面いっぱいに広げる |【Issue #239：`Header`の直下に、ログアウトの失敗の案内`LogoutFailureNotice`（`features/auth`から公開）を置く。アバターメニュー（popover）は離脱の確認の`showModal()`で閉じ、メニューの中の失敗表示が隠れるため。依存の向きは`app-shell → auth`。[drafts.md](drafts.md)。元の記述は残す】【Issue #338：`LogoutFailureNotice`の直後に、資格を失って読み込み直した後の知らせ`AccessLossNotice`（`features/access-loss`から公開）を置く。出す・捨てる判定は`access-loss`が持ち、ここは置き場所だけ。依存の向きは`app-shell → access-loss`。[access-loss.md](access-loss.md)】
+| `AppShell.tsx` | レイアウトルートの要素。スキップリンク・`Header`・`Sidebar`・`<main id="main-content" tabIndex={-1}>`（`<Outlet />`）・`MobileNav`・`Drawer`を並べ、`AvatarMenuProvider`で包む。ドロワーの開閉は`useState`で持つ。`body`の左右の余白（ログイン前の画面用）を打ち消して画面いっぱいに広げる【Issue #239：`Header`の直下に、ログアウトの失敗の案内`LogoutFailureNotice`（`features/auth`から公開）を置く。アバターメニュー（popover）は離脱の確認の`showModal()`で閉じ、メニューの中の失敗表示が隠れるため。依存の向きは`app-shell → auth`。[drafts.md](drafts.md)。元の記述は残す】【Issue #338：ヘッダーの下に、資格を失って読み込み直した後の知らせ`AccessLossNotice`（`features/access-loss`から公開）を置く。出す・捨てる判定は`access-loss`が持ち、ここは置き場所だけ。依存の向きは`app-shell → access-loss`。[access-loss.md](access-loss.md)】【#355（C-215）：現在の並びは `Header` → `LogoutFailureNotice` → `SessionCheckFailureNotice` → `AccessLossNotice`。セッションの失敗の知らせは `features/auth/index.ts` から使い、表示の判定は認証の機能が持つ】 |
 | `Header.tsx` | `<header>`。左にメニューボタン（768px未満だけ）とロゴ、右に通知（`NotificationBell`。未読の件数の印つきのリンクで、S-14へ直接移る。`StatusButton`の前。Issue #124）とステータスのボタン（`StatusButton`。全幅で出す。読み込み中・エラーでも灰色の丸と読み上げ名を出す。Issue #130）とアバターのボタン（768px以上だけ） |
 | `Sidebar.tsx` | `<nav aria-label="メインメニュー">`。768px以上だけ表示。中身は`SidebarNav` |
 | `SidebarNav.tsx` | サイドバーとドロワーが共用するメニューの中身。参加中のチャンネルのセクション（`JoinedChannelsSection`。Issue #200）、その直後のダイレクトメッセージのセクション（`DmSection`。Issue #136）、`primaryNavItems`のリンク、下部の`AdminMenu` |
@@ -141,10 +141,13 @@ Issue #121（親 #108）で実装した、ログイン後の全画面が使う�
 | 状態 | 表示 |
 | --- | --- |
 | セッションの確認中 | `h1`「ログイン状態の確認」と「確認中です」。枠なし |
-| 確認できない（401以外のエラー） | `h1`「ログイン状態の確認」と、エラーの通知・再試行ボタン。枠なし |
+| 確認できない（取得済みのデータが無い失敗、一時的でない失敗、見張りが隠すと決めた状態での失敗） | `h1`「ログイン状態の確認」と「ログイン状態を確認できませんでした。」・再試行ボタン。枠なし。409 の後の確かめ由来の失敗も含み、一時的でも隠す（C-209 (5)） |
+| 取得済みで、通常の取り直しが一時的な失敗（通信の失敗・時間切れ・HTTP 500〜599）かつ、隠すと決めた状態でない（#355。C-215） | 子と同じ入力要素・値・フォーカスを保ち、ヘッダーの下の `SessionCheckFailureNotice` で失敗を知らせる。7 つの権限つきのガードも取得済みの権限で表示を続ける。認可はサーバーが行う |
 | 未ログイン（401） | `/login`へ置き換えて移る（AC-2） |
 | パスワードの変更が必要（`mustChangePassword`） | `h1`「パスワードの変更が必要です」とS-03の`PasswordChangeForm`・ログアウト。枠なし。`/`・`/password`・未知のURLで強制し、変更成功後はホームへ移る |
 | ログイン済み | `children`（`AppShell`）を出す |
+
+【#355（C-215）】初回パスワード変更は `AppShell` の外なので、`RequireAuth` の `PageLayout` 内、`PasswordChangePending` の前にも `SessionCheckFailureNotice` を置く。通常の画面と同じ条件で入力を保つ。知らせの文は「ログイン状態の確認に失敗しました。通信の状態を確かめて、もう一度お試しください。入力した内容は残っています。」、ボタンは「確認し直す」。取得中は押せず、成功すると消える。警告の `Alert` に `role="status"` を付け、フォーカスを動かさない。領域を文と同時に差し込むので、読み上げの道具によっては読み上げないことがある（未検証。既存の知らせと同じ書き方）。見張りと判定の詳細、案件の申請などの残る範囲は [auth-session.md](auth-session.md) の「セッションの取り直しの失敗の分け方」。
 
 ### パスワード画面のルーティング（Issue #123）
 
@@ -194,6 +197,7 @@ jsdomは、メディアクエリを適用せず、`<dialog>`の`showModal`・`cl
 | 実ブラウザの動き（E2E） | `e2e/app-shell.spec.ts`。メディアクエリによる出し分け、Tab循環、背面が押せないこと、Esc、backdrop、popoverの外側クリックと最前面、幅の変更。360と1280で、ヘッダーの高さ48・見えている文字の折り返しなし・横のはみ出しなし、検索の出し分け（360はヘッダーに検索欄・ボタンなし、ドロワーの先頭のリンクから`/search`へ移れる。1280は検索欄の幅・ボタンの高さ・ラベルが画面に見えないこと）（Issue #337） |
 | ヘッダーの検索と再認証（単体） | `frontend/src/features/search/components/HeaderSearch.reauth.test.tsx`（`App`全体を描画し、再認証を通った後も、検索欄の語が残ること。枠が作り直される退行を検出する。Issue #337）。ドロワーの先頭のリンクと、サイドバーに「メッセージを検索」がないことは`Drawer.test.tsx` |
 | 本番形（CSP） | `e2e-prod/csp-style.spec.ts` |
+| セッションの取り直しの一時的な失敗（#355） | `frontend/src/session-refetch-failure.app.test.tsx`（同じヘッダー・検索・投稿・再認証の入力と知らせ）・`frontend/src/admin-routes.session-refetch-failure.test.tsx`（7 つのガード）。実ブラウザの入力とフォーカス・知らせの表示と確認し直しは `e2e/bfcache-access-loss.spec.ts` の `#355 AC-2・AC-6（#391 AC-4 の対照を置き換え）`（[e2e.md](../testing/e2e.md)） |
 
 - 単体テストで確かめるのは、対象のid・属性（`popover`・`popovertarget`・`aria-controls`・`aria-expanded`）、`toggle`イベント（`newState`を持つもの）による状態の反映、`cancel`・`close`イベントへの反応、パネル内に「ログアウト」があること、まで
 - 実際のボタン操作による開閉・Tab順・Esc・外側クリック・最前面は、**E2Eで保証する**。スタブを通ったからといって実ブラウザで動くとは限らない
@@ -204,5 +208,6 @@ jsdomは、メディアクエリを適用せず、`<dialog>`の`showModal`・`cl
 
 - Issue #121（親 #108）、#123（S-03・S-04の認証画面接続）。依存：#120（ログイン）、#171（デザインの土台）
 - 後続：S-01の対応表の各Issue
+- Issue #355（関係 #337・#391。C-215）。[ADR-0040](../adr/0040-keep-screen-on-transient-session-refetch-failure.md)：セッションの一時的な取り直しの失敗では枠を保ち、失敗の知らせをヘッダーの下に置く
 - [ADR-0015](../adr/0015-style-foundation.md)（スタイルの方針。複雑な部品はまずネイティブで足りるかを確かめる）、[ADR-0012](../adr/0012-zero-trust-principle.md)（権限は毎回サーバー側で確認する。表示の制御は認可ではない）
 - 設計書：[style-foundation.md](style-foundation.md)、[auth-session.md](auth-session.md)、[access-loss.md](access-loss.md)（#338 の知らせの置き場所）

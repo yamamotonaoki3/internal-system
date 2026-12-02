@@ -15,6 +15,7 @@ import type {
 import { fetchSession, SESSION_PATH, type SessionInfo } from "./api/auth-api";
 import { authKeys } from "./api/query-keys";
 import { getDocumentUserId, reportOtherUser } from "./document-user";
+import { beginSessionConfirmation } from "./session-trust";
 
 export type SessionUserOutcome =
   "switched" | "same" | "unauthenticated" | "unknown";
@@ -148,10 +149,12 @@ export function confirmSessionUserAfterMismatch(): Promise<SessionUserOutcome> {
       ),
     );
   const registered = options;
+  const endConfirmation = beginSessionConfirmation();
   const started = judge(registered)
     .then((outcome) => countSame(registered.queryClient, outcome))
     .finally(() => {
       if (inFlight === started) inFlight = null;
+      endConfirmation();
     });
   inFlight = started;
   return started;

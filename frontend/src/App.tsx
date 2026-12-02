@@ -40,7 +40,7 @@ import { ThreadsPage } from "./pages/ThreadsPage";
 function ClientManageRoute() {
   const session = useSession();
   if (session.isPending) return <p role="status">確認中です</p>;
-  if (session.isError) return null;
+  if (session.data === undefined) return null;
   if (!session.data.permissions?.includes("perm.client.manage"))
     return <NotFoundPage />;
   return <ClientsPage />;
@@ -50,7 +50,7 @@ function ClientManageRoute() {
 function DepartmentManageRoute({ create }: { create?: boolean }) {
   const session = useSession();
   if (session.isPending) return <p role="status">確認中です</p>;
-  if (session.isError) return null;
+  if (session.data === undefined) return null;
   if (!session.data.permissions?.includes("perm.workspace.create"))
     return <NotFoundPage />;
   return create ? <DepartmentCreatePage /> : <DepartmentsPage />;
@@ -60,7 +60,7 @@ function DepartmentManageRoute({ create }: { create?: boolean }) {
 function ChannelApprovalsRoute() {
   const session = useSession();
   if (session.isPending) return <p role="status">確認中です</p>;
-  if (session.isError) return null;
+  if (session.data === undefined) return null;
   if (!session.data.permissions?.includes("perm.channel.request.approve.owner"))
     return <NotFoundPage />;
   return <ChannelApprovalsPage />;
@@ -70,7 +70,7 @@ function ChannelApprovalsRoute() {
 function CaseApprovalsRoute() {
   const session = useSession();
   if (session.isPending) return <p role="status">確認中です</p>;
-  if (session.isError) return null;
+  if (session.data === undefined) return null;
   if (!session.data.permissions?.includes("perm.case.request.approve"))
     return <NotFoundPage />;
   return <CaseApprovalsPage />;
@@ -80,7 +80,7 @@ function CaseApprovalsRoute() {
 function AuditLogsRoute() {
   const session = useSession();
   if (session.isPending) return <p role="status">確認中です</p>;
-  if (session.isError) return null;
+  if (session.data === undefined) return null;
   if (!session.data.permissions?.includes("perm.audit_log.view"))
     return <NotFoundPage />;
   return <AuditLogsPage />;
@@ -92,7 +92,7 @@ function ChannelAdminRoute({ page }: { page: "manage" | "archive" }) {
   const session = useSession();
   const userId = useSignedInUserId();
   if (session.isPending) return <p role="status">確認中です</p>;
-  if (session.isError) return null;
+  if (session.data === undefined) return null;
   const required =
     page === "manage" ? "perm.channel.edit" : "perm.channel.delete";
   if (!session.data.permissions?.includes(required)) return <NotFoundPage />;
@@ -108,7 +108,7 @@ function ChannelAdminRoute({ page }: { page: "manage" | "archive" }) {
 function AccountManageRoute({ page }: { page: "list" | "create" }) {
   const session = useSession();
   if (session.isPending) return <p role="status">確認中です</p>;
-  if (session.isError) return null;
+  if (session.data === undefined) return null;
   if (!session.data.permissions?.includes("perm.account.create"))
     return <NotFoundPage />;
   return page === "list" ? <AccountsPage /> : <AccountCreatePage />;

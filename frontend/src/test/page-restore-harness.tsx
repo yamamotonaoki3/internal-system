@@ -43,6 +43,7 @@ import {
   createSessionUserMismatchHandler,
   expectedUserIdFor,
   installDocumentUser,
+  installSessionTrust,
   installUserSwitchGuard,
 } from "../features/auth";
 import { fetchSession } from "../features/auth/api/auth-api";
@@ -145,6 +146,7 @@ export function installRestoreGuardLikeMain(
     createSessionUserMismatchHandler({ queryClient: client, onOtherUser }),
   );
   stops.push(installUserSwitchGuard(client, onOtherUser));
+  stops.push(installSessionTrust(client));
   stops.push(installCaseAccessLossMonitor(client));
   const stopGuard = installPageRestoreGuard({
     queryClient: client,
