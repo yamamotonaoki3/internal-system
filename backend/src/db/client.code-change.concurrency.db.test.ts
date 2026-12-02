@@ -170,6 +170,8 @@ describe("#410 承認・付け替えとコード変更の順序（D1）", () => 
     },
   );
 
+  // 並行実行で不整合が残らないことを確かめるため、順序を制御せず、結果を直列の二通りに限定する。
+  // 順序を固定した割り込みの検証は、このファイルの順序固定テストと case-edit.repository.db.test.ts に任せる。
   it("#410 AC-3: D-4 並行の承認と変更は直列の二通りだけを許し、保存・履歴・監査が一致する", async () => {
     const client = await insertCodeClient();
     const requestId = await pending(client.id);
