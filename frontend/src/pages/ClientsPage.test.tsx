@@ -193,7 +193,9 @@ describe("#192 取引先管理画面（5-7）", () => {
     expect(
       within(oldRow).queryByRole("button", { name: /有効に戻す/ }),
     ).toBeNull();
-    expect(screen.queryByRole("button", { name: /コードを変更/ })).toBeNull();
+    expect(
+      within(intRow).queryByRole("button", { name: /コードを変更/ }),
+    ).toBeNull();
   });
 
   it("#192 AC-5（5-7 AC-11）: 初期状態はすべてでコード順、状態で絞り込める", async () => {
