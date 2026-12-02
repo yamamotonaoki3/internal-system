@@ -6,16 +6,19 @@ import { allowSessionCheck401 } from "./session-console";
 const PREFIX = "[E2E_CLIENT_192]";
 const initialName = `${PREFIX}testclient_alpha`;
 const changedName = `${PREFIX}testclient_renamed`;
+const LONG_NAME = "[E2E_CLIENT_412]WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW";
 
-function seedFile(file: "clients.sql" | "clients-cleanup.sql"): Promise<void> {
+function seedFile(
+  file: "clients.sql" | "clients-cleanup.sql",
+): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile(
       process.execPath,
       ["scripts/db-local.ts", "test", "seed-file", `e2e/seeds/${file}`],
       { cwd: process.cwd(), windowsHide: true },
-      (error) => {
+      (error, stdout) => {
         if (error) reject(error);
-        else resolve();
+        else resolve(stdout);
       },
     );
   });
@@ -25,7 +28,23 @@ test.beforeAll(async () => {
   await seedFile("clients.sql");
 });
 test.afterAll(async () => {
-  await seedFile("clients-cleanup.sql");
+  const output = await seedFile("clients-cleanup.sql");
+  for (const field of [
+    "remaining_clients_192",
+    "remaining_clients_412",
+    "remaining_audits",
+    "remaining_users",
+    "remaining_sessions",
+    "remaining_assignments",
+    "remaining_read_positions",
+    "remaining_reactions",
+    "remaining_rate_limits",
+  ]) {
+    const values = [
+      ...output.matchAll(new RegExp(`"${field}":\\s*(-?\\d+)`, "g")),
+    ].map((match) => Number(match[1]));
+    expect(values, `${field} の結果があり、残数が 0`).toEqual([0]);
+  }
 });
 
 test("#192 AC-2・AC-3・AC-4・AC-5・AC-7: 管理者は画面で登録・部分検索・改名・無効化できる", async ({
@@ -85,4 +104,88 @@ test("#192 AC-2・AC-3・AC-4・AC-5・AC-7: 管理者は画面で登録・部�
       .getByRole("row", { name: /EQA/ })
       .getByRole("button", { name: "無効にする" }),
   ).toHaveCount(0);
+});
+
+test("#412 AC-1・AC-2: 狭い幅では、空白の無い 50 文字の名前の取引先もカードで出て、横のスクロールなしで操作でき、広い幅では表で出る", async ({
+  page,
+}) => {
+  allowSessionCheck401(page);
+  await page.goto("/login");
+  await page
+    .getByLabel("ユーザーID", { exact: true })
+    .fill("e2euser_client_admin");
+  await page.getByLabel("パスワード", { exact: true }).fill("TestPass123!");
+  await page.getByRole("button", { name: "ログイン" }).click();
+  await expect(page).toHaveURL(/\/$/);
+  await page.goto("/clients");
+  await expect(page.getByRole("heading", { name: "取引先管理" })).toBeVisible();
+  const row = page.getByRole("row", { name: /EWR/ });
+  const head = page.getByRole("main").locator("thead");
+  const rename = row.getByRole("button", {
+    name: `${LONG_NAME}の名前を変更`,
+    exact: true,
+  });
+  const deactivate = row.getByRole("button", {
+    name: `${LONG_NAME}を無効にする`,
+    exact: true,
+  });
+
+  await page.setViewportSize({ width: 375, height: 800 });
+  await expect(row).toContainText(LONG_NAME);
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => document.documentElement.scrollWidth - window.innerWidth,
+      ),
+    )
+    .toBeLessThanOrEqual(0);
+  await expect
+    .poll(() =>
+      head.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return {
+          position: style.position,
+          width: style.width,
+          clipped:
+            style.clip === "rect(0px, 0px, 0px, 0px)" ||
+            style.clipPath === "inset(50%)",
+        };
+      }),
+    )
+    .toEqual({ position: "absolute", width: "1px", clipped: true });
+  await expect(row).toHaveCSS("display", "block");
+  await expect(page.getByRole("columnheader")).toHaveCount(4);
+  await row.scrollIntoViewIfNeeded();
+  const bounds = await row.boundingBox();
+  expect(bounds).not.toBeNull();
+  expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(375);
+  await expect(rename).toHaveText("名前を変更");
+  await expect(rename).toBeInViewport();
+  await rename.click();
+  await expect(
+    page.getByRole("textbox", { name: "取引先名", exact: true }),
+  ).toHaveValue(LONG_NAME);
+  await page.getByRole("button", { name: "キャンセル", exact: true }).click();
+  await expect(
+    page.getByRole("region", { name: "取引先名の変更" }),
+  ).toHaveCount(0);
+  await row.scrollIntoViewIfNeeded();
+  await expect(deactivate).toHaveText("無効にする");
+  await expect(deactivate).toBeInViewport();
+  await expect(deactivate).toBeEnabled();
+  await deactivate.click({ trial: true });
+
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await expect(head).not.toHaveCSS("position", "absolute");
+  await expect(row).toHaveCSS("display", "table-row");
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => document.documentElement.scrollWidth - window.innerWidth,
+      ),
+    )
+    .toBeLessThanOrEqual(0);
+  await row.scrollIntoViewIfNeeded();
+  await expect(rename).toBeInViewport();
+  await expect(deactivate).toBeInViewport();
 });

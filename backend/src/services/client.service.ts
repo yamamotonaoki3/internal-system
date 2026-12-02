@@ -88,8 +88,12 @@ export function createClientService(
         if (error instanceof DuplicateClientError) {
           throw new AppError(
             "CONFLICT",
-            "同じ名前またはコードの取引先があります。内容を確かめてください",
-            {},
+            error.field === "code"
+              ? "同じ取引先コードの取引先があります。別のコードを入力してください"
+              : error.field === "name"
+                ? "同じ名前の取引先があります。別の名前を入力してください"
+                : "同じ名前またはコードの取引先があります。内容を確かめてください",
+            error.field === null ? {} : { fields: [error.field] },
             { cause: error },
           );
         }
@@ -129,7 +133,7 @@ export function createClientService(
           throw new AppError(
             "CONFLICT",
             "同じ名前の取引先があります。別の名前を入力してください",
-            {},
+            error.field === "name" ? { fields: ["name"] } : {},
             { cause: error },
           );
         }

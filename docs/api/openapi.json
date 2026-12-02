@@ -1023,11 +1023,36 @@
             }
           },
           "409": {
-            "description": "名前またはコードが重複した。加えて、画面の想定する利用者と Cookie のセッションの利用者が食い違うとき（要求ヘッダー X-Expected-User-Id。SESSION_USER_MISMATCH。共通の応答 SessionUserMismatch と同じ形で、Cache-Control: no-store）も 409 になる",
+            "description": "名前またはコードが重複した。重複した欄を見分けられた場合だけ fields に欄の名前（code または name）を1つ入れる（C-217）。見分けられないときは fields を付けず、フォーム全体のエラーとして扱う。版の競合・無効状態・INT の無効化など、重複以外の 409 には fields を付けない。加えて、画面の想定する利用者と Cookie のセッションの利用者が食い違うとき（要求ヘッダー X-Expected-User-Id。SESSION_USER_MISMATCH。共通の応答 SessionUserMismatch と同じ形で、Cache-Control: no-store）も 409 になる",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "duplicateCode": {
+                    "summary": "コードの重複を見分けられた場合",
+                    "value": {
+                      "code": "CONFLICT",
+                      "message": "同じ取引先コードの取引先があります。別のコードを入力してください",
+                      "fields": ["code"]
+                    }
+                  },
+                  "duplicateName": {
+                    "summary": "名前の重複を見分けられた場合",
+                    "value": {
+                      "code": "CONFLICT",
+                      "message": "同じ名前の取引先があります。別の名前を入力してください",
+                      "fields": ["name"]
+                    }
+                  },
+                  "unknownDuplicate": {
+                    "summary": "重複した欄を見分けられない場合",
+                    "value": {
+                      "code": "CONFLICT",
+                      "message": "同じ名前またはコードの取引先があります。内容を確かめてください"
+                    }
+                  }
                 }
               }
             }
@@ -1105,11 +1130,28 @@
             }
           },
           "409": {
-            "description": "名前重複、無効状態、または版の競合。加えて、画面の想定する利用者と Cookie のセッションの利用者が食い違うとき（要求ヘッダー X-Expected-User-Id。SESSION_USER_MISMATCH。共通の応答 SessionUserMismatch と同じ形で、Cache-Control: no-store）も 409 になる",
+            "description": "名前重複、無効状態、または版の競合。重複した欄を見分けられた場合だけ fields に欄の名前 name を1つ入れる（C-217）。見分けられないときは fields を付けず、フォーム全体のエラーとして扱う。版の競合・無効状態・INT の無効化など、重複以外の 409 には fields を付けない。加えて、画面の想定する利用者と Cookie のセッションの利用者が食い違うとき（要求ヘッダー X-Expected-User-Id。SESSION_USER_MISMATCH。共通の応答 SessionUserMismatch と同じ形で、Cache-Control: no-store）も 409 になる",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "duplicateName": {
+                    "summary": "名前の重複を見分けられた場合",
+                    "value": {
+                      "code": "CONFLICT",
+                      "message": "同じ名前の取引先があります。別の名前を入力してください",
+                      "fields": ["name"]
+                    }
+                  },
+                  "versionConflict": {
+                    "summary": "版が競合した場合",
+                    "value": {
+                      "code": "CONFLICT",
+                      "message": "他の人が先に更新しました。読み込み直してください"
+                    }
+                  }
                 }
               }
             }
@@ -10426,7 +10468,7 @@
             "items": {
               "type": "string"
             },
-            "description": "入力が正しくない項目の名前（VALIDATION_ERROR のとき）"
+            "description": "入力が正しくない項目の名前（VALIDATION_ERROR のとき）。取引先の登録・名前の変更の重複の 409（CONFLICT）では、見分けられた重複の欄の名前（C-217）"
           }
         }
       },

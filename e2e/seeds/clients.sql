@@ -18,3 +18,11 @@ INSERT INTO user_role_assignments (
   '01JTE2E0000000000000001192', '01JTE2E0000000000000000192',
   'role_global_admin', 'company', NULL, '2026-11-07T00:00:00.000Z'
 );
+
+-- #412：空白の無い上限 50 文字の名前。clients-cleanup.sql と組で使う。
+INSERT INTO clients (id, code, name, name_normalized, is_active, version)
+VALUES (
+  '01JTE2E0000000000000002412', 'EWR',
+  '[E2E_CLIENT_412]WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW',
+  '[e2e_client_412]wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww', 1, 1
+);

@@ -20,6 +20,10 @@ import { clientKeys } from "./query-keys";
 
 type Editor = { kind: "create" } | { kind: "rename"; client: Client } | null;
 
+function CellLabel({ children }: { children: string }) {
+  return <span className="mr-1 font-bold md:hidden">{children}：</span>;
+}
+
 export function ClientsManager() {
   const queryClient = useQueryClient();
   const userId = useSignedInUserId();
@@ -175,9 +179,9 @@ export function ClientsManager() {
       ) : clients.data.items.length === 0 ? (
         <p>該当する取引先がありません</p>
       ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-left">
-            <thead>
+        <div className="mb-4 md:overflow-x-auto">
+          <table className="w-full border-collapse text-left max-md:block">
+            <thead className="max-md:sr-only">
               <tr>
                 <th scope="col" className="p-2">
                   コード
@@ -193,34 +197,51 @@ export function ClientsManager() {
                 </th>
               </tr>
             </thead>
-            <tbody>
+            <tbody className="max-md:block">
               {clients.data.items.map((client) => (
-                <tr key={client.id} className="border-t border-border-strong">
-                  <td className="p-2">{client.code}</td>
-                  <td className="p-2">{client.name}</td>
-                  <td className="p-2">{client.active ? "有効" : "無効"}</td>
-                  <td className="p-2">
-                    {client.active && (
-                      <Button
-                        variant="ghost"
-                        onClick={() => {
-                          setActionError(null);
-                          setEditor({ kind: "rename", client });
-                        }}
-                        disabled={update.isPending}
-                      >
-                        名前を変更
-                      </Button>
-                    )}
-                    {client.active && client.code !== "INT" && (
-                      <Button
-                        variant="danger"
-                        onClick={() => void deactivate(client)}
-                        disabled={update.isPending}
-                      >
-                        無効にする
-                      </Button>
-                    )}
+                <tr
+                  key={client.id}
+                  className="border-t border-border-strong max-md:mb-3 max-md:block max-md:rounded-md max-md:border"
+                >
+                  <td className="p-2 align-top max-md:block min-w-0">
+                    <CellLabel>コード</CellLabel>
+                    {client.code}
+                  </td>
+                  <td className="p-2 align-top max-md:block min-w-0">
+                    <CellLabel>取引先名</CellLabel>
+                    <span className="break-all">{client.name}</span>
+                  </td>
+                  <td className="p-2 align-top max-md:block">
+                    <CellLabel>状態</CellLabel>
+                    {client.active ? "有効" : "無効"}
+                  </td>
+                  <td className="p-2 align-top max-md:block">
+                    <CellLabel>操作</CellLabel>
+                    <div className="flex flex-wrap gap-2">
+                      {client.active && (
+                        <Button
+                          variant="ghost"
+                          aria-label={`${client.name}の名前を変更`}
+                          onClick={() => {
+                            setActionError(null);
+                            setEditor({ kind: "rename", client });
+                          }}
+                          disabled={update.isPending}
+                        >
+                          名前を変更
+                        </Button>
+                      )}
+                      {client.active && client.code !== "INT" && (
+                        <Button
+                          variant="danger"
+                          aria-label={`${client.name}を無効にする`}
+                          onClick={() => void deactivate(client)}
+                          disabled={update.isPending}
+                        >
+                          無効にする
+                        </Button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               ))}

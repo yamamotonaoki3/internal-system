@@ -29,6 +29,14 @@ let ownerToken: string;
 let memberToken: string;
 const createdIds = new Set<string>();
 
+async function clientCounts() {
+  const counts = await env.DB.prepare(
+    "SELECT (SELECT COUNT(*) FROM clients) AS clients, (SELECT COUNT(*) FROM audit_logs WHERE target_type = 'client') AS audits",
+  ).first<{ clients: number; audits: number }>();
+  if (counts === null) throw new Error("取引先と監査の件数を読めませんでした");
+  return counts;
+}
+
 async function request(
   method: string,
   path: string,
@@ -97,6 +105,168 @@ afterEach(async () => {
   }
   createdIds.clear();
   await cleanupRoleTestData();
+});
+
+describe("#412 AC-3: 重複した入力欄の API 契約", () => {
+  it("#412 AC-3: 登録でコードが重複すると、409 CONFLICT で fields は code だけ", async () => {
+    const created = await request("POST", BASE, {
+      token: adminToken,
+      body: { code: "QAA", name: "[UNIT_TEST_412]CodeOriginal" },
+    });
+    expect(created.status).toBe(201);
+    const before = await clientCounts();
+    const response = await request("POST", BASE, {
+      token: adminToken,
+      body: { code: "QAA", name: "[UNIT_TEST_412]CodeOther" },
+    });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      code: "CONFLICT",
+      message:
+        "同じ取引先コードの取引先があります。別のコードを入力してください",
+      fields: ["code"],
+    });
+    expect(await clientCounts()).toEqual(before);
+  });
+
+  it("#412 AC-3: 登録で名前が重複すると、409 CONFLICT で fields は name だけ", async () => {
+    const created = await request("POST", BASE, {
+      token: adminToken,
+      body: { code: "QAA", name: "[UNIT_TEST_412]Alpha" },
+    });
+    expect(created.status).toBe(201);
+    const before = await clientCounts();
+    const response = await request("POST", BASE, {
+      token: adminToken,
+      body: { code: "QAB", name: "  [unit_test_412]aLPHA  " },
+    });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      code: "CONFLICT",
+      message: "同じ名前の取引先があります。別の名前を入力してください",
+      fields: ["name"],
+    });
+    expect(await clientCounts()).toEqual(before);
+  });
+
+  it("#412 AC-3: 予約コード INT で登録すると、fields は code", async () => {
+    const before = await clientCounts();
+    const response = await request("POST", BASE, {
+      token: adminToken,
+      body: { code: "INT", name: "[UNIT_TEST_412]Reserved" },
+    });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      code: "CONFLICT",
+      message:
+        "同じ取引先コードの取引先があります。別のコードを入力してください",
+      fields: ["code"],
+    });
+    expect(await clientCounts()).toEqual(before);
+  });
+
+  it("#412 AC-3: 名前の変更で名前が重複すると、fields は name", async () => {
+    const firstResponse = await request("POST", BASE, {
+      token: adminToken,
+      body: { code: "QAA", name: "[UNIT_TEST_412]Original" },
+    });
+    const otherResponse = await request("POST", BASE, {
+      token: adminToken,
+      body: { code: "QAB", name: "[UNIT_TEST_412]Other" },
+    });
+    expect(firstResponse.status).toBe(201);
+    expect(otherResponse.status).toBe(201);
+    const first = (await firstResponse.json()) as {
+      id: string;
+      version: number;
+    };
+    const countsBefore = await clientCounts();
+    const stateBefore = await env.DB.prepare(
+      "SELECT name, name_normalized, version FROM clients WHERE id = ?",
+    )
+      .bind(first.id)
+      .first();
+    expect(stateBefore).not.toBeNull();
+    const response = await request("PATCH", `${BASE}/${first.id}`, {
+      token: adminToken,
+      body: { name: "[UNIT_TEST_412]Other", version: first.version },
+    });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      code: "CONFLICT",
+      message: "同じ名前の取引先があります。別の名前を入力してください",
+      fields: ["name"],
+    });
+    expect(
+      await env.DB.prepare(
+        "SELECT name, name_normalized, version FROM clients WHERE id = ?",
+      )
+        .bind(first.id)
+        .first(),
+    ).toEqual(stateBefore);
+    expect(await clientCounts()).toEqual(countsBefore);
+  });
+
+  it("#412 AC-3: コードと名前の両方が重複すると、既知の欄が 1 つだけ返る", async () => {
+    const body = { code: "QAA", name: "[UNIT_TEST_412]Both" };
+    expect(
+      (await request("POST", BASE, { token: adminToken, body })).status,
+    ).toBe(201);
+    const before = await clientCounts();
+    const response = await request("POST", BASE, { token: adminToken, body });
+    expect(response.status).toBe(409);
+    const conflict = (await response.json()) as {
+      code: string;
+      fields?: string[];
+    };
+    expect(conflict.code).toBe("CONFLICT");
+    expect(conflict.fields).toHaveLength(1);
+    expect(["code", "name"]).toContain(conflict.fields?.[0]);
+    expect(await clientCounts()).toEqual(before);
+  });
+
+  it("#412 AC-3: 無効な取引先と同じコード・名前の登録も、正しい欄の 409", async () => {
+    const created = await request("POST", BASE, {
+      token: adminToken,
+      body: { code: "QAA", name: "[UNIT_TEST_412]Inactive" },
+    });
+    expect(created.status).toBe(201);
+    const first = (await created.json()) as { id: string; version: number };
+    expect(
+      (
+        await request("PATCH", `${BASE}/${first.id}/status`, {
+          token: adminToken,
+          body: { active: false, version: first.version },
+        })
+      ).status,
+    ).toBe(200);
+    const before = await clientCounts();
+    for (const item of [
+      {
+        input: { code: "QAA", name: "[UNIT_TEST_412]Another" },
+        field: "code",
+        message:
+          "同じ取引先コードの取引先があります。別のコードを入力してください",
+      },
+      {
+        input: { code: "QAB", name: "[UNIT_TEST_412]Inactive" },
+        field: "name",
+        message: "同じ名前の取引先があります。別の名前を入力してください",
+      },
+    ]) {
+      const response = await request("POST", BASE, {
+        token: adminToken,
+        body: item.input,
+      });
+      expect(response.status).toBe(409);
+      expect(await response.json()).toEqual({
+        code: "CONFLICT",
+        message: item.message,
+        fields: [item.field],
+      });
+      expect(await clientCounts()).toEqual(before);
+    }
+  });
 });
 
 describe("#192 取引先管理 API", () => {

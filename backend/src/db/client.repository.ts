@@ -29,7 +29,10 @@ export type ClientListOptions = {
 export type ClientWrite = { actorId: string; traceId: string };
 
 export class DuplicateClientError extends Error {
-  constructor(options?: { cause?: unknown }) {
+  constructor(
+    readonly field: "code" | "name" | null,
+    options?: { cause?: unknown },
+  ) {
     super("取引先の名前またはコードが重複しています", options);
     this.name = "DuplicateClientError";
   }
@@ -43,6 +46,20 @@ function isUniqueViolation(error: unknown): boolean {
     current = current.cause;
   }
   return false;
+}
+
+export function duplicateFieldOf(error: unknown): "code" | "name" | null {
+  let current: unknown = error;
+  for (let depth = 0; depth < 5 && current instanceof Error; depth += 1) {
+    const match = /UNIQUE constraint failed: ([\w.]+)/i.exec(current.message);
+    if (match !== null) {
+      if (match[1] === "clients.code") return "code";
+      if (match[1] === "clients.name_normalized") return "name";
+      return null;
+    }
+    current = current.cause;
+  }
+  return null;
 }
 
 function cursorFor(row: { id: string; code: string }): CursorPayload {
@@ -148,7 +165,9 @@ export function createClientRepository(db: Database) {
         return created;
       } catch (error) {
         if (isUniqueViolation(error))
-          throw new DuplicateClientError({ cause: error });
+          throw new DuplicateClientError(duplicateFieldOf(error), {
+            cause: error,
+          });
         throw error;
       }
     },
@@ -194,7 +213,9 @@ export function createClientRepository(db: Database) {
         return rows[0] ?? null;
       } catch (error) {
         if (isUniqueViolation(error))
-          throw new DuplicateClientError({ cause: error });
+          throw new DuplicateClientError(duplicateFieldOf(error), {
+            cause: error,
+          });
         throw error;
       }
     },

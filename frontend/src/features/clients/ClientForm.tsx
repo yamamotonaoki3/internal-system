@@ -42,14 +42,16 @@ export function ClientForm({ client, onSave, onCancel }: ClientFormProps) {
     resolver: zodResolver(formSchema),
     defaultValues: { code: client?.code ?? "", name: client?.name ?? "" },
   });
+  const fields: (keyof FormValues)[] = client ? ["name"] : ["code", "name"];
 
   const submit = async (values: FormValues) => {
     try {
       await onSave(values);
     } catch (error) {
       if (!isApiError(error)) throw error;
-      if (error.status === 422 && error.fields?.length) {
-        for (const field of error.fields) {
+      const errorFields = error.fields ?? [];
+      if (error.status === 422 && errorFields.length) {
+        for (const field of errorFields) {
           if (field === "code" || field === "name") {
             setError(field, {
               message: error.message || "入力内容を確認してください",
@@ -57,6 +59,29 @@ export function ClientForm({ client, onSave, onCancel }: ClientFormProps) {
           }
         }
         return;
+      }
+      if (isConflictError(error)) {
+        const duplicateFields = errorFields.filter(
+          (field): field is keyof FormValues =>
+            fields.some((name) => name === field),
+        );
+        if (duplicateFields.length > 0) {
+          duplicateFields.forEach((field, index) => {
+            setError(
+              field,
+              {
+                type: "server",
+                message:
+                  error.message ||
+                  (field === "code"
+                    ? "同じ取引先コードの取引先があります。別のコードを入力してください"
+                    : "同じ名前の取引先があります。別の名前を入力してください"),
+              },
+              { shouldFocus: index === 0 },
+            );
+          });
+          return;
+        }
       }
       setError("root.server", {
         message: isConflictError(error)
@@ -71,31 +96,39 @@ export function ClientForm({ client, onSave, onCancel }: ClientFormProps) {
 
   return (
     <form onSubmit={handleSubmit(submit)} noValidate>
-      {client ? (
-        <p className="mb-4">取引先コード：{client.code}</p>
-      ) : (
-        <TextField
-          label="取引先コード"
-          hint="英大文字3文字で入力してください"
-          maxLength={3}
-          error={
-            errors.code?.message
-              ? "取引先コードは英大文字3文字で入力してください"
-              : undefined
-          }
-          {...register("code")}
-        />
+      {client && <p className="mb-4">取引先コード：{client.code}</p>}
+      {fields.map((field) =>
+        field === "code" ? (
+          <TextField
+            key={field}
+            label="取引先コード"
+            hint="英大文字3文字で入力してください"
+            maxLength={3}
+            error={
+              errors.code?.type === "server"
+                ? errors.code.message
+                : errors.code?.message
+                  ? "取引先コードは英大文字3文字で入力してください"
+                  : undefined
+            }
+            {...register("code")}
+          />
+        ) : (
+          <TextField
+            key={field}
+            label="取引先名"
+            maxLength={50}
+            error={
+              errors.name?.type === "server"
+                ? errors.name.message
+                : errors.name?.message
+                  ? "取引先名を1〜50文字で入力してください"
+                  : undefined
+            }
+            {...register("name")}
+          />
+        ),
       )}
-      <TextField
-        label="取引先名"
-        maxLength={50}
-        error={
-          errors.name?.message
-            ? "取引先名を1〜50文字で入力してください"
-            : undefined
-        }
-        {...register("name")}
-      />
       {errors.root?.server && (
         <Alert tone="error" role="alert">
           {errors.root.server.message}
