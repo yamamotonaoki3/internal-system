@@ -174,6 +174,33 @@ describe("#410 両側のコードと自動参加の再試行", () => {
     expect(repository.editCase).toHaveBeenCalledTimes(1);
   });
 
+  it("#410 AC-3: 変異 M6 取引先を変えない編集は、コード差だけでは再試行せず元の前提エラーを返す", async () => {
+    current = () => managerFacts({ requestedClient: null });
+    const failure = new CaseStateChangedError();
+    repository.editCase.mockImplementationOnce(async () => {
+      // expected の方式では、公開項目が元に戻れば、途中で進んだ版だけでは競合にしない。
+      current = () =>
+        managerFacts({
+          version: 4,
+          client: {
+            id: CLIENT_A,
+            code: "QWC",
+            name: "[UNIT_TEST_410]元",
+          },
+          requestedClient: null,
+        });
+      throw failure;
+    });
+
+    await expect(
+      service().edit(actor, CASE_ID, {
+        expected: expected(),
+        title: "[UNIT_TEST_410]取引先を変えない件名の編集",
+      }),
+    ).rejects.toBe(failure);
+    expect(repository.editCase).toHaveBeenCalledTimes(1);
+  });
+
   it("#410 AC-3: S-6 件名の変化はコード・参加者のやり直しより先に409 staleにする", async () => {
     current = () => codeFacts("両方", false);
     repository.editCase.mockImplementationOnce(async () => {

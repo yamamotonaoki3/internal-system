@@ -251,7 +251,7 @@ function codeService410() {
     findById: vi.fn<(id: string) => Promise<ClientAdmin | null>>(
       async () => found,
     ),
-    findCodeLock: vi.fn(async () => ({
+    findCodeLock: vi.fn<ClientRepository["findCodeLock"]>(async () => ({
       reserved: false,
       inUse: false,
       numberIssued: false,
@@ -292,6 +292,46 @@ describe("#410 コード変更の判定と書き込み", () => {
       { id: found.id, version: 2, expectedCode: "AAA", code: "BBB" },
       { actorId: "testuser_410_service", traceId: "unit_test_410_service" },
     );
+  });
+
+  it("#410 AC-2: 変異 M1 ロック取得時に行が見つからず更新も0件なら、再読取の不存在を404で返す", async () => {
+    const { repository, service, found } = codeService410();
+    repository.findById.mockResolvedValueOnce(found).mockResolvedValue(null);
+    repository.findCodeLock.mockResolvedValue(null);
+    repository.changeCode.mockResolvedValue(null);
+
+    const saving = service.changeCode(actor410, found.id, body);
+    await expect(saving).rejects.toBeInstanceOf(AppError);
+    await expect(saving).rejects.toMatchObject({
+      status: 404,
+      code: "NOT_FOUND",
+      userMessage: "取引先が見つかりません",
+    });
+    expect(repository.changeCode).toHaveBeenCalledTimes(1);
+    expect(repository.findById).toHaveBeenCalledTimes(2);
+  });
+
+  it("#410 AC-3: 変異 M2 更新0件の後のロック取得がnullでも、理由なしの版競合409を返す", async () => {
+    const { repository, service, found } = codeService410();
+    repository.changeCode.mockResolvedValue(null);
+    repository.findCodeLock
+      .mockResolvedValueOnce({
+        reserved: false,
+        inUse: false,
+        numberIssued: false,
+      })
+      .mockResolvedValueOnce(null);
+
+    const saving = service.changeCode(actor410, found.id, body);
+    await expect(saving).rejects.toBeInstanceOf(AppError);
+    await expect(saving).rejects.toMatchObject({
+      status: 409,
+      code: "CONFLICT",
+      userMessage: "他の人が先に更新しました。読み込み直してください",
+    });
+    await expect(saving).rejects.toHaveProperty("details", {});
+    expect(repository.changeCode).toHaveBeenCalledTimes(1);
+    expect(repository.findCodeLock).toHaveBeenCalledTimes(2);
   });
 
   const refusals = [

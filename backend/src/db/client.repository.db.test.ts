@@ -223,6 +223,24 @@ describe("#410 コード変更の条件と監査（D1）", () => {
     },
   );
 
+  it("#410 AC-4: 変異 M3 コード変更のbatchの未知のDB障害を、重複へ変換せず同じエラーで伝える", async () => {
+    const client = await insertCodeClient();
+    const before = await codeClientSnapshot(client.id);
+    const failure = new Error("unit_test_410_database_failure");
+
+    await withDatabase(env, async (db) => {
+      vi.spyOn(db, "batch").mockRejectedValueOnce(failure);
+      await expect(
+        createClientRepository(db).changeCode(
+          { id: client.id, version: 1, expectedCode: "QWA", code: "QWB" },
+          write,
+        ),
+      ).rejects.toBe(failure);
+    });
+
+    expect(await codeClientSnapshot(client.id)).toEqual(before);
+  });
+
   it("#410 AC-2: D-5 参照と過年度の履歴が両方あれば参照を優先し、無効な未使用行は変更可能", async () => {
     const used = await prepareCondition("進行中");
     await setCaseNumberSequence(used.id, 2025, 1);
