@@ -161,11 +161,14 @@ batch が0行・前提の確認の失敗だったとき、Service は次の順�
 
 ## 画面 S-32（`/channel-folders`）
 
-- 入口の分岐：セッションに`perm.channel.folder.manage`が無ければ「この画面を使う権限がありません」を出す。あれば、セッションの`perm.workspace.create`の有無で、全体管理者の画面（`AdminScopes`）とオーナーの画面（`OwnerScope`）に分ける。全体管理者は「会社直属」と全部署（無効な部署は「（無効）」）から範囲を選ぶ。オーナーは本人のプロフィールの部署だけで、**会社直属の一覧と全部署の一覧は取得しない**（呼ぶと403になるため）。選んだ範囲は URL のクエリ`scope`に持つ
+- 入口の分岐：セッションに`perm.channel.folder.manage`が無ければ、`App.tsx`のルートの守りが`NotFoundPage`（「ページが見つかりません」。S-39 と同じ。2026-12-03 の決定）を出す。あれば、セッションの`perm.workspace.create`の有無で、全体管理者の画面（`AdminScopes`）とオーナーの画面（`OwnerScope`）に分ける。全体管理者は「会社直属」と全部署（無効な部署は「（無効）」）から範囲を選ぶ。オーナーは本人のプロフィールの部署だけで、**会社直属の一覧と全部署の一覧は取得しない**（呼ぶと403になるため）。選んだ範囲は URL のクエリ`scope`に持つ
 - 一覧は`view=manage`だけを使う。フォルダごとに、チャンネル（名前・公開/非公開）と「フォルダから出す」、名前の変更、削除（確認を挟む）、上へ・下へ（端では押せない）。最後に「フォルダなし」。チャンネルをフォルダに入れる操作では、お知らせ専用・案件専用を候補に出さない。フォルダが21件以上のときは「さらに表示」
 - 操作ごとにすぐ送る（C-220）。ボタンの名前に対象を含める。並べ替えの後は、押したボタンにフォーカスを残し、端になったらもう一方のボタンへ移す
 - 名前のダイアログは、開いた時点の版を送る。重複の409は名前の欄に、422の`fields`は該当の欄に出す。版の409の後は入力を保ち、「最新の内容を読み込む」を出す
-- 403 は、画面全体を「この画面を使う権限がありません」に切り替える（資格を失った場合）
+- 使っている途中の 403 は、画面を切り替えず、サーバーの文言をエラーとして出す（S-39 と同じ。`describe-error.ts`。ダイアログの入力は保つ）
+- 空の案内：フォルダが1件も無いときは「フォルダはまだありません」と作成のボタンを出す。成功は「保存しました」（`role="status"`）。注意の文は2つ（非公開チャンネルは見えるようにならない・空のフォルダと削除後の扱い）
+- **狭い幅（768px 未満）の切り替え**：`useFolderDesktop.ts`が`matchMedia`で広い・狭いを返す。狭いときは1列で、`FolderRows.tsx`がフォルダを見出しにして折りたたむ（`aria-expanded`と文字で開閉を示す）。各行の操作は`RowActionsMenu.tsx`の「…」メニューにまとめる。広いときは従来のボタン
+- 部品の分担：`ChannelFolderManager.tsx`は状態・操作の送信・ダイアログ、`FolderRows.tsx`はフォルダとチャンネルの行の描画（広い・狭い両方）、`RowActionsMenu.tsx`は「…」メニュー
 - **キャッシュ**：キーは`channelFolderKeys.list(利用者の ID, 範囲, 通常/管理)`。通常の一覧と管理用の一覧は別のキーで、管理用の一覧（非公開チャンネルの名前を含む）が社員の画面の通常の一覧に混ざらない。操作の成功・失敗とも`channelFolderKeys.all`を取り直す。ほかの機能の操作の後の取り直しは #419
 - **利用者の切り替え**：ページは利用者の ID を`key`にして描き直し、`ChannelFolderManager`は、セッションの利用者の ID と同期して読む ID が食い違う間は「確認中です」だけを描く。前の利用者の範囲・ダイアログ・入力・管理用の一覧は一度も描かれない（[ADR-0030](../adr/0030-clear-cache-on-user-switch.md)・#284）。切り替えのテストに S-32 を足した
 
@@ -178,8 +181,8 @@ batch が0行・前提の確認の失敗だったとき、Service は次の順�
 | Service | `backend/src/services/channel-folder.service.test.ts` |
 | API | `backend/src/routes/channel-folders.test.ts`・`channel-folders.authz.test.ts`・`channel-folders.read-safety.test.ts`・`auth.folder-permission.test.ts` |
 | テストの部品 | `backend/test/channel-folder-fixtures.ts`・`channel-folder-api-fixtures.ts` |
-| 画面 | `frontend/src/features/channel-folders/ChannelFolderManager.test.tsx`・`frontend/src/channel-folders-route.test.tsx`・`frontend/src/features/app-shell/navigation.channel-folders.test.tsx`・`frontend/src/user-switch.session-switch.test.tsx`（S-32 の分）・`frontend/src/test/channel-folder-handlers.ts` |
-| E2E | `e2e/channel-folders.spec.ts`・`e2e/seeds/channel-folders.sql`・`channel-folders-cleanup.sql` |
+| 画面 | `frontend/src/features/channel-folders/ChannelFolderManager.test.tsx`（権限の無い人・403・空の案内・「保存しました」・狭い幅の折りたたみと「…」メニューを含む）・`frontend/src/channel-folders-route.test.tsx`・`frontend/src/features/app-shell/navigation.channel-folders.test.tsx`・`frontend/src/user-switch.session-switch.test.tsx`（S-32 の分）・`frontend/src/test/channel-folder-handlers.ts` |
+| E2E | `e2e/channel-folders.spec.ts`（狭い幅の操作を含む）・`e2e/seeds/channel-folders.sql`・`channel-folders-cleanup.sql` |
 
 - 実行計画（`EXPLAIN QUERY PLAN`）のテストは、一覧が並びの一意索引を使うこと、取得の回数が行数によらないことを確かめる
 - 既存のテストの変更（利用者の承認済み。C-220）：`openapi.test.ts`の操作の総数（109→118。テスト内のルートの一覧にも3つのルート群を登録）、`audit-actions.test.ts`の対象の種類の一覧、`auth.test.ts`のセッションの権限の組（全体管理者 8→9、部署のオーナー 5→6）、`frontend/src/test/server.ts`の既定の応答にフォルダの一覧の空の応答を足した
@@ -192,7 +195,6 @@ batch が0行・前提の確認の失敗だったとき、Service は次の順�
 - フォルダの削除や並べ替えで、並びの値に欠番ができても、順は変わらない
 - レート上限は入れていない（[ADR-0041](../adr/0041-hold-rate-limit-for-channel-folder-api.md)）。上限の値（要件 X-8）が決まった回に入れる
 - テストは Workers の D1（ローカルの再現）で行った。本番の D1 での確かめは未了（リリース前の検証 #160）
-- **利用者に確かめている点（決まったものとして書かない）**：(1) 権限の無い社員が管理の画面のアドレスを直接開いたときの表示（いまは「この画面を使う権限がありません」。要件は「画面を出さない」、既存の先例は「ページが見つかりません」）。(2) S-32 の要件のうち作っていないもの（データが無いときの案内・保存の成功の案内・注意の文・スマートフォンでの折りたたみと「…」のメニュー）
 
 ## 関係する Issue・ADR・決定記録
 
