@@ -14,6 +14,3 @@ export function describeError(error: unknown): string {
     ? error.message
     : "エラーが発生しました。時間をおいて、もう一度お試しください";
 }
-export function isForbidden(error: unknown): boolean {
-  return isApiError(error) && error.code === "FORBIDDEN";
-}

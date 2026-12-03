@@ -116,8 +116,14 @@ function AccountManageRoute({ page }: { page: "list" | "create" }) {
 }
 
 function ChannelFoldersRoute() {
+  const session = useSession();
   const userId = useSignedInUserId();
-  if (userId === undefined) return <p role="status">確認中です</p>;
+  if (session.isPending) return <p role="status">確認中です</p>;
+  if (session.data === undefined) return null;
+  if (userId === undefined || session.data.user.id !== userId)
+    return <p role="status">確認中です</p>;
+  if (!session.data.permissions?.includes("perm.channel.folder.manage"))
+    return <NotFoundPage />;
   return <ChannelFoldersPage key={userId} />;
 }
 
