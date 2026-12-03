@@ -84,8 +84,11 @@ export function renderFolderDisplay(
   );
   return { ...result, client, user };
 }
-export function sectionOf(label: string): HTMLElement {
-  const section = screen.getByText(label, { exact: true }).parentElement;
+export function sectionOf(
+  label: string,
+  root: HTMLElement = document.body,
+): HTMLElement {
+  const section = within(root).getByText(label, { exact: true }).parentElement;
   if (section === null) throw new Error(`欄「${label}」がありません`);
   return section;
 }
@@ -100,7 +103,11 @@ export function linkNames(root: HTMLElement) {
     .map((link) => link.textContent?.trim());
 }
 
-export function watchSidebarLinks(readyName: string, names: readonly string[]) {
+export function watchSidebarLinks(
+  readyName: string,
+  names: readonly string[],
+  navigationName?: string,
+) {
   const violations: { commit: number; name: string; count: number }[] = [];
   let ready = false;
   let commits = 0;
@@ -112,7 +119,14 @@ export function watchSidebarLinks(readyName: string, names: readonly string[]) {
         id="sidebar-link-watch"
         onRender={() => {
           if (menu.current === null) return;
-          const sidebar = within(menu.current);
+          const navigation =
+            navigationName === undefined
+              ? menu.current
+              : within(menu.current).queryByRole("navigation", {
+                  name: navigationName,
+                });
+          if (navigation === null) return;
+          const sidebar = within(navigation);
           // 対象リンクと別の目印を使い、参加中の一覧が描かれた最初の確定も数える。
           ready ||= sidebar.queryByRole("link", { name: readyName }) !== null;
           if (!ready) return;

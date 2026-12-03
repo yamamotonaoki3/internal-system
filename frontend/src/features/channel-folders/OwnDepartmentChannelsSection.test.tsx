@@ -197,3 +197,56 @@ it("#430 AC-1: T-06 取り直しに失敗しても別の利用者のプロフィ
   expect(screen.queryByRole("link", { name: DISPLAY_JOINED.name })).toBeNull();
   expect(reads).toEqual([]);
 });
+
+it.each([
+  {
+    subject: "プロフィール",
+    path: "/api/me/profile",
+    key: ["profile", "me"],
+    recover: () => respondFolderProfile(null),
+  },
+  {
+    subject: "セッション",
+    path: "/api/auth/session",
+    key: ["auth", "session"],
+    recover: respondFolderSession,
+  },
+])(
+  "#430 AC-1: T-20 所属なしでも$subject の取り直しが失敗した間は警告を出し、フォルダを要求しない",
+  async ({ subject, path, key, recover }) => {
+    respondFolderProfile(null);
+    const reads = respondFolderLists({
+      normal: () => displayPage(),
+      manage: () => folderPage(),
+    });
+    const { client } = renderFolderDisplay(section());
+    await waitFor(() =>
+      expect(client.getQueryData(["profile", "me"])).toMatchObject({
+        department: null,
+      }),
+    );
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    await waitFor(() =>
+      expect(screen.queryByText(/^自部署のチャンネル/)).toBeNull(),
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    const message = `[UNIT_TEST]${subject}を取り直せません`;
+    server.use(http.get(path, () => folderFailure(503, message)));
+    const refetch = () =>
+      act(async () => {
+        await client.refetchQueries({ queryKey: key });
+      });
+    await refetch();
+    expect((await screen.findByRole("alert")).textContent).toBe(message);
+    expect(
+      screen.queryByRole("link", { name: DISPLAY_JOINED.name }),
+    ).toBeNull();
+
+    recover();
+    await refetch();
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(screen.queryByText(/^自部署のチャンネル/)).toBeNull();
+    expect(reads).toEqual([]);
+  },
+);

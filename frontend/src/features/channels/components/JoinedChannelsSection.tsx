@@ -13,12 +13,14 @@ type JoinedChannelsSectionProps = {
   linkClassName: (state: { isActive: boolean }) => string;
   onNavigate?: () => void;
   excludeDepartmentId?: string;
+  excludeChannelIds?: ReadonlySet<string>;
 };
 
 export function JoinedChannelsSection({
   linkClassName,
   onNavigate,
   excludeDepartmentId,
+  excludeChannelIds,
 }: JoinedChannelsSectionProps) {
   const joined = useJoinedChannels();
   const unread = useUnreadCounts();
@@ -29,8 +31,9 @@ export function JoinedChannelsSection({
       .flatMap((page) => page.items)
       .filter(
         (channel) =>
-          excludeDepartmentId === undefined ||
-          channel.departmentId !== excludeDepartmentId,
+          !excludeChannelIds?.has(channel.id) &&
+          (excludeDepartmentId === undefined ||
+            channel.departmentId !== excludeDepartmentId),
       ) ?? [];
   return (
     <div className="mb-4">

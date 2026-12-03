@@ -181,19 +181,20 @@ batch が0行・前提の確認の失敗だったとき、Service は次の順�
 | ファイル | 役割 |
 | --- | --- |
 | `frontend/src/features/channel-folders/components/FolderedChannelList.tsx` | 表示の本体。引数は範囲（`scope`。部署の ID か `company`）と`variant`（`sidebar`か`browse`）。サイドバー用だけが`linkClassName`・`onNavigate`・`unreadCounts`を受ける（型の分岐。`SidebarLinkProps`）。並び：お知らせ専用（最初のページの`unfiledChannels`の中）を先頭 → フォルダを並びの値の順 → 「フォルダなし」。空のフォルダは「チャンネルがありません」。21件以上は「さらに表示」。2ページ目以降は`unfiledChannels`が空なので、先頭と末尾は最初のページから読む |
-| `components/OwnDepartmentChannelsSection.tsx` | 左のメニューの自部署の欄。本人の部署は`useOwnDepartment`で確認する。読み込み中・取得失敗（欄の中の`role="alert"`）・所属なし（欄を出さず、フォルダの要求もしない）を分ける。見出しは1つの要素の1つの文字列（「自部署のチャンネル（部署名）」。h1・h2にしない）。未読は`useUnreadCounts`を共用し、取得に失敗している間は件数を渡さない（参加中の欄と同じ）。`canManage`が真なら「フォルダを管理」（`/channel-folders?scope=<部署の ID>`）。表示の制御だけで、認可は API |
-| `components/ChannelSidebarSections.tsx` | 左のメニューの欄の並び：自部署の欄 → 参加中の欄（`JoinedChannelsSection`）。本人の部署の通常用の一覧を読み込み済みの間だけ、部署の ID を参加中の欄の`excludeDepartmentId`に渡す（#430）。`SidebarNav.tsx`は、参加中の欄の1行を、この1行に置き換えた |
-| `frontend/src/features/channel-folders/hooks/useOwnDepartment.ts` | セッションとプロフィールの利用者の ID が、同期して読む利用者の ID と両方一致したときに、利用者の ID と所属を返す。各問い合わせのエラーも返し、自部署の欄と参加中の欄の除外の判断で共用する（#430） |
+| `components/OwnDepartmentChannelsSection.tsx` | 左のメニューの自部署の欄。本人の部署は`useOwnDepartment`で確認する。読み込み中・取得失敗（欄の中の`role="alert"`）・所属なし（フォルダの要求はせず、セッション・プロフィールが失敗した間だけ警告を出す）を分ける。見出しは1つの要素の1つの文字列（「自部署のチャンネル（部署名）」。h1・h2にしない）。未読は`useUnreadCounts`を共用し、取得に失敗している間は件数を渡さない（参加中の欄と同じ）。`canManage`が真なら「フォルダを管理」（`/channel-folders?scope=<部署の ID>`）。表示の制御だけで、認可は API |
+| `components/ChannelSidebarSections.tsx` | 左のメニューの欄の並び：自部署の欄 → 参加中の欄（`JoinedChannelsSection`）。本人の部署の通常用の一覧を読み、同じ取得結果を自部署の表示に渡す。取得済みページに含まれるチャンネルの ID を参加中の欄の `excludeChannelIds` に渡す（#430）。`SidebarNav.tsx`は、参加中の欄の1行を、この1行に置き換えた |
+| `frontend/src/features/channel-folders/folder-display-rows.ts` | 取得済みの各ページのフォルダと、最初のページのフォルダなしの行をまとめる。表示と除外する ID の算出で共用する |
+| `frontend/src/features/channel-folders/hooks/useOwnDepartment.ts` | セッションとプロフィールの利用者の ID が、同期して読む利用者の ID と両方一致したときに、利用者の ID と所属を返す。各問い合わせのエラーと、本人の部署の通常用の一覧の取得結果も返す（#430） |
 | `frontend/src/constants/channel-scope.ts` | 会社直属を表す `COMPANY_SCOPE` の定義元。`DepartmentFilter.tsx`・`channel-folder-api.ts`・`ChannelFolderManager.tsx` が参照する。`channels` と `channel-folders` の間の循環を避けるため、機能の外に置く（#430） |
 | `components/FolderChannelBrowseRow.tsx` | S-09 の行。名前のリンク・「非公開」・「参加済み」・未参加の公開の「参加する」（`useJoinChannel`。送信中は押せない。失敗は行の近くの`role="alert"`。成功は再読み込みなしで「参加済み」）。参加者の数・説明は出さない |
 | `features/channel-folders/keys.ts` | `channelFolderKeys`だけを再公開する。ほかの機能の操作のフックが読む入口（下の「循環の回避」） |
-| `features/channels/components/JoinedChannelsSection.tsx`・`DepartmentFilter.tsx`・`index.ts` | 参加中の欄に任意の`excludeDepartmentId`（渡されたら、その部署の項目を出さない）。絞り込みに「会社直属」（値 `company` は `frontend/src/constants/channel-scope.ts` の `COMPANY_SCOPE`）。`useJoinChannel`を公開 |
+| `features/channels/components/JoinedChannelsSection.tsx`・`DepartmentFilter.tsx`・`index.ts` | 参加中の欄では `excludeChannelIds` に含まれるチャンネルを除外できる。任意の `excludeDepartmentId` を渡すと、その部署のチャンネルを除外する。絞り込みに「会社直属」（値 `company` は `frontend/src/constants/channel-scope.ts` の `COMPANY_SCOPE`）。`useJoinChannel`を公開 |
 | `frontend/src/pages/ChannelsPage.tsx` | 絞り込みが「すべて」なら従来の平らな一覧（`ChannelList`）。会社直属か部署なら、`FolderedChannelList`（`browse`）だけを出す。会社直属を表す値`company`が`GET /api/channels`に渡る経路は無い |
 
 ### 処理の流れ
 
 - **通常用と管理用の分け方**：`FolderedChannelList`は`useChannelFolders(利用者の ID, 範囲, "normal")`だけを使い、管理を選ぶ引数を持たない。管理用の応答（参加していない非公開の名前を含みうる）を社員の画面で使う経路を作らないため。キャッシュのキーは`channelFolderKeys.list(利用者の ID, 範囲, 通常/管理)`で、通常と管理は別。利用者の ID が確かになる前は取得しない。サーバーが通常の一覧から、参加していない非公開を除く（#418）。画面は応答をそのまま出す
-- **左のメニューの欄の並び**：自部署の欄 → 参加中の欄。自部署のチャンネルは、参加中の欄から除く（重ねない。C-221）。除いた後に1件も無く、かつ続きのページも無いときだけ、参加中の欄の空の案内を出す。続きがあれば「さらに表示」を出し続け、続きのページでも同じく除く。自部署の欄のフォルダは、いつも開いて出す（C-221）。案件専用チャンネルは、API が出さないので、どちらの欄にも出ない
+- **左のメニューの欄の並び**：自部署の欄 → 参加中の欄。自部署の欄に表示しているチャンネルは、参加中の欄から除く（重ねない。C-221）。除いた後に1件も無く、かつ続きのページも無いときだけ、参加中の欄の空の案内を出す。続きがあれば「さらに表示」を出し続け、続きのページでも同じく除く。自部署の欄のフォルダは、いつも開いて出す（C-221）。案件専用チャンネルは、API が出さないので、どちらの欄にも出ない
 - **ドロワーを閉じる通知の受け渡し**：`Drawer` → `SidebarNav`（`onNavigate`）→ `ChannelSidebarSections` → 自部署の欄 → `FolderedChannelList`のチャンネルのリンク（`onClick`）。「フォルダを管理」のリンクも同じ。パソコンのサイドバーでは`onNavigate`が無く、何もしない。入力中に離れる前の確認（`e2e/message-drafts.spec.ts`）は、この閉じ方に頼る
 - **S-09**：会社直属か部署を選んだときは、フォルダ別の並びだけを出す（平らな一覧は描かない。C-221）。お知らせ専用は他部署・会社直属でも先頭。フォルダの見出しは、サイドバーでは小見出しの`p`、S-09 では h2。名前付きの`region`にしない（S-32 の`region`の名前と重ならないため）
 - **読み込み中の文言**：左のメニューの欄は「自部署のチャンネルを読み込み中です」、S-09 の本文は「読み込み中です」。常に出ている左のメニューと本文で同じ文言が重なると、画面全体を描くテストの`findByText`が複数に当たって壊れるため、場所が分かる文言にした
@@ -211,17 +212,17 @@ batch が0行・前提の確認の失敗だったとき、Service は次の順�
 ### 【#430 で追記】取り直しに失敗した場合と一覧が届くまでの表示
 
 - 自部署の欄と S-09 のフォルダ別の並びは、窓に戻る・接続が戻る・操作の後・続きの取得で取り直しに失敗しても、読み込み済みの行を残し、欄の中に `role="alert"` を表示する。初回の取得に失敗した場合はエラーだけを表示する。失敗中は「チャンネルはありません」を出さない。自部署の欄では、セッションやプロフィールの取り直しに失敗しても、保たれた利用者の ID が両方とも現在の利用者と一致していれば、見出しと行を表示する。
-- 参加中の欄から自部署を除くのは、本人・その部署・通常用の一覧のデータがあり、自部署の欄に行を出せる間に限る。除外の判定には同じキーの一覧を使う。初回表示とキャッシュからの再表示で、対象の一覧の取得はそれぞれ1回（T-13）。
+- 参加中の欄から除くのは、本人の部署の通常用の一覧で、取得済みページから自部署の欄に表示したチャンネルの ID に限る。`ChannelSidebarSections` が同じ取得結果を描画と除外の判定に渡す。両方でフォルダの行と最初のページのフォルダなしの行を共用し、同じ描画でリンクを移す。初回表示とキャッシュからの再表示で、対象の一覧の取得はそれぞれ1回（T-13）。
 
 | 場面 | 自部署の欄 | 参加中の欄 |
 | --- | --- | --- |
 | 初回・再試行中・異動先や利用者の切り替え後の一覧を待っている | 読み込み中。異動時は新しい部署の名前を表示 | 参加中の一覧に届いている自部署のリンクを表示 |
 | 自部署の一覧を最初に取得できなかった | 欄内にエラーを表示 | 自部署のリンクを表示 |
-| 自部署の一覧が届いた | 自部署のリンクを表示 | 自部署のリンクを除外 |
-| 読み込み済みの一覧の取り直しに失敗・回復 | リンクを表示したまま、失敗中だけエラーを表示 | 自部署のリンクを除外 |
-| 所属なし | 欄を表示せず、一覧を取得しない | 参加中のリンクを表示 |
+| 自部署の一覧のページが届いた | 取得済みのページのリンクを表示 | 自部署の欄に出たリンクを除外し、後続ページにあるリンクは表示 |
+| 取り直しや後続ページの取得に失敗 | 取得済みのリンクとエラーを表示 | 取得済みのリンクだけを除外し、後続ページにあるリンクは表示 |
+| 所属なし | 一覧の取得は行わず、セッション・プロフィールの失敗中だけエラーを表示 | 参加中のリンクを表示 |
 
-- 両方の一覧の対象になる自部署の参加中のチャンネルは、リンクが左のメニューに1件だけ出る。一覧が届いた確定で、リンクは参加中の欄から自部署の欄へ移る。上の「取り直す契機と限界」のうち、窓に戻る場合と接続が戻る場合の失敗・回復は T-11 で確かめる。
+- 参加中の一覧に載っている自部署のチャンネルは、リンクが左のメニューに1件だけ出る。そのチャンネルを含むページが届いた確定で、リンクは参加中の欄から自部署の欄へ移る。窓に戻る場合と接続が戻る場合の失敗・回復は T-11、後続ページの取得・失敗・回復は T-19、所属なしでの警告は T-20、利用者切り替え後の描画は T-21 で確かめる。
 - 「フォルダなし」に入るチャンネルが0件のときは、空のフォルダや S-32 と同じく、見出しの下に「チャンネルがありません」を表示する。フォルダとチャンネルがどちらも無いときは「チャンネルはありません」だけを表示する。
 - 左のメニューの自部署の欄の続きは「自部署のチャンネルをさらに表示」。参加中の欄の「さらに表示」と読み上げで区別できる。S-09 の続きは「さらに表示」。
 
@@ -242,7 +243,7 @@ batch が0行・前提の確認の失敗だったとき、Service は次の順�
 | テストの部品 | `backend/test/channel-folder-fixtures.ts`・`channel-folder-api-fixtures.ts` |
 | 画面 | `frontend/src/features/channel-folders/ChannelFolderManager.test.tsx`（権限の無い人・403・空の案内・「保存しました」・狭い幅の折りたたみと「…」メニューを含む）・`frontend/src/channel-folders-route.test.tsx`・`frontend/src/features/app-shell/navigation.channel-folders.test.tsx`・`frontend/src/user-switch.session-switch.test.tsx`（S-32 の分）・`frontend/src/test/channel-folder-handlers.ts` |
 | 画面（#419） | `frontend/src/features/channel-folders/FolderedChannelList.test.tsx`・`frontend/src/features/channel-folders/OwnDepartmentChannelsSection.test.tsx`・`frontend/src/channel-folders-sidebar.test.tsx`（左のメニュー・ドロワー）・`frontend/src/channel-folders-refetch.test.tsx`（取り直し）・`frontend/src/pages/ChannelsPage.folders.test.tsx`（S-09）・`frontend/src/user-switch.session-switch.test.tsx`（社員の画面の分）・テストの部品`frontend/src/test/channel-folder-display-harness.tsx` |
-| 画面（#430） | `frontend/src/features/channel-folders/FolderedChannelList.test.tsx`（T-01〜T-04・T-14〜T-16・T-18）・`frontend/src/features/channel-folders/OwnDepartmentChannelsSection.test.tsx`（T-05・T-06）・`frontend/src/channel-folders-sidebar.test.tsx`（T-07〜T-13・T-17）・`frontend/src/test/channel-folder-display-harness.tsx`（描画の確定ごとのリンク数の確認、応答の保留） |
+| 画面（#430） | `frontend/src/features/channel-folders/FolderedChannelList.test.tsx`（T-01〜T-04・T-14〜T-16・T-18）・`frontend/src/features/channel-folders/OwnDepartmentChannelsSection.test.tsx`（T-05・T-06・T-20）・`frontend/src/channel-folders-sidebar.test.tsx`（T-07〜T-13・T-17・T-19）・`frontend/src/user-switch.session-switch.test.tsx`（T-21）・`frontend/src/test/channel-folder-display-harness.tsx`（描画の確定ごとのリンク数の確認、応答の保留） |
 | E2E | `e2e/channel-folders.spec.ts`（狭い幅の操作を含む）・`e2e/seeds/channel-folders.sql`・`channel-folders-cleanup.sql` |
 | E2E（#419） | `e2e/channel-folders-display.spec.ts`・`e2e/seeds/channel-folders-display.sql`・`channel-folders-display-cleanup.sql`。既存の`e2e/channel-folders.spec.ts`・`e2e/unread.spec.ts`の期待も調整した |
 

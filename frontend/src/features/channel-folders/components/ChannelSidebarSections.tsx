@@ -1,21 +1,28 @@
 import { JoinedChannelsSection } from "../../channels";
-import { useChannelFolders } from "../hooks/useChannelFolders";
+import type { ChannelFolderPage } from "../api/channel-folder-api";
+import { folderDisplayRows } from "../folder-display-rows";
 import { useOwnDepartment } from "../hooks/useOwnDepartment";
 import type { SidebarLinkProps } from "./FolderedChannelList";
-import { OwnDepartmentChannelsSection } from "./OwnDepartmentChannelsSection";
+import { OwnDepartmentChannelsView } from "./OwnDepartmentChannelsSection";
+
+function displayedChannelIds(pages: readonly ChannelFolderPage[]) {
+  const { folders, unfiled } = folderDisplayRows(pages);
+  const channels = folders.flatMap((folder) => folder.channels).concat(unfiled);
+  return new Set(channels.map((channel) => channel.id));
+}
 
 export function ChannelSidebarSections(props: SidebarLinkProps) {
-  const { userId, department } = useOwnDepartment();
-  const folders = useChannelFolders(userId, department?.id ?? "", "normal");
-  // 自部署の一覧が描けるまで、参加中の欄にリンクを残す。
-  const departmentId =
-    userId !== undefined && folders.data !== undefined
-      ? department?.id
+  const ownDepartment = useOwnDepartment();
+  const { department, folderList } = ownDepartment;
+  // 両欄で同じ取得結果を使い、リンクの追加と除外を同じ描画で行う。
+  const channelIds =
+    department && folderList.data
+      ? displayedChannelIds(folderList.data.pages)
       : undefined;
   return (
     <>
-      <OwnDepartmentChannelsSection {...props} />
-      <JoinedChannelsSection {...props} excludeDepartmentId={departmentId} />
+      <OwnDepartmentChannelsView {...props} ownDepartment={ownDepartment} />
+      <JoinedChannelsSection {...props} excludeChannelIds={channelIds} />
     </>
   );
 }

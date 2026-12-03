@@ -4,6 +4,7 @@ import { useSession, useSignedInUserId } from "../../auth";
 import { RoomLinkLabel } from "../../unread";
 import type { FolderChannel } from "../api/channel-folder-api";
 import { describeError } from "../describe-error";
+import { folderDisplayRows } from "../folder-display-rows";
 import { useChannelFolders } from "../hooks/useChannelFolders";
 import { FolderChannelBrowseRow } from "./FolderChannelBrowseRow";
 
@@ -89,7 +90,27 @@ export function FolderedChannelList(props: FolderedChannelListProps) {
     session.data?.user.id === signedInUserId ? signedInUserId : undefined;
   // 社員の表示には管理用の応答を使わず、キャッシュも通常用に限定する。
   const list = useChannelFolders(userId, props.scope, "normal");
-  const error = session.error ?? list.error;
+  return (
+    <FolderedChannelListView
+      {...props}
+      list={list}
+      userId={userId}
+      sessionError={session.error}
+    />
+  );
+}
+
+export function FolderedChannelListView({
+  list,
+  userId,
+  sessionError,
+  ...props
+}: DisplayProps & {
+  list: ReturnType<typeof useChannelFolders>;
+  userId: string | undefined;
+  sessionError: Error | null;
+}) {
+  const error = sessionError ?? list.error;
   const alert =
     error !== null ? (
       <p role="alert" className="px-3 text-sm text-danger">
@@ -107,11 +128,8 @@ export function FolderedChannelList(props: FolderedChannelListProps) {
       )
     );
 
-  const folders = list.data.pages
-    .flatMap((page) => page.items)
-    .sort((a, b) => a.sortOrder - b.sortOrder);
-  // 2ページ目以降はフォルダなしが空なので、最初のページだけから読む。
-  const unfiled = list.data.pages[0].unfiledChannels;
+  const { folders, unfiled } = folderDisplayRows(list.data.pages);
+  folders.sort((a, b) => a.sortOrder - b.sortOrder);
   const announcements = unfiled.filter(
     (channel) => channel.purpose === "announcement",
   );

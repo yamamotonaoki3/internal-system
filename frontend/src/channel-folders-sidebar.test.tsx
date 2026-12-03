@@ -780,3 +780,66 @@ it("#430 AC-3: T-17 2つの続きのボタンは別の名前を持ち、それ�
   expect(joinedCursors).toEqual([null, "test_joined_next"]);
   expect(folderCursors()).toEqual([null, "test_folders_next"]);
 });
+
+it("#430 AC-1: T-19 自部署の後続ページを取得するまで、そこにある参加中のリンクを参加中の欄に残す", async () => {
+  const later = folderChannel(432, { name: "[UNIT_TEST]後続フォルダの参加中" });
+  const laterJoined = channelItem("432", {
+    ...later,
+    roomId: later.id,
+    departmentId: FOLDER_DEPARTMENT.id,
+    departmentName: FOLDER_DEPARTMENT.name,
+  });
+  respondChannels([own, laterJoined, company]);
+  const cursor = "test_cursor_folder_21";
+  const pages = respondFolderLists({
+    normal: (url, call) => {
+      if (!url.searchParams.has("cursor")) {
+        return folderPage(
+          Array.from({ length: 20 }, (_, index) =>
+            channelFolder(index + 1, {
+              channels: index === 0 ? [DISPLAY_JOINED] : [],
+            }),
+          ),
+          [],
+          { nextCursor: cursor },
+        );
+      }
+      return call === 2
+        ? folderFailure(503, folderError)
+        : folderPage([channelFolder(21, { channels: [later] })]);
+    },
+    manage: () => folderPage(),
+  });
+  const watch = watchOwnSidebar([own.name, later.name]);
+  const { user } = renderFolderDisplay(
+    <watch.Watch>
+      <SidebarNav />
+    </watch.Watch>,
+  );
+
+  await screen.findByText(departmentLabel());
+  await ownSection().findByRole("link", { name: own.name });
+  await joinedSection().findByRole("link", { name: company.name });
+  expect(joinedSection().getByRole("link", { name: later.name })).toBeTruthy();
+  expect(ownSection().queryByRole("link", { name: later.name })).toBeNull();
+
+  const more = { name: "自部署のチャンネルをさらに表示" };
+  await user.click(ownSection().getByRole("button", more));
+  expect((await ownSection().findByRole("alert")).textContent).toBe(
+    folderError,
+  );
+  expect(joinedSection().getByRole("link", { name: later.name })).toBeTruthy();
+  expect(ownSection().queryByRole("link", { name: later.name })).toBeNull();
+  expect(ownSection().getByRole("link", { name: own.name })).toBeTruthy();
+
+  await user.click(ownSection().getByRole("button", more));
+  await ownSection().findByRole("link", { name: later.name });
+  expect(joinedSection().queryByRole("link", { name: later.name })).toBeNull();
+  expect(ownSection().queryByRole("alert")).toBeNull();
+  expect(pages.map((url) => url.searchParams.get("cursor"))).toEqual([
+    null,
+    cursor,
+    cursor,
+  ]);
+  assertExactlyOneLink(watch);
+});
