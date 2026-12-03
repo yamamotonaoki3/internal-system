@@ -193,6 +193,35 @@ S-05のチャンネルのメッセージ一覧で、有効な投稿者の名前�
 - 自分の投稿の後の取り直しと定期の取り直しが重なっても、同じキーの取得は1つにまとまり、`mergeMessages`が重複を除く。別のチャンネルへ移ると、キーが変わるので混ざらない
 - `notifyOnChangeProps`で、取得のたびの`isFetching`の切り替えでは描き直さない
 
+## 手での書き込みの確かめ（Issue #431）
+
+画面が問い合わせのエラーを見て中身を隠している間は、操作の結果でエラーを解除しない。TanStack Query の手での書き込みは問い合わせを成功にするため、`frontend/src/lib/query-write-guard.ts` の `setQueryDataUnlessBlocked` を通し、`findQueryWriteBlock` が状態を確かめてから同じ同期処理の中で書く。進行中の取得を取り消す箇所では、取り消しの完了後に確かめる。閲覧と操作の認可はサーバーが行う。
+
+1. 問い合わせが無ければ、キャッシュを作らずに止める。
+2. 問い合わせがエラーなら、401・403・404、一時的な失敗、案件の閲覧資格を確かめている間を含めて止める。取り直し中も、エラーが残っている間は元のエラーを保つ。
+3. `blockWhileFetching` が真なら、取得中と通信再開の待機中も止める。どの条件にも当てはまらなければ更新関数に委ねる。取得済みのデータが無い場合など、更新関数が `undefined` を返せば書き込まない。
+
+| 呼び出し元 | 対象と設定 |
+| --- | --- |
+| `replace-room-message.ts` の `replaceRoomMessage`・`replaceThreadParent`・`replaceThreadReply` | 部屋の投稿、スレッドの親、返信の計3か所。いずれも `false`。進行中の取得を取り消してから、取得が正常なら編集・削除・添付の削除を反映する |
+| `replace-message-reactions.ts` の `replaceMessageReactions` | 部屋の親、スレッドの親、スレッドの返信の計3か所。いずれも `false`。部屋とスレッドは個別に確かめ、正常な側にだけ反映できる |
+| `usePostMessage.ts` の `onSuccess` | 返信を投稿した後に部屋の親の返信件数を増やす1か所。 `false`。スレッドはサーバーから取り直す |
+| `useCaseWrites.ts` の `stripUnreadCount` | 未読の1か所。 `false`。正常な未読の取り直し中も、その部屋の件数をすぐに取り除く |
+| #420 の `useLoadOlderReplies`（計画） | `true`。以前の返信を足す間に取得が動いていれば、古い配列を基にした結果での上書きを避ける |
+
+操作がサーバーで成功したときは、キャッシュへの反映を見送っても成功として扱う。編集や確認の入力を閉じ、送信済みの下書きを消す。必要な取り直しは実行する。抑止は画面を守る処理なので例外やログを出さず、操作自体が失敗した場合は呼び出し元にエラーを渡す。
+
+一時的な失敗（5xx・通信障害）が続く間は取得エラーの案内を保ち、定期取得を続ける。部屋では取得済みの行を `after` の取得で読み直さないため、抑止された編集・削除・リアクション・添付の削除・返信件数の変更は、開き直して最新を取得するまで表示に反映されないことがある。スレッドでは取得のたびに親を更新する。返信が0件のときは返信一覧を取り直し、すでに取得済みの返信の変更は開き直すまで反映されないことがある。取得が成功してエラーが解消した後は、次の操作を通常どおり反映する。
+
+今後のキャッシュへの手書きにも、この部品を使う。既存の例外の理由は次のとおり。
+
+| 例外 | 理由 |
+| --- | --- |
+| `useCaseWrites.ts` の `stripThreadRows` | スレッド一覧は取得エラー中も取得済みの行を描くため、資格を失った部屋の行を即座に除く。案内が消えたり定期取得が再開したりすることがあり、その取得の認可はサーバーが行う |
+| `ReauthProvider.tsx`・`usePasswordChange.ts` | 再認証やパスワード変更で新しく成功したセッションを反映する。セッションを失って画面が外れた後の応答は既存の確認が拒否する |
+| `useCaseWrites.ts` の案件概要と一覧 | 非参加の概要に置き換え、関連する中身や一覧の対象行を除く。資格喪失の経路では全画面の覆いに引き渡す |
+| `user-switch-guard.ts`・`SetupFlow.tsx` | 新しく成功したログインのセッションや初期設定の完了状態を反映する |
+
 ### 入力欄
 
 - **Enterは改行**。**Ctrl+Enter（MacはCmd+Enter）か「送信」ボタンで送る**。送信中は「送信」を押せず、Ctrl+Enterでも送らない（多重送信の防止）
@@ -241,6 +270,8 @@ S-05のチャンネルのメッセージ一覧で、有効な投稿者の名前�
 - 退職者の併記（Issue #238）：`backend/src/db/message.repository.author-active.db.test.ts`（`isActive`の値・SQLの数・実行計画）、`backend/src/routes/messages.retired-author.test.ts`、`frontend/src/features/messages/messages.retired-author.test.tsx`、`frontend/src/features/channels/channel-detail.retired-author.test.tsx`。既存の`backend/src/routes/messages.test.ts`・`messages.dm.test.ts`、`frontend/src/features/messages/messages.dm-props.test.tsx`、`frontend/src/test/message-handlers.ts`は、期待・応答に`isActive`を足した。E2Eは`e2e/messages-retired.spec.ts`（シードは`e2e/seeds/messages-retired.sql`・`messages-retired-cleanup.sql`）
 
 - 投稿者のプロフィールカード（Issue #243。C-216）：`frontend/src/features/channels/channel-detail.profile-card.test.tsx`（カードの内容・取得失敗・自分とセッション未確定時のDMの非表示・退職者・改名後も行の名前を維持・同名の別人をIDで特定・HTMLの入れ子）、`frontend/src/features/messages/messages.profile-card-opt-in.test.tsx`（入口を渡さない場合の描画・`retiredAuthorIds`・操作の差し込み）。E2Eは`e2e/messages-profile-card.spec.ts`（クリック・Enter・Esc・フォーカスの戻り・投稿時点の名前の維持・自分へのDMの非表示・IDで本人のカードとDMへ進む流れ）。シードは`e2e/seeds/messages-profile-card.sql`・`messages-profile-card-cleanup.sql`
+
+- キャッシュへの手での書き込み（Issue #431。C-222）のうち、共通部品は `frontend/src/lib/query-write-guard.test.ts` で確認する。部屋とスレッドの操作・ポーリング・案件の資格確認は `frontend/src/features/messages/messages.denied-late-write.test.tsx`、影響する行とセッションの確認は `frontend/src/features/messages/hooks/replace-room-message.test.ts`・`frontend/src/features/messages/hooks/replace-message-reactions.guard.test.ts`。未読の後片付けと表示は `frontend/src/features/cases/hooks/useCaseWrites.unread-denied.test.tsx`、初回の非参加の後片付けは `frontend/src/pages/CaseAccessLoss.initial-summary.test.tsx` で確認する。
 
 ## 未実施・未決定として記録するもの
 
