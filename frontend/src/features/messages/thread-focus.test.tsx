@@ -573,6 +573,11 @@ function focusData(parent: TestMessage): ThreadRepliesData {
   };
 }
 
+type FocusTestProps = {
+  data: ThreadRepliesData;
+  focusMessageId: string | undefined;
+};
+
 it.each([false, true])(
   "#436 2-8 AC-3 FE-23: スレッドを替えたら古い自動取得を続けない。切り替え前に要求を開始=%s",
   async (started) => {
@@ -590,14 +595,11 @@ it.each([false, true])(
       calls.push(PARENT.id);
       return calls.length === 1 ? pending.promise : Promise.resolve(false);
     };
-    const { rerender } = renderHook(
-      ({
-        data,
-        focusMessageId,
-      }: {
-        data: ThreadRepliesData;
-        focusMessageId: string | undefined;
-      }) =>
+    const { rerender } = renderHook<
+      ReturnType<typeof useThreadFocus>,
+      FocusTestProps
+    >(
+      ({ data, focusMessageId }) =>
         useThreadFocus({
           parentMessageId: data.parent.id,
           focusMessageId,
@@ -617,7 +619,7 @@ it.each([false, true])(
 it("#436 2-8 AC-3 FE-23: スレッド切り替え前に予約した行へのフォーカスを実行しない", () => {
   vi.useFakeTimers();
   const target = document.createElement("li");
-  document.body.append(target);
+  document.body.appendChild(target);
   const focus = vi.spyOn(target, "focus");
   const client = newClient();
   const other = focusData(message(99));
@@ -627,14 +629,11 @@ it("#436 2-8 AC-3 FE-23: スレッド切り替え前に予約した行へのフ�
   const load = () => Promise.resolve(false);
   try {
     const original = focusData(PARENT);
-    const { rerender } = renderHook(
-      ({
-        data,
-        focusMessageId,
-      }: {
-        data: ThreadRepliesData;
-        focusMessageId: string | undefined;
-      }) => {
+    const { rerender } = renderHook<
+      ReturnType<typeof useThreadFocus>,
+      FocusTestProps
+    >(
+      ({ data, focusMessageId }) => {
         const result = useThreadFocus({
           parentMessageId: data.parent.id,
           focusMessageId,

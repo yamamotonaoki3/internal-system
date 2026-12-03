@@ -428,6 +428,9 @@ it("#436 2-8 AC-3・AC-5 FE-15: 利用者が替わったあとに届いた拒否
     ),
   );
   await waitFor(() => expect(view.client.isMutating()).toBe(0));
+  expect(view.client.getMutationCache().getAll().at(-1)?.state.data).toBe(
+    false,
+  );
   expect(view.pollCount()).toBe(0);
   expect(screen.queryByText(/以前の返信を読み込めませんでした/)).toBeNull();
 });
@@ -486,6 +489,11 @@ it.each([403, 404])(
       apiErrorResponse(status, "TEST_ERROR", "[UNIT_TEST] 古い返信の取得失敗"),
     );
     expect(await screen.findByText("スレッドが見つかりません")).toBeDefined();
+    await waitFor(() =>
+      expect(view.client.getMutationCache().getAll().at(-1)?.state.data).toBe(
+        false,
+      ),
+    );
     expect(view.pollCount()).toBe(1);
     expect(screen.queryByText(/以前の返信を読み込めませんでした/)).toBeNull();
   },

@@ -90,13 +90,11 @@ it("#436 2-8 AC-1・AC-5: 案件の検索結果では参加者が登録できる
   expect(
     within(results).getByRole("button", {
       name: `案件「${member.title}」を整理スペースに登録`,
-      exact: true,
     }),
   ).toBeDefined();
   expect(
     within(results).queryByRole("button", {
       name: `案件「${outsider.title}」を整理スペースに登録`,
-      exact: true,
     }),
   ).toBeNull();
 });
