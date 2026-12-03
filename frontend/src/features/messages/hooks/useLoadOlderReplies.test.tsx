@@ -277,10 +277,10 @@ it.each([401, 403, 404, 500])(
   },
 );
 
-it.each(["missing", "noCursor", "denied", "serverError"] as const)(
+it.each(["missing", "noCursor", "signedOut", "denied", "serverError"] as const)(
   "#436 2-8 AC-3・AC-5 FE-16: 開始時の状態が %s なら古いページを要求しない",
   async (condition) => {
-    const client = newClient();
+    const client = newClient(condition !== "signedOut");
     const wrapper = ({ children }: { children: ReactNode }) => (
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
     );
@@ -328,6 +328,7 @@ it.each(["missing", "noCursor", "denied", "serverError"] as const)(
       );
     } else {
       expect(result.current.errorMessage).toBeUndefined();
+      expect(client.getMutationCache().getAll().at(-1)?.state.error).toBeNull();
     }
   },
 );
@@ -500,4 +501,41 @@ it("#436 2-8 AC-3・AC-5 FE-21: 通常の取り直しが成功したら、古い
   expect(screen.queryByText("[UNIT_TEST] 過去の返信")).toBeNull();
   await view.user.click(await screen.findByRole("button", BUTTON));
   expect(await screen.findByText("[UNIT_TEST] 過去の返信")).toBeDefined();
+});
+
+it("#436 2-8 AC-3 FE-20: 古い側の一時的な失敗は通常の問い合わせを取り直さない", async () => {
+  const view = setup();
+  await start(view);
+  view.older.resolve(
+    apiErrorResponse(500, "TEST_ERROR", "[UNIT_TEST] 一時的な失敗"),
+  );
+  expect(
+    await screen.findByText(/以前の返信を読み込めませんでした/),
+  ).toBeDefined();
+  expect(view.pollCount()).toBe(0);
+  expect(view.client.getQueryState(key)?.status).toBe("success");
+});
+
+it("#436 2-8 AC-3・AC-5 FE-21: 古い側の拒否では対象スレッドだけを取り直し、通常の失敗表示に任せる", async () => {
+  const view = setup();
+  await start(view);
+  let unrelatedReads = 0;
+  const anotherKey = [...key, "test-unrelated"];
+  await view.client.fetchQuery({
+    queryKey: anotherKey,
+    queryFn: () => Promise.resolve(++unrelatedReads),
+  });
+  view.pollWith(() =>
+    apiErrorResponse(403, "TEST_ERROR", "[UNIT_TEST] 通常の取得も拒否"),
+  );
+  await act(async () =>
+    view.older.resolve(
+      apiErrorResponse(403, "TEST_ERROR", "[UNIT_TEST] 古い側の拒否"),
+    ),
+  );
+  await waitFor(() => expect(view.client.isMutating()).toBe(0));
+  expect(await screen.findByText("[UNIT_TEST] 通常の取得も拒否")).toBeDefined();
+  expect(screen.queryByText(/以前の返信を読み込めませんでした/)).toBeNull();
+  expect(view.pollCount()).toBe(1);
+  expect(unrelatedReads).toBe(1);
 });

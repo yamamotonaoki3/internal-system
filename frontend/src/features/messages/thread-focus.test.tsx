@@ -146,6 +146,7 @@ it.each(["parent", "latest", "older"] as const)(
     expect(screen.getByText(MARK).closest("li")?.textContent).toContain(
       FILE.name,
     );
+    expect(screen.queryByText("登録したファイルは削除されています")).toBeNull();
     expect(cursors).toEqual(position === "older" ? [FIRST_CURSOR] : []);
   },
 );
@@ -196,6 +197,9 @@ it("#436 2-8 AC-3 FE-17: スレッドを開いたときに対象の行をスク�
     );
     expect(scroll).toHaveBeenCalledWith({ block: "nearest" });
     expect(scroll.mock.contexts[0]).toBe(rowContaining(PARENT.body));
+    expect(
+      screen.queryByText("整理スペースに登録したメッセージは削除されています"),
+    ).toBeNull();
   } finally {
     if (descriptor === undefined)
       Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
@@ -232,7 +236,9 @@ it.each([
 );
 
 it("#436 2-8 AC-3・AC-6 FE-20: 対象の行に添付がなければ削除されたことを示す", async () => {
-  respond(() => page([OLDER]));
+  respond(() => page([OLDER]), {
+    latest: [{ ...LATEST, attachments: [OTHER_FILE] }],
+  });
   open(LATEST.id, FILE.id);
   expect(
     await screen.findByText("登録したファイルは削除されています"),
@@ -241,6 +247,15 @@ it("#436 2-8 AC-3・AC-6 FE-20: 対象の行に添付がなければ削除され
     expect(document.activeElement).toBe(rowContaining(LATEST.body ?? "")),
   );
   expect(screen.queryByText(MARK)).toBeNull();
+});
+
+it("#436 2-8 AC-3 FE-14: 位置指定も古い返信もなければ読み込みの案内を出さない", async () => {
+  const cursors = respond(() => page([]), { cursor: null });
+  open();
+  await screen.findByText(LATEST.body ?? "");
+  expect(screen.queryByRole("button", { name: "以前の返信を表示" })).toBeNull();
+  expect(screen.queryByText("目的のメッセージが見つかりません")).toBeNull();
+  expect(cursors).toEqual([]);
 });
 
 it("#436 2-8 AC-3 FE-20: 空の最後のページまでに対象がなければ案内して止まる", async () => {

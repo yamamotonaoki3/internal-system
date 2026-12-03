@@ -8,7 +8,9 @@ import {
   seedPeople,
   seedTargets,
 } from "../../test/personal-space-fixtures";
+import { withDatabase } from "./database";
 import { toStoredBody } from "./message-body";
+import { personalItemsSelect } from "./personal-item.sql";
 
 afterEach(cleanupPersonalSpace);
 
@@ -54,4 +56,47 @@ it("#436 2-8 AC-3・AC-5・AC-6 SH-03: 閲覧できる投稿だけ本文を文�
       },
     ],
   });
+});
+
+it("#436 2-8 AC-5・AC-6: 一覧の SQL は閲覧できる投稿の登録にだけ本文を返す", async () => {
+  const people = await seedPeople();
+  const { a } = people;
+  const { message, file, privateRoom } = await seedTargets(people);
+  const text = "[UNIT_TEST]436 登録した投稿の本文";
+  await env.DB.prepare("UPDATE messages SET body = ? WHERE id = ?")
+    .bind(text, message)
+    .run();
+  const savedMessage = await makeItem(a.token, "message", message);
+  const savedFile = await makeItem(a.token, "file", file);
+  const read = () =>
+    withDatabase(env, (db) =>
+      db.all<{ itemId: string; storedBody: string | null }>(
+        personalItemsSelect(a.userId, {
+          folder: "none",
+          limit: 20,
+          includeCase: true,
+          includeDirect: true,
+        }),
+      ),
+    );
+
+  const visible = await read();
+  expect(visible).toHaveLength(2);
+  expect(visible).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        itemId: savedMessage.itemId,
+        storedBody: text,
+      }),
+      expect.objectContaining({ itemId: savedFile.itemId, storedBody: null }),
+    ]),
+  );
+  await env.DB.prepare(
+    "DELETE FROM channel_members WHERE channel_id = ? AND user_id = ?",
+  )
+    .bind(privateRoom, a.userId)
+    .run();
+  const hidden = await read();
+  expect(hidden).toHaveLength(2);
+  expect(hidden.map(({ storedBody }) => storedBody)).toEqual([null, null]);
 });
