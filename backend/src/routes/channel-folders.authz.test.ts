@@ -56,6 +56,87 @@ const operations = () => [
   },
 ];
 
+const invalidOperations = (): {
+  label: string;
+  method: string;
+  path: string;
+  body?: Record<string, unknown>;
+}[] => [
+  ...[
+    { label: "空の名前", name: "" },
+    { label: "51文字の名前", name: FOLDER_TAG.padEnd(51, "名") },
+    { label: "制御文字を含む名前", name: `${FOLDER_TAG}制御\u0000文字` },
+  ].flatMap(({ label, name }) => [
+    {
+      label: `作成（${label}）`,
+      method: "POST",
+      path: folderListPath(s.a.id),
+      body: { name },
+    },
+    {
+      label: `改名（${label}）`,
+      method: "PATCH",
+      path: folderPath(folder.id),
+      body: { name, version: 1 },
+    },
+  ]),
+  {
+    label: "作成（余分な項目）",
+    method: "POST",
+    path: folderListPath(s.a.id),
+    body: { name: `${FOLDER_TAG}入力順作成`, extra: true },
+  },
+  {
+    label: "改名（版が数でない）",
+    method: "PATCH",
+    path: folderPath(folder.id),
+    body: { name: `${FOLDER_TAG}入力順改名`, version: "invalid" },
+  },
+  {
+    label: "改名（余分な項目）",
+    method: "PATCH",
+    path: folderPath(folder.id),
+    body: { name: `${FOLDER_TAG}入力順改名`, version: 1, extra: true },
+  },
+  {
+    label: "入れる（不正なチャンネルID）",
+    method: "PUT",
+    path: folderItemPath(folder.id, "testuser_418_invalid_channel"),
+  },
+  {
+    label: "外す（不正なチャンネルID）",
+    method: "DELETE",
+    path: folderItemPath(folder.id, "testuser_418_invalid_channel"),
+  },
+  {
+    label: "並び替え（不正な方向）",
+    method: "POST",
+    path: `${folderPath(folder.id)}/move`,
+    body: { direction: "left", version: 1 },
+  },
+  {
+    label: "並び替え（版が数でない）",
+    method: "POST",
+    path: `${folderPath(folder.id)}/move`,
+    body: { direction: "down", version: "invalid" },
+  },
+  {
+    label: "並び替え（余分な項目）",
+    method: "POST",
+    path: `${folderPath(folder.id)}/move`,
+    body: { direction: "down", version: 1, extra: true },
+  },
+  ...[
+    { label: "不正なカーソル", query: "cursor=%21" },
+    { label: "取得件数が数でない", query: "limit=invalid" },
+    { label: "余分な項目", query: "extra=true" },
+  ].map(({ label, query }) => ({
+    label: `管理一覧（${label}）`,
+    method: "GET",
+    path: `${folderListPath(s.a.id)}?view=manage&${query}`,
+  })),
+];
+
 describe("#418 2-7 AC-1: API07 管理7操作の保護", () => {
   it.each(["member", "otherOwner"] as const)(
     "#418 2-7 AC-1: API07 %s は管理7操作すべて403、authorizeの拒否が記録され業務DBは変わらない",
@@ -82,6 +163,50 @@ describe("#418 2-7 AC-1: API07 管理7操作の保護", () => {
           (line) => line.body === "perm.channel.folder.manage",
         ),
       ).toHaveLength(7);
+    },
+  );
+
+  it.each(["member", "otherOwner"] as const)(
+    "#418 2-7 AC-1: API07 %s は不正入力でも入力検証より先に403となり業務DBは変わらない",
+    async (actor) => {
+      const before = await folderState();
+      const logStart = s.logLines.length;
+      const invalid = invalidOperations();
+      for (const operation of invalid) {
+        const response = await apiRequest(operation.method, operation.path, {
+          token: s[actor].token,
+          body: operation.body,
+        });
+        expect(response.status, operation.label).toBe(403);
+        const body: unknown = await response.json();
+        expect(body).toMatchObject({
+          code: "FORBIDDEN",
+          message: "この操作を行う権限がありません",
+        });
+        for (const secret of [folder.id, channel, `${FOLDER_TAG}認可対象`])
+          expect(JSON.stringify(body)).not.toContain(secret);
+      }
+      expect(await folderState()).toEqual(before);
+      expect(
+        failureAuditLines(s.logLines.slice(logStart)).filter(
+          (line) => line.body === "perm.channel.folder.manage",
+        ),
+      ).toHaveLength(invalid.length);
+    },
+  );
+
+  it.each(["owner", "admin"] as const)(
+    "#418 2-7 AC-1: API07 %s は認可後に同じ不正入力で422となり業務DBは変わらない",
+    async (actor) => {
+      const before = await folderState();
+      for (const operation of invalidOperations()) {
+        const response = await apiRequest(operation.method, operation.path, {
+          token: s[actor].token,
+          body: operation.body,
+        });
+        expect(response.status, operation.label).toBe(422);
+      }
+      expect(await folderState()).toEqual(before);
     },
   );
 
