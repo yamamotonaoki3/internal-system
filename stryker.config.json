@@ -65,6 +65,7 @@
     "backend/src/lib/cursor.ts",
     "frontend/src/features/messages/api/*.ts",
     "frontend/src/features/messages/hooks/*.ts",
+    "frontend/src/lib/query-write-guard.ts",
     "frontend/src/features/messages/merge-messages.ts",
     "frontend/src/features/messages/reaction-label.ts",
     "frontend/src/features/messages/components/*.tsx",

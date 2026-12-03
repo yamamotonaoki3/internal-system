@@ -1,8 +1,9 @@
 // 付ける・取り消すの応答の集計で、キャッシュの該当の1件の reactions だけを書き換える（取り直さない）。
 // 書き込む直前（更新の関数の中）に、操作を始めたときと今のセッションが同じかを確かめ、違えば書かない
 // （ログアウト・別の利用者への切り替え・同じ ID の再ログイン・clear() の後に、遅れた応答が別の利用者のキャッシュを書き換えない。usePasswordChange と同じ確かめ方）。
-// キャッシュがなければ作らない（更新の関数が undefined を返すと、TanStack Query は作らない）。書かなかったときはエラーにもログにもしない（正しい動作）。
+// 取得エラーを保つため、各キャッシュの状態を先に確かめる。セッションの不一致でも undefined を返して書き込み自体を止める。
 import type { QueryClient } from "@tanstack/react-query";
+import { setQueryDataUnlessBlocked } from "../../../lib/query-write-guard";
 import { authKeys, type SessionInfo } from "../../auth";
 import type { Reaction, RoomMessage } from "../api/message-api";
 import { messageKeys } from "../api/query-keys";
@@ -59,34 +60,48 @@ export async function replaceMessageReactions(
       queryClient.cancelQueries({ queryKey: roomKey }),
       queryClient.cancelQueries({ queryKey: threadKey }),
     ]);
-    queryClient.setQueryData<RoomMessage[]>(roomKey, (messages) =>
-      messages === undefined || !isSameSession(queryClient, snapshot)
-        ? messages
-        : messages.map((message) =>
-            message.id === messageId
-              ? withReactions(message, reactions)
-              : message,
-          ),
+    // 部屋とスレッドの取得状態は別々に確かめ、操作の成功はそのまま扱う。
+    setQueryDataUnlessBlocked<RoomMessage[]>(
+      queryClient,
+      roomKey,
+      (messages) =>
+        messages === undefined || !isSameSession(queryClient, snapshot)
+          ? undefined
+          : messages.map((message) =>
+              message.id === messageId
+                ? withReactions(message, reactions)
+                : message,
+            ),
+      { blockWhileFetching: false },
     );
-    queryClient.setQueryData<ThreadRepliesData>(threadKey, (thread) =>
-      thread === undefined || !isSameSession(queryClient, snapshot)
-        ? thread
-        : { ...thread, parent: withReactions(thread.parent, reactions) },
+    setQueryDataUnlessBlocked<ThreadRepliesData>(
+      queryClient,
+      threadKey,
+      (thread) =>
+        thread === undefined || !isSameSession(queryClient, snapshot)
+          ? undefined
+          : { ...thread, parent: withReactions(thread.parent, reactions) },
+      { blockWhileFetching: false },
     );
     return;
   }
   const threadKey = messageKeys.thread(target.parentMessageId);
   await queryClient.cancelQueries({ queryKey: threadKey });
-  queryClient.setQueryData<ThreadRepliesData>(threadKey, (thread) =>
-    thread === undefined || !isSameSession(queryClient, snapshot)
-      ? thread
-      : {
-          ...thread,
-          replies: thread.replies.map((message) =>
-            message.id === messageId
-              ? withReactions(message, reactions)
-              : message,
-          ),
-        },
+  // 取得エラーを保つ場合も、リアクションはサーバーで反映されている。
+  setQueryDataUnlessBlocked<ThreadRepliesData>(
+    queryClient,
+    threadKey,
+    (thread) =>
+      thread === undefined || !isSameSession(queryClient, snapshot)
+        ? undefined
+        : {
+            ...thread,
+            replies: thread.replies.map((message) =>
+              message.id === messageId
+                ? withReactions(message, reactions)
+                : message,
+            ),
+          },
+    { blockWhileFetching: false },
   );
 }
