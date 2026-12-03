@@ -65,7 +65,12 @@ it("#419 2-7 AC-2: FE-06 プロフィール取得中は読み込み中を出し�
   );
   renderFolderDisplay(section());
   try {
-    expect(await screen.findByText("読み込み中です")).toBeTruthy();
+    expect(
+      await screen.findByText("自部署のチャンネルを読み込み中です", {
+        exact: true,
+      }),
+    ).toBeTruthy();
+    expect(screen.queryByText("読み込み中です", { exact: true })).toBeNull();
   } finally {
     gate.release();
   }

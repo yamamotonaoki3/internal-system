@@ -88,25 +88,40 @@ describe("#419 2-7 社員のフォルダ別の並び", () => {
     expect(screen.getByText("チャンネルがありません")).toBeTruthy();
   });
 
-  it("#419 2-7 AC-2: FE-03 読み込み中は空の案内を出さず、応答が来たら並びを表示する", async () => {
-    const gate = deferredFolderResponse();
-    respondFolderLists({
-      normal: async () => {
-        await gate.promise;
-        return displayPage();
-      },
-      manage: () => folderPage(),
-    });
-    renderFolderDisplay(list());
-    try {
-      expect(await screen.findByText("読み込み中です")).toBeTruthy();
-      expect(screen.queryByText("チャンネルはありません")).toBeNull();
-    } finally {
-      gate.release();
-    }
-    await screen.findByRole("link", { name: DISPLAY_JOINED.name });
-    expect(screen.queryByText("読み込み中です")).toBeNull();
-  });
+  it.each(["sidebar", "browse"] as const)(
+    "#419 2-7 AC-2: FE-03 %sの読み込み中は空の案内を出さず、応答が来たら並びを表示する",
+    async (variant) => {
+      const gate = deferredFolderResponse();
+      respondFolderLists({
+        normal: async () => {
+          await gate.promise;
+          return displayPage();
+        },
+        manage: () => folderPage(),
+      });
+      renderFolderDisplay(
+        variant === "sidebar" ? (
+          list()
+        ) : (
+          <FolderedChannelList scope={FOLDER_DEPARTMENT.id} variant="browse" />
+        ),
+      );
+      const loadingText =
+        variant === "sidebar"
+          ? "自部署のチャンネルを読み込み中です"
+          : "読み込み中です";
+      try {
+        expect(
+          await screen.findByText(loadingText, { exact: true }),
+        ).toBeTruthy();
+        expect(screen.queryByText("チャンネルはありません")).toBeNull();
+      } finally {
+        gate.release();
+      }
+      await screen.findByRole("link", { name: DISPLAY_JOINED.name });
+      expect(screen.queryByText(loadingText, { exact: true })).toBeNull();
+    },
+  );
 
   it("#419 2-7 AC-2: FE-03 取得失敗は欄のalertで知らせ、空の成功に見せない", async () => {
     respondFolderLists({

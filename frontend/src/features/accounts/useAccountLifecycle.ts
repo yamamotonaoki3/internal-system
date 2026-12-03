@@ -7,6 +7,7 @@ import {
 } from "@tanstack/react-query";
 import { useReauth } from "../auth";
 import { channelKeys } from "../channels";
+import { channelFolderKeys } from "../channel-folders/keys";
 import { profileKeys } from "../profile";
 import { deactivateAccount, transferAccount } from "./account-api";
 import { sendWithReauth } from "./lifecycle-errors";
@@ -19,6 +20,7 @@ export async function invalidateAfterLifecycle(
   await Promise.all([
     queryClient.invalidateQueries({ queryKey: accountKeys.all }),
     queryClient.invalidateQueries({ queryKey: channelKeys.all }),
+    queryClient.invalidateQueries({ queryKey: channelFolderKeys.all }),
     queryClient.invalidateQueries({ queryKey: profileKeys.all }),
   ]);
 }

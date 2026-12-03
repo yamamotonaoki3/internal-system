@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { Link, useLocation } from "react-router";
 import { Alert } from "../components/Alert";
+import { FolderedChannelList } from "../features/channel-folders";
 import {
   CHANNEL_ARCHIVED_STATE,
   ChannelList,
@@ -37,7 +38,15 @@ export function ChannelsPage() {
         </Link>
       </p>
       <DepartmentFilter value={departmentId} onChange={setDepartmentId} />
-      <ChannelList departmentId={departmentId} />
+      {departmentId === "" ? (
+        <ChannelList departmentId="" />
+      ) : (
+        <FolderedChannelList
+          key={departmentId}
+          scope={departmentId}
+          variant="browse"
+        />
+      )}
     </section>
   );
 }

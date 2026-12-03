@@ -424,7 +424,7 @@ it.each([true, false])(
       ),
       http.post("/api/admin/accounts/testuser_target/reactivate", () => {
         if (!success)
-          return folderFailure(403, "[UNIT_TEST]再有効化できません");
+          return folderFailure(409, "[UNIT_TEST]再有効化できません");
         state.changed = true;
         return HttpResponse.json({
           id: "testuser_target",

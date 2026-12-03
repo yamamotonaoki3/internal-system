@@ -1,6 +1,8 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useReauth } from "../auth/hooks/useReauth";
 import { channelKeys } from "../channels";
+import { channelFolderKeys } from "../channel-folders/keys";
+import { profileKeys } from "../profile";
 import {
   changeDepartmentOwner,
   createDepartment,
@@ -34,7 +36,11 @@ export function useDepartmentMutations() {
   const queryClient = useQueryClient();
   const { withReauth } = useReauth();
   const onSuccess = () =>
-    queryClient.invalidateQueries({ queryKey: departmentKeys.all });
+    Promise.all(
+      [departmentKeys.all, channelFolderKeys.all, profileKeys.all].map(
+        (queryKey) => queryClient.invalidateQueries({ queryKey }),
+      ),
+    );
   // 作成・交代では、全体管理者のオーナーが専用チャンネルへ自動参加するため、参加中のチャンネルも取り直す
   const onSuccessWithChannels = async () => {
     await Promise.all([
