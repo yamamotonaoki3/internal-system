@@ -298,32 +298,44 @@ test("#418 2-7 AC-1: S-32 一般社員の直接アクセスはページなしで
   ).toHaveCount(0);
   const folderRequests: string[] = [];
   page.on("request", (request) => {
-    const path = new URL(request.url()).pathname;
-    if (path.includes("/channel-folders")) folderRequests.push(path);
+    const url = new URL(request.url());
+    if (
+      !url.pathname.startsWith("/api/") ||
+      !url.pathname.includes("/channel-folders")
+    )
+      return;
+    // 左のメニューに必要な自部署の通常一覧GETだけを許す。管理用GETとすべての書き込みを見張る。
+    const ownNormalGet =
+      request.method() === "GET" &&
+      url.pathname === `/api/departments/${DEPARTMENT}/channel-folders` &&
+      [null, "normal"].includes(url.searchParams.get("view"));
+    if (!ownNormalGet)
+      folderRequests.push(`${request.method()} ${url.pathname}${url.search}`);
   });
   await page.goto(`/channel-folders?scope=${DEPARTMENT}`);
   await expect(
     page.getByRole("heading", { name: "ページが見つかりません", exact: true }),
   ).toBeVisible();
+  const main = page.getByRole("main");
   await expect(
-    page.getByRole("heading", { name: "共通フォルダ", exact: true }),
+    main.getByRole("heading", { name: "共通フォルダ", exact: true }),
   ).toHaveCount(0);
   await expect(
-    page.getByRole("combobox", { name: "管理対象", exact: true }),
+    main.getByRole("combobox", { name: "管理対象", exact: true }),
   ).toHaveCount(0);
   await expect(
-    page.getByRole("button", { name: "フォルダを作成", exact: true }),
+    main.getByRole("button", { name: "フォルダを作成", exact: true }),
   ).toHaveCount(0);
   await expect(
-    page.getByRole("button", {
+    main.getByRole("button", {
       name: "チャンネルをフォルダに入れる",
       exact: true,
     }),
   ).toHaveCount(0);
   await expect(
-    page.getByRole("region", { name: "フォルダなし", exact: true }),
+    main.getByRole("region", { name: "フォルダなし", exact: true }),
   ).toHaveCount(0);
-  expect(folderRequests.filter((path) => path.startsWith("/api/"))).toEqual([]);
+  expect(folderRequests).toEqual([]);
   const denied = await page.request.get(
     `/api/departments/${DEPARTMENT}/channel-folders?view=manage`,
   );

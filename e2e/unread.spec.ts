@@ -151,10 +151,23 @@ test("#237 AC-1（3-1 AC-1・C-169）: サイドバーに部屋ごとの未読�
   await expect(dmLink).toBeVisible();
   await expect(dmLink).toContainText("2");
 
-  // 未参加の公開チャンネルは、サイドバーにも未読の一覧（API）にも出ない
+  // #419：参加中の欄からは除き、自部署の欄には件数なしで出す。未読APIの対象には加えない。
+  const joinedSection = nav
+    .getByText("参加中のチャンネル", { exact: true })
+    .locator("..");
   await expect(
-    nav.getByRole("link", { name: roomLinkName(CHANNEL_UNJOINED) }),
+    joinedSection.getByRole("link", { name: roomLinkName(CHANNEL_UNJOINED) }),
   ).toHaveCount(0);
+  const ownSection = nav
+    .getByText("自部署のチャンネル（[E2E_TEST]部署237）", { exact: true })
+    .locator("..");
+  const unjoinedLink = ownSection.getByRole("link", {
+    name: CHANNEL_UNJOINED,
+    exact: true,
+  });
+  await expect(unjoinedLink).toHaveCount(1);
+  await expect(unjoinedLink).toHaveText(CHANNEL_UNJOINED);
+  await expect(unjoinedLink.getByLabel(/未読/)).toHaveCount(0);
   const res = await page.request.get("/api/me/unread?limit=100");
   expect(res.status()).toBe(200);
   const body = (await res.json()) as {

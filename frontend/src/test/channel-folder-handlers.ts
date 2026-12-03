@@ -148,13 +148,29 @@ type FolderResponder = (
   TestChannelFolderPage | Response | Promise<TestChannelFolderPage | Response>;
 
 export function respondFolderLists(
-  responder: FolderResponder = () => folderPage(),
+  responder:
+    | FolderResponder
+    | {
+        normal: FolderResponder;
+        manage: FolderResponder;
+      } = () => folderPage(),
 ) {
   const calls: URL[] = [];
+  const counts = { normal: 0, manage: 0 };
   const handler: HttpResponseResolver = async ({ request }) => {
     const url = new URL(request.url);
     calls.push(url);
-    const result = await responder(url, calls.length);
+    const view =
+      url.searchParams.get("view") === "manage" ? "manage" : "normal";
+    counts[view] += 1;
+    // 既存の関数形式は管理用。社員の画面に管理用の非公開データを返さない。
+    const serve =
+      typeof responder === "function"
+        ? view === "manage"
+          ? responder
+          : () => folderPage([], [], { canManage: false })
+        : responder[view];
+    const result = await serve(url, counts[view]);
     return result instanceof Response ? result : HttpResponse.json(result);
   };
   server.use(

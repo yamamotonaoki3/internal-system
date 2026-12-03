@@ -945,7 +945,7 @@ describe("#143-b b-AC-5（F10。C-181 (9) の見直し）成功の後に取り�
       expect(roots.has(root), root).toBe(true);
   });
 
-  it("#143-b b-AC-5（F10）: 名前・説明の変更の成功では、channels だけを取り直し、unread・threads・notifications は取り直さない", async () => {
+  it("#143-b b-AC-5（F10）: 名前・説明の変更の成功では、channels と channel-folders を取り直し、unread・threads・notifications は取り直さない", async () => {
     const world = respondWorld();
     const { user, client } = renderDetail();
     const spy = vi.spyOn(client, "invalidateQueries");
