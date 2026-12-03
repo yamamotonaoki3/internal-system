@@ -72,12 +72,17 @@ async function login(browser: Browser, loginId: string): Promise<Guarded> {
   });
   const page = await context.newPage();
   const errors: string[] = [];
-  // console-guardのpageと同じ監視。未ログイン時のセッション確認の401だけを許す。
+  let loginCompleted = false;
+  // 未ログイン時のセッション確認の401だけを、ログイン完了まで許す。
   page.on("console", (message) => {
     if (
       message.type() === "error" &&
-      !/Failed to load resource: the server responded with a status of 401/.test(
-        message.text(),
+      !(
+        !loginCompleted &&
+        message.location().url.endsWith("/api/auth/session") &&
+        /Failed to load resource: the server responded with a status of 401/.test(
+          message.text(),
+        )
       )
     )
       errors.push(message.text());
@@ -89,6 +94,7 @@ async function login(browser: Browser, loginId: string): Promise<Guarded> {
   await page.getByLabel("パスワード", { exact: true }).fill("TestPass123!");
   await page.getByRole("button", { name: "ログイン", exact: true }).click();
   await expect(page).toHaveURL(/\/$/);
+  loginCompleted = true;
   return { context, page, errors };
 }
 const nav = (page: Page) =>
