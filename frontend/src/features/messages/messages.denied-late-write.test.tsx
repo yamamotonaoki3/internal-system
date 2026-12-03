@@ -17,6 +17,7 @@ import {
   ROOM_ID,
 } from "../../test/message-handlers";
 import { reaction } from "../../test/reaction-handlers";
+import { deferred } from "../../test/search-handlers";
 import { server } from "../../test/server";
 import { newClient, renderInApp, respondSelf } from "../../test/thread-harness";
 import { installCaseAccessLossMonitor } from "../cases";
@@ -37,7 +38,8 @@ const ATTACHMENT = {
   size: 10,
 } as const;
 const PARENT = message(431, { replyCount: 1, attachments: [ATTACHMENT] });
-const REPLY = reply(PARENT, 1);
+const REPLY_BODY = "[UNIT_TEST]返信の本文";
+const REPLY = reply(PARENT, 1, { body: REPLY_BODY });
 const EDITED = "[UNIT_TEST]編集した本文";
 const ERROR_TEXT = "[UNIT_TEST]取得に失敗しました";
 const ROOM_PATH = `/api/rooms/${ROOM_ID}/messages`;
@@ -153,8 +155,8 @@ function OperationControl({ operation }: { operation: Operation }) {
 
 function holdOperation() {
   const arrived = vi.fn();
-  const gate = Promise.withResolvers<void>();
-  onTestFinished(() => gate.resolve());
+  const gate = deferred();
+  onTestFinished(gate.release);
   server.use(
     http.patch("/api/messages/:id", async ({ params }) => {
       arrived();
@@ -198,7 +200,7 @@ function holdOperation() {
       await waitFor(() => expect(arrived).toHaveBeenCalledTimes(times));
     },
     async finish() {
-      gate.resolve();
+      gate.release();
       await screen.findByText("操作が成功しました");
       expect(screen.queryByText("操作に失敗しました")).toBeNull();
     },
@@ -291,7 +293,7 @@ function expectHidden(destination: Destination) {
   const view = area(destination);
   expect(view.getByText(VIEWS[destination].hidden)).toBeTruthy();
   expect(view.queryByText(PARENT.body)).toBeNull();
-  expect(view.queryByText(REPLY.body)).toBeNull();
+  expect(view.queryByText(REPLY_BODY)).toBeNull();
   expect(view.queryByRole("link", { name: ATTACHMENT.name })).toBeNull();
   expect(view.queryByRole("log")).toBeNull();
   expect(view.queryByRole("textbox")).toBeNull();
@@ -486,8 +488,8 @@ it.each([
   async ({ operation, destinations, actionFirst }) => {
     const client = newClient();
     onTestFinished(installCaseAccessLossMonitor(client));
-    const summary = Promise.withResolvers<void>();
-    onTestFinished(() => summary.resolve());
+    const summary = deferred();
+    onTestFinished(summary.release);
     const requested = vi.fn();
     server.use(
       http.get(`/api/cases/${caseId(431)}`, async () => {
@@ -522,7 +524,7 @@ it.each([
       expect(reads[destination].count).toBe(2);
     }
     expect(requested).toHaveBeenCalledTimes(1);
-    summary.resolve();
+    summary.release();
     await waitFor(() => {
       for (const destination of destinations)
         expect(client.getQueryState(KEYS[destination])).toBeUndefined();

@@ -9,6 +9,7 @@ import {
   vi,
 } from "vitest";
 import type { ApiError } from "../services/api-client";
+import { deferred } from "../test/search-handlers";
 import {
   findQueryWriteBlock,
   setQueryDataUnlessBlocked,
@@ -42,13 +43,16 @@ async function failFetch(error: unknown) {
 }
 
 function startFetch() {
-  const response = Promise.withResolvers<typeof NEXT>();
+  const response = deferred();
   const request = client.fetchQuery({
     queryKey: KEY,
-    queryFn: () => response.promise,
+    queryFn: async () => {
+      await response.promise;
+      return NEXT;
+    },
   });
   return async () => {
-    response.resolve(NEXT);
+    response.release();
     await request;
   };
 }

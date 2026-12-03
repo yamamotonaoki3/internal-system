@@ -4,6 +4,7 @@ import { HttpResponse, http } from "msw";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { channelItem, respondChannels } from "../../../test/channel-handlers";
+import { deferred } from "../../../test/search-handlers";
 import { server } from "../../../test/server";
 import { respondUnread } from "../../../test/unread-handlers";
 import { JoinedChannelsSection } from "../../channels";
@@ -120,8 +121,8 @@ it("#431 AC-2・AC-3: 正常時の後片付けは対象の件数だけを除き�
 it("#431 AC-3: 正常なデータを表示して取り直し中も、対象の未読だけを片付ける", async () => {
   const { client, forget } = await setup();
   const arrived = vi.fn();
-  const gate = Promise.withResolvers<void>();
-  onTestFinished(() => gate.resolve());
+  const gate = deferred();
+  onTestFinished(gate.release);
   server.use(
     http.get("/api/me/unread", async () => {
       arrived();
@@ -144,7 +145,7 @@ it("#431 AC-3: 正常なデータを表示して取り直し中も、対象の�
     data: new Map([[OTHER.roomId, 7]]),
   });
   await screen.findByRole("link", { name: FIRST.name });
-  gate.resolve();
+  gate.release();
   await waitFor(() =>
     expect(client.getQueryState(KEY)?.fetchStatus).toBe("idle"),
   );

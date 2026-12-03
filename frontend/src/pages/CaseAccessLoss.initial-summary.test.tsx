@@ -45,6 +45,7 @@ import {
   flushTasks,
 } from "../test/fake-broadcast-channel";
 import { apiErrorResponse, message, reply } from "../test/message-handlers";
+import { deferred } from "../test/search-handlers";
 import { server } from "../test/server";
 import { respondUnread } from "../test/unread-handlers";
 import { CaseDetailPage } from "./CaseDetailPage";
@@ -180,8 +181,8 @@ async function openCase(
 
 it("#431 AC-1・AC-2: 初回の概要が非参加で詳細を片付けても、取得に失敗した未読件数は戻らない", async () => {
   respondCase("outsider");
-  const summary = Promise.withResolvers<void>();
-  onTestFinished(() => summary.resolve());
+  const summary = deferred();
+  onTestFinished(summary.release);
   const requested = vi.fn();
   server.use(
     http.get(`/api/cases/${CASE}`, async () => {
@@ -219,7 +220,7 @@ it("#431 AC-1・AC-2: 初回の概要が非参加で詳細を片付けても、�
   const before = client.getQueryState(unreadKey);
   expect(before).toMatchObject({ status: "error", error: { status: 403 } });
   expect(client.getQueryData(DETAIL_KEY)).toBeDefined();
-  summary.resolve();
+  summary.release();
   await waitForOpened("outsider");
   await waitFor(() => expect(client.getQueryState(DETAIL_KEY)).toBeUndefined());
   expect(client.getQueryState(unreadKey)).toBe(before);
