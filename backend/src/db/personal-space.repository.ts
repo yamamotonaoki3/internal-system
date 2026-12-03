@@ -16,6 +16,7 @@ import { isUlid, newUlid } from "../lib/ulid";
 import { withDatabase, type Database } from "./database";
 import {
   personalItemInsertSource,
+  personalItemRegistrationExists,
   personalItemsSelect,
   type PersonalItemRegistration,
   type PersonalItemsRead,
@@ -201,6 +202,7 @@ export function createPersonalSpaceRepository(db: Database) {
               eq(item.userId, userId),
               eq(item.targetType, input.targetType),
               eq(item.targetId, input.targetId),
+              personalItemRegistrationExists(userId, input),
             ),
           ),
       ]);

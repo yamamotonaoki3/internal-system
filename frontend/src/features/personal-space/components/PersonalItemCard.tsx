@@ -13,10 +13,10 @@ const kindNames = {
   message: "メッセージ",
   file: "ファイル",
 };
-const statusNames = {
-  deleted: "削除済み",
-  inaccessible: "閲覧できません",
-  archived: "アーカイブされました",
+const statusLabels = {
+  deleted: { text: "削除済み", qualifier: "削除済みの" },
+  inaccessible: { text: "閲覧できません", qualifier: "閲覧できない" },
+  archived: { text: "アーカイブされました", qualifier: "アーカイブ済みの" },
 };
 
 function displayOf(
@@ -75,6 +75,9 @@ export function PersonalItemCard({
       ? "返信"
       : kindNames[item.targetType];
   const content = item.sourceStatus === "available" ? displayOf(item) : null;
+  const status =
+    item.sourceStatus === "available" ? null : statusLabels[item.sourceStatus];
+  const subject = content?.name ?? `${status?.qualifier ?? ""}${kind}`;
   return (
     <li className="flex min-w-0 flex-wrap items-start justify-between gap-3 rounded-md border border-border bg-surface p-3">
       <div className="min-w-0 flex-1 wrap-anywhere">
@@ -94,23 +97,31 @@ export function PersonalItemCard({
             </Link>
           </>
         ) : (
-          item.sourceStatus !== "available" && (
-            <p>{statusNames[item.sourceStatus]}</p>
-          )
+          status !== null && <p>{status.text}</p>
         )}
       </div>
       {desktop ? (
         <div className="flex flex-wrap gap-1">
-          <Button variant="ghost" disabled={busy} onClick={onMove}>
+          <Button
+            variant="ghost"
+            disabled={busy}
+            aria-label={`${subject}のフォルダを変える`}
+            onClick={onMove}
+          >
             フォルダを変える
           </Button>
-          <Button variant="ghost" disabled={busy} onClick={onRemove}>
+          <Button
+            variant="ghost"
+            disabled={busy}
+            aria-label={`${subject}の登録を解除`}
+            onClick={onRemove}
+          >
             登録を解除
           </Button>
         </div>
       ) : (
         <RowActionsMenu
-          label={`${content?.name ?? kind}の操作`}
+          label={`${subject}の操作`}
           busy={busy}
           actions={[
             { label: "フォルダを変える", onSelect: onMove },

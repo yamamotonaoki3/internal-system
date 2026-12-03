@@ -78,10 +78,10 @@ function targetRoomSql(type: PersonalTargetType, id: string): SQL {
   }
 }
 
-export function personalItemInsertSource(
+function personalItemRegistrationSelect(
   userId: string,
-  id: string,
   input: PersonalItemRegistration,
+  selection: SQL,
 ): SQL {
   const { targetType, targetId, folderId } = input;
   const folderAllowed =
@@ -90,9 +90,29 @@ export function personalItemInsertSource(
       : sql`EXISTS (
     SELECT 1 FROM personal_folders pf WHERE pf.id = ${folderId} AND pf.user_id = ${userId})`;
   return sql`WITH target AS MATERIALIZED (SELECT ${targetRoomSql(targetType, targetId)} AS room_id)
-    SELECT ${id}, ${userId}, ${targetType}, ${targetId}, target.room_id, ${folderId}, ${new Date().toISOString()} FROM target
+    SELECT ${selection} FROM target
     WHERE target.room_id IS NOT NULL AND ${folderAllowed}
       AND ${personalTargetStatusSql({ targetType, targetId: sql`${targetId}`, accessRoomId: sql`target.room_id` }, userId, input)} = 'available'`;
+}
+
+export function personalItemRegistrationExists(
+  userId: string,
+  input: PersonalItemRegistration,
+): SQL {
+  return sql`EXISTS (${personalItemRegistrationSelect(userId, input, sql`1`)})`;
+}
+
+export function personalItemInsertSource(
+  userId: string,
+  id: string,
+  input: PersonalItemRegistration,
+): SQL {
+  const { targetType, targetId, folderId } = input;
+  return personalItemRegistrationSelect(
+    userId,
+    input,
+    sql`${id}, ${userId}, ${targetType}, ${targetId}, target.room_id, ${folderId}, ${new Date().toISOString()}`,
+  );
 }
 
 const roomKind = sql`CASE WHEN k.id IS NOT NULL THEN 'case'

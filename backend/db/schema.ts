@@ -413,7 +413,6 @@ export const channelFolderItems = sqliteTable(
   (t) => [index("channel_folder_items_folder_id_idx").on(t.folderId)],
 );
 
-// DM（1対1）。direct_key は2人の組を一意にするキー（同じ2人のDMを重ねて作らない）。
 export const personalFolders = sqliteTable(
   "personal_folders",
   {
@@ -471,6 +470,7 @@ export const personalItems = sqliteTable(
   ],
 );
 
+// DM（1対1）。direct_key は2人の組を一意にするキー（同じ2人のDMを重ねて作らない）。
 export const conversations = sqliteTable("conversations", {
   roomId: text("room_id")
     .primaryKey()

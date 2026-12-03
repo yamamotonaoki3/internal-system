@@ -1,7 +1,8 @@
-import { useId, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { PERSONAL_UNFILED } from "../../../../../shared/personal-space-rules";
 import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
+import { RadioGroup } from "../../../components/RadioGroup";
 import { describeError } from "../describe-error";
 import { usePersonalFolders } from "../hooks/usePersonalFolders";
 import { PersonalSpaceDialog } from "./PersonalFolderNameDialog";
@@ -20,7 +21,6 @@ export function MoveItemDialog({
   onClose: () => void;
 }) {
   const folders = usePersonalFolders(userId);
-  const groupId = useId();
   const original = folderId ?? PERSONAL_UNFILED;
   const [selected, setSelected] = useState(original);
   const [error, setError] = useState<string | null>(null);
@@ -59,35 +59,32 @@ export function MoveItemDialog({
           <p role="status">フォルダを読み込み中です</p>
         )}
         {folders.query.isSuccess && (
-          <fieldset disabled={busy} className="mb-4 space-y-1">
-            <legend className="font-bold">移動先</legend>
-            {[
-              { id: PERSONAL_UNFILED, name: "フォルダなし" },
-              ...folders.items,
-            ].map(({ id, name }) => (
-              <label
-                key={id}
-                className="flex min-h-11 items-center gap-2 wrap-anywhere"
-              >
-                <input
-                  name={groupId}
-                  type="radio"
-                  checked={selected === id}
-                  onChange={() => setSelected(id)}
-                />
-                {name}
-              </label>
-            ))}
+          <>
+            <RadioGroup
+              label="移動先"
+              options={[
+                { value: PERSONAL_UNFILED, label: "フォルダなし" },
+                ...folders.items.map(({ id, name }) => ({
+                  value: id,
+                  label: name,
+                })),
+              ]}
+              value={selected}
+              onChange={setSelected}
+              disabled={busy}
+            />
             {folders.hasMore && (
-              <Button
-                variant="secondary"
-                disabled={folders.query.isFetching}
-                onClick={() => void folders.showMore()}
-              >
-                さらに表示
-              </Button>
+              <div className="mb-4">
+                <Button
+                  variant="secondary"
+                  disabled={busy || folders.query.isFetching}
+                  onClick={() => void folders.showMore()}
+                >
+                  さらに表示
+                </Button>
+              </div>
             )}
-          </fieldset>
+          </>
         )}
         {error !== null && (
           <Alert tone="error" role="alert">

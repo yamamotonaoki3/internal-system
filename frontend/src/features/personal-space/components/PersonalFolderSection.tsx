@@ -110,6 +110,7 @@ export function PersonalFolderSection({
             <Button
               variant="ghost"
               disabled={actions.busy}
+              aria-label={`${folder.name}の名前を変更`}
               onClick={() => onRename(folder)}
             >
               名前を変更
@@ -117,6 +118,7 @@ export function PersonalFolderSection({
             <Button
               variant="ghost"
               disabled={actions.busy}
+              aria-label={`${folder.name}のフォルダを削除`}
               onClick={() => onDelete(folder)}
             >
               フォルダを削除
