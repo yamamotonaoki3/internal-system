@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { COMPANY_SCOPE } from "../../../constants/channel-scope";
 import { apiClient } from "../../../services/api-client";
 
 const folderSchema = z.object({
@@ -36,7 +37,7 @@ export type FolderView = "normal" | "manage";
 export type MoveDirection = "up" | "down";
 
 function scopePath(scope: string): string {
-  return scope === "company"
+  return scope === COMPANY_SCOPE
     ? "/company/channel-folders"
     : `/departments/${encodeURIComponent(scope)}/channel-folders`;
 }
