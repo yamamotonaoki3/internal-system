@@ -1,6 +1,15 @@
 // #418: API 専用の架空データ。識別子を条件に、依存する行から後始末する。
 import { env } from "cloudflare:workers";
 import { expect, vi } from "vitest";
+import {
+  withChannelFolders,
+  type ChannelFolderRepository,
+} from "../src/db/channel-folder.repository";
+import { withRoleAssignments } from "../src/db/role-assignment.repository";
+import { ROLE_IDS } from "../src/lib/permissions";
+import { createLogger } from "../src/lib/logger/logger";
+import { createAppAuthorizer } from "../src/services/authorizer";
+import { createChannelFolderService } from "../src/services/channel-folder.service";
 import { apiRequest } from "./api-request";
 import {
   insertChannel,
@@ -106,6 +115,48 @@ export async function folderScenario() {
   return { a, b, admin, owner, otherOwner, member, second, logLines };
 }
 export type FolderScenario = Awaited<ReturnType<typeof folderScenario>>;
+
+export async function withFolderReadAuthorizationRace(
+  s: FolderScenario,
+  change: "owner-change" | "deactivate",
+  run: (
+    service: ReturnType<typeof createChannelFolderService>,
+  ) => Promise<void>,
+) {
+  let authorized = false;
+  await withChannelFolders(env, (repo: ChannelFolderRepository) =>
+    withRoleAssignments(env, async (roleAssignments) => {
+      const base = createAppAuthorizer(roleAssignments, {
+        logger: createLogger({ traceId: "unit-auth-418-read-race" }),
+      });
+      const authorizer = {
+        can: base.can,
+        async authorize(...args: Parameters<typeof base.authorize>) {
+          await base.authorize(...args);
+          if (authorized) return;
+          authorized = true;
+          if (change === "owner-change") {
+            await env.DB.prepare(
+              "UPDATE user_role_assignments SET user_id = ? WHERE user_id = ? AND role_id = ? AND department_id = ?",
+            )
+              .bind(s.second.userId, s.owner.userId, ROLE_IDS.owner, s.a.id)
+              .run();
+          } else {
+            await env.DB.prepare("UPDATE users SET is_active = 0 WHERE id = ?")
+              .bind(s.owner.userId)
+              .run();
+          }
+        },
+      };
+      const service = createChannelFolderService(repo, {
+        authorizer,
+        roleAssignments,
+      });
+      await run(service);
+    }),
+  );
+  return authorized;
+}
 
 export const folderListPath = (departmentId: string | null) =>
   departmentId === null

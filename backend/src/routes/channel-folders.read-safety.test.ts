@@ -12,18 +12,10 @@ import {
   folderPage,
   folderScenario,
   putFolderChannel,
+  withFolderReadAuthorizationRace,
   type FolderPage,
   type FolderScenario,
 } from "../../test/channel-folder-api-fixtures";
-import {
-  withChannelFolders,
-  type ChannelFolderRepository,
-} from "../db/channel-folder.repository";
-import { withRoleAssignments } from "../db/role-assignment.repository";
-import { ROLE_IDS } from "../lib/permissions";
-import { createLogger } from "../lib/logger/logger";
-import { createAppAuthorizer } from "../services/authorizer";
-import { createChannelFolderService } from "../services/channel-folder.service";
 
 let s: FolderScenario;
 beforeEach(async () => {
@@ -35,7 +27,7 @@ afterEach(cleanupFolderScenario);
 async function tableCounts() {
   const tables = (
     await env.DB.prepare(
-      "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' AND name NOT LIKE 'd1_%' ORDER BY name",
     ).all<{ name: string }>()
   ).results;
   const counts: Record<string, number> = {};
@@ -227,37 +219,10 @@ describe("#418 2-7 AC-1・AC-3: 読み取りの安全性", () => {
         visibility: "private",
       });
       await putFolderChannel(folder.id, privateId, s.owner.token);
-      let authorized = false;
-      await withChannelFolders(env, (repo: ChannelFolderRepository) =>
-        withRoleAssignments(env, async (roleAssignments) => {
-          const base = createAppAuthorizer(roleAssignments, {
-            logger: createLogger({ traceId: "unit-auth-418-read-race" }),
-          });
-          const authorizer = {
-            can: base.can,
-            async authorize(...args: Parameters<typeof base.authorize>) {
-              await base.authorize(...args);
-              if (authorized) return;
-              authorized = true;
-              if (change === "owner-change") {
-                await env.DB.prepare(
-                  "UPDATE user_role_assignments SET user_id = ? WHERE user_id = ? AND role_id = ? AND department_id = ?",
-                )
-                  .bind(s.second.userId, s.owner.userId, ROLE_IDS.owner, s.a.id)
-                  .run();
-              } else {
-                await env.DB.prepare(
-                  "UPDATE users SET is_active = 0 WHERE id = ?",
-                )
-                  .bind(s.owner.userId)
-                  .run();
-              }
-            },
-          };
-          const service = createChannelFolderService(repo, {
-            authorizer,
-            roleAssignments,
-          });
+      const authorized = await withFolderReadAuthorizationRace(
+        s,
+        change,
+        async (service) => {
           await expect(
             service.list(
               { userId: s.owner.userId, traceId: "unit-auth-418-read-race" },
@@ -265,7 +230,7 @@ describe("#418 2-7 AC-1・AC-3: 読み取りの安全性", () => {
               { view: "manage", limit: 20 },
             ),
           ).rejects.toMatchObject({ code: "FORBIDDEN" });
-        }),
+        },
       );
       expect(authorized).toBe(true);
     },

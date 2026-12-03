@@ -393,12 +393,19 @@ describe("#418 2-7 AC-9: FE-04 名前と競合", () => {
       const dialog = await openCreate(user);
       if (name !== "") await enterName(user, dialog, name);
       await user.click(within(dialog).getByRole("button", { name: "作成" }));
-      expect(await within(dialog).findByRole("alert")).toBeTruthy();
+      const input = within(dialog).getByLabelText("フォルダ名");
+      await waitFor(() =>
+        expect(input.getAttribute("aria-invalid")).toBe("true"),
+      );
+      const describedBy = input.getAttribute("aria-describedby");
+      expect(describedBy).toBeTruthy();
       expect(
-        within(dialog)
-          .getByLabelText("フォルダ名")
-          .getAttribute("aria-invalid"),
-      ).toBe("true");
+        (describedBy ?? "")
+          .split(/\s+/)
+          .some((id) =>
+            /\S/.test(document.getElementById(id)?.textContent ?? ""),
+          ),
+      ).toBe(true);
       expect(writes).toHaveLength(0);
     },
   );
