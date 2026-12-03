@@ -76,3 +76,27 @@ it("#436 2-8 AC-1 FE-11: 検索結果の投稿・ファイル名・案件の各�
     { targetType: "case", targetId: project.id },
   ]);
 });
+
+it("#436 2-8 AC-1・AC-5: 案件の検索結果では参加者が登録できる", async () => {
+  const member = caseSearchItem(1, { isParticipant: true });
+  const outsider = caseSearchItem(2, { isParticipant: false });
+  respondCaseSearch([member, outsider]);
+  renderInApp(<CaseSearchResults q="案件" />);
+  const results = await screen.findByRole("list", {
+    name: "案件の検索結果の一覧",
+  });
+  expect(within(results).getAllByRole("link")).toHaveLength(2);
+  expect(within(results).getAllByRole("button")).toHaveLength(1);
+  expect(
+    within(results).getByRole("button", {
+      name: `案件「${member.title}」を整理スペースに登録`,
+      exact: true,
+    }),
+  ).toBeDefined();
+  expect(
+    within(results).queryByRole("button", {
+      name: `案件「${outsider.title}」を整理スペースに登録`,
+      exact: true,
+    }),
+  ).toBeNull();
+});

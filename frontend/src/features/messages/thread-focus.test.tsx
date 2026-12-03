@@ -1,5 +1,13 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import {
+  act,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { http, HttpResponse } from "msw";
+import { useLayoutEffect, type ReactNode } from "react";
 import { expect, it, vi } from "vitest";
 import {
   apiErrorResponse,
@@ -7,10 +15,13 @@ import {
   reply,
   type TestMessage,
 } from "../../test/message-handlers";
+import { createRenderWatch, type RenderWatch } from "../../test/render-watch";
 import { server } from "../../test/server";
 import { respondThreadReadOnly } from "../../test/thread-handlers";
-import { renderInApp } from "../../test/thread-harness";
+import { newClient, renderInApp } from "../../test/thread-harness";
 import { ThreadLayout, useThreadParam } from "../threads";
+import { useThreadFocus } from "./hooks/useThreadFocus";
+import type { ThreadRepliesData } from "./hooks/useThreadReplies";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -62,7 +73,7 @@ function respond(
   options: {
     latest?: TestMessage[];
     cursor?: string | null;
-    after?: () => Response;
+    after?: () => Response | Promise<Response>;
     parent?: TestMessage;
   } = {},
 ) {
@@ -87,17 +98,17 @@ function respond(
   return cursors;
 }
 
-function open(focus?: string, file?: string) {
+function open(focus?: string, file?: string, watch?: RenderWatch) {
   const params = new URLSearchParams({ thread: PARENT.id, tab: "1" });
   if (focus !== undefined) params.set("focus", focus);
   if (file !== undefined) params.set("file", file);
-  return renderInApp(
-    <ThreadLayout roomId={PARENT.roomId}>{null}</ThreadLayout>,
-    {
-      path: `/channels/${PARENT.roomId}?${params}`,
-    },
-  );
+  const layout = <ThreadLayout roomId={PARENT.roomId}>{null}</ThreadLayout>;
+  return renderInApp(watch ? <watch.Watch>{layout}</watch.Watch> : layout, {
+    path: `/channels/${PARENT.roomId}?${params}`,
+  });
 }
+
+const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 
 function rowContaining(text: string) {
   const row = screen.getByText(text, { exact: true }).closest("li");
@@ -177,6 +188,60 @@ it("#436 2-8 AC-3 FE-19: 自動取得は10ページで止まり、ボタンで�
   );
   expect(cursors.at(-1)).toBe("old-11");
   expect(screen.getByText(MARK)).toBeDefined();
+});
+
+it("#436 S-07 FE-16b: 古い返信を繰り返し反映しても2秒以内に新着を取得して既読にする", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const older = Array.from({ length: 5 }, () => deferred<Response>());
+  const fresh = deferred<Response>();
+  const latest = reply(PARENT, 80, { body: "[UNIT_TEST] 期限内の新着" });
+  const pollTimes: number[] = [];
+  const cursors = respond(
+    (cursor) => older[Number(cursor.slice(4)) - 1]?.promise ?? page([]),
+    {
+      after: () => {
+        pollTimes.push(Date.now());
+        return fresh.promise;
+      },
+    },
+  );
+  const reads = respondThreadReadOnly();
+  try {
+    open(OLDER.id);
+    await waitFor(() => expect(cursors).toEqual([FIRST_CURSOR]));
+    const started = Date.now();
+    for (const [index, pending] of older.slice(0, 3).entries()) {
+      await advance(500);
+      pending.resolve(page([reply(PARENT, 49 - index)], `old-${index + 2}`));
+      await waitFor(() => expect(cursors).toHaveLength(index + 2));
+    }
+    await advance(Math.max(0, started + 2_000 - Date.now()));
+    await waitFor(() => expect(pollTimes).toHaveLength(1));
+    expect(pollTimes[0]).toBeLessThanOrEqual(started + 2_000);
+
+    // 期限に始まった定期取得を古い返信の反映で取り消さない。
+    older[3]?.resolve(page([reply(PARENT, 40)], "old-5"));
+    await advance(100);
+    expect(pollTimes).toHaveLength(1);
+    fresh.resolve(
+      page([latest], null, { ...PARENT, body: "[UNIT_TEST] 親の編集" }),
+    );
+    expect(await screen.findByText(latest.body ?? "")).toBeDefined();
+    expect(screen.getByText("[UNIT_TEST] 親の編集")).toBeDefined();
+    await waitFor(() =>
+      expect(reads).toEqual([
+        { parentMessageId: PARENT.id, lastReadMessageId: LATEST.id },
+        { parentMessageId: PARENT.id, lastReadMessageId: latest.id },
+      ]),
+    );
+    await waitFor(() => expect(cursors).toHaveLength(5));
+    older[4]?.resolve(page([OLDER]));
+    expect(await screen.findByText(OLDER.body ?? "")).toBeDefined();
+  } finally {
+    for (const pending of older) pending.resolve(page([]));
+    fresh.resolve(page([]));
+    vi.useRealTimers();
+  }
 });
 
 it("#436 2-8 AC-3 FE-17: スレッドを開いたときに対象の行をスクロールする", async () => {
@@ -308,6 +373,66 @@ it("#436 2-8 AC-3・AC-5 FE-16: 自動取得中に通常の取得が拒否され
   }
 });
 
+it("#436 2-8 AC-3・AC-5 FE-16: 古い返信を表示した後の定期取得が拒否されたら、その後は要求も表示もしない", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const pending = deferred<Response>();
+  const late = reply(PARENT, 5, { body: "[UNIT_TEST] 拒否後の過去の返信" });
+  const previous = reply(PARENT, 30, {
+    body: "[UNIT_TEST] 表示済みの過去の返信",
+  });
+  const watch = createRenderWatch([late.body ?? ""]);
+  let polls = 0;
+  const cursors = respond(
+    (cursor) =>
+      cursor === FIRST_CURSOR ? page([previous], "old-2") : pending.promise,
+    {
+      after: () => {
+        polls++;
+        return apiErrorResponse(404, "NOT_FOUND", "[UNIT_TEST] 閲覧不可");
+      },
+    },
+  );
+  const { client } = open(OLDER.id, undefined, watch);
+  try {
+    expect(await screen.findByText(previous.body ?? "")).toBeDefined();
+    await waitFor(() => expect(cursors).toEqual([FIRST_CURSOR, "old-2"]));
+    watch.arm();
+    await advance(2_000);
+    expect(await screen.findByText("スレッドが見つかりません")).toBeDefined();
+    await act(async () => pending.resolve(page([late], "old-3")));
+    await waitFor(() => expect(client.isMutating()).toBe(0));
+    await advance(8_000);
+    expect(screen.queryByText(previous.body ?? "")).toBeNull();
+    expect(watch.commits()).toBeGreaterThan(0);
+    expect(watch.hits).toEqual([]);
+    expect(cursors).toEqual([FIRST_CURSOR, "old-2"]);
+    expect(polls).toBe(1);
+  } finally {
+    pending.resolve(page([]));
+    vi.useRealTimers();
+  }
+});
+
+it("#436 2-8 AC-3 FE-20・FE-21: 古い返信だけ拒否された場合は自動で再試行せず案内を出す", async () => {
+  let polls = 0;
+  const cursors = respond(
+    () => apiErrorResponse(403, "TEST_ERROR", "[UNIT_TEST] 一時的な閲覧拒否"),
+    {
+      after: () => {
+        polls++;
+        return page([]);
+      },
+    },
+  );
+  open(OLDER.id);
+  expect(
+    await screen.findByText(/以前の返信を読み込めませんでした/),
+  ).toBeDefined();
+  expect(screen.getByText(LATEST.body ?? "")).toBeDefined();
+  expect(cursors).toEqual([FIRST_CURSOR]);
+  expect(polls).toBe(1);
+});
+
 it("#436 2-8 AC-3 FE-20: 読み込みが失敗したら自動で再試行せず、取得済みの返信を残す", async () => {
   let fail = true;
   const cursors = respond(() =>
@@ -409,4 +534,102 @@ it("#436 2-8 AC-3 FE-23: 別のスレッドを開くと投稿と添付の位置�
     ["thread", another.id],
     ["tab", "1"],
   ]);
+});
+
+function focusData(parent: TestMessage): ThreadRepliesData {
+  return {
+    parent,
+    replies: [],
+    olderCursor: FIRST_CURSOR,
+    joined: true,
+    roomWritable: true,
+    replyBlockedReason: null,
+    caseRoom: false,
+    caseId: null,
+  };
+}
+
+it.each([false, true])(
+  "#436 2-8 AC-3 FE-23: スレッドを替えたら古い自動取得を続けない。切り替え前に要求を開始=%s",
+  async (started) => {
+    const client = newClient();
+    const other = message(99);
+    const pending = deferred<boolean>();
+    const calls: string[] = [];
+    const original = focusData(PARENT);
+    const next = focusData(other);
+    client.setQueryData(["messages", "thread", PARENT.id], original);
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    const load = () => {
+      calls.push(PARENT.id);
+      return calls.length === 1 ? pending.promise : Promise.resolve(false);
+    };
+    const { rerender } = renderHook(
+      ({
+        data,
+        focusMessageId,
+      }: {
+        data: ThreadRepliesData;
+        focusMessageId: string | undefined;
+      }) =>
+        useThreadFocus({
+          parentMessageId: data.parent.id,
+          focusMessageId,
+          markedAttachmentId: undefined,
+          data,
+          load,
+        }),
+      { wrapper, initialProps: { data: original, focusMessageId: OLDER.id } },
+    );
+    if (started) await waitFor(() => expect(calls).toEqual([PARENT.id]));
+    rerender({ data: next, focusMessageId: undefined });
+    await act(async () => pending.resolve(true));
+    expect(calls).toEqual(started ? [PARENT.id] : []);
+  },
+);
+
+it("#436 2-8 AC-3 FE-23: スレッド切り替え前に予約した行へのフォーカスを実行しない", () => {
+  vi.useFakeTimers();
+  const target = document.createElement("li");
+  document.body.append(target);
+  const focus = vi.spyOn(target, "focus");
+  const client = newClient();
+  const other = focusData(message(99));
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  const load = () => Promise.resolve(false);
+  try {
+    const original = focusData(PARENT);
+    const { rerender } = renderHook(
+      ({
+        data,
+        focusMessageId,
+      }: {
+        data: ThreadRepliesData;
+        focusMessageId: string | undefined;
+      }) => {
+        const result = useThreadFocus({
+          parentMessageId: data.parent.id,
+          focusMessageId,
+          markedAttachmentId: undefined,
+          data,
+          load,
+        });
+        useLayoutEffect(() => {
+          result.rowRef.current = target;
+        }, [result.rowRef]);
+        return result;
+      },
+      { wrapper, initialProps: { data: original, focusMessageId: PARENT.id } },
+    );
+    rerender({ data: other, focusMessageId: undefined });
+    act(() => vi.advanceTimersByTime(20));
+    expect(focus).not.toHaveBeenCalled();
+  } finally {
+    target.remove();
+    vi.useRealTimers();
+  }
 });

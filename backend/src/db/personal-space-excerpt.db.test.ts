@@ -58,6 +58,41 @@ it("#436 2-8 AC-3・AC-5・AC-6 SH-03: 閲覧できる投稿だけ本文を文�
   });
 });
 
+it("#436 2-8 AC-3・AC-5: 抜粋が空でも書式だけの本文と添付を区別する", async () => {
+  const people = await seedPeople();
+  const { a } = people;
+  const { file, message } = await seedTargets(people);
+  const item = await makeItem(a.token, "message", message);
+  const samples = [
+    { body: ">", hasBody: true, hasAttachments: true },
+    { body: toStoredBody(""), hasBody: false, hasAttachments: true },
+    { body: "\n\t", hasBody: false, hasAttachments: true },
+    { body: ">", hasBody: true, hasAttachments: false },
+    { body: toStoredBody(""), hasBody: false, hasAttachments: false },
+  ];
+  for (const { body, hasBody, hasAttachments } of samples) {
+    await env.DB.batch([
+      env.DB.prepare("UPDATE messages SET body = ? WHERE id = ?").bind(
+        body,
+        message,
+      ),
+      env.DB.prepare(
+        "UPDATE message_attachments SET deleted_at = ? WHERE id = ?",
+      ).bind(hasAttachments ? null : "2026-12-04T00:00:00.000Z", file),
+    ]);
+    const response = await apiRequest("GET", itemList(), { token: a.token });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      items: [
+        {
+          itemId: item.itemId,
+          display: { excerpt: "", hasBody, hasAttachments },
+        },
+      ],
+    });
+  }
+});
+
 it("#436 2-8 AC-5・AC-6: 一覧の SQL は閲覧できる投稿の登録にだけ本文を返す", async () => {
   const people = await seedPeople();
   const { a } = people;

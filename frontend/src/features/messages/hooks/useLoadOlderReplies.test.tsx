@@ -216,6 +216,9 @@ it("#436 2-8 AC-3・AC-5 FE-15: 取り消し直後に始まった取得を古い
       olderCursor: "older",
     });
     expect(screen.queryByText("[UNIT_TEST] 過去の返信")).toBeNull();
+    expect(
+      await screen.findByText(/最新の状態を確かめられないため/),
+    ).toBeDefined();
   } finally {
     fetching.resolve(page([]));
     spy.mockRestore();

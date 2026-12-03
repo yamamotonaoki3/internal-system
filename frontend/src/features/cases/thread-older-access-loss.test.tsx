@@ -5,9 +5,11 @@ import { caseId, caseRoomId, outsiderSummary } from "../../test/case-handlers";
 import { apiErrorResponse, message, reply } from "../../test/message-handlers";
 import { server } from "../../test/server";
 import { deferredPersonalResponse as deferredResponse } from "../../test/personal-space-handlers";
+import { createRenderWatch } from "../../test/render-watch";
 import { respondThreadReadOnly } from "../../test/thread-handlers";
-import { newClient, renderPane } from "../../test/thread-harness";
+import { newClient, renderInApp, renderPane } from "../../test/thread-harness";
 import { requestAccessLossReload } from "../access-loss";
+import { ThreadPane } from "../threads";
 import { installCaseAccessLossMonitor } from "./case-access-loss-monitor";
 
 vi.mock("../access-loss/reload-after-access-loss", async (original) => ({
@@ -87,6 +89,7 @@ it.each([403, 404])(
 );
 
 it("#436 2-8 AC-3・AC-5 FE-16: 案件の参加資格の確かめが続く間、遅れた古い返信を反映しない", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
   const id = caseId(436);
   const parent = message(2, { roomId: caseRoomId(436) });
   const key = ["messages", "thread", parent.id];
@@ -95,10 +98,11 @@ it("#436 2-8 AC-3・AC-5 FE-16: 案件の参加資格の確かめが続く間、
   const summary = deferredResponse();
   const older = deferredResponse();
   const body = "[UNIT_TEST]権限を失った案件の過去の返信436";
+  const watch = createRenderWatch([body]);
   const response = (isOlder: boolean) =>
     HttpResponse.json({
       items: isOlder ? [reply(parent, 10, { body })] : [reply(parent, 20)],
-      nextCursor: isOlder ? null : "older",
+      nextCursor: isOlder ? "older-2" : "older",
       hasMore: false,
       parent,
       joined: true,
@@ -109,10 +113,12 @@ it("#436 2-8 AC-3・AC-5 FE-16: 案件の参加資格の確かめが続く間、
     });
   let olderRequests = 0;
   let summaryRequests = 0;
+  let replyRequests = 0;
   vi.mocked(requestAccessLossReload).mockClear();
   respondThreadReadOnly();
   server.use(
     http.get("/api/messages/:messageId/replies", ({ request }) => {
+      replyRequests++;
       const params = new URL(request.url).searchParams;
       if (params.has("cursor")) {
         olderRequests++;
@@ -127,12 +133,18 @@ it("#436 2-8 AC-3・AC-5 FE-16: 案件の参加資格の確かめが続く間、
       return summary.promise;
     }),
   );
-  const { user } = renderPane(parent.id, { client });
+  renderInApp(
+    <watch.Watch>
+      <ThreadPane
+        parentMessageId={parent.id}
+        focusMessageId={reply(parent, 5).id}
+      />
+    </watch.Watch>,
+    { client, fakeTimers: true, path: `/threads?thread=${parent.id}` },
+  );
   try {
-    await user.click(
-      await screen.findByRole("button", { name: "以前の返信を表示" }),
-    );
     await waitFor(() => expect(olderRequests).toBe(1));
+    watch.arm();
     await act(() => client.refetchQueries({ queryKey: key, exact: true }));
     await waitFor(() => expect(summaryRequests).toBe(1));
     await act(async () => older.release(response(true)));
@@ -140,6 +152,11 @@ it("#436 2-8 AC-3・AC-5 FE-16: 案件の参加資格の確かめが続く間、
     expect(client.getQueryState(key)?.status).toBe("error");
     expect(screen.getByText("スレッドが見つかりません")).toBeDefined();
     expect(screen.queryByText(body)).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(8_000));
+    expect(watch.commits()).toBeGreaterThan(0);
+    expect(watch.hits).toEqual([]);
+    expect(replyRequests).toBe(3);
+    expect(olderRequests).toBe(1);
     expect(summaryRequests).toBe(1);
     summary.release(HttpResponse.json(outsiderSummary(436)));
     await waitFor(() =>
@@ -150,5 +167,6 @@ it("#436 2-8 AC-3・AC-5 FE-16: 案件の参加資格の確かめが続く間、
     older.release(response(true));
     summary.release(HttpResponse.json(outsiderSummary(436)));
     stop();
+    vi.useRealTimers();
   }
 });
