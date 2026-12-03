@@ -30,6 +30,15 @@ beforeEach(() =>
 );
 afterEach(() => vi.useRealTimers());
 
+it("#431 AC-3: 未読が初回取得の前なら、案件を片付けても空の件数を作らない", async () => {
+  const client = new QueryClient();
+  client.getQueryCache().build(client, { queryKey: KEY });
+  const before = client.getQueryState(KEY);
+  expect(before).toMatchObject({ status: "pending", data: undefined });
+  await forgetCaseContent(client, USER, CASE, FIRST.roomId);
+  expect(client.getQueryState(KEY)).toBe(before);
+});
+
 async function setup() {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },

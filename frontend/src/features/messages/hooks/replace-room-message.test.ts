@@ -5,10 +5,15 @@
 //   その部屋の一覧がキャッシュにないときは、何もせずに終える（一覧を作らない・失敗にしない）。
 import { QueryClient } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
-import { ROOM_ID, message } from "../../../test/message-handlers";
+import { ROOM_ID, message, reply } from "../../../test/message-handlers";
 import type { RoomMessage } from "../api/message-api";
 import { messageKeys } from "../api/query-keys";
-import { replaceRoomMessage } from "./replace-room-message";
+import {
+  replaceCachedMessage,
+  replaceRoomMessage,
+  replaceThreadParent,
+} from "./replace-room-message";
+import type { ThreadRepliesData } from "./useThreadReplies";
 
 const OTHER_ROOM_ID = "01JTESTROOM00000000000R002";
 
@@ -25,6 +30,62 @@ const asDeleted = (target: RoomMessage): RoomMessage => ({
   editedAt: null,
   deleted: true,
   body: null,
+});
+
+describe("#431 取得済みのデータだけを操作の結果で更新する", () => {
+  const parent = message(431);
+  const target = reply(parent, 1);
+  const untouched = reply(parent, 2);
+  const roomKey = messageKeys.room(ROOM_ID);
+  const threadKey = messageKeys.thread(parent.id);
+
+  it("#431 AC-3: データのない問い合わせには投稿・親・返信の結果を書かない", async () => {
+    const client = new QueryClient();
+    for (const queryKey of [roomKey, threadKey])
+      client.getQueryCache().build(client, { queryKey });
+    const room = client.getQueryState(roomKey);
+    const thread = client.getQueryState(threadKey);
+    expect(room?.status).toBe("pending");
+    expect(thread?.status).toBe("pending");
+    const replace = vi.fn(asDeleted);
+
+    await replaceRoomMessage(client, ROOM_ID, parent.id, replace);
+    await replaceThreadParent(client, parent.id, replace);
+    await replaceCachedMessage(
+      client,
+      { roomId: ROOM_ID, parentMessageId: parent.id },
+      target.id,
+      replace,
+    );
+
+    expect(replace).not.toHaveBeenCalled();
+    expect(client.getQueryState(roomKey)).toBe(room);
+    expect(client.getQueryState(threadKey)).toBe(thread);
+  });
+
+  it("#431 AC-3: 返信を1件削除しても、同じスレッドの別の返信と親を保つ", async () => {
+    const client = new QueryClient();
+    const thread: ThreadRepliesData = {
+      parent,
+      replies: [target, untouched],
+      replyBlockedReason: null,
+      joined: true,
+      roomWritable: true,
+      caseRoom: false,
+      caseId: null,
+    };
+    client.setQueryData(threadKey, thread);
+    await replaceCachedMessage(
+      client,
+      { roomId: ROOM_ID, parentMessageId: parent.id },
+      target.id,
+      asDeleted,
+    );
+    expect(client.getQueryData(threadKey)).toEqual({
+      ...thread,
+      replies: [asDeleted(target), untouched],
+    });
+  });
 });
 
 describe("#134 AC-1 replaceRoomMessage", () => {

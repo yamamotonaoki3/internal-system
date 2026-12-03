@@ -142,6 +142,30 @@ describe("#138 AC-1 cancelQueries は、その投稿の部屋・スレッドの�
   }
 
   it.each([null, PARENT.id])(
+    "#431 AC-3: データのない問い合わせにはリアクションを書かない（親のID %s）",
+    async (parentMessageId) => {
+      const client = newClient();
+      const roomKey = messageKeys.room(ROOM_ID);
+      const threadKey = messageKeys.thread(PARENT.id);
+      for (const queryKey of [roomKey, threadKey])
+        client.getQueryCache().build(client, { queryKey });
+      const room = client.getQueryState(roomKey);
+      const thread = client.getQueryState(threadKey);
+      expect(room?.status).toBe("pending");
+      expect(thread?.status).toBe("pending");
+      await replaceMessageReactions(
+        client,
+        { roomId: ROOM_ID, parentMessageId },
+        parentMessageId === null ? PARENT.id : REPLY.id,
+        NEW,
+        captureSession(client),
+      );
+      expect(client.getQueryState(roomKey)).toBe(room);
+      expect(client.getQueryState(threadKey)).toBe(thread);
+    },
+  );
+
+  it.each([null, PARENT.id])(
     "#431 AC-1: セッションが替わったら正常な問い合わせにも書かない（親のID %s）",
     async (parentMessageId) => {
       const client = newClient();

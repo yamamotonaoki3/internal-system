@@ -38,6 +38,7 @@ const ATTACHMENT = {
   size: 10,
 } as const;
 const PARENT = message(431, { replyCount: 1, attachments: [ATTACHMENT] });
+const OTHER_POST = message(432, { replyCount: 3 });
 const REPLY_BODY = "[UNIT_TEST]返信の本文";
 const REPLY = reply(PARENT, 1, { body: REPLY_BODY });
 const EDITED = "[UNIT_TEST]編集した本文";
@@ -227,7 +228,7 @@ function respondToReads(caseId: string | null) {
         return apiErrorResponse(reads.room.status, "TEST_ERROR", ERROR_TEXT);
       const after = new URL(request.url).searchParams.has("after");
       return HttpResponse.json({
-        items: after ? [] : [PARENT],
+        items: after ? [] : [OTHER_POST, PARENT],
         nextCursor: null,
         hasMore: false,
       });
@@ -341,6 +342,7 @@ function expectApplied(
     expect(view.queryByRole("link", { name: ATTACHMENT.name })).toBeNull();
   } else if (operation === "postReply") {
     expect(view.getByRole("button", { name: /返信 2 件/ })).toBeTruthy();
+    expect(view.getByRole("button", { name: /返信 3 件/ })).toBeTruthy();
   } else {
     const thread = client.getQueryData<ThreadRepliesData>(KEYS.thread);
     const messages = client.getQueryData<RoomMessage[]>(KEYS.room);
@@ -364,6 +366,73 @@ beforeEach(() =>
   }),
 );
 afterEach(() => vi.useRealTimers());
+
+it("#431 AC-3: 返信先の部屋の問い合わせにデータがなければ、返信成功後に件数を作らない", async () => {
+  const client = newClient();
+  client.getQueryCache().build(client, { queryKey: KEYS.room });
+  const before = client.getQueryState(KEYS.room);
+  expect(before?.status).toBe("pending");
+  const { action } = await setup("postReply", [], { client });
+  await action.send();
+  await action.finish();
+  expect(client.getQueryState(KEYS.room)).toBe(before);
+});
+
+it.each(CASES)(
+  "#431 AC-3: $title は取り消し直後に次の取得が始まっても、正常なデータに反映する",
+  async ({ operation, destination }) => {
+    const { client, action } = await setup(operation, [destination]);
+    const queryKey = KEYS[destination];
+    const otherKey = ["testuser_431", "別の取得"];
+    const otherResponse = deferred();
+    const other = client
+      .fetchQuery({
+        queryKey: otherKey,
+        queryFn: async () => {
+          await otherResponse.promise;
+          return "[UNIT_TEST]別の取得の結果";
+        },
+      })
+      .then(
+        () => "success",
+        () => "cancelled",
+      );
+    const nextResponse = deferred();
+    let next: Promise<unknown> | undefined;
+    const cancel = client.cancelQueries.bind(client);
+    // 取り消しの完了と操作結果の反映の間に、次の取得が始まる順序に固定する。
+    const cancellation = vi
+      .spyOn(client, "cancelQueries")
+      .mockImplementation(async (filters, options) => {
+        await cancel(filters, options);
+        if (filters?.queryKey?.[1] === destination) {
+          next = client.fetchQuery({
+            queryKey,
+            queryFn: async () => {
+              await nextResponse.promise;
+              return client.getQueryData(queryKey);
+            },
+          });
+        }
+      });
+    try {
+      await action.send();
+      await action.finish();
+      expect(client.getQueryState(queryKey)).toMatchObject({
+        status: "success",
+        fetchStatus: "fetching",
+      });
+      expect(client.getQueryState(otherKey)?.fetchStatus).toBe("fetching");
+      expectApplied(client, destination, operation);
+    } finally {
+      cancellation.mockRestore();
+      otherResponse.release();
+      nextResponse.release();
+      await next;
+      await expect(other).resolves.toBe("success");
+    }
+  },
+);
 
 it.each(CASES)(
   "#431 AC-1・AC-2: $title の処理が終わっても取得の404を保つ",
