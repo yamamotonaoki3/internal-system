@@ -36,7 +36,11 @@ import { server } from "./test/server";
 import {
   DISPLAY_PRIVATE,
   DISPLAY_SECRET,
+  holdDisplayResponse,
+  sectionOf,
+  watchSidebarLinks,
 } from "./test/channel-folder-display-harness";
+import { channelItem } from "./test/channel-handlers";
 import { threadItem } from "./test/thread-handlers";
 import {
   disposeUserSwitchApps,
@@ -1263,3 +1267,119 @@ it.each(["direct", "remove-then-set", "refetch"] as const)(
     }
   },
 );
+
+it("#430 AC-1: T-21 利用者切り替え後、参加中の一覧が出た確定から新しい自部署のリンクが1件あり、前の利用者の行は出ない", async () => {
+  stubs.setDesktop(true);
+  const world = respondWorld(USER_A);
+  const departments = {
+    a: { id: FOLDER_DEPARTMENT.id, name: "[UNIT_TEST]切替前の所属" },
+    b: { id: OTHER_FOLDER_DEPARTMENT.id, name: "[UNIT_TEST]切替後の所属" },
+  };
+  const aFolder = channelFolder(430, {
+    name: "[UNIT_TEST]切替前の並び",
+    channels: [DISPLAY_PRIVATE],
+  });
+  const bChannel = folderChannel(431, { name: "[UNIT_TEST]切替後の参加中" });
+  const bFolder = channelFolder(431, {
+    name: "[UNIT_TEST]切替後の並び",
+    channels: [bChannel],
+  });
+  const company = channelItem("432", {
+    name: "[UNIT_TEST]切替後の全社",
+    joined: true,
+  });
+  const bJoined = channelItem("431", {
+    ...bChannel,
+    roomId: bChannel.id,
+    departmentId: departments.b.id,
+    departmentName: departments.b.name,
+  });
+  const firstJoined = holdDisplayResponse(() =>
+    HttpResponse.json({ items: [bJoined, company], nextCursor: null }),
+  );
+  const folders = holdDisplayResponse(() => folderPage([bFolder]));
+  server.use(
+    http.get("/api/me/profile", () => {
+      const user = world.user;
+      if (user === null) return unauthenticated();
+      return HttpResponse.json({
+        ...user,
+        legalName: "testuser_430_switch",
+        email: "testuser_430_switch@example.com",
+        jobTitle: null,
+        extension: null,
+        department: user === USER_A ? departments.a : departments.b,
+        status: { kind: "available", returnAt: null, message: null },
+      });
+    }),
+    http.get("/api/channels", () =>
+      world.user === USER_B
+        ? firstJoined.respond()
+        : HttpResponse.json({
+            items: [
+              channelItem("430", {
+                ...DISPLAY_PRIVATE,
+                roomId: DISPLAY_PRIVATE.id,
+                departmentId: departments.a.id,
+                departmentName: departments.a.name,
+              }),
+            ],
+            nextCursor: null,
+          }),
+    ),
+  );
+  respondFolderLists({
+    normal: (url) =>
+      url.pathname.includes(departments.b.id)
+        ? folders.respond()
+        : folderPage([aFolder]),
+    manage: () => folderPage(),
+  });
+  const menuName = "メインメニュー";
+  const links = watchSidebarLinks(company.name, [bChannel.name], menuName);
+  const app = renderUserSwitchApp("/", {
+    needles: [departments.a.name, aFolder.name, DISPLAY_PRIVATE.name],
+    linkWatch: links,
+  });
+  const switchGate = deferred();
+  const ownLabel = `自部署のチャンネル（${departments.b.name}）`;
+  const menu = () => screen.getByRole("navigation", { name: menuName });
+  try {
+    await screen.findByRole("navigation", { name: menuName });
+    await within(menu()).findByText(aFolder.name);
+    await within(
+      sectionOf(`自部署のチャンネル（${departments.a.name}）`, menu()),
+    ).findByRole("link", {
+      name: DISPLAY_PRIVATE.name,
+    });
+    await waitFor(() => expect(app.client.isFetching()).toBe(0));
+
+    app.watch.arm();
+    await switchToB(app, world, "refetch", switchGate);
+    switchGate.release();
+    await waitFor(() =>
+      expect(within(menu()).getByText(ownLabel)).toBeTruthy(),
+    );
+    await waitFor(() => expect(folders.requests()).toBe(1));
+
+    firstJoined.release();
+    const joined = within(sectionOf("参加中のチャンネル", menu()));
+    await joined.findByRole("link", { name: company.name });
+    expect(joined.getByRole("link", { name: bChannel.name })).toBeTruthy();
+
+    folders.release();
+    const own = within(sectionOf(ownLabel, menu()));
+    await own.findByRole("link", { name: bChannel.name });
+    expect(joined.queryByRole("link", { name: bChannel.name })).toBeNull();
+    await waitFor(() => expect(app.client.isFetching()).toBe(0));
+    expect(links.commits()).toBeGreaterThan(0);
+    expect(links.violations).toEqual([]);
+    expect(app.watch.commits()).toBeGreaterThan(0);
+    expect(app.watch.hits).toEqual([]);
+  } finally {
+    folders.release();
+    firstJoined.release();
+    switchGate.release();
+    await app.client.cancelQueries();
+  }
+});

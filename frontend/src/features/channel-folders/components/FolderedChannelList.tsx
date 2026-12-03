@@ -4,6 +4,7 @@ import { useSession, useSignedInUserId } from "../../auth";
 import { RoomLinkLabel } from "../../unread";
 import type { FolderChannel } from "../api/channel-folder-api";
 import { describeError } from "../describe-error";
+import { folderDisplayRows } from "../folder-display-rows";
 import { useChannelFolders } from "../hooks/useChannelFolders";
 import { FolderChannelBrowseRow } from "./FolderChannelBrowseRow";
 
@@ -24,10 +25,15 @@ type FolderedChannelListProps = DisplayProps & { scope: string };
 function ChannelRows({
   channels,
   display,
+  showEmpty,
 }: {
   channels: FolderChannel[];
   display: DisplayProps;
+  showEmpty?: boolean;
 }) {
+  if (showEmpty && channels.length === 0)
+    return <p className="px-3 text-sm">チャンネルがありません</p>;
+
   return (
     <ul>
       {channels.map((channel) =>
@@ -84,26 +90,46 @@ export function FolderedChannelList(props: FolderedChannelListProps) {
     session.data?.user.id === signedInUserId ? signedInUserId : undefined;
   // 社員の表示には管理用の応答を使わず、キャッシュも通常用に限定する。
   const list = useChannelFolders(userId, props.scope, "normal");
-  if (session.isError || list.isError)
-    return (
+  return (
+    <FolderedChannelListView
+      {...props}
+      list={list}
+      userId={userId}
+      sessionError={session.error}
+    />
+  );
+}
+
+export function FolderedChannelListView({
+  list,
+  userId,
+  sessionError,
+  ...props
+}: DisplayProps & {
+  list: ReturnType<typeof useChannelFolders>;
+  userId: string | undefined;
+  sessionError: Error | null;
+}) {
+  const error = sessionError ?? list.error;
+  const alert =
+    error !== null ? (
       <p role="alert" className="px-3 text-sm text-danger">
-        {describeError(session.error ?? list.error)}
+        {describeError(error)}
       </p>
-    );
-  if (userId === undefined || list.isPending)
+    ) : null;
+  if (userId === undefined || list.data === undefined)
     return (
-      <p className="px-3 text-sm">
-        {props.variant === "sidebar"
-          ? "自部署のチャンネルを読み込み中です"
-          : "読み込み中です"}
-      </p>
+      alert ?? (
+        <p className="px-3 text-sm">
+          {props.variant === "sidebar"
+            ? "自部署のチャンネルを読み込み中です"
+            : "読み込み中です"}
+        </p>
+      )
     );
 
-  const folders = list.data.pages
-    .flatMap((page) => page.items)
-    .sort((a, b) => a.sortOrder - b.sortOrder);
-  // 2ページ目以降はフォルダなしが空なので、最初のページだけから読む。
-  const unfiled = list.data.pages[0].unfiledChannels;
+  const { folders, unfiled } = folderDisplayRows(list.data.pages);
+  folders.sort((a, b) => a.sortOrder - b.sortOrder);
   const announcements = unfiled.filter(
     (channel) => channel.purpose === "announcement",
   );
@@ -111,30 +137,29 @@ export function FolderedChannelList(props: FolderedChannelListProps) {
     (channel) => channel.purpose !== "announcement",
   );
   if (folders.length === 0 && unfiled.length === 0 && !list.hasNextPage)
-    return <p className="px-3 text-sm">チャンネルはありません</p>;
+    return alert ?? <p className="px-3 text-sm">チャンネルはありません</p>;
 
   return (
     <div>
+      {alert}
       <ChannelRows channels={announcements} display={props} />
       {folders.map((folder) => (
         <div key={folder.id} className="mb-4">
           <FolderHeading name={folder.name} variant={props.variant} />
-          {folder.channels.length === 0 ? (
-            <p className="px-3 text-sm">チャンネルがありません</p>
-          ) : (
-            <ChannelRows channels={folder.channels} display={props} />
-          )}
+          <ChannelRows channels={folder.channels} display={props} showEmpty />
         </div>
       ))}
       <FolderHeading name="フォルダなし" variant={props.variant} />
-      <ChannelRows channels={otherUnfiled} display={props} />
+      <ChannelRows channels={otherUnfiled} display={props} showEmpty />
       {list.hasNextPage && (
         <Button
           variant="ghost"
           disabled={list.isFetchingNextPage}
           onClick={() => void list.fetchNextPage()}
         >
-          さらに表示
+          {props.variant === "sidebar"
+            ? "自部署のチャンネルをさらに表示"
+            : "さらに表示"}
         </Button>
       )}
     </div>

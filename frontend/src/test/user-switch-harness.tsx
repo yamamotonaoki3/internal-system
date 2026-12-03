@@ -27,6 +27,7 @@ import {
   setSessionUserMismatchHandler,
   setUnauthenticatedHandler,
 } from "../services/api-client";
+import type { watchSidebarLinks } from "./channel-folder-display-harness";
 import { createRenderWatch, type RenderWatch } from "./render-watch";
 
 const disposers: (() => void)[] = [];
@@ -54,6 +55,7 @@ export function renderUserSwitchApp(
   options: {
     needles: readonly string[];
     client?: QueryClient;
+    linkWatch?: ReturnType<typeof watchSidebarLinks>;
     /** #298：main.tsx と同じく、ルーターを読み込み直しの境界（AccessLossBoundary）で包む（覆い・hidden・inert を確かめるテストだけ） */
     boundary?: boolean;
   },
@@ -101,15 +103,19 @@ export function renderUserSwitchApp(
   const watch: RenderWatch = createRenderWatch(options.needles);
   const user = userEvent.setup();
   const routed = <RouterProvider router={router} />;
+  const content = (
+    <QueryClientProvider client={client}>
+      {options.boundary === true ? (
+        <AccessLossBoundary>{routed}</AccessLossBoundary>
+      ) : (
+        routed
+      )}
+    </QueryClientProvider>
+  );
+  const WatchLinks = options.linkWatch?.Watch;
   render(
     <watch.Watch>
-      <QueryClientProvider client={client}>
-        {options.boundary === true ? (
-          <AccessLossBoundary>{routed}</AccessLossBoundary>
-        ) : (
-          routed
-        )}
-      </QueryClientProvider>
+      {WatchLinks === undefined ? content : <WatchLinks>{content}</WatchLinks>}
     </watch.Watch>,
   );
   return { client, router, user, watch };
