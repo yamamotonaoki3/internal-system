@@ -1,4 +1,4 @@
-import { QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   renderHook,
@@ -215,6 +215,7 @@ it("#436 S-07 FE-16b: 古い返信を繰り返し反映しても2秒以内に新
       pending.resolve(page([reply(PARENT, 49 - index)], `old-${index + 2}`));
       await waitFor(() => expect(cursors).toHaveLength(index + 2));
     }
+    const published = Date.now();
     await advance(Math.max(0, started + 2_000 - Date.now()));
     await waitFor(() => expect(pollTimes).toHaveLength(1));
     expect(pollTimes[0]).toBeLessThanOrEqual(started + 2_000);
@@ -234,6 +235,7 @@ it("#436 S-07 FE-16b: 古い返信を繰り返し反映しても2秒以内に新
         { parentMessageId: PARENT.id, lastReadMessageId: latest.id },
       ]),
     );
+    expect(Date.now() - published).toBeLessThanOrEqual(2_000);
     await waitFor(() => expect(cursors).toHaveLength(5));
     older[4]?.resolve(page([OLDER]));
     expect(await screen.findByText(OLDER.body ?? "")).toBeDefined();
@@ -241,6 +243,28 @@ it("#436 S-07 FE-16b: 古い返信を繰り返し反映しても2秒以内に新
     for (const pending of older) pending.resolve(page([]));
     fresh.resolve(page([]));
     vi.useRealTimers();
+  }
+});
+
+it("#436 2-8 AC-3・AC-5 FE-16: 通常の取得の再開を待つ間、自動取得を止めて再試行を案内する", async () => {
+  const pending = deferred<Response>();
+  const cursors = respond(() => pending.promise);
+  const { client } = open(OLDER.id);
+  const key = ["messages", "thread", PARENT.id];
+  try {
+    await waitFor(() => expect(cursors).toEqual([FIRST_CURSOR]));
+    act(() => onlineManager.setOnline(false));
+    await act(() => client.refetchQueries({ queryKey: key, exact: true }));
+    expect(client.getQueryState(key)?.fetchStatus).toBe("paused");
+    pending.resolve(page([OLDER], "old-2"));
+    expect(
+      await screen.findByText(/最新の状態を確かめられないため/),
+    ).toBeDefined();
+    expect(screen.queryByText(OLDER.body ?? "")).toBeNull();
+    expect(cursors).toEqual([FIRST_CURSOR]);
+  } finally {
+    pending.resolve(page([]));
+    await act(async () => onlineManager.setOnline(true));
   }
 });
 
