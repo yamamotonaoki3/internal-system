@@ -1,4 +1,6 @@
 import { env } from "cloudflare:workers";
+import { deletePurgedRow } from "../src/db/attachment-delete.sql";
+import { withDatabase } from "../src/db/database";
 import { apiRequest, insertReadyUser } from "./api-request";
 import { insertClient } from "./case-request-fixtures";
 import { joinedAt, seedCase } from "./case-fixtures";
@@ -20,6 +22,10 @@ export const ITEMS = "/api/me/personal-items";
 export const FOLDERS = "/api/me/personal-folders";
 export const TAG = "[UNIT_TEST]420 ";
 export const AT = "2026-12-03T00:00:00.000Z";
+
+export function purgePersonalAttachment(attachmentId: string) {
+  return withDatabase(env, (db) => deletePurgedRow(db, attachmentId));
+}
 
 async function person(suffix: string, department: string) {
   const login = `testuser_420_${suffix}`;
@@ -156,7 +162,7 @@ export async function cleanupPersonalSpace() {
   ]);
 }
 
-export const itemList = (folderId = "none") => `${ITEMS}?folderId=${folderId}`;
+export const itemList = (folder = "none") => `${ITEMS}?folder=${folder}`;
 
 export function register(
   token: string,

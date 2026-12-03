@@ -7,6 +7,7 @@ import {
   seedPeople,
   seedTargets,
 } from "../../test/personal-space-fixtures";
+import { insertMessageRow } from "../../test/related-reads-fixtures";
 import { testId } from "../../test/role-fixtures";
 import { withDatabase } from "./database";
 import { personalTargetStatusSql } from "./personal-item.sql";
@@ -17,6 +18,33 @@ beforeEach(async () => {
 });
 afterEach(cleanupPersonalSpace);
 
+it("#420 2-8 AC-5: チャンネルの用途が通常でも、案件の部屋の投稿には案件の閲覧権限が必要", async () => {
+  const { project } = await seedTargets(people);
+  const userId = people.a.userId;
+  const roomId = project.roomId;
+  const id = testId("420CASEPOST");
+  await insertMessageRow({ id, roomId, senderId: userId });
+  await env.DB.prepare("UPDATE channels SET purpose = ? WHERE room_id = ?")
+    .bind("normal", roomId)
+    .run();
+
+  const read = (includeCase: boolean) =>
+    withDatabase(env, (db) =>
+      db.get(
+        sql`SELECT ${personalTargetStatusSql(
+          {
+            targetType: "message",
+            targetId: sql`${id}`,
+            accessRoomId: sql`${roomId}`,
+          },
+          userId,
+          { includeDirect: true, includeCase },
+        )} AS status`,
+      ),
+    );
+  expect(await read(true)).toEqual({ status: "available" });
+  expect(await read(false)).toEqual({ status: "inaccessible" });
+});
 it("#420 2-8 AC-5・AC-6・AC-8: SQL は部屋と資格を元の削除より先に判定する", async () => {
   const t = await seedTargets(people);
   const { a, b, owner, admin } = people;

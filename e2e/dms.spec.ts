@@ -378,7 +378,7 @@ test("#136 AC-1（1-2 AC-6）・AC-3（C-168(2)(5)(6)）: 無効な相手との 
   await expect(log).toContainText("退職者");
   // 上部：表示名と「退職者」。プロフィール（カード）のボタン・リンクは出さない
   await expect(main).toContainText(NAME_RETIRED);
-  const registerName = `${NAME_RETIRED}との会話を整理スペースに登録`;
+  const registerName = "この会話を整理スペースに登録";
   await expect(registerButton(main, registerName)).toHaveCount(1);
   await expect(
     main

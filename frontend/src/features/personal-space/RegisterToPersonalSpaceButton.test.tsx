@@ -46,11 +46,11 @@ it.each([
     const button = screen.getByRole("button", {
       name: "チャンネル「テスト対象」を整理スペースに登録",
     });
-    expect(button).not.toHaveAttribute("aria-pressed");
+    expect(button.hasAttribute("aria-pressed")).toBe(false);
     expect(sent).toBe(0);
     await user.click(button);
     await waitFor(() => expect(sent).toBe(1));
-    expect(button).toBeDisabled();
+    expect(button.matches(":disabled")).toBe(true);
     response.release(
       status === 404
         ? HttpResponse.json(
@@ -69,8 +69,9 @@ it.each([
           ),
     );
     expect(
-      await screen.findByRole(status === 404 ? "alert" : "status"),
-    ).toHaveTextContent(text);
+      (await screen.findByRole(status === 404 ? "alert" : "status"))
+        .textContent,
+    ).toContain(text);
     if (status === 404) expect(invalidate).not.toHaveBeenCalled();
     else
       expect(invalidate).toHaveBeenCalledWith({ queryKey: ["personal-space"] });

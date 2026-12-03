@@ -19,6 +19,12 @@ it("#420 2-8 AC-2: 同じフォルダでカーソルから登録 ID を読める
   }
 });
 
+it("#420 2-8 AC-2: 不正な登録 ID から続きのカーソルを作らない", () => {
+  expect(() => createPersonalItemCursor("none", { id: "invalid" })).toThrow(
+    "登録 ID の形式が不正です",
+  );
+});
+
 it("#420 2-8 AC-2: 異なるフォルダや非文字列の境界はカーソルの入力エラー", () => {
   for (const [v, scope] of [
     [folder, "none"],
@@ -28,10 +34,17 @@ it("#420 2-8 AC-2: 異なるフォルダや非文字列の境界はカーソル�
   ] as const) {
     const cursor = decodeCursor(btoa(JSON.stringify({ v, id })));
     expect(() => readPersonalItemCursor(cursor, scope)).toThrow(
-      expect.objectContaining({ code: "VALIDATION_ERROR", fields: ["cursor"] }),
+      expect.objectContaining({
+        code: "VALIDATION_ERROR",
+        message: "入力内容を確かめてください",
+        details: { fields: ["cursor"] },
+      }),
     );
   }
   expect(() => decodeCursor("壊れたカーソル")).toThrow(
-    expect.objectContaining({ code: "VALIDATION_ERROR", fields: ["cursor"] }),
+    expect.objectContaining({
+      code: "VALIDATION_ERROR",
+      details: { fields: ["cursor"] },
+    }),
   );
 });

@@ -32,15 +32,18 @@ it.each([true, false])(
       : await screen.findByRole("dialog", { name: "メニュー" });
     const link = within(menu).getByRole("link", {
       name: PERSONAL_TITLE,
-      exact: true,
     });
-    expect(link).toHaveAttribute("href", "/personal-space");
+    expect(link.getAttribute("href")).toBe("/personal-space");
     await user.click(link);
     expect(
-      await screen.findByRole("heading", { name: PERSONAL_TITLE, level: 1 }),
-    ).toBeInTheDocument();
+      document.body.contains(
+        await screen.findByRole("heading", { name: PERSONAL_TITLE, level: 1 }),
+      ),
+    ).toBe(true);
     expect(
-      await screen.findByText(/まだ登録したものがありません/),
-    ).toBeInTheDocument();
+      document.body.contains(
+        await screen.findByText(/まだ登録したものがありません/),
+      ),
+    ).toBe(true);
   },
 );

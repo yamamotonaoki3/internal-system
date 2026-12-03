@@ -46,52 +46,58 @@ it("#420 2-8 AC-1・AC-3: 5 種類が登録でき、返信と添付には親の 
   }
   const response = await apiRequest("GET", itemList(), { token });
   expect(response.status).toBe(200);
-  expect(await response.json()).toMatchObject({
-    items: expect.arrayContaining([
-      {
-        targetType: "message",
-        sourceStatus: "available",
-        display: { isReply: true },
-        destination: {
-          roomId: t.privateRoom,
-          roomKind: "channel",
-          messageId: t.message,
-          parentMessageId: t.parent,
-        },
+  const { items } = (await response.json()) as {
+    items: { targetType: string }[];
+  };
+  expect(items).toHaveLength(5);
+  const expected = [
+    {
+      targetType: "message",
+      sourceStatus: "available",
+      display: { isReply: true },
+      destination: {
+        roomId: t.privateRoom,
+        roomKind: "channel",
+        messageId: t.message,
+        parentMessageId: t.parent,
       },
-      {
-        targetType: "file",
-        sourceStatus: "available",
-        display: { name: TAG + "添付.txt" },
-        destination: {
-          messageId: t.message,
-          parentMessageId: t.parent,
-          attachmentId: t.file,
-        },
+    },
+    {
+      targetType: "file",
+      sourceStatus: "available",
+      display: { name: TAG + "添付.txt" },
+      destination: {
+        messageId: t.message,
+        parentMessageId: t.parent,
+        attachmentId: t.file,
       },
-      {
-        targetType: "case",
-        sourceStatus: "available",
-        display: { caseNumber: "XYZ-261117-0420", title: TAG + "案件件名" },
-        destination: { caseId: t.project.id },
+    },
+    {
+      targetType: "case",
+      sourceStatus: "available",
+      display: { caseNumber: "XYZ-261117-0420", title: TAG + "案件件名" },
+      destination: { caseId: t.project.id },
+    },
+    {
+      targetType: "dm",
+      sourceStatus: "available",
+      display: {
+        partnerDisplayName: "testuser_420_b",
+        partnerRetired: false,
       },
-      {
-        targetType: "dm",
-        sourceStatus: "available",
-        display: {
-          partnerDisplayName: "testuser_420_b",
-          partnerRetired: false,
-        },
-        destination: { roomId: t.dm },
-      },
-      {
-        targetType: "channel",
-        sourceStatus: "available",
-        display: { name: TAG + "公開", visibility: "public" },
-        destination: { channelId: t.publicRoom },
-      },
-    ]),
-  });
+      destination: { roomId: t.dm },
+    },
+    {
+      targetType: "channel",
+      sourceStatus: "available",
+      display: { name: TAG + "公開", visibility: "public" },
+      destination: { channelId: t.publicRoom },
+    },
+  ];
+  for (const target of expected)
+    expect(
+      items.find((item) => item.targetType === target.targetType),
+    ).toMatchObject(target);
 });
 
 it("#420 2-8 AC-5・AC-8: 見られない全種類、未投稿の添付、アーカイブ、不存在は同じ 404", async () => {
@@ -115,7 +121,7 @@ it("#420 2-8 AC-5・AC-8: 見られない全種類、未投稿の添付、アー
   ] as const) {
     const denied = await register(token, kind, id);
     expect(denied.status).toBe(404);
-    expect(await denied.json()).toMatchObject(body);
+    expect(await denied.json()).toEqual(body);
   }
   await env.DB.prepare("UPDATE channels SET deleted_at = ? WHERE room_id = ?")
     .bind(AT, t.publicRoom)
@@ -216,6 +222,21 @@ it("#420 2-8 AC-2: 名前は前後空白除去後 1〜50 文字、重複は本�
   }
 });
 
+it("#420 2-8 AC-2: 自分用フォルダのカーソルには名前の比較キーが必要", async () => {
+  const cursor = btoa(JSON.stringify({ v: 2, id: testId("420CURSOR") }));
+  const response = await apiRequest(
+    "GET",
+    `${FOLDERS}?cursor=${encodeURIComponent(cursor)}`,
+    { token: people.a.token },
+  );
+  expect(response.status).toBe(422);
+  expect(await response.json()).toMatchObject({
+    code: "VALIDATION_ERROR",
+    message: "入力内容を確かめてください",
+    fields: ["cursor"],
+  });
+});
+
 it("#420 2-8 AC-2・AC-4: 非公開の一覧に no-store を付け、二ページ目にはフォルダなしの集計を返さない", async () => {
   const { a, department } = people;
   const id = await channel("ページ対象", department);
@@ -247,7 +268,9 @@ it("#420 2-8 AC-2・AC-4: 非公開の一覧に no-store を付け、二ペー�
     nextCursor: null,
   });
   for (const [path, field] of [
-    [ITEMS, "folderId"],
+    [ITEMS, "folder"],
+    [itemList("NONE"), "folder"],
+    [itemList("invalid"), "folder"],
     [`${itemList()}&limit=101`, "limit"],
     [`${itemList()}&cursor=broken`, "cursor"],
   ]) {

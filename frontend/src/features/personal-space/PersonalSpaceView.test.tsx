@@ -1,6 +1,9 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { MemoryRouter } from "react-router";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   installDomStubs,
   renderApp,
@@ -17,6 +20,7 @@ import {
   personalId,
 } from "../../test/personal-space-handlers";
 import { server } from "../../test/server";
+import { PersonalFolderSection } from "./components/PersonalFolderSection";
 
 const PATH = "/personal-space";
 let stubs: ReturnType<typeof installDomStubs>;
@@ -26,6 +30,60 @@ beforeEach(() => {
   respondShellUser();
 });
 afterEach(() => stubs.restore());
+
+it("#420 2-8 AC-2・AC-6: 狭い画面でキーボードから区画の開閉と登録の操作ができる", async () => {
+  stubs.setDesktop(false);
+  const card = channelPersonalItem();
+  mockPersonalLists({ items: () => itemList([card]) });
+  const client = new QueryClient();
+  const user = userEvent.setup();
+  const onRemove = vi.fn();
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <PersonalFolderSection
+          folder={null}
+          userId={personalId(42)}
+          unfiledCount={1}
+          onRename={vi.fn()}
+          onDelete={vi.fn()}
+          onMove={vi.fn()}
+          onRemove={onRemove}
+          busy={false}
+        />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  const toggle = screen.getByRole("button", { name: /フォルダなし/ });
+  await screen.findByRole("link", { name: /個人のチャンネル/ });
+  await user.tab();
+  expect(document.activeElement).toBe(toggle);
+  await user.keyboard("{Enter}");
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  expect(toggle.textContent).toContain("開く");
+  expect(screen.queryByRole("link", { name: /個人のチャンネル/ })).toBeNull();
+
+  await user.keyboard("{Enter}");
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  expect(toggle.textContent).toContain("閉じる");
+  const link = await screen.findByRole("link", { name: /個人のチャンネル/ });
+  await user.tab();
+  expect(document.activeElement).toBe(link);
+  await user.tab();
+  const actions = screen.getByRole("button", {
+    name: /個人のチャンネルの操作/,
+  });
+  expect(document.activeElement).toBe(actions);
+  expect(screen.queryByRole("button", { name: "登録を解除" })).toBeNull();
+  await user.keyboard("{Enter}");
+  const menu = await screen.findByRole("menu");
+  const first = within(menu).getByRole("menuitem", {
+    name: "フォルダを変える",
+  });
+  await waitFor(() => expect(document.activeElement).toBe(first));
+  await user.keyboard("{ArrowDown}{Enter}");
+  expect(onRemove).toHaveBeenCalledWith(card.itemId);
+});
 
 it("#420 2-8 AC-2: 読み込みとエラーを空の一覧と区別し、再試行できる", async () => {
   const response = deferredPersonalResponse();
@@ -41,16 +99,18 @@ it("#420 2-8 AC-2: 読み込みとエラーを空の一覧と区別し、再試�
       { status: 500 },
     ),
   );
-  expect(await screen.findByRole("alert")).toBeInTheDocument();
+  expect(document.body.contains(await screen.findByRole("alert"))).toBe(true);
   expect(screen.queryByText(/まだ登録したものがありません/)).toBeNull();
   await user.click(screen.getByRole("button", { name: "再試行" }));
   expect(
-    await screen.findByText(/まだ登録したものがありません/),
-  ).toBeInTheDocument();
+    document.body.contains(
+      await screen.findByText(/まだ登録したものがありません/),
+    ),
+  ).toBe(true);
 });
 
 it("#420 2-8 AC-2・AC-3・AC-6: 応答順で空のフォルダを描き、見られない登録に元のリンクを出さない", async () => {
-  const ids = [personalId(2), personalId(3)];
+  const ids = [personalId(2), personalId(3)] as const;
   const calls: string[] = [];
   const available = channelPersonalItem();
   const hidden = ["deleted", "inaccessible", "archived"].map(
@@ -66,21 +126,27 @@ it("#420 2-8 AC-2・AC-3・AC-6: 応答順で空のフォルダを描き、見�
     folders: () =>
       folderList(
         [
-          { id: ids[0]!, name: "Z", itemCount: 0 },
-          { id: ids[1]!, name: "A", itemCount: 0 },
+          { id: ids[0], name: "Z", itemCount: 0 },
+          { id: ids[1], name: "A", itemCount: 0 },
         ],
         4,
       ),
     items: (url) => {
-      calls.push(url.searchParams.get("folderId") ?? "欠落");
+      calls.push(url.searchParams.get("folder") ?? "欠落");
       return itemList([available, ...hidden]);
     },
   });
   renderApp(PATH);
-  const main = await screen.findByRole("main");
+  await screen.findByRole("heading", {
+    level: 1,
+    name: "自分専用の整理スペース",
+  });
+  const main = screen.getByRole("main");
   expect(
-    await within(main).findByRole("link", { name: /個人のチャンネル.*開く/ }),
-  ).toHaveAttribute("href", `/channels/${available.targetId}`);
+    (
+      await within(main).findByRole("link", { name: /個人のチャンネル.*開く/ })
+    ).getAttribute("href"),
+  ).toBe(`/channels/${available.targetId}`);
   const headings = within(main)
     .getAllByRole("heading", { level: 2 })
     .map((heading) => heading.textContent);
@@ -95,8 +161,10 @@ it("#420 2-8 AC-2・AC-3・AC-6: 応答順で空のフォルダを描き、見�
     if (card === null) throw new Error("登録カードが見つかりません");
     expect(within(card).queryByRole("link")).toBeNull();
     expect(
-      within(card).getByRole("button", { name: /登録を解除/ }),
-    ).toBeInTheDocument();
+      document.body.contains(
+        within(card).getByRole("button", { name: /登録を解除/ }),
+      ),
+    ).toBe(true);
   }
   expect(calls).toEqual(["none"]);
 });
@@ -127,7 +195,7 @@ it("#420 2-8 AC-2: 作成の入力エラーを名前欄に表示し、送信中�
   await user.type(name, "確認待ち");
   await user.click(save);
   await waitFor(() => expect(attempts).toBe(1));
-  expect(save).toBeDisabled();
+  expect(save.matches(":disabled")).toBe(true);
   pending.release(
     HttpResponse.json(
       { code: "CONFLICT", message: "同じ名前のフォルダがあります" },
@@ -135,9 +203,11 @@ it("#420 2-8 AC-2: 作成の入力エラーを名前欄に表示し、送信中�
     ),
   );
   expect(
-    await dialog.findByText("同じ名前のフォルダがあります"),
-  ).toBeInTheDocument();
-  expect(name).toHaveAttribute("aria-invalid", "true");
+    document.body.contains(
+      await dialog.findByText("同じ名前のフォルダがあります"),
+    ),
+  ).toBe(true);
+  expect(name.getAttribute("aria-invalid")).toBe("true");
 });
 
 it("#420 2-8 AC-2・AC-6: 移動先の次ページを選び、登録解除まで一覧に反映する", async () => {
@@ -164,7 +234,7 @@ it("#420 2-8 AC-2・AC-6: 移動先の次ページを選び、登録解除まで
             "続き",
           ),
     items: (url) =>
-      item && url.searchParams.get("folderId") === (item.folderId ?? "none")
+      item && url.searchParams.get("folder") === (item.folderId ?? "none")
         ? itemList([item])
         : itemList(),
   });
@@ -191,7 +261,9 @@ it("#420 2-8 AC-2・AC-6: 移動先の次ページを選び、登録解除まで
   await screen.findByText("移動しました");
   await user.click(screen.getByRole("button", { name: "さらに表示" }));
   await user.click(await screen.findByRole("button", { name: "登録を解除" }));
-  expect(await screen.findByText("登録を解除しました")).toBeInTheDocument();
+  expect(
+    document.body.contains(await screen.findByText("登録を解除しました")),
+  ).toBe(true);
   expect(
     screen.queryByRole("link", { name: /個人のチャンネル.*開く/ }),
   ).toBeNull();

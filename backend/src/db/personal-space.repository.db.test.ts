@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { apiRequest } from "../../test/api-request";
 import {
   TAG,
@@ -12,6 +12,12 @@ import {
   seedPeople,
   seedTargets,
 } from "../../test/personal-space-fixtures";
+import { testId } from "../../test/role-fixtures";
+import * as ulid from "../lib/ulid";
+import {
+  PersonalFolderNameTakenError,
+  withPersonalSpace,
+} from "./personal-space.repository";
 
 let people: Awaited<ReturnType<typeof seedPeople>>;
 beforeEach(async () => {
@@ -19,6 +25,53 @@ beforeEach(async () => {
 });
 afterEach(cleanupPersonalSpace);
 
+it("#420 2-8 AC-2・AC-4: 名前の重複とほかの DB エラーを区別して原因を保つ", async () => {
+  const name = TAG + "重複の原因";
+  await makeFolder(people.a.token, name);
+  await withPersonalSpace(env, async (repository) => {
+    const duplicate = repository.createFolder(people.a.userId, name);
+    await expect(duplicate).rejects.toBeInstanceOf(
+      PersonalFolderNameTakenError,
+    );
+    await expect(duplicate).rejects.toMatchObject({
+      name: "PersonalFolderNameTakenError",
+      cause: expect.any(Error),
+    });
+
+    const unknown = repository.createFolder(testId("420MISSINGUSER"), name);
+    await expect(unknown).rejects.not.toBeInstanceOf(
+      PersonalFolderNameTakenError,
+    );
+    await expect(unknown).rejects.toMatchObject({
+      cause: expect.objectContaining({
+        message: expect.stringContaining("FOREIGN KEY constraint failed"),
+      }),
+    });
+  });
+});
+
+it("#420 2-8 AC-7: 別の対象で登録 ID が衝突した場合は DB の失敗を伝える", async () => {
+  const { a, department } = people;
+  const before = await channel("既存の対象", department);
+  const next = await channel("別の対象", department);
+  const saved = await makeItem(a.token, "channel", before);
+  const ids = vi.spyOn(ulid, "newUlid").mockReturnValue(saved.itemId);
+  try {
+    await expect(
+      withPersonalSpace(env, (repository) =>
+        repository.registerItem(a.userId, {
+          targetType: "channel",
+          targetId: next,
+          folderId: null,
+          includeDirect: true,
+          includeCase: true,
+        }),
+      ),
+    ).rejects.toThrow(/UNIQUE constraint failed: personal_items\.id/);
+  } finally {
+    ids.mockRestore();
+  }
+});
 it("#420 2-8 AC-4・AC-5: 登録の部屋は元から求め、他人のフォルダへの登録を拒否する", async () => {
   const { a, b } = people;
   const t = await seedTargets(people);

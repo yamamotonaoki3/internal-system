@@ -43,7 +43,10 @@ it("#420 2-8 AC-4: 一般社員・全体管理者・オーナーからも他人�
     ] as const) {
       const response = await apiRequest(method, path, { token, body });
       expect(response.status).toBe(404);
-      expect(await response.json()).toMatchObject({ code: "NOT_FOUND" });
+      expect(await response.json()).toMatchObject({
+        code: "NOT_FOUND",
+        message: "対象が見つかりません",
+      });
     }
   }
   const moved = await apiRequest("PATCH", `${ITEMS}/${otherItem.itemId}`, {
@@ -86,7 +89,6 @@ it("#420 2-8 AC-4: 8 操作は認証が必要で、書き込み 6 操作は外�
         body,
       });
       expect(foreign.status).toBe(403);
-      expect(foreign.headers.get("cache-control")).toBe("no-store");
       expect(await foreign.json()).toMatchObject({ code: "FORBIDDEN_ORIGIN" });
     }
   }

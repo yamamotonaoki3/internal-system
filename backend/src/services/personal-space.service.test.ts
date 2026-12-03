@@ -1,3 +1,4 @@
+import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
 import { AppError } from "../lib/app-error";
 import { testId } from "../../test/role-fixtures";
@@ -5,7 +6,10 @@ import {
   PersonalFolderNameTakenError,
   type PersonalSpaceRepository,
 } from "../db/personal-space.repository";
-import { createPersonalSpaceService } from "./personal-space.service";
+import {
+  createPersonalSpaceService,
+  withPersonalSpaceService,
+} from "./personal-space.service";
 
 const actor = { userId: testId("420ACTOR"), traceId: "unit-test-420" };
 const targetId = testId("420TARGET");
@@ -137,13 +141,45 @@ describe("#420 2-8 AC-4: 整理スペースの操作は本人だけ", () => {
     );
     expect(repository.deleteItem).toHaveBeenCalledWith(actor.userId, itemId);
     const failure = new Error("テスト用の DB エラー");
+    const duplicate = new PersonalFolderNameTakenError(failure);
     repository.createFolder
-      .mockRejectedValueOnce(new PersonalFolderNameTakenError(failure))
+      .mockRejectedValueOnce(duplicate)
       .mockRejectedValueOnce(failure);
     await expect(service.createFolder(actor, name)).rejects.toMatchObject({
       code: "CONFLICT",
       message: "同じ名前のフォルダがあります",
+      cause: duplicate,
     });
     await expect(service.createFolder(actor, name)).rejects.toBe(failure);
+  });
+
+  it("#420 2-8 AC-4: 認可の拒否を本人の ID と照合できる形で記録し、登録対象は記録しない", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    try {
+      await expect(
+        withPersonalSpaceService(env, actor, (service) =>
+          service.registerItem(actor, { targetType: "channel", targetId }),
+        ),
+      ).rejects.toMatchObject({ code: "FORBIDDEN" });
+      const [line] = log.mock.calls.flat();
+      if (typeof line !== "string")
+        throw new Error("認可の拒否が記録されませんでした");
+      expect(JSON.parse(line)).toMatchObject({
+        body: "perm.personal_space.manage.own",
+        trace_id: actor.traceId,
+        user_id: actor.userId,
+        attributes: {
+          log_type: "audit",
+          target: "company",
+          result: "failure",
+          reason: "forbidden",
+        },
+      });
+      expect(log).toHaveBeenCalledTimes(1);
+      expect(line).not.toContain(targetId);
+      expect(line).not.toContain("channel");
+    } finally {
+      log.mockRestore();
+    }
   });
 });

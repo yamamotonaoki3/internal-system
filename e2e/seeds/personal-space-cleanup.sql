@@ -3,6 +3,7 @@ DELETE FROM personal_items WHERE user_id GLOB '01JTE2E420*';
 DELETE FROM personal_folders WHERE user_id GLOB '01JTE2E420*';
 DELETE FROM notifications WHERE user_id GLOB '01JTE2E420*' OR room_id GLOB '01JTE2E420*';
 DELETE FROM read_positions WHERE user_id GLOB '01JTE2E420*' OR room_id GLOB '01JTE2E420*';
+DELETE FROM channel_archive_events WHERE channel_id GLOB '01JTE2E420*';
 DELETE FROM case_departments WHERE case_id GLOB '01JTE2E420*';
 DELETE FROM cases WHERE id GLOB '01JTE2E420*';
 DELETE FROM channel_members WHERE user_id GLOB '01JTE2E420*' OR channel_id GLOB '01JTE2E420*';
@@ -20,6 +21,7 @@ DELETE FROM departments WHERE id GLOB '01JTE2E420*';
 SELECT
   (SELECT count(*) FROM personal_items WHERE user_id GLOB '01JTE2E420*') AS remaining_items,
   (SELECT count(*) FROM personal_folders WHERE user_id GLOB '01JTE2E420*') AS remaining_folders,
+  (SELECT count(*) FROM channel_archive_events WHERE channel_id GLOB '01JTE2E420*') AS remaining_archive_events,
   (SELECT count(*) FROM users WHERE id GLOB '01JTE2E420*') AS remaining_users,
   (SELECT count(*) FROM departments WHERE id GLOB '01JTE2E420*') AS remaining_departments,
   (SELECT count(*) FROM clients WHERE id GLOB '01JTE2E420*') AS remaining_clients,

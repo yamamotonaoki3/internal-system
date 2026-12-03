@@ -9,11 +9,10 @@ import {
   itemList,
   makeFolder,
   makeItem,
+  purgePersonalAttachment,
   seedPeople,
   seedTargets,
 } from "../../test/personal-space-fixtures";
-import { deletePurgedRow } from "../db/attachment-delete.sql";
-import { withDatabase } from "../db/database";
 
 let people: Awaited<ReturnType<typeof seedPeople>>;
 beforeEach(async () => {
@@ -49,7 +48,7 @@ it("#420 2-8 AC-6: 添付の後始末の前後で、削除の事実は閲覧資�
   };
   await expectStatus(a.token, "deleted");
   await expectStatus(owner.token, "inaccessible");
-  expect(await withDatabase(env, (db) => deletePurgedRow(db, t.file))).toBe(1);
+  expect(await purgePersonalAttachment(t.file)).toBe(1);
   await expectStatus(a.token, "deleted");
   await expectStatus(owner.token, "inaccessible");
 });

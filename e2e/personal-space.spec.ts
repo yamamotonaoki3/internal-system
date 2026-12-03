@@ -35,6 +35,7 @@ async function cleanup() {
   for (const resource of [
     "items",
     "folders",
+    "archive_events",
     "users",
     "departments",
     "clients",
@@ -80,14 +81,12 @@ test("#420 2-8 AC-1・AC-2・AC-3・AC-4・AC-6・AC-7・AC-8: 3 種類を登録
     {
       path: `/channels/${CHANNEL}`,
       label: `チャンネル「${CHANNEL_NAME}」`,
-      name: CHANNEL_NAME,
     },
     {
       path: `/dms/${DM}`,
-      label: "e2euser_420_bとの会話",
-      name: "e2euser_420_b",
+      label: "この会話",
     },
-    { path: `/cases/${CASE}`, label: `案件「${CASE_NAME}」`, name: CASE_NAME },
+    { path: `/cases/${CASE}`, label: `案件「${CASE_NAME}」` },
   ];
   for (const { path, label } of entries) {
     await page.goto(path);
@@ -107,7 +106,7 @@ test("#420 2-8 AC-1・AC-2・AC-3・AC-4・AC-6・AC-7・AC-8: 3 種類を登録
   await dialog.getByRole("button", { name: "作成する" }).click();
   const caseCard = main
     .locator("li")
-    .filter({ has: main.locator(`a[href="/cases/${CASE}"]`) })
+    .filter({ has: page.locator(`a[href="/cases/${CASE}"]`) })
     .last();
   await caseCard.getByRole("button", { name: "フォルダを変える" }).click();
   await dialog.getByLabel(FOLDER, { exact: true }).check();
@@ -185,7 +184,7 @@ test("#420 2-8 AC-1・AC-2・AC-3・AC-4・AC-6・AC-7・AC-8: 3 種類を登録
     await expect(main).not.toContainText(CHANNEL_NAME);
     await main
       .locator("li")
-      .filter({ has: main.getByText("閲覧できません", { exact: true }) })
+      .filter({ has: page.getByText("閲覧できません", { exact: true }) })
       .last()
       .getByRole("button", { name: "登録を解除" })
       .click();
