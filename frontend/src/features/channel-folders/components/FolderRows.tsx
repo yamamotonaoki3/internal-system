@@ -5,7 +5,7 @@ import type {
   FolderChannel,
   MoveDirection,
 } from "../api/channel-folder-api";
-import { RowActionsMenu } from "./RowActionsMenu";
+import { RowActionsMenu } from "../../../components/RowActionsMenu";
 
 export type FolderWithChannels = ChannelFolder & { channels: FolderChannel[] };
 export type FolderTarget = {

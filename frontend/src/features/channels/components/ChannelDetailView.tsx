@@ -9,6 +9,7 @@ import { Button } from "../../../components/Button";
 import { useSession } from "../../auth";
 import { StartDmButton } from "../../dms";
 import { RoomMessages } from "../../messages";
+import { RegisterToPersonalSpaceButton } from "../../personal-space";
 import { ThreadLayout, useThreadParam } from "../../threads";
 import { useMarkRoomRead } from "../../unread";
 import type { ChannelDetail } from "../api/channel-api";
@@ -49,14 +50,22 @@ export function ChannelDetailView({ channelId }: { channelId: string }) {
   return (
     <ThreadLayout roomId={data.roomId}>
       <section className="mx-auto w-full min-w-0 max-w-3xl flex-1 rounded-lg bg-surface p-4 md:p-6">
-        <div className="mb-2 flex items-start justify-between gap-2">
+        <div className="mb-2 flex flex-wrap items-start justify-between gap-2">
           <h1 className="text-2xl font-bold">{data.name}</h1>
-          <ChannelManageMenu
-            channel={data}
-            onArchived={() =>
-              void navigate("/channels", { state: CHANNEL_ARCHIVED_STATE })
-            }
-          />
+          <div className="flex flex-wrap items-start gap-2">
+            <RegisterToPersonalSpaceButton
+              key={data.id}
+              targetType="channel"
+              targetId={data.id}
+              targetLabel={`チャンネル「${data.name}」`}
+            />
+            <ChannelManageMenu
+              channel={data}
+              onArchived={() =>
+                void navigate("/channels", { state: CHANNEL_ARCHIVED_STATE })
+              }
+            />
+          </div>
         </div>
         <p className="mb-4 text-sm text-text-muted">
           {data.visibility === "private"

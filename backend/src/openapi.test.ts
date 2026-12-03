@@ -41,6 +41,10 @@ import { dmRoutes } from "./routes/dms";
 import { meRoutes } from "./routes/me";
 import { messageItemRoutes, messageRoutes } from "./routes/messages";
 import { notificationRoutes } from "./routes/notifications";
+import {
+  personalFolderRoutes,
+  personalItemRoutes,
+} from "./routes/personal-space";
 import { readPositionRoutes } from "./routes/read-positions";
 import {
   adminRetirementRequestRoutes,
@@ -68,6 +72,8 @@ const app = createApp({
     { path: "/api/me/unread", app: unreadRoutes() },
     // #137：スレッド一覧（EP-3-08）。index.ts と同じく /api/me より前に組み込む
     { path: "/api/me/threads", app: threadRoutes() },
+    { path: "/api/me/personal-items", app: personalItemRoutes() },
+    { path: "/api/me/personal-folders", app: personalFolderRoutes() },
     { path: "/api/me", app: meRoutes(unusedDb) },
     { path: "/api/admin/clients", app: adminClientRoutes() },
     // #199：アカウントの発行と一覧。index.ts と同じパスに組み込む
@@ -1792,8 +1798,8 @@ describe("#298 AC-9 API の仕様書：利用者の食い違い（SESSION_USER_M
     ).toContain("X-Expected-User-Id");
   });
 
-  it("#298 AC-9・#418 2-7 AC-1: 全118操作に 409 があり、SESSION_USER_MISMATCH を説明している", () => {
-    expect(operations).toHaveLength(118);
+  it("#298 AC-9・#418 2-7 AC-1・#420 2-8 AC-4: 全126操作に 409 があり、SESSION_USER_MISMATCH を説明している", () => {
+    expect(operations).toHaveLength(126);
     const missing = operations
       .filter(({ name }) => !text409(name).includes("SESSION_USER_MISMATCH"))
       .map(({ name }) => name);

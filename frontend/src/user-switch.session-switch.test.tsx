@@ -32,6 +32,14 @@ import {
 import { dmDetail, dmItem, dmRoomId } from "./test/dm-handlers";
 import { message, reply, type TestMessage } from "./test/message-handlers";
 import { createRenderWatch } from "./test/render-watch";
+import {
+  PERSONAL_FOLDERS,
+  PERSONAL_ITEMS,
+  channelPersonalItem,
+  folderList as personalFolderList,
+  itemList as personalItemList,
+  personalId,
+} from "./test/personal-space-handlers";
 import { server } from "./test/server";
 import {
   DISPLAY_PRIVATE,
@@ -1267,6 +1275,48 @@ it.each(["direct", "remove-then-set", "refetch"] as const)(
     }
   },
 );
+
+it("#420 2-8 AC-4: S-33 の利用者が替わると他人の名前と登録を一度も描かない", async () => {
+  stubs.setDesktop(true);
+  const world = respondWorld(USER_A);
+  const gate = deferred();
+  const folderName = "[UNIT_TEST] 切り替え前だけのフォルダ";
+  const itemName = "[UNIT_TEST] 切り替え前だけのチャンネル";
+  server.use(
+    http.get(PERSONAL_FOLDERS, async () => {
+      if (world.user === USER_A)
+        return personalFolderList(
+          [{ id: personalId(37), name: folderName, itemCount: 0 }],
+          1,
+        );
+      await gate.promise;
+      return personalFolderList();
+    }),
+    http.get(PERSONAL_ITEMS, () =>
+      personalItemList(
+        world.user === USER_A ? [channelPersonalItem(itemName)] : [],
+      ),
+    ),
+  );
+  const app = renderUserSwitchApp("/personal-space", {
+    needles: [folderName, itemName],
+  });
+  try {
+    await screen.findByText(folderName, { exact: false });
+    await screen.findByRole("link", { name: /切り替え前だけのチャンネル/ });
+    app.watch.arm();
+    await switchToB(app, world, "direct", gate);
+    gate.release();
+    await screen.findByText(/まだ登録したものがありません/);
+    expect(app.watch.commits()).toBeGreaterThan(0);
+    expect(app.watch.hits).toEqual([]);
+    expect(shows(folderName)).toBe(false);
+    expect(shows(itemName)).toBe(false);
+  } finally {
+    gate.release();
+    await app.client.cancelQueries();
+  }
+});
 
 it("#430 AC-1: T-21 利用者切り替え後、参加中の一覧が出た確定から新しい自部署のリンクが1件あり、前の利用者の行は出ない", async () => {
   stubs.setDesktop(true);

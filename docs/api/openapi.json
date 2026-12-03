@@ -12,6 +12,759 @@
     }
   ],
   "paths": {
+    "/api/me/personal-items": {
+      "get": {
+        "operationId": "listPersonalItems",
+        "summary": "フォルダ内の自分の登録を取得する",
+        "description": "本人の登録を登録 ID の降順で取得する。カーソルは同じフォルダでのみ使える。閲覧資格を先に判定し、資格があるときにだけ元の削除を知らせる。アーカイブで開けない場合は archived を返す。",
+        "parameters": [
+          {
+            "name": "folder",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                },
+                {
+                  "const": "none"
+                }
+              ]
+            },
+            "description": "本人のフォルダの ID。フォルダなしは none。"
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 1024
+            },
+            "description": "前のページの nextCursor"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "本人の登録の一覧",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonalSpaceItemPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "R-75 がない（FORBIDDEN）、またはパスワード変更が必要（PASSWORD_CHANGE_REQUIRED）。",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "対象が見つからないか、現在の利用者には閲覧・操作できない（NOT_FOUND）。",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "$ref": "#/components/responses/SessionUserMismatch"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          }
+        }
+      },
+      "post": {
+        "operationId": "registerPersonalItem",
+        "summary": "対象を本人の整理スペースに登録する",
+        "description": "登録できるのは現在閲覧できる対象だけ。案件は参加者に限る。登録済みなら元の登録先を維持する。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "targetType",
+                  "targetId"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "targetType": {
+                    "type": "string",
+                    "enum": [
+                      "channel",
+                      "file",
+                      "message",
+                      "case",
+                      "dm"
+                    ]
+                  },
+                  "targetId": {
+                    "type": "string",
+                    "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                  },
+                  "folderId": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "登録済み。alreadyRegistered は true。",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonalSpaceRegistration"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "新規登録。alreadyRegistered は false。",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonalSpaceRegistration"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "R-75 がない（FORBIDDEN）、パスワード変更が必要（PASSWORD_CHANGE_REQUIRED）、または送信元が許可されていない（FORBIDDEN_ORIGIN）。送信元の拒否は先に行い、応答に個人データを含めない。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "対象が見つからないか、現在の利用者には閲覧・操作できない（NOT_FOUND）。",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "$ref": "#/components/responses/SessionUserMismatch"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          }
+        }
+      }
+    },
+    "/api/me/personal-items/{itemId}": {
+      "patch": {
+        "operationId": "movePersonalItem",
+        "summary": "本人の登録をフォルダへ移す",
+        "parameters": [
+          {
+            "name": "itemId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "folderId"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "folderId": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "null はフォルダなし"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "移動後の登録先",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "itemId",
+                    "folderId"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "itemId": {
+                      "type": "string",
+                      "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                    },
+                    "folderId": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "R-75 がない（FORBIDDEN）、パスワード変更が必要（PASSWORD_CHANGE_REQUIRED）、または送信元が許可されていない（FORBIDDEN_ORIGIN）。送信元の拒否は先に行い、応答に個人データを含めない。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "対象が見つからないか、現在の利用者には閲覧・操作できない（NOT_FOUND）。",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "$ref": "#/components/responses/SessionUserMismatch"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deletePersonalItem",
+        "summary": "本人の登録を解除する",
+        "description": "元の情報は変えない。元への閲覧資格を失っていても解除できる。",
+        "parameters": [
+          {
+            "name": "itemId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "登録の解除が完了",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "R-75 がない（FORBIDDEN）、パスワード変更が必要（PASSWORD_CHANGE_REQUIRED）、または送信元が許可されていない（FORBIDDEN_ORIGIN）。送信元の拒否は先に行い、応答に個人データを含めない。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "対象が見つからないか、現在の利用者には閲覧・操作できない（NOT_FOUND）。",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "$ref": "#/components/responses/SessionUserMismatch"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          }
+        }
+      }
+    },
+    "/api/me/personal-folders": {
+      "get": {
+        "operationId": "listPersonalFolders",
+        "summary": "本人のフォルダを名前順に取得する",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 1024
+            },
+            "description": "前のページの nextCursor"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "自分用フォルダと件数の一覧",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonalSpaceFolderPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "R-75 がない（FORBIDDEN）、またはパスワード変更が必要（PASSWORD_CHANGE_REQUIRED）。",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "$ref": "#/components/responses/SessionUserMismatch"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createPersonalFolder",
+        "summary": "本人のフォルダを作成する",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "name"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 50,
+                    "description": "前後の空白を除いた後 1〜50 UTF-16 コード単位。制御文字は不可。本人の中で大文字・小文字を区別せず重複を拒否する。"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "作成したフォルダ",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonalSpaceFolder"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "R-75 がない（FORBIDDEN）、パスワード変更が必要（PASSWORD_CHANGE_REQUIRED）、または送信元が許可されていない（FORBIDDEN_ORIGIN）。送信元の拒否は先に行い、応答に個人データを含めない。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "本人のフォルダ名が重複する（CONFLICT）、または X-Expected-User-Id とセッションの本人が一致しない（SESSION_USER_MISMATCH）。",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          }
+        }
+      }
+    },
+    "/api/me/personal-folders/{folderId}": {
+      "patch": {
+        "operationId": "renamePersonalFolder",
+        "summary": "本人のフォルダを改名する",
+        "parameters": [
+          {
+            "name": "folderId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "name"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 50,
+                    "description": "前後の空白を除いた後 1〜50 UTF-16 コード単位。制御文字は不可。本人の中で大文字・小文字を区別せず重複を拒否する。"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "改名したフォルダ",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonalSpaceFolder"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "R-75 がない（FORBIDDEN）、パスワード変更が必要（PASSWORD_CHANGE_REQUIRED）、または送信元が許可されていない（FORBIDDEN_ORIGIN）。送信元の拒否は先に行い、応答に個人データを含めない。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "対象が見つからないか、現在の利用者には閲覧・操作できない（NOT_FOUND）。",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "本人のフォルダ名が重複する（CONFLICT）、または X-Expected-User-Id とセッションの本人が一致しない（SESSION_USER_MISMATCH）。",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deletePersonalFolder",
+        "summary": "本人のフォルダを削除する",
+        "description": "中にある登録は残してフォルダなしへ移す。再認証は不要。",
+        "parameters": [
+          {
+            "name": "folderId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "フォルダの削除が完了",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "R-75 がない（FORBIDDEN）、パスワード変更が必要（PASSWORD_CHANGE_REQUIRED）、または送信元が許可されていない（FORBIDDEN_ORIGIN）。送信元の拒否は先に行い、応答に個人データを含めない。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "対象が見つからないか、現在の利用者には閲覧・操作できない（NOT_FOUND）。",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "$ref": "#/components/responses/SessionUserMismatch"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          }
+        }
+      }
+    },
     "/api/rooms/{roomId}/attachments": {
       "post": {
         "operationId": "uploadRoomAttachment",
@@ -9242,6 +9995,678 @@
   },
   "components": {
     "schemas": {
+      "PersonalSpaceItem": {
+        "description": "元の情報と移動先は現在の閲覧資格があるときだけ返す。",
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "itemId",
+              "targetType",
+              "targetId",
+              "folderId",
+              "registeredAt",
+              "sourceStatus",
+              "display",
+              "destination"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "itemId": {
+                "type": "string",
+                "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+              },
+              "targetType": {
+                "const": "channel"
+              },
+              "targetId": {
+                "type": "string",
+                "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+              },
+              "folderId": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "registeredAt": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "sourceStatus": {
+                "const": "available"
+              },
+              "display": {
+                "type": "object",
+                "required": [
+                  "name",
+                  "visibility"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "visibility": {
+                    "type": "string",
+                    "enum": [
+                      "public",
+                      "private"
+                    ]
+                  }
+                }
+              },
+              "destination": {
+                "type": "object",
+                "required": [
+                  "channelId"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "channelId": {
+                    "type": "string",
+                    "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "itemId",
+              "targetType",
+              "targetId",
+              "folderId",
+              "registeredAt",
+              "sourceStatus",
+              "display",
+              "destination"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "itemId": {
+                "type": "string",
+                "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+              },
+              "targetType": {
+                "const": "dm"
+              },
+              "targetId": {
+                "type": "string",
+                "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+              },
+              "folderId": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "registeredAt": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "sourceStatus": {
+                "const": "available"
+              },
+              "display": {
+                "type": "object",
+                "required": [
+                  "partnerDisplayName",
+                  "partnerRetired"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "partnerDisplayName": {
+                    "type": "string"
+                  },
+                  "partnerRetired": {
+                    "type": "boolean"
+                  }
+                }
+              },
+              "destination": {
+                "type": "object",
+                "required": [
+                  "roomId"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "roomId": {
+                    "type": "string",
+                    "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "itemId",
+              "targetType",
+              "targetId",
+              "folderId",
+              "registeredAt",
+              "sourceStatus",
+              "display",
+              "destination"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "itemId": {
+                "type": "string",
+                "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+              },
+              "targetType": {
+                "const": "case"
+              },
+              "targetId": {
+                "type": "string",
+                "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+              },
+              "folderId": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "registeredAt": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "sourceStatus": {
+                "const": "available"
+              },
+              "display": {
+                "type": "object",
+                "required": [
+                  "caseNumber",
+                  "title"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "caseNumber": {
+                    "type": "string"
+                  },
+                  "title": {
+                    "type": "string"
+                  }
+                }
+              },
+              "destination": {
+                "type": "object",
+                "required": [
+                  "caseId"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "caseId": {
+                    "type": "string",
+                    "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "itemId",
+              "targetType",
+              "targetId",
+              "folderId",
+              "registeredAt",
+              "sourceStatus",
+              "display",
+              "destination"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "itemId": {
+                "type": "string",
+                "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+              },
+              "targetType": {
+                "const": "message"
+              },
+              "targetId": {
+                "type": "string",
+                "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+              },
+              "folderId": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "registeredAt": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "sourceStatus": {
+                "const": "available"
+              },
+              "display": {
+                "type": "object",
+                "required": [
+                  "roomName",
+                  "roomKind",
+                  "authorDisplayName",
+                  "createdAt",
+                  "isReply"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "roomName": {
+                    "type": "string"
+                  },
+                  "roomKind": {
+                    "type": "string",
+                    "enum": [
+                      "channel",
+                      "direct",
+                      "case"
+                    ]
+                  },
+                  "authorDisplayName": {
+                    "type": "string"
+                  },
+                  "createdAt": {
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  "isReply": {
+                    "type": "boolean"
+                  }
+                }
+              },
+              "destination": {
+                "type": "object",
+                "required": [
+                  "roomId",
+                  "roomKind",
+                  "messageId",
+                  "parentMessageId"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "roomId": {
+                    "type": "string",
+                    "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                  },
+                  "roomKind": {
+                    "type": "string",
+                    "enum": [
+                      "channel",
+                      "direct",
+                      "case"
+                    ]
+                  },
+                  "messageId": {
+                    "type": "string",
+                    "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                  },
+                  "parentMessageId": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "itemId",
+              "targetType",
+              "targetId",
+              "folderId",
+              "registeredAt",
+              "sourceStatus",
+              "display",
+              "destination"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "itemId": {
+                "type": "string",
+                "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+              },
+              "targetType": {
+                "const": "file"
+              },
+              "targetId": {
+                "type": "string",
+                "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+              },
+              "folderId": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "registeredAt": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "sourceStatus": {
+                "const": "available"
+              },
+              "display": {
+                "type": "object",
+                "required": [
+                  "roomName",
+                  "roomKind",
+                  "name"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "roomName": {
+                    "type": "string"
+                  },
+                  "roomKind": {
+                    "type": "string",
+                    "enum": [
+                      "channel",
+                      "direct",
+                      "case"
+                    ]
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                }
+              },
+              "destination": {
+                "type": "object",
+                "required": [
+                  "roomId",
+                  "roomKind",
+                  "messageId",
+                  "parentMessageId",
+                  "attachmentId"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "roomId": {
+                    "type": "string",
+                    "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                  },
+                  "roomKind": {
+                    "type": "string",
+                    "enum": [
+                      "channel",
+                      "direct",
+                      "case"
+                    ]
+                  },
+                  "messageId": {
+                    "type": "string",
+                    "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                  },
+                  "parentMessageId": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "attachmentId": {
+                    "type": "string",
+                    "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "itemId",
+              "targetType",
+              "targetId",
+              "folderId",
+              "registeredAt",
+              "sourceStatus",
+              "display",
+              "destination"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "itemId": {
+                "type": "string",
+                "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+              },
+              "targetType": {
+                "type": "string",
+                "enum": [
+                  "channel",
+                  "file",
+                  "message",
+                  "case",
+                  "dm"
+                ]
+              },
+              "targetId": {
+                "type": "string",
+                "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+              },
+              "folderId": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "registeredAt": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "sourceStatus": {
+                "type": "string",
+                "enum": [
+                  "deleted",
+                  "inaccessible",
+                  "archived"
+                ]
+              },
+              "display": {
+                "type": "null"
+              },
+              "destination": {
+                "type": "null"
+              }
+            }
+          }
+        ]
+      },
+      "PersonalSpaceItemPage": {
+        "type": "object",
+        "required": [
+          "items",
+          "nextCursor"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PersonalSpaceItem"
+            }
+          },
+          "nextCursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "PersonalSpaceRegistration": {
+        "type": "object",
+        "required": [
+          "itemId",
+          "targetType",
+          "targetId",
+          "folderId",
+          "alreadyRegistered"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "itemId": {
+            "type": "string",
+            "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+          },
+          "targetType": {
+            "type": "string",
+            "enum": [
+              "channel",
+              "file",
+              "message",
+              "case",
+              "dm"
+            ]
+          },
+          "targetId": {
+            "type": "string",
+            "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+          },
+          "folderId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "alreadyRegistered": {
+            "type": "boolean"
+          }
+        }
+      },
+      "PersonalSpaceFolder": {
+        "type": "object",
+        "required": [
+          "id",
+          "name"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "PersonalSpaceFolderPage": {
+        "type": "object",
+        "required": [
+          "items",
+          "unfiledItemCount",
+          "nextCursor"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "name",
+                "itemCount"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "itemCount": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          "unfiledItemCount": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "最初のページだけフォルダなしの件数。続きのページでは null。"
+          },
+          "nextCursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
       "AttachmentItem": {
         "type": "object",
         "required": [

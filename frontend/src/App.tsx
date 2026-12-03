@@ -33,6 +33,7 @@ import { MyRetirementRequestsPage } from "./pages/MyRetirementRequestsPage";
 import { NotFoundPage } from "./pages/NotFoundPage";
 import { NotificationsPage } from "./pages/NotificationsPage";
 import { PasswordChangePage } from "./pages/PasswordChangePage";
+import { PersonalSpacePage } from "./pages/PersonalSpacePage";
 import { ProfilePage } from "./pages/ProfilePage";
 import { SetupPage } from "./pages/SetupPage";
 import { SearchPage } from "./pages/SearchPage";
@@ -127,6 +128,12 @@ function ChannelFoldersRoute() {
   return <ChannelFoldersPage key={userId} />;
 }
 
+function PersonalSpaceRoute() {
+  const userId = useSignedInUserId();
+  if (userId === undefined) return <p role="status">確認中です</p>;
+  return <PersonalSpacePage key={userId} userId={userId} />;
+}
+
 export function App() {
   return (
     <Routes>
@@ -163,6 +170,7 @@ export function App() {
         <Route path="/channel-requests" element={<ChannelRequestPage />} />
         <Route path="/cases" element={<CasesPage />} />
         <Route path="/cases/:caseId" element={<CaseDetailPage />} />
+        <Route path="/personal-space" element={<PersonalSpaceRoute />} />
         <Route path="/case-requests" element={<CaseRequestPage />} />
         <Route path="/channel-approvals" element={<ChannelApprovalsRoute />} />
         <Route path="/case-approvals" element={<CaseApprovalsRoute />} />

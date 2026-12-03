@@ -1,3 +1,7 @@
+-- 自分専用の整理スペース（#420）。登録、フォルダの順で利用者より先に消す。
+DELETE FROM personal_items WHERE user_id IN (SELECT id FROM users WHERE login_id LIKE 'testuser!_%' ESCAPE '!' OR login_id LIKE 'e2euser!_%' ESCAPE '!');
+DELETE FROM personal_folders WHERE user_id IN (SELECT id FROM users WHERE login_id LIKE 'testuser!_%' ESCAPE '!' OR login_id LIKE 'e2euser!_%' ESCAPE '!');
+
 -- 共通フォルダ（#418）。所属を先に消し、チャンネル・利用者・部署より前にフォルダを消す。
 DELETE FROM channel_folder_items WHERE folder_id IN (SELECT id FROM channel_folders WHERE department_id IN (SELECT id FROM departments WHERE name LIKE '[UNIT!_TEST]%' ESCAPE '!' OR name LIKE '[E2E!_TEST]%' ESCAPE '!') OR created_by IN (SELECT id FROM users WHERE login_id LIKE 'testuser!_%' ESCAPE '!' OR login_id LIKE 'e2euser!_%' ESCAPE '!') OR name LIKE '[E2E!_TEST]%' ESCAPE '!') OR channel_id IN (SELECT room_id FROM channels WHERE department_id IN (SELECT id FROM departments WHERE name LIKE '[UNIT!_TEST]%' ESCAPE '!' OR name LIKE '[E2E!_TEST]%' ESCAPE '!') OR created_by IN (SELECT id FROM users WHERE login_id LIKE 'testuser!_%' ESCAPE '!' OR login_id LIKE 'e2euser!_%' ESCAPE '!'));
 DELETE FROM channel_folders WHERE department_id IN (SELECT id FROM departments WHERE name LIKE '[UNIT!_TEST]%' ESCAPE '!' OR name LIKE '[E2E!_TEST]%' ESCAPE '!') OR created_by IN (SELECT id FROM users WHERE login_id LIKE 'testuser!_%' ESCAPE '!' OR login_id LIKE 'e2euser!_%' ESCAPE '!') OR name LIKE '[E2E!_TEST]%' ESCAPE '!';
@@ -91,6 +95,8 @@ DELETE FROM company_settings WHERE company_name LIKE '[UNIT!_TEST]%' ESCAPE '!' 
 
 -- 残りの件数（すべて 0 になることを確かめる）
 SELECT
+  (SELECT COUNT(*) FROM personal_items WHERE user_id IN (SELECT id FROM users WHERE login_id LIKE 'testuser!_%' ESCAPE '!' OR login_id LIKE 'e2euser!_%' ESCAPE '!')) AS remaining_personal_items,
+  (SELECT COUNT(*) FROM personal_folders WHERE user_id IN (SELECT id FROM users WHERE login_id LIKE 'testuser!_%' ESCAPE '!' OR login_id LIKE 'e2euser!_%' ESCAPE '!')) AS remaining_personal_folders,
   (SELECT COUNT(*) FROM channel_folders WHERE department_id IN (SELECT id FROM departments WHERE name LIKE '[UNIT!_TEST]%' ESCAPE '!' OR name LIKE '[E2E!_TEST]%' ESCAPE '!') OR created_by IN (SELECT id FROM users WHERE login_id LIKE 'testuser!_%' ESCAPE '!' OR login_id LIKE 'e2euser!_%' ESCAPE '!') OR name LIKE '[E2E!_TEST]%' ESCAPE '!') AS remaining_channel_folders,
   (SELECT COUNT(*) FROM channel_folder_items WHERE folder_id IN (SELECT id FROM channel_folders WHERE department_id IN (SELECT id FROM departments WHERE name LIKE '[UNIT!_TEST]%' ESCAPE '!' OR name LIKE '[E2E!_TEST]%' ESCAPE '!') OR created_by IN (SELECT id FROM users WHERE login_id LIKE 'testuser!_%' ESCAPE '!' OR login_id LIKE 'e2euser!_%' ESCAPE '!') OR name LIKE '[E2E!_TEST]%' ESCAPE '!') OR channel_id IN (SELECT room_id FROM channels WHERE department_id IN (SELECT id FROM departments WHERE name LIKE '[UNIT!_TEST]%' ESCAPE '!' OR name LIKE '[E2E!_TEST]%' ESCAPE '!') OR created_by IN (SELECT id FROM users WHERE login_id LIKE 'testuser!_%' ESCAPE '!' OR login_id LIKE 'e2euser!_%' ESCAPE '!'))) AS remaining_channel_folder_items,
   (SELECT COUNT(*) FROM users WHERE login_id LIKE 'testuser!_%' ESCAPE '!' OR login_id LIKE 'e2euser!_%' ESCAPE '!') AS remaining_users,

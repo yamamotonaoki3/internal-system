@@ -8,17 +8,34 @@
 // メッセージの付随情報（メンション・リアクション・添付）と未読の数の読み取りにも使う（#297。本文の読み取りの後の別の文でも、その時点の資格で絞る）。
 import { sql, type SQL, type SQLWrapper } from "drizzle-orm";
 
+function activeViewerSql(viewerId: string): SQL {
+  return sql`EXISTS (SELECT 1 FROM users vu WHERE vu.id = ${viewerId} AND vu.is_active = 1)`;
+}
+
+function channelAudienceSql(viewerId: string): SQL {
+  return sql`(vc.visibility = 'public' OR EXISTS (
+    SELECT 1 FROM channel_members vm WHERE vm.channel_id = vc.room_id AND vm.user_id = ${viewerId}))`;
+}
+
+function directMemberSql(roomId: SQLWrapper, viewerId: string): SQL {
+  return sql`EXISTS (SELECT 1 FROM conversation_members vv
+    WHERE vv.conversation_id = ${roomId} AND vv.user_id = ${viewerId})`;
+}
+
 export function roomViewableBy(roomId: SQLWrapper, viewerId: string): SQL {
-  return sql`(EXISTS (SELECT 1 FROM users vu WHERE vu.id = ${viewerId} AND vu.is_active = 1)
-    AND (
-      EXISTS (
-        SELECT 1 FROM channels vc
-        WHERE vc.room_id = ${roomId} AND vc.deleted_at IS NULL
-          AND (vc.visibility = 'public' OR EXISTS (
-            SELECT 1 FROM channel_members vm WHERE vm.channel_id = vc.room_id AND vm.user_id = ${viewerId})))
-      OR EXISTS (
-        SELECT 1 FROM conversation_members vv
-        WHERE vv.conversation_id = ${roomId} AND vv.user_id = ${viewerId})))`;
+  return sql`(${activeViewerSql(viewerId)} AND (EXISTS (
+    SELECT 1 FROM channels vc WHERE vc.room_id = ${roomId} AND vc.deleted_at IS NULL
+      AND ${channelAudienceSql(viewerId)}) OR ${directMemberSql(roomId, viewerId)}))`;
+}
+
+/** 状態を表示できる相手だけにアーカイブを知らせる。 */
+export function roomArchivedForViewer(
+  roomId: SQLWrapper,
+  viewerId: string,
+): SQL {
+  return sql`(${activeViewerSql(viewerId)} AND EXISTS (
+    SELECT 1 FROM channels vc WHERE vc.room_id = ${roomId} AND vc.deleted_at IS NOT NULL
+      AND ${channelAudienceSql(viewerId)}))`;
 }
 
 /** このメッセージの部屋を、この閲覧者がいま見てよいか。messageId は値か、外側の列を入れ子の SQL（sql`${表.列}`）で渡す */

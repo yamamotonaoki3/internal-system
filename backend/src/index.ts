@@ -32,6 +32,10 @@ import { dmRoutes } from "./routes/dms";
 import { meRoutes } from "./routes/me";
 import { messageItemRoutes, messageRoutes } from "./routes/messages";
 import { notificationRoutes } from "./routes/notifications";
+import {
+  personalFolderRoutes,
+  personalItemRoutes,
+} from "./routes/personal-space";
 import { readPositionRoutes } from "./routes/read-positions";
 import {
   adminRetirementRequestRoutes,
@@ -60,6 +64,8 @@ export const app = createApp({
     { path: "/api/me/notifications", app: notificationRoutes() },
     { path: "/api/me/unread", app: unreadRoutes() },
     { path: "/api/me/threads", app: threadRoutes() },
+    { path: "/api/me/personal-items", app: personalItemRoutes() },
+    { path: "/api/me/personal-folders", app: personalFolderRoutes() },
     { path: "/api/search", app: searchRoutes() },
     { path: "/api/me", app: meRoutes(withCredentials) },
     { path: "/api/users", app: userRoutes() },

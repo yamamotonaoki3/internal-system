@@ -4,6 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Alert } from "../../../components/Alert";
 import { RoomMessages } from "../../messages";
+import { RegisterToPersonalSpaceButton } from "../../personal-space";
 import { ProfileCardTrigger, StatusBadge } from "../../profile";
 import { ThreadLayout, useThreadParam } from "../../threads";
 import { useMarkRoomRead } from "../../unread";
@@ -67,6 +68,12 @@ export function DmView({ roomId }: { roomId: string }) {
           </h1>
           <span>{partner.department?.name ?? "所属なし"}</span>
           {partner.status !== null && <StatusBadge status={partner.status} />}
+          <RegisterToPersonalSpaceButton
+            key={roomId}
+            targetType="dm"
+            targetId={roomId}
+            targetLabel="この会話"
+          />
         </header>
         {postNotice !== null && (
           <Alert tone="error" role="alert">

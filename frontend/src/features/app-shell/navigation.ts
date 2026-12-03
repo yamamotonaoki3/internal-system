@@ -45,6 +45,11 @@ export const primaryNavItems: NavItem[] = [
   { id: "threads", label: "スレッド", to: "/threads" },
   // 案件一覧（S-16。#147）。ログイン後の全員が見られる（権限の条件は付けない）。案件の作成の申請（S-18）は S-16 から開く
   { id: "cases", label: "案件", to: "/cases" },
+  {
+    id: "personal-space",
+    label: "自分専用の整理スペース",
+    to: "/personal-space",
+  },
 ];
 
 // 管理メニューの4つのまとまり。項目は、画面を作る後続のIssueが items に足す
