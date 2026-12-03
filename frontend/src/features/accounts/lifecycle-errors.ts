@@ -59,3 +59,11 @@ export function isDepartmentFieldError(error: unknown): boolean {
     (error.fields ?? []).includes("departmentId")
   );
 }
+
+export function accountInfoErrorFields(error: unknown): readonly string[] {
+  if (!isApiError(error)) return [];
+  if (error.status === 422) return error.fields ?? [];
+  if (isConflictError(error) && error.fields?.includes("email"))
+    return ["email"];
+  return [];
+}

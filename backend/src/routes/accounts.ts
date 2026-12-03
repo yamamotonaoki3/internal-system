@@ -50,6 +50,35 @@ const transferSchema = z
   .object({ departmentId: z.string().refine(isUlid) })
   .strict();
 
+const infoSchema = z
+  .object({
+    email: accountEmailSchema.optional(),
+    emailConfirmed: z.literal(true).optional(),
+    extension: accountExtensionSchema.nullable().optional(),
+    jobTitle: accountJobTitleSchema.nullable().optional(),
+  })
+  .strict()
+  .superRefine(({ email, emailConfirmed, extension, jobTitle }, context) => {
+    if ((email === undefined) !== (emailConfirmed === undefined)) {
+      context.addIssue({
+        code: "custom",
+        path: ["emailConfirmed"],
+        message: "メールの変更と会社発行の確認を合わせて指定してください",
+      });
+    }
+    if (
+      email === undefined &&
+      extension === undefined &&
+      jobTitle === undefined &&
+      emailConfirmed === undefined
+    ) {
+      context.addIssue({
+        code: "custom",
+        message: "変更する項目を指定してください",
+      });
+    }
+  });
+
 function actorOf(c: Context<{ Bindings: Env }>): AccountLifecycleActor {
   const principal = c.get("principal");
   if (principal === null) {
@@ -147,6 +176,15 @@ export function adminAccountRoutes() {
         const { departmentId } = c.req.valid("json");
         await withAccountService(c.env, (service) =>
           service.transfer(actor, targetId, { departmentId }),
+        );
+        return c.body(null, 204);
+      })
+      .patch("/:id", noStore, validate("json", infoSchema), async (c) => {
+        const actor = actorOf(c);
+        const targetId = c.req.param("id");
+        const { email, extension, jobTitle } = c.req.valid("json");
+        await withAccountService(c.env, (service) =>
+          service.updateInfo(actor, targetId, { email, extension, jobTitle }),
         );
         return c.body(null, 204);
       })

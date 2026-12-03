@@ -25,6 +25,31 @@ const text = (label: string, max: number) =>
     .min(1, `${label}を入力してください`)
     .max(max, `${label}は${max}文字以内で入力してください`);
 
+export const emailFormField = z
+  .string()
+  .trim()
+  .min(1, "メールアドレスを入力してください")
+  .max(
+    ACCOUNT_EMAIL_MAX_LENGTH,
+    `メールアドレスは${ACCOUNT_EMAIL_MAX_LENGTH}文字以内で入力してください`,
+  )
+  .pipe(z.email("メールアドレスの形式で入力してください"));
+export const extensionFormField = z
+  .string()
+  .trim()
+  .regex(
+    ACCOUNT_EXTENSION_PATTERN,
+    `内線番号は半角数字とハイフンの${ACCOUNT_EXTENSION_MAX_LENGTH}文字以内です`,
+  );
+export const jobTitleFormField = z
+  .string()
+  .refine(noControlCharacters, NO_CONTROL_MESSAGE)
+  .trim()
+  .max(
+    ACCOUNT_JOB_TITLE_MAX_LENGTH,
+    `役職は${ACCOUNT_JOB_TITLE_MAX_LENGTH}文字以内で入力してください`,
+  );
+
 export const accountFormSchema = z.object({
   loginId: z
     .string()
@@ -35,31 +60,10 @@ export const accountFormSchema = z.object({
     ),
   legalName: text("本名", ACCOUNT_LEGAL_NAME_MAX_LENGTH),
   displayName: text("表示名", ACCOUNT_DISPLAY_NAME_MAX_LENGTH),
-  email: z
-    .string()
-    .trim()
-    .min(1, "メールアドレスを入力してください")
-    .max(
-      ACCOUNT_EMAIL_MAX_LENGTH,
-      `メールアドレスは${ACCOUNT_EMAIL_MAX_LENGTH}文字以内で入力してください`,
-    )
-    .pipe(z.email("メールアドレスの形式で入力してください")),
+  email: emailFormField,
   departmentId: z.string().min(1, "所属部署を選んでください"),
-  extension: z
-    .string()
-    .trim()
-    .regex(
-      ACCOUNT_EXTENSION_PATTERN,
-      `内線番号は半角数字とハイフンの${ACCOUNT_EXTENSION_MAX_LENGTH}文字以内です`,
-    ),
-  jobTitle: z
-    .string()
-    .refine(noControlCharacters, NO_CONTROL_MESSAGE)
-    .trim()
-    .max(
-      ACCOUNT_JOB_TITLE_MAX_LENGTH,
-      `役職は${ACCOUNT_JOB_TITLE_MAX_LENGTH}文字以内で入力してください`,
-    ),
+  extension: extensionFormField,
+  jobTitle: jobTitleFormField,
   // チェックの初期値は false。true のときだけ通す
   emailConfirmed: z.boolean().pipe(
     z.literal(true, {

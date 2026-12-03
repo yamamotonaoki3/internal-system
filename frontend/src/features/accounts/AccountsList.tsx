@@ -1,11 +1,12 @@
 // S-22 の一覧。ユーザーIDの順にカーソルで続きを取得する。本名は取得しない（サーバーが返さない）。
-// 行の操作：有効な行に「異動」と「無効化」（無効化は自分の行を除く。表示の制御で、認可はサーバー）、無効な行に「再有効化」。
+// 行の操作：有効な行に「情報を変更」「異動」「無効化」（無効化は自分の行を除く）、無効な行に「再有効化」。
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Alert } from "../../components/Alert";
 import { Button } from "../../components/Button";
 import { useSignedInUserId } from "../auth";
 import { fetchAdminAccounts, type AccountListItem } from "./account-api";
+import { AccountInfoDialog } from "./AccountInfoDialog";
 import { DeactivateDialog } from "./DeactivateDialog";
 import { accountKeys } from "./query-keys";
 import { ReactivateDialog } from "./ReactivateDialog";
@@ -23,7 +24,7 @@ const COLUMNS = [
 ] as const;
 
 type Operation = {
-  kind: "deactivate" | "reactivate" | "transfer";
+  kind: "deactivate" | "reactivate" | "transfer" | "info";
   account: AccountListItem;
 };
 
@@ -88,6 +89,14 @@ export function AccountsList() {
                         <Button
                           variant="secondary"
                           onClick={() =>
+                            setOperation({ kind: "info", account })
+                          }
+                        >
+                          情報を変更
+                        </Button>
+                        <Button
+                          variant="secondary"
+                          onClick={() =>
                             setOperation({ kind: "transfer", account })
                           }
                         >
@@ -141,6 +150,13 @@ export function AccountsList() {
         </Alert>
       )}
       {listContent()}
+      {operation?.kind === "info" && (
+        <AccountInfoDialog
+          account={operation.account}
+          onClose={() => setOperationState(null)}
+          onDone={() => finish("社員情報を変更しました")}
+        />
+      )}
       {operation?.kind === "deactivate" && (
         <DeactivateDialog
           account={operation.account}

@@ -51,6 +51,20 @@ export type AccountCreateRequest = {
   jobTitle?: string;
 };
 
+export type AccountInfoRequest = {
+  email?: string;
+  emailConfirmed?: true;
+  extension?: string | null;
+  jobTitle?: string | null;
+};
+
+export async function updateAccountInfo(
+  id: string,
+  input: AccountInfoRequest,
+): Promise<void> {
+  await apiClient.patch(`/admin/accounts/${encodeURIComponent(id)}`, input);
+}
+
 export async function fetchDepartmentOptions(): Promise<DepartmentOption[]> {
   const response = await apiClient.get("/admin/accounts/department-options");
   return departmentOptionsSchema.parse(response.data).items;
