@@ -10,6 +10,7 @@ import {
   type RoleAssignmentRepository,
 } from "../db/role-assignment.repository";
 import { AppError } from "../lib/app-error";
+import { readChannelFolderCursor } from "../lib/channel-folder-cursor";
 import type { CursorPayload } from "../lib/cursor";
 import { createLogger } from "../lib/logger/logger";
 import { newUlid } from "../lib/ulid";
@@ -35,22 +36,6 @@ const scopeOf = (departmentId: string | null) =>
 function assertVersion(folder: Folder, version: number): void {
   if (folder.version !== version)
     throw new AppError("CONFLICT", VERSION_MESSAGE);
-}
-
-function assertCursor(
-  cursor: CursorPayload | undefined,
-  departmentId: string | null,
-): void {
-  if (cursor === undefined) return;
-  const prefix = `${departmentId ?? "company"}:`;
-  if (
-    typeof cursor.v !== "string" ||
-    !cursor.v.startsWith(prefix) ||
-    !/^\d{10}$/.test(cursor.v.slice(prefix.length))
-  )
-    throw new AppError("VALIDATION_ERROR", "入力内容を確かめてください", {
-      fields: ["cursor"],
-    });
 }
 
 export function createChannelFolderService(
@@ -174,6 +159,19 @@ export function createChannelFolderService(
   }
 
   return {
+    async assertCanManageScope(
+      actor: ChannelFolderActor,
+      departmentId: string | null,
+    ): Promise<void> {
+      await requireDepartment(departmentId);
+      await authorize(actor, departmentId);
+    },
+    async assertCanManageFolder(
+      actor: ChannelFolderActor,
+      folderId: string,
+    ): Promise<void> {
+      await managedFolder(actor, folderId);
+    },
     async list(
       actor: ChannelFolderActor,
       departmentId: string | null,
@@ -185,7 +183,8 @@ export function createChannelFolderService(
     ) {
       await requireDepartment(departmentId);
       if (options.view === "manage") await authorize(actor, departmentId);
-      assertCursor(options.cursor, departmentId);
+      if (options.cursor !== undefined)
+        readChannelFolderCursor(options.cursor, departmentId);
       const page = await repository.list(actor.userId, departmentId, options);
       let allowed: boolean;
       if (options.view === "manage") {

@@ -67,7 +67,10 @@ export function FolderNameDialog({
     try {
       await onSave(values.name, version);
     } catch (error) {
-      if (!isApiError(error)) throw error;
+      if (!isApiError(error)) {
+        form.setError("root.server", { message: describeError(error) });
+        return;
+      }
       if (
         error.code === "CONFLICT" &&
         error.message !== FOLDER_NAME_TAKEN_MESSAGE &&

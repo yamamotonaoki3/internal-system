@@ -14,7 +14,7 @@ function useFolderMutation<T, R>(mutationFn: (input: T) => Promise<R>) {
   const client = useQueryClient();
   return useMutation({
     mutationFn,
-    onSuccess: () =>
+    onSettled: () =>
       client.invalidateQueries({ queryKey: channelFolderKeys.all }),
   });
 }

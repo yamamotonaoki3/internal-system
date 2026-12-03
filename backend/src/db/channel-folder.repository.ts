@@ -7,8 +7,8 @@ import {
   users,
 } from "../../db/schema";
 import { FOLDER_NAME_TAKEN_MESSAGE } from "../../../shared/folder-name-rules";
-import { PAGE_LIMIT, toPage, type CursorPayload } from "../lib/cursor";
-import { isUlid } from "../lib/ulid";
+import { createChannelFolderCursor } from "../lib/channel-folder-cursor";
+import { toPage, type CursorPayload } from "../lib/cursor";
 import {
   folderChannelsQuery,
   folderColumns,
@@ -96,17 +96,6 @@ async function runBatch<T>(run: () => Promise<T>): Promise<T> {
   }
 }
 
-function cursorFor(
-  scope: string | null,
-  row: { id: string; sortOrder: number },
-): CursorPayload {
-  if (!isUlid(row.id)) throw new Error("フォルダIDが不正です");
-  return {
-    v: `${scope ?? "company"}:${String(row.sortOrder).padStart(10, "0")}`,
-    id: row.id,
-  };
-}
-
 export function createChannelFolderRepository(db: Database) {
   async function findFolder(id: string): Promise<FolderRow | null> {
     const rows = await db
@@ -175,10 +164,10 @@ export function createChannelFolderRepository(db: Database) {
       // 同じ batch のスナップショットで両方を読む。いずれの SELECT にも、その時点の資格が入る。
       const [folders, channelRows] = await db.batch([
         folderListQuery(db, actorId, departmentId, options),
-        folderChannelsQuery(db, actorId, departmentId, options.view),
+        folderChannelsQuery(db, actorId, departmentId, options),
       ]);
       const page = toPage(folders, options.limit, (row) =>
-        cursorFor(departmentId, row),
+        createChannelFolderCursor(departmentId, row),
       );
       const byFolder = new Map<
         string,
@@ -238,19 +227,15 @@ export function createChannelFolderRepository(db: Database) {
       const folder = await findFolder(input.folderId);
       if (folder === null) return null;
       const neighbor = await findFolder(input.neighborId);
-      const [, , , , moved] = await runBatch(() =>
+      const [, , , swapped, moved] = await runBatch(() =>
         db.batch(
           folderMoveStatements(db, input, folder, neighbor?.sortOrder ?? 0),
         ),
       );
-      if (moved.length === 0) return null;
-      const rows = await folderListQuery(
-        db,
-        input.actorId,
-        folder.departmentId,
-        { view: "manage", limit: PAGE_LIMIT.default },
-      );
-      return { items: rows.slice(0, PAGE_LIMIT.default) };
+      if (moved.length === 0 || swapped.length === 0) return null;
+      return {
+        items: [...swapped, ...moved].sort((a, b) => a.sortOrder - b.sortOrder),
+      };
     },
   };
 }

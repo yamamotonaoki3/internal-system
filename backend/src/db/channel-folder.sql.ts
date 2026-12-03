@@ -5,13 +5,17 @@ import {
   desc,
   eq,
   gt,
+  inArray,
+  isNull,
   lt,
+  or,
   sql,
   type SQL,
   type SQLWrapper,
 } from "drizzle-orm";
 import { channelFolders, channelFolderItems, channels } from "../../db/schema";
 import { folderNameKey } from "../../../shared/folder-name-rules";
+import { readChannelFolderCursor } from "../lib/channel-folder-cursor";
 import { afterCursor, type CursorPayload } from "../lib/cursor";
 import { ROLE_IDS } from "../lib/permissions";
 import {
@@ -45,32 +49,43 @@ export const folderColumns = {
   version: channelFolders.version,
 };
 
+type FolderListOptions = {
+  view: "normal" | "manage";
+  limit: number;
+  cursor?: CursorPayload;
+};
+
+function folderListCondition(
+  actorId: string,
+  departmentId: string | null,
+  options: FolderListOptions,
+) {
+  return and(
+    folderScope(departmentId),
+    options.view === "manage"
+      ? channelFolderManagerSql(actorId, departmentId)
+      : undefined,
+    options.cursor === undefined
+      ? undefined
+      : afterCursor(
+          { sort: channelFolders.sortOrder, id: channelFolders.id },
+          readChannelFolderCursor(options.cursor, departmentId),
+          "asc",
+        ),
+  );
+}
+
 export function folderListQuery(
   db: Database,
   actorId: string,
   departmentId: string | null,
-  options: { view: "normal" | "manage"; limit: number; cursor?: CursorPayload },
+  options: FolderListOptions,
 ) {
-  const cursor = options.cursor;
   return (
     db
       .select(folderColumns)
       .from(channelFolders)
-      .where(
-        and(
-          folderScope(departmentId),
-          options.view === "manage"
-            ? channelFolderManagerSql(actorId, departmentId)
-            : undefined,
-          cursor === undefined
-            ? undefined
-            : afterCursor(
-                { sort: channelFolders.sortOrder, id: channelFolders.id },
-                { v: Number(String(cursor.v).split(":")[1]), id: cursor.id },
-                "asc",
-              ),
-        ),
-      )
+      .where(folderListCondition(actorId, departmentId, options))
       // sort_order は範囲内で一意なので、ID の追加のソートは不要。
       .orderBy(asc(channelFolders.sortOrder))
       .limit(options.limit + 1)
@@ -81,8 +96,14 @@ export function folderChannelsQuery(
   db: Database,
   actorId: string,
   departmentId: string | null,
-  view: "normal" | "manage",
+  options: FolderListOptions,
 ) {
+  const pageFolderIds = db
+    .select({ id: channelFolders.id })
+    .from(channelFolders)
+    .where(folderListCondition(actorId, departmentId, options))
+    .orderBy(asc(channelFolders.sortOrder))
+    .limit(options.limit);
   return db
     .select({
       id: channels.roomId,
@@ -105,9 +126,15 @@ export function folderChannelsQuery(
       and(
         sql`${channels.departmentId} IS ${departmentId}`,
         sql`${channels.deletedAt} IS NULL AND ${channels.purpose} <> 'case'`,
-        view === "manage"
+        options.view === "manage"
           ? channelFolderManagerSql(actorId, departmentId)
           : roomViewableBy(channels.roomId, actorId),
+        or(
+          inArray(channelFolderItems.folderId, pageFolderIds),
+          options.cursor === undefined
+            ? isNull(channelFolderItems.folderId)
+            : undefined,
+        ),
       ),
     )
     .orderBy(asc(channels.nameNormalized), asc(channels.roomId));
@@ -380,7 +407,8 @@ export function folderMoveStatements(
           stillAllowed,
           temporaryExists,
         ),
-      ),
+      )
+      .returning(folderColumns),
     db
       .update(channelFolders)
       .set({
