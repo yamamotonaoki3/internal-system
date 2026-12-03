@@ -24,10 +24,15 @@ type FolderedChannelListProps = DisplayProps & { scope: string };
 function ChannelRows({
   channels,
   display,
+  showEmpty,
 }: {
   channels: FolderChannel[];
   display: DisplayProps;
+  showEmpty?: boolean;
 }) {
+  if (showEmpty && channels.length === 0)
+    return <p className="px-3 text-sm">チャンネルがありません</p>;
+
   return (
     <ul>
       {channels.map((channel) =>
@@ -123,19 +128,11 @@ export function FolderedChannelList(props: FolderedChannelListProps) {
       {folders.map((folder) => (
         <div key={folder.id} className="mb-4">
           <FolderHeading name={folder.name} variant={props.variant} />
-          {folder.channels.length === 0 ? (
-            <p className="px-3 text-sm">チャンネルがありません</p>
-          ) : (
-            <ChannelRows channels={folder.channels} display={props} />
-          )}
+          <ChannelRows channels={folder.channels} display={props} showEmpty />
         </div>
       ))}
       <FolderHeading name="フォルダなし" variant={props.variant} />
-      {otherUnfiled.length === 0 ? (
-        <p className="px-3 text-sm">チャンネルがありません</p>
-      ) : (
-        <ChannelRows channels={otherUnfiled} display={props} />
-      )}
+      <ChannelRows channels={otherUnfiled} display={props} showEmpty />
       {list.hasNextPage && (
         <Button
           variant="ghost"
