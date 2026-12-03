@@ -16,10 +16,19 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { MemoryRouter, Route, Routes } from "react-router";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { requestAccessLossReload } from "../features/access-loss";
 import { authKeys } from "../features/auth";
 import { caseKeys, installCaseAccessLossMonitor } from "../features/cases";
+import { JoinedChannelsSection } from "../features/channels";
 import { TEST_USER } from "../test/auth-handlers";
 import {
   CASE_TEXTS,
@@ -30,12 +39,15 @@ import {
   outsiderSummary,
 } from "../test/case-handlers";
 import { respondTodos } from "../test/case-todo-handlers";
+import { channelItem, respondChannels } from "../test/channel-handlers";
 import {
   FakeBroadcastChannel,
   flushTasks,
 } from "../test/fake-broadcast-channel";
 import { apiErrorResponse, message, reply } from "../test/message-handlers";
+import { deferred } from "../test/search-handlers";
 import { server } from "../test/server";
+import { respondUnread } from "../test/unread-handlers";
 import { CaseDetailPage } from "./CaseDetailPage";
 
 const N = 3391;
@@ -138,7 +150,7 @@ const entryCalls = () => vi.mocked(requestAccessLossReload).mock.calls;
 /** 概要を一度も取得していない QueryClient。prime で、開く前のキャッシュ（実績など）を作る。見張りは main.tsx と同じく登録する */
 async function openCase(
   prime: (client: QueryClient) => Promise<void>,
-  options: { cachedSummary?: boolean } = {},
+  options: { cachedSummary?: boolean; sidebar?: boolean } = {},
 ) {
   const client = new QueryClient({
     defaultOptions: {
@@ -155,6 +167,9 @@ async function openCase(
   render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[CASE_PATH]}>
+        {options.sidebar === true && (
+          <JoinedChannelsSection linkClassName={() => ""} />
+        )}
         <Routes>
           <Route path="/cases/:caseId" element={<CaseDetailPage />} />
         </Routes>
@@ -163,6 +178,56 @@ async function openCase(
   );
   return client;
 }
+
+it("#431 AC-1・AC-2: 初回の概要が非参加で詳細を片付けても、取得に失敗した未読件数は戻らない", async () => {
+  respondCase("outsider");
+  const summary = deferred();
+  onTestFinished(summary.release);
+  const requested = vi.fn();
+  server.use(
+    http.get(`/api/cases/${CASE}`, async () => {
+      requested();
+      await summary.promise;
+      return HttpResponse.json(outsiderSummary(N));
+    }),
+  );
+  const channel = channelItem("2", {
+    name: "[UNIT_TEST]未読を隠す別の部屋",
+    joined: true,
+  });
+  respondChannels([channel]);
+  const unread = respondUnread();
+  unread.failList = { status: 403, times: 1 };
+  const unreadKey = ["unread", "counts"];
+  const client = await openCase(
+    async (primed) => {
+      primed.setQueryData(DETAIL_KEY, caseDetail(N));
+      primed.setQueryData(
+        unreadKey,
+        new Map([
+          [ROOM, 4],
+          [channel.roomId, 7],
+        ]),
+      );
+    },
+    { sidebar: true },
+  );
+  await waitFor(() => expect(requested).toHaveBeenCalledTimes(1));
+  const errorText =
+    "未読の件数を取得できません。しばらくすると自動で取り直します";
+  await screen.findByText(errorText);
+  await screen.findByRole("link", { name: channel.name });
+  const before = client.getQueryState(unreadKey);
+  expect(before).toMatchObject({ status: "error", error: { status: 403 } });
+  expect(client.getQueryData(DETAIL_KEY)).toBeDefined();
+  summary.release();
+  await waitForOpened("outsider");
+  await waitFor(() => expect(client.getQueryState(DETAIL_KEY)).toBeUndefined());
+  expect(client.getQueryState(unreadKey)).toBe(before);
+  expect(screen.getByText(errorText)).toBeTruthy();
+  expect(screen.getByRole("link", { name: channel.name })).toBeTruthy();
+  expect(unread.listRequests).toHaveLength(1);
+});
 
 beforeEach(() => {
   vi.stubGlobal("BroadcastChannel", FakeBroadcastChannel);

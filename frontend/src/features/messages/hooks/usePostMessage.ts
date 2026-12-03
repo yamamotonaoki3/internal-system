@@ -7,6 +7,7 @@
 import type { PublicationVisibility } from "../../../../../shared/attachment-rules";
 import type { Mention } from "../../../../../shared/message-rules";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { setQueryDataUnlessBlocked } from "../../../lib/query-write-guard";
 import {
   postMessage,
   postReply,
@@ -103,12 +104,17 @@ export function usePostMessage(roomId: string, parentMessageId?: string) {
       // 実行中の2秒ごとの取得が、増やす前の一覧で上書きしないよう、先に止める
       const roomKey = messageKeys.room(roomId);
       await queryClient.cancelQueries({ queryKey: roomKey });
-      queryClient.setQueryData<RoomMessage[]>(roomKey, (messages) =>
-        messages?.map((message) =>
-          message.id === parentMessageId
-            ? { ...message, replyCount: message.replyCount + 1 }
-            : message,
-        ),
+      // 部屋の取得エラーを保つ場合も、投稿の成功とスレッドの取り直しは続ける。
+      setQueryDataUnlessBlocked<RoomMessage[]>(
+        queryClient,
+        roomKey,
+        (messages) =>
+          messages?.map((message) =>
+            message.id === parentMessageId
+              ? { ...message, replyCount: message.replyCount + 1 }
+              : message,
+          ),
+        { blockWhileFetching: false },
       );
       await queryClient.invalidateQueries({
         queryKey: messageKeys.thread(parentMessageId),

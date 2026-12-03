@@ -8,6 +8,7 @@ import {
   type QueryFilters,
 } from "@tanstack/react-query";
 import type { PublicationVisibility } from "../../../../../shared/attachment-rules";
+import { setQueryDataUnlessBlocked } from "../../../lib/query-write-guard";
 import {
   announceCaseAccessLoss,
   noteDraftsRemain,
@@ -66,6 +67,7 @@ type ThreadListData = InfiniteData<{ items: { room: { id: string } }[] }>;
 
 /** 自分のスレッドの一覧から、その部屋の行だけを除く（別の部屋の行は残す） */
 function stripThreadRows(queryClient: QueryClient, roomId: string): void {
+  // 取得エラー中も一覧には取得済みの行が出るため、資格を失った部屋の行はここで取り除く。
   queryClient.setQueryData<ThreadListData>(threadKeys.list, (previous) =>
     previous === undefined
       ? undefined
@@ -81,7 +83,9 @@ function stripThreadRows(queryClient: QueryClient, roomId: string): void {
 
 /** 未読の件数から、その部屋の分だけを除く（ほかの部屋の件数は残す） */
 function stripUnreadCount(queryClient: QueryClient, roomId: string): void {
-  queryClient.setQueryData<ReadonlyMap<string, number>>(
+  // 取得エラー中は件数の非表示を保ち、次に成功した取得に表示を委ねる。
+  setQueryDataUnlessBlocked<ReadonlyMap<string, number>>(
+    queryClient,
     unreadKeys.counts,
     (previous) => {
       if (previous === undefined || !previous.has(roomId)) return previous;
@@ -89,6 +93,7 @@ function stripUnreadCount(queryClient: QueryClient, roomId: string): void {
       counts.delete(roomId);
       return counts;
     },
+    { blockWhileFetching: false },
   );
 }
 
