@@ -141,6 +141,44 @@ describe("#138 AC-1 cancelQueries は、その投稿の部屋・スレッドの�
     return client;
   }
 
+  it.each([null, PARENT.id])(
+    "#431 AC-1: セッションが替わったら正常な問い合わせにも書かない（親のID %s）",
+    async (parentMessageId) => {
+      const client = newClient();
+      const roomKey = messageKeys.room(ROOM_ID);
+      const threadKey = messageKeys.thread(PARENT.id);
+      client.setQueryData(roomKey, [PARENT]);
+      client.setQueryData(threadKey, thread());
+      const roomBefore = client.getQueryState(roomKey);
+      const threadBefore = client.getQueryState(threadKey);
+      const snapshot = captureSession(client);
+      client.setQueryData(authKeys.session, {
+        ...SESSION,
+        user: {
+          id: "01JTESTUSER000000000000002",
+          displayName: "testuser_002",
+          loginId: "testuser_002",
+        },
+      });
+      await replaceMessageReactions(
+        client,
+        { roomId: ROOM_ID, parentMessageId },
+        parentMessageId === null ? PARENT.id : REPLY.id,
+        NEW,
+        snapshot,
+      );
+      for (const [key, before] of [
+        [roomKey, roomBefore],
+        [threadKey, threadBefore],
+      ] as const) {
+        expect(before?.status).toBe("success");
+        const after = client.getQueryState(key);
+        expect(after?.data).toBe(before?.data);
+        expect(after?.dataUpdateCount).toBe(before?.dataUpdateCount);
+      }
+    },
+  );
+
   it("#138 AC-1: 親の投稿では、その部屋の一覧とその投稿のスレッドの2つだけを、queryKey を指定して止める", async () => {
     const client = newClient();
     client.setQueryData(messageKeys.room(ROOM_ID), [PARENT]);
