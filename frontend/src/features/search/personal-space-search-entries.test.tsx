@@ -52,16 +52,13 @@ it("#436 2-8 AC-1 FE-11: 検索結果の投稿・ファイル名・案件の各�
     `/channels/${message.roomId}?thread=${message.messageId}`,
   );
   expect(posts).toEqual([]);
-  const fileList = within(messageResults).getByRole("list", {
-    name: "一致したファイル名",
-  });
   await user.click(
     within(messageResults).getByRole("button", {
       name: `${message.author.displayName}の投稿を整理スペースに登録`,
     }),
   );
   await user.click(
-    within(fileList).getByRole("button", {
+    within(messageResults).getByRole("button", {
       name: `${file.name}を整理スペースに登録`,
     }),
   );

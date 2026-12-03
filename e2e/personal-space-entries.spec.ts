@@ -103,7 +103,7 @@ test("#436 2-8 AC-1・AC-3・AC-4・AC-6 E2E-05: 投稿や検索結果の登録�
   await search
     .getByRole("button", { name: "メッセージを検索", exact: true })
     .click();
-  const result = page.getByRole("list", { name: "一致したファイル名" });
+  const result = page.getByRole("list", { name: "検索結果の一覧" });
   await register(result, OLDER_FILE);
 
   await openSpace(page);
@@ -139,9 +139,9 @@ test("#436 2-8 AC-1・AC-3・AC-4・AC-6 E2E-05: 投稿や検索結果の登録�
     .getByText(MARK, { exact: true })
     .locator("..");
   await expect(markedReply).toContainText(OLDER_FILE);
-  const oldReplyRow = currentPane
-    .getByText("返信本文436-001", { exact: true })
-    .locator("..");
+  const oldReplyRow = currentPane.locator("li[tabindex='-1']").filter({
+    has: page.getByText("返信本文436-001", { exact: true }),
+  });
   await expect(oldReplyRow).toBeFocused();
 
   const otherContext = await browser.newContext({ baseURL: ORIGIN });
