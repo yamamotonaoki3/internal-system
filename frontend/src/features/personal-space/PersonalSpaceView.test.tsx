@@ -169,6 +169,67 @@ it("#420 2-8 AC-2・AC-3・AC-6: 応答順で空のフォルダを描き、見�
   expect(calls).toEqual(["none"]);
 });
 
+it("#420 S-33: 広い画面のボタンは表示文言のまま登録とフォルダを名前で区別できる", async () => {
+  const folder = { id: personalId(10), name: "整理先", itemCount: 2 };
+  const first = channelPersonalItem("最初のチャンネル", folder.id);
+  const second = {
+    ...channelPersonalItem("別のチャンネル", folder.id),
+    itemId: personalId(30),
+  };
+  mockPersonalLists({
+    folders: () => folderList([folder]),
+    items: () => itemList([first, second]),
+  });
+  renderApp(PATH);
+  const section = within(
+    await screen.findByRole("region", { name: folder.name }),
+  );
+  await section.findByRole("link", { name: /別のチャンネル/ });
+  for (const item of [first, second]) {
+    for (const action of ["フォルダを変える", "登録を解除"]) {
+      expect(
+        section.getByRole("button", { name: `${item.display.name}の${action}` })
+          .textContent,
+      ).toBe(action);
+    }
+  }
+  for (const action of ["名前を変更", "フォルダを削除"]) {
+    expect(
+      section.getByRole("button", { name: `${folder.name}の${action}` })
+        .textContent,
+    ).toBe(action);
+  }
+});
+
+it.each([
+  ["deleted", "削除済みのチャンネル"],
+  ["inaccessible", "閲覧できないチャンネル"],
+  ["archived", "アーカイブ済みのチャンネル"],
+])(
+  "#420 S-33: %s の登録のボタン名には状態と種類だけを使う",
+  async (sourceStatus, subject) => {
+    const item = channelPersonalItem("表示できない試験用の名前");
+    mockPersonalLists({
+      folders: () => folderList([], 1),
+      items: () =>
+        itemList([{ ...item, sourceStatus, display: null, destination: null }]),
+    });
+    renderApp(PATH);
+    const section = within(
+      await screen.findByRole("region", { name: "フォルダなし" }),
+    );
+    for (const action of ["フォルダを変える", "登録を解除"]) {
+      expect(
+        (await section.findByRole("button", { name: `${subject}の${action}` }))
+          .textContent,
+      ).toBe(action);
+    }
+    expect(
+      section.queryByRole("button", { name: /表示できない試験用の名前/ }),
+    ).toBeNull();
+  },
+);
+
 it("#420 2-8 AC-2: 作成の入力エラーを名前欄に表示し、送信中の多重送信を防ぐ", async () => {
   mockPersonalLists();
   const pending = deferredPersonalResponse();
@@ -229,7 +290,14 @@ it("#420 2-8 AC-2・AC-6: 移動先の次ページを選び、登録解除まで
             null,
           )
         : folderList(
-            [{ id: first, name: "先のフォルダ", itemCount: 0 }],
+            [
+              { id: first, name: "先のフォルダ", itemCount: 0 },
+              ...Array.from({ length: 19 }, (_, index) => ({
+                id: personalId(100 + index),
+                name: `先のフォルダ ${index + 2}`,
+                itemCount: 0,
+              })),
+            ],
             Number(item?.folderId === null),
             "続き",
           ),
@@ -252,15 +320,18 @@ it("#420 2-8 AC-2・AC-6: 移動先の次ページを選び、登録解除まで
   );
   const { user } = renderApp(PATH);
   await user.click(
-    await screen.findByRole("button", { name: "フォルダを変える" }),
+    await screen.findByRole("button", { name: /フォルダを変える$/ }),
   );
   const dialog = within(screen.getByRole("dialog"));
+  const group = within(dialog.getByRole("radiogroup", { name: "移動先" }));
+  expect(group.getAllByRole("radio")).toHaveLength(21);
+  expect(group.queryByRole("button", { name: "さらに表示" })).toBeNull();
   await user.click(dialog.getByRole("button", { name: "さらに表示" }));
-  await user.click(await dialog.findByLabelText("後のフォルダ"));
+  await user.click(await group.findByRole("radio", { name: "後のフォルダ" }));
   await user.click(dialog.getByRole("button", { name: "移動する" }));
   await screen.findByText("移動しました");
   await user.click(screen.getByRole("button", { name: "さらに表示" }));
-  await user.click(await screen.findByRole("button", { name: "登録を解除" }));
+  await user.click(await screen.findByRole("button", { name: /登録を解除$/ }));
   expect(
     document.body.contains(await screen.findByText("登録を解除しました")),
   ).toBe(true);

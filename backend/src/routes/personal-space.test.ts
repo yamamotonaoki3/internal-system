@@ -188,6 +188,76 @@ it("#420 2-8 AC-2・AC-7: フォルダの作成・改名・移動・削除と重
   ).toEqual({ name: TAG + "整理対象" });
 });
 
+it.each(["閲覧資格の喪失", "アーカイブ"] as const)(
+  "#420 2-8 AC-5・AC-8: 登録済みでも %s の後は再登録できない",
+  async (change) => {
+    const targets = await seedTargets(people);
+    const { a } = people;
+    const room =
+      change === "閲覧資格の喪失" ? targets.privateRoom : targets.publicRoom;
+    await makeItem(a.token, "channel", room);
+    if (change === "閲覧資格の喪失") {
+      await env.DB.prepare(
+        "DELETE FROM channel_members WHERE channel_id = ? AND user_id = ?",
+      )
+        .bind(room, a.userId)
+        .run();
+    } else {
+      await env.DB.prepare(
+        "UPDATE channels SET deleted_at = ? WHERE room_id = ?",
+      )
+        .bind(AT, room)
+        .run();
+    }
+
+    const denied = await register(a.token, "channel", room);
+    const missing = await register(a.token, "channel", testId("420OTHERROOM"));
+    expect(missing.status).toBe(404);
+    expect(denied.status).toBe(404);
+    expect(await denied.json()).toEqual(await missing.json());
+  },
+);
+
+it.each(["他人", "存在しない"] as const)(
+  "#420 2-8 AC-4・AC-7: 登録済みでも %s フォルダを指定して再登録できない",
+  async (destination) => {
+    const { a, b, department } = people;
+    const room = await channel("再登録の対象", department);
+    const current = await makeFolder(a.token, TAG + "現在の登録先");
+    await makeItem(a.token, "channel", room, current.id);
+    const folderId =
+      destination === "他人"
+        ? (await makeFolder(b.token, TAG + "ほかの利用者のフォルダ")).id
+        : testId("420GONEFOLDER");
+
+    const denied = await register(a.token, "channel", room, folderId);
+    const missing = await register(a.token, "channel", testId("420OTHERROOM"));
+    expect(missing.status).toBe(404);
+    expect(denied.status).toBe(404);
+    expect(await denied.json()).toEqual(await missing.json());
+  },
+);
+
+it("#420 2-8 AC-7: 閲覧できる登録を再登録しても元の行とフォルダを保つ", async () => {
+  const { a, department } = people;
+  const room = await channel("閲覧できる再登録の対象", department);
+  const current = await makeFolder(a.token, TAG + "現在の登録先");
+  const next = await makeFolder(a.token, TAG + "指定先");
+  const item = await makeItem(a.token, "channel", room, current.id);
+
+  for (const folderId of [undefined, null, next.id]) {
+    const response = await register(a.token, "channel", room, folderId);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      itemId: item.itemId,
+      folderId: current.id,
+      targetType: "channel",
+      targetId: room,
+      alreadyRegistered: true,
+    });
+  }
+});
+
 it("#420 2-8 AC-2: 名前は前後空白除去後 1〜50 文字、重複は本人ごとに判定する", async () => {
   const { a, b } = people;
   for (const name of ["", "　 ", "a\nb", "あ".repeat(51)]) {
