@@ -10,10 +10,12 @@ import {
   PERSONAL_UNFILED,
   personalItemSchema,
 } from "../../../shared/personal-space-rules";
+import { toSearchText } from "../../../shared/search-text";
 import { afterCursor, toPage, type CursorPayload } from "../lib/cursor";
 import { createPersonalItemCursor } from "../lib/personal-item-cursor";
 import { isUlid, newUlid } from "../lib/ulid";
 import { withDatabase, type Database } from "./database";
+import { fromStoredBody } from "./message-body";
 import {
   personalItemInsertSource,
   personalItemRegistrationExists,
@@ -68,14 +70,31 @@ const itemRowSchema = z.object({
   registeredAt: z.string(),
   sourceStatus: z.string(),
   display: z.string().nullable(),
+  storedBody: z.string().nullable(),
   destination: z.string().nullable(),
 });
 
+const EXCERPT_LENGTH = 80;
+
+function messageExcerpt(storedBody: string): string {
+  const text = toSearchText(fromStoredBody(storedBody))
+    .replace(/\s+/gu, " ")
+    .trim();
+  const characters = Array.from(text);
+  return characters.length > EXCERPT_LENGTH
+    ? `${characters.slice(0, EXCERPT_LENGTH).join("")}…`
+    : text;
+}
+
 function itemOf(row: unknown) {
-  const item = itemRowSchema.parse(row);
+  const { storedBody, ...item } = itemRowSchema.parse(row);
+  const display = item.display === null ? null : JSON.parse(item.display);
   return personalItemSchema.parse({
     ...item,
-    display: item.display === null ? null : JSON.parse(item.display),
+    display:
+      storedBody === null
+        ? display
+        : { ...display, excerpt: messageExcerpt(storedBody) },
     destination:
       item.destination === null ? null : JSON.parse(item.destination),
   });
@@ -104,6 +123,7 @@ export function createPersonalSpaceRepository(db: Database) {
           registeredAt: sql`result.registeredAt`,
           sourceStatus: sql`result.sourceStatus`,
           display: sql`result.display`,
+          storedBody: sql`result.storedBody`,
           destination: sql`result.destination`,
         })
         .from(sql`(${personalItemsSelect(userId, options)}) AS result`)

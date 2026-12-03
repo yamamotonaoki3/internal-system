@@ -20,6 +20,7 @@ export type ThreadRepliesData = {
   parent: RoomMessage;
   /** ID昇順 */
   replies: RoomMessage[];
+  olderCursor?: string | null;
   replyBlockedReason: ThreadRepliesPage["replyBlockedReason"];
   joined: boolean;
   roomWritable: boolean;
@@ -45,6 +46,7 @@ export function useThreadReplies(parentMessageId: string) {
         return {
           parent: latest.parent,
           replies: latest.items,
+          olderCursor: latest.olderCursor,
           replyBlockedReason: latest.replyBlockedReason,
           joined: latest.joined,
           roomWritable: latest.roomWritable,
@@ -59,6 +61,7 @@ export function useThreadReplies(parentMessageId: string) {
       return {
         parent: lastPage?.parent ?? current.parent,
         replies: messages,
+        olderCursor: current.olderCursor,
         // 理由なし（null）も有効な値。?? で前の値に戻さない
         replyBlockedReason:
           lastPage === undefined

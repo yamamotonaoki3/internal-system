@@ -10274,7 +10274,8 @@
                   "roomKind",
                   "authorDisplayName",
                   "createdAt",
-                  "isReply"
+                  "isReply",
+                  "excerpt"
                 ],
                 "additionalProperties": false,
                 "properties": {
@@ -10298,6 +10299,10 @@
                   },
                   "isReply": {
                     "type": "boolean"
+                  },
+                  "excerpt": {
+                    "type": "string",
+                    "description": "閲覧できる投稿の本文の先頭80コードポイント。続きがあるときは末尾に「…」を付ける。本文がないときは空文字。"
                   }
                 }
               },

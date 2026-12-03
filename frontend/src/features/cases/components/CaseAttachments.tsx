@@ -14,6 +14,7 @@ import {
   formatAttachmentSize,
   formatMessageTime,
 } from "../../messages";
+import { RegisterToPersonalSpaceButton } from "../../personal-space";
 import { useThreadParam } from "../../threads";
 import type { CaseAttachment } from "../api/case-api";
 import { describeError, isApiError } from "../describe-error";
@@ -71,6 +72,11 @@ function AttachmentRow({
       >
         {CASE_ATTACHMENTS_TEXTS.jump}
       </Button>
+      <RegisterToPersonalSpaceButton
+        targetType="file"
+        targetId={attachment.id}
+        targetLabel={attachment.name}
+      />
       {attachment.canChangeVisibility && (
         <Button
           variant="ghost"

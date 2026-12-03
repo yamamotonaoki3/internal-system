@@ -253,18 +253,33 @@ const repliesPath = (parentMessageId: string) =>
 /** スレッドの最新の返信。応答は新しい順のため、ID昇順（古い順）に直して返す */
 export async function fetchLatestReplies(
   parentMessageId: string,
-): Promise<ThreadRepliesPage> {
+): Promise<ThreadRepliesPage & { olderCursor: string | null }> {
   const response = await apiClient.get(repliesPath(parentMessageId));
   const page = repliesLatestSchema.parse(response.data);
   return {
     parent: page.parent,
     items: page.items.toReversed(),
+    olderCursor: page.nextCursor,
     replyBlockedReason: page.replyBlockedReason,
     joined: page.joined,
     roomWritable: page.roomWritable,
     caseRoom: page.caseRoom,
     caseId: page.caseId,
   };
+}
+
+/** 古い側の1ページを、返信一覧と同じ ID 昇順に直す。 */
+export async function fetchOlderReplies(
+  parentMessageId: string,
+  cursor: string,
+  { signal }: { signal: AbortSignal },
+): Promise<{ items: RoomMessage[]; nextCursor: string | null }> {
+  const response = await apiClient.get(repliesPath(parentMessageId), {
+    params: { cursor },
+    signal,
+  });
+  const page = repliesLatestSchema.parse(response.data);
+  return { items: page.items.toReversed(), nextCursor: page.nextCursor };
 }
 
 /** スレッドの、指定したID以降（含まない）の返信。ID昇順 */

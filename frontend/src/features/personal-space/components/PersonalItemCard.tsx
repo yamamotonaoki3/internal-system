@@ -2,6 +2,7 @@ import { Link } from "react-router";
 import type { PersonalItem } from "../../../../../shared/personal-space-rules";
 import { Button } from "../../../components/Button";
 import { RowActionsMenu } from "../../../components/RowActionsMenu";
+import { ATTACHMENT_ONLY_LABEL } from "../../../constants/message-labels";
 import { useFolderDesktop } from "../../../hooks/useFolderDesktop";
 import { formatMessageTime } from "../../../utils/format-time";
 import { personalItemLink } from "../item-link";
@@ -18,6 +19,14 @@ const statusLabels = {
   inaccessible: { text: "閲覧できません", qualifier: "閲覧できない" },
   archived: { text: "アーカイブされました", qualifier: "アーカイブ済みの" },
 };
+
+function kindOf(item: PersonalItem): string {
+  return item.targetType === "message" &&
+    item.sourceStatus === "available" &&
+    item.display.isReply
+    ? "返信"
+    : kindNames[item.targetType];
+}
 
 function displayOf(
   item: Extract<PersonalItem, { sourceStatus: "available" }>,
@@ -68,12 +77,7 @@ export function PersonalItemCard({
   onRemove: () => void;
 }) {
   const desktop = useFolderDesktop();
-  const kind =
-    item.targetType === "message" &&
-    item.sourceStatus === "available" &&
-    item.display.isReply
-      ? "返信"
-      : kindNames[item.targetType];
+  const kind = kindOf(item);
   const content = item.sourceStatus === "available" ? displayOf(item) : null;
   const status =
     item.sourceStatus === "available" ? null : statusLabels[item.sourceStatus];
@@ -87,6 +91,9 @@ export function PersonalItemCard({
             <p className="font-bold">{content.name}</p>
             {content.detail !== undefined && (
               <p className="text-sm text-text-muted">{content.detail}</p>
+            )}
+            {item.targetType === "message" && (
+              <p>{item.display.excerpt || ATTACHMENT_ONLY_LABEL}</p>
             )}
             <Link
               className="inline-flex min-h-11 items-center text-primary underline md:min-h-10"

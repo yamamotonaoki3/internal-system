@@ -174,6 +174,7 @@ export function personalItemsSelect(
     SELECT p.id AS itemId, p.target_type AS targetType, p.target_id AS targetId, p.folder_id AS folderId,
       p.created_at AS registeredAt, p.source_status AS sourceStatus,
       CASE WHEN p.source_status = 'available' THEN ${displaySql()} END AS display,
+      CASE WHEN p.source_status = 'available' AND p.target_type = 'message' THEN m.body END AS storedBody,
       CASE WHEN p.source_status = 'available' THEN ${destinationSql()} END AS destination
     FROM statuses p
     LEFT JOIN channels c ON p.source_status = 'available' AND c.room_id = p.access_room_id

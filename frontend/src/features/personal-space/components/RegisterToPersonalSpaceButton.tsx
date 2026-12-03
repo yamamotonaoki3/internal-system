@@ -7,18 +7,20 @@ export function RegisterToPersonalSpaceButton({
   targetType,
   targetId,
   targetLabel,
-}: Registration & { targetLabel: string }) {
+  showTargetLabel = false,
+}: Registration & { targetLabel: string; showTargetLabel?: boolean }) {
   const register = useRegisterPersonalItem();
   const error = register.error;
+  const name = `${targetLabel}を整理スペースに登録`;
   return (
     <div className="min-w-0">
       <Button
         variant="secondary"
-        aria-label={`${targetLabel}を整理スペースに登録`}
+        aria-label={name}
         disabled={register.isPending}
         onClick={() => register.mutate({ targetType, targetId })}
       >
-        整理スペースに登録
+        {showTargetLabel ? name : "整理スペースに登録"}
       </Button>
       {register.isSuccess && (
         <p className="mt-1 text-sm" role="status">

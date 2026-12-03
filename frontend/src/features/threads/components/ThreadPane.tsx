@@ -16,6 +16,8 @@ import { useThreadParam } from "../hooks/useThreadParam";
 
 type ThreadPaneProps = {
   parentMessageId: string;
+  focusMessageId?: string;
+  markedAttachmentId?: string;
   /** 今開いている部屋（チャンネル・DM の画面）。その部屋のスレッドでなければ「見つかりません」を出す。スレッド一覧では渡さない */
   roomId?: string;
   /** 表示名に「退職者」を併記する投稿者の利用者ID（DM の相手が無効のとき） */
@@ -30,6 +32,8 @@ type ThreadPaneProps = {
 
 function OpenThreadPane({
   parentMessageId,
+  focusMessageId,
+  markedAttachmentId,
   roomId,
   retiredAuthorIds,
   onReplied,
@@ -79,6 +83,8 @@ function OpenThreadPane({
       </div>
       <ThreadReplies
         parentMessageId={parentMessageId}
+        focusMessageId={focusMessageId}
+        markedAttachmentId={markedAttachmentId}
         roomId={roomId}
         retiredAuthorIds={retiredAuthorIds}
         onLatestReplyIdChange={read.markRead}

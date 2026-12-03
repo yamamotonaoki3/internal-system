@@ -65,6 +65,7 @@ const availableTarget = z.discriminatedUnion("targetType", [
       authorDisplayName: z.string(),
       createdAt: z.iso.datetime(),
       isReply: z.boolean(),
+      excerpt: z.string(),
     }),
     destination: messageDestination,
   }),
