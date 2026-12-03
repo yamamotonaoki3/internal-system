@@ -163,8 +163,21 @@ describe("#221 社員情報と監査の書き込み", () => {
     expect(await saved(target)).toEqual({ ...before, job_title: "試験役職" });
   });
 
+  it("#221 AC-2 U-3: 事前の差分が空なら更新も監査も行わない", async () => {
+    const before = await saved(target);
+    await expect(
+      updateInfo(target, { extension: "123" }, []),
+    ).rejects.toBeInstanceOf(AccountStateChangedError);
+    expect(await saved(target)).toEqual(before);
+    expect(await auditDetails(target)).toEqual([]);
+  });
+
   it("#221 AC-1・AC-2 U-3: 同じ項目を読んだ後の保存は後の要求が勝ち、別の項目も上書きしない", async () => {
     const original = "testuser_info_target@example.com";
+    const before = await withAccounts(env, (repo) =>
+      repo.findInfoState(target),
+    );
+    expect(before).toMatchObject({ email: original, extension: null });
     await updateInfo(
       target,
       {

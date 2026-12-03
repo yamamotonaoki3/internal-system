@@ -251,6 +251,7 @@ describe("#221 社員情報の変更 API", () => {
     expect(await res.json()).toMatchObject({
       code: "VALIDATION_ERROR",
       fields: ["email", "extension"],
+      message: "変更された項目がありません",
     });
     expect(await audits()).toHaveLength(0);
   });
@@ -289,7 +290,10 @@ describe("#221 社員情報の変更 API", () => {
         jobTitle: AFTER.jobTitle,
       });
       expect(notFound.status).toBe(404);
-      expect(await notFound.json()).toMatchObject({ code: "NOT_FOUND" });
+      expect(await notFound.json()).toMatchObject({
+        code: "NOT_FOUND",
+        message: "アカウントが見つかりません",
+      });
     },
   );
 
@@ -304,6 +308,12 @@ describe("#221 社員情報の変更 API", () => {
     );
     expect(denied.status).toBe(403);
     expect(await denied.json()).toMatchObject({ code: "FORBIDDEN_ORIGIN" });
+  });
+
+  it("#221 AC-1 T-5: 空の本文を対象の検索より先に拒否する", async () => {
+    const res = await patch(testId("MISSING"), await sessionFor(admin), {});
+    expect(res.status).toBe(422);
+    expect(await res.json()).toMatchObject({ code: "VALIDATION_ERROR" });
   });
 
   it.each([null, REAUTH_VALIDITY_MS + 1000])(
@@ -331,6 +341,7 @@ describe("#221 社員情報の変更 API", () => {
     expect(await res.json()).toMatchObject({
       code: "CONFLICT",
       reason: "inactive",
+      message: "無効な社員の情報は変更できません",
     });
     expect(await saved(inactive)).toEqual(before);
     expect(await audits()).toHaveLength(0);

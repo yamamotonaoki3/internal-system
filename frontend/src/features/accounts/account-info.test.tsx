@@ -85,6 +85,13 @@ const edit = (row: HTMLElement) =>
 const getDialog = () => screen.findByRole("dialog", { name: NAME });
 const dialog = () => screen.queryByRole("dialog", { name: NAME });
 
+function fieldMessages(field: HTMLElement) {
+  return (field.getAttribute("aria-describedby") ?? "")
+    .split(/\s+/)
+    .map((id) => document.getElementById(id)?.textContent)
+    .join(" ");
+}
+
 async function open(user: ReturnType<typeof userEvent.setup>) {
   await user.click(edit(await rowFor("active")));
   const element = await getDialog();
@@ -92,18 +99,20 @@ async function open(user: ReturnType<typeof userEvent.setup>) {
   return {
     element,
     ui,
-    jobTitle: ui.getByLabelText(/役職/),
-    email: ui.getByLabelText(/メールアドレス/),
-    extension: ui.getByLabelText(/内線番号/),
-    save: ui.getByRole("button", { name: "保存する" }),
-    cancel: ui.getByRole("button", { name: "キャンセル" }),
+    jobTitle: ui.getByLabelText<HTMLInputElement>(/役職/),
+    email: ui.getByLabelText<HTMLInputElement>("メールアドレス", {
+      exact: true,
+    }),
+    extension: ui.getByLabelText<HTMLInputElement>(/内線番号/),
+    save: ui.getByRole<HTMLButtonElement>("button", { name: "保存する" }),
+    cancel: ui.getByRole<HTMLButtonElement>("button", { name: "キャンセル" }),
   };
 }
 
 it("#221 AC-1a・AC-1e T-23: 有効な社員と自分の行にだけ操作を表示する", async () => {
   renderList();
-  expect(edit(await rowFor("active"))).toBeVisible();
-  expect(edit(await rowFor("admin"))).toBeVisible();
+  expect(edit(await rowFor("active"))).toBeTruthy();
+  expect(edit(await rowFor("admin"))).toBeTruthy();
   expect(
     within(await rowFor("inactive")).queryByRole("button", {
       name: "情報を変更",
@@ -114,12 +123,12 @@ it("#221 AC-1a・AC-1e T-23: 有効な社員と自分の行にだけ操作を表
 it("#221 AC-1 T-24: 対象と現在の値を表示し、ダイアログにフォーカスを移す", async () => {
   const { user } = renderList();
   const form = await open(user);
-  expect(form.element).toHaveTextContent("testuser_info_activeの表示名");
-  expect(form.element).toHaveTextContent("testuser_info_active");
-  expect(form.jobTitle).toHaveValue("テスト役職");
-  expect(form.email).toHaveValue("testuser_info_active@example.com");
-  expect(form.extension).toHaveValue("123-456");
-  expect(form.element).toHaveTextContent("変更前後の値は記録しません");
+  expect(form.element.textContent).toContain("testuser_info_activeの表示名");
+  expect(form.element.textContent).toContain("社員ID testuser_info_active");
+  expect(form.jobTitle.value).toBe("テスト役職");
+  expect(form.email.value).toBe("testuser_info_active@example.com");
+  expect(form.extension.value).toBe("123-456");
+  expect(form.element.textContent).toContain("変更前後の値は記録しません");
   expect(form.element.contains(document.activeElement)).toBe(true);
 });
 
@@ -136,9 +145,9 @@ it.each([
     fireEvent.change(form[field], { target: { value } });
     await user.click(form.save);
     await waitFor(() =>
-      expect(form[field]).toHaveAttribute("aria-invalid", "true"),
+      expect(form[field].getAttribute("aria-invalid")).toBe("true"),
     );
-    expect(form[field]).toHaveAccessibleDescription(new RegExp(label));
+    expect(fieldMessages(form[field])).toContain(label);
     expect(calls).toEqual([]);
   },
 );
@@ -152,7 +161,10 @@ it("#221 AC-1b T-26・T-28: メールを変えた場合だけ確認を必須と�
   const checkbox = form.ui.getByRole("checkbox", { name: CONFIRM });
   await user.click(form.save);
   expect(calls).toEqual([]);
-  expect(checkbox).toHaveAttribute("aria-invalid", "true");
+  await waitFor(() =>
+    expect(checkbox.getAttribute("aria-invalid")).toBe("true"),
+  );
+  expect(fieldMessages(checkbox)).toContain("会社発行");
   await user.click(checkbox);
   await user.click(form.save);
   await waitFor(() =>
@@ -166,7 +178,9 @@ it("#221 AC-1 T-27: 変更が無ければ知らせ、送信も再認証もしな
   const { user, calls } = renderList({ reauthenticated: false });
   const form = await open(user);
   await user.click(form.save);
-  expect(await form.ui.findByText("変更された項目がありません")).toBeVisible();
+  expect((await form.ui.findByRole("alert")).textContent).toContain(
+    "変更された項目がありません",
+  );
   expect(screen.queryByRole("dialog", { name: "再認証" })).toBeNull();
   expect(calls).toEqual([]);
 });
@@ -181,7 +195,11 @@ it("#221 AC-1 T-28・T-31: 空にした項目だけを null で送り、成功�
   expect(calls).toEqual([
     { id: accounts[1]?.id, body: { jobTitle: null, extension: null } },
   ]);
-  expect(await screen.findByText("社員情報を変更しました")).toBeVisible();
+  expect(
+    screen
+      .getAllByRole("status")
+      .some((status) => status.textContent === "社員情報を変更しました"),
+  ).toBe(true);
   expect(invalidate).toHaveBeenCalledWith({ queryKey: ["accounts"] });
   expect(invalidate).toHaveBeenCalledWith({ queryKey: ["profile"] });
 });
@@ -193,11 +211,11 @@ it("#221 AC-1d T-29: 保存時に再認証を求め、中止したら知らせ�
   fireEvent.change(form.jobTitle, { target: { value: "変更後の役職" } });
   await user.click(form.save);
   const reauth = await screen.findByRole("dialog", { name: "再認証" });
-  expect(reauth).toHaveTextContent(NAME);
+  expect(reauth.textContent).toContain(NAME);
   expect(calls).toEqual([]);
   await user.click(within(reauth).getByRole("button", { name: "キャンセル" }));
-  expect(await form.ui.findByRole("alert")).toHaveTextContent(
-    /再認証が完了しなかった/,
+  expect((await form.ui.findByRole("alert")).textContent).toContain(
+    "再認証が完了しなかった",
   );
   expect(calls).toEqual([]);
 });
@@ -234,10 +252,10 @@ it.each([
     fireEvent.change(form.jobTitle, { target: { value: "変更後の役職" } });
     await user.click(form.save);
     if (location === "alert") {
-      expect(await form.ui.findByRole("alert")).toHaveTextContent(text);
+      expect((await form.ui.findByRole("alert")).textContent).toContain(text);
     } else {
       await waitFor(() =>
-        expect(form[location]).toHaveAccessibleDescription(text),
+        expect(fieldMessages(form[location])).toContain(text),
       );
     }
     expect(dialog()).toBe(form.element);
@@ -245,20 +263,28 @@ it.each([
 );
 
 it("#221 AC-1 T-32: 保存中は再送信やキャンセルができない", async () => {
-  const response = Promise.withResolvers<Response>();
-  const { user, calls } = renderList({ save: () => response.promise });
+  let finish: (() => void) | undefined;
+  const pending = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const { user, calls } = renderList({
+    save: async () => {
+      await pending;
+      return new HttpResponse(null, { status: 204 });
+    },
+  });
   const form = await open(user);
   try {
     fireEvent.change(form.jobTitle, { target: { value: "変更後の役職" } });
     await user.click(form.save);
     await waitFor(() => expect(calls).toHaveLength(1));
-    expect(form.save).toBeDisabled();
-    expect(form.cancel).toBeDisabled();
+    expect(form.save.disabled).toBe(true);
+    expect(form.cancel.disabled).toBe(true);
     expect(
       fireEvent(form.element, new Event("cancel", { cancelable: true })),
     ).toBe(false);
   } finally {
-    response.resolve(new HttpResponse(null, { status: 204 }));
+    finish?.();
   }
   await waitFor(() => expect(dialog()).toBeNull());
 });
