@@ -1,3 +1,7 @@
+-- 共通フォルダ（#418）。所属を先に消し、チャンネル・利用者・部署より前にフォルダを消す。
+DELETE FROM channel_folder_items WHERE folder_id IN (SELECT id FROM channel_folders WHERE department_id IN (SELECT id FROM departments WHERE name LIKE '[UNIT!_TEST]%' ESCAPE '!' OR name LIKE '[E2E!_TEST]%' ESCAPE '!') OR created_by IN (SELECT id FROM users WHERE login_id LIKE 'testuser!_%' ESCAPE '!' OR login_id LIKE 'e2euser!_%' ESCAPE '!') OR name LIKE '[E2E!_TEST]%' ESCAPE '!') OR channel_id IN (SELECT room_id FROM channels WHERE department_id IN (SELECT id FROM departments WHERE name LIKE '[UNIT!_TEST]%' ESCAPE '!' OR name LIKE '[E2E!_TEST]%' ESCAPE '!') OR created_by IN (SELECT id FROM users WHERE login_id LIKE 'testuser!_%' ESCAPE '!' OR login_id LIKE 'e2euser!_%' ESCAPE '!'));
+DELETE FROM channel_folders WHERE department_id IN (SELECT id FROM departments WHERE name LIKE '[UNIT!_TEST]%' ESCAPE '!' OR name LIKE '[E2E!_TEST]%' ESCAPE '!') OR created_by IN (SELECT id FROM users WHERE login_id LIKE 'testuser!_%' ESCAPE '!' OR login_id LIKE 'e2euser!_%' ESCAPE '!') OR name LIKE '[E2E!_TEST]%' ESCAPE '!';
+
 -- 後始末：テストデータだけを、識別子（testuser_ または e2euser_ で始まるユーザー名。LIKE の _ は文字どおりに扱うため ESCAPE を使う）で消す（C-05）。
 -- testuser_ は開発・単体のテストのデータ、e2euser_ は E2E のデータ。
 -- 実行したあと、残りの件数が 0 になることを確かめる（下の SELECT の結果が 0）。
@@ -87,6 +91,8 @@ DELETE FROM company_settings WHERE company_name LIKE '[UNIT!_TEST]%' ESCAPE '!' 
 
 -- 残りの件数（すべて 0 になることを確かめる）
 SELECT
+  (SELECT COUNT(*) FROM channel_folders WHERE department_id IN (SELECT id FROM departments WHERE name LIKE '[UNIT!_TEST]%' ESCAPE '!' OR name LIKE '[E2E!_TEST]%' ESCAPE '!') OR created_by IN (SELECT id FROM users WHERE login_id LIKE 'testuser!_%' ESCAPE '!' OR login_id LIKE 'e2euser!_%' ESCAPE '!') OR name LIKE '[E2E!_TEST]%' ESCAPE '!') AS remaining_channel_folders,
+  (SELECT COUNT(*) FROM channel_folder_items WHERE folder_id IN (SELECT id FROM channel_folders WHERE department_id IN (SELECT id FROM departments WHERE name LIKE '[UNIT!_TEST]%' ESCAPE '!' OR name LIKE '[E2E!_TEST]%' ESCAPE '!') OR created_by IN (SELECT id FROM users WHERE login_id LIKE 'testuser!_%' ESCAPE '!' OR login_id LIKE 'e2euser!_%' ESCAPE '!') OR name LIKE '[E2E!_TEST]%' ESCAPE '!') OR channel_id IN (SELECT room_id FROM channels WHERE department_id IN (SELECT id FROM departments WHERE name LIKE '[UNIT!_TEST]%' ESCAPE '!' OR name LIKE '[E2E!_TEST]%' ESCAPE '!') OR created_by IN (SELECT id FROM users WHERE login_id LIKE 'testuser!_%' ESCAPE '!' OR login_id LIKE 'e2euser!_%' ESCAPE '!'))) AS remaining_channel_folder_items,
   (SELECT COUNT(*) FROM users WHERE login_id LIKE 'testuser!_%' ESCAPE '!' OR login_id LIKE 'e2euser!_%' ESCAPE '!') AS remaining_users,
   (SELECT COUNT(*) FROM sessions WHERE user_id IN (SELECT id FROM users WHERE login_id LIKE 'testuser!_%' ESCAPE '!' OR login_id LIKE 'e2euser!_%' ESCAPE '!')) AS remaining_sessions,
   (SELECT COUNT(*) FROM departments WHERE name LIKE '[UNIT!_TEST]%' ESCAPE '!' OR name LIKE '[E2E!_TEST]%' ESCAPE '!') AS remaining_departments,

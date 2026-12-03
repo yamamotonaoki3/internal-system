@@ -260,6 +260,13 @@
       "when": 1795270875029,
       "tag": "0036_add_attachment_deletion",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "6",
+      "when": 1796258397649,
+      "tag": "0037_add_channel_folders",
+      "breakpoints": true
     }
   ]
 }

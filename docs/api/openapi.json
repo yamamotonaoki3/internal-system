@@ -8052,6 +8052,1192 @@
           }
         }
       }
+    },
+    "/api/departments/{departmentId}/channel-folders": {
+      "get": {
+        "operationId": "listDepartmentChannelFolders",
+        "summary": "共通フォルダの一覧（EP-2-20）",
+        "description": "認証が必要。会社直属は全体管理者だけ、部署は全体管理者かその部署のオーナーが管理できる（無効な部署も全体管理者の対象）。再認証は求めない。すべての応答は Cache-Control: no-store。有効な社員は通常の一覧を取得できる。案件専用・アーカイブ済みを除き、本人が見られるチャンネルだけを返す。管理用はその時点の管理資格をSELECT自体で確かめる。フォルダは並び順、中のチャンネルは名前の比較キー順。空のフォルダも返す。",
+        "parameters": [
+          {
+            "name": "departmentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+            }
+          },
+          {
+            "name": "view",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "normal",
+                "manage"
+              ],
+              "default": "normal"
+            },
+            "description": "normal は本人が見られるチャンネルだけ。manage はこの範囲の管理者だけ（未参加の非公開の名前も含む）"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 1024
+            },
+            "description": "前の応答の nextCursor。復号した v は「部署ID または company:並び順の10桁0埋め」、id はフォルダID。範囲が違う・数値の形が不正なら422（fields: cursor）"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功。Cache-Control: no-store",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChannelFolderPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "この範囲を管理できない（FORBIDDEN）、または初回パスワードのまま（PASSWORD_CHANGE_REQUIRED）",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "FORBIDDEN",
+                  "message": "この操作を行う権限がありません"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "部署・フォルダが存在しない",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "NOT_FOUND",
+                  "message": "フォルダが見つかりません"
+                }
+              }
+            }
+          },
+          "409": {
+            "$ref": "#/components/responses/SessionUserMismatch"
+          },
+          "422": {
+            "description": "入力が正しくない。fields に該当する項目名。名前は空白除去後の制約で検証する",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "VALIDATION_ERROR",
+                  "message": "入力内容を確かめてください",
+                  "fields": [
+                    "cursor"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "createDepartmentChannelFolder",
+        "summary": "共通フォルダを作成（EP-2-21）",
+        "description": "認証が必要。会社直属は全体管理者だけ、部署は全体管理者かその部署のオーナーが管理できる（無効な部署も全体管理者の対象）。再認証は求めない。すべての応答は Cache-Control: no-store。",
+        "parameters": [
+          {
+            "name": "departmentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChannelFolderCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "成功。Cache-Control: no-store",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChannelFolder"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "この範囲を管理できない（FORBIDDEN）、許可されない送信元（FORBIDDEN_ORIGIN）、または初回パスワードのまま（PASSWORD_CHANGE_REQUIRED）",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "FORBIDDEN",
+                  "message": "この操作を行う権限がありません"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "部署・フォルダが存在しない",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "NOT_FOUND",
+                  "message": "フォルダが見つかりません"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "同じ名前（大文字・小文字を区別しない）または同時作成の並び順の競合。加えて、画面の想定する利用者と Cookie のセッションの利用者が食い違うとき（要求ヘッダー X-Expected-User-Id。SESSION_USER_MISMATCH。共通の応答 SessionUserMismatch と同じ形で、Cache-Control: no-store）も409になる",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "CONFLICT",
+                  "message": "同じ名前のフォルダがあります"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "入力が正しくない。fields に該当する項目名。名前は空白除去後の制約で検証する",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "VALIDATION_ERROR",
+                  "message": "入力内容を確かめてください",
+                  "fields": [
+                    "name"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/company/channel-folders": {
+      "get": {
+        "operationId": "listCompanyChannelFolders",
+        "summary": "共通フォルダの一覧（EP-2-20c）",
+        "description": "認証が必要。会社直属は全体管理者だけ、部署は全体管理者かその部署のオーナーが管理できる（無効な部署も全体管理者の対象）。再認証は求めない。すべての応答は Cache-Control: no-store。有効な社員は通常の一覧を取得できる。案件専用・アーカイブ済みを除き、本人が見られるチャンネルだけを返す。管理用はその時点の管理資格をSELECT自体で確かめる。フォルダは並び順、中のチャンネルは名前の比較キー順。空のフォルダも返す。",
+        "parameters": [
+          {
+            "name": "view",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "normal",
+                "manage"
+              ],
+              "default": "normal"
+            },
+            "description": "normal は本人が見られるチャンネルだけ。manage はこの範囲の管理者だけ（未参加の非公開の名前も含む）"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 1024
+            },
+            "description": "前の応答の nextCursor。復号した v は「部署ID または company:並び順の10桁0埋め」、id はフォルダID。範囲が違う・数値の形が不正なら422（fields: cursor）"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功。Cache-Control: no-store",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChannelFolderPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "この範囲を管理できない（FORBIDDEN）、または初回パスワードのまま（PASSWORD_CHANGE_REQUIRED）",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "FORBIDDEN",
+                  "message": "この操作を行う権限がありません"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "部署・フォルダが存在しない",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "NOT_FOUND",
+                  "message": "フォルダが見つかりません"
+                }
+              }
+            }
+          },
+          "409": {
+            "$ref": "#/components/responses/SessionUserMismatch"
+          },
+          "422": {
+            "description": "入力が正しくない。fields に該当する項目名。名前は空白除去後の制約で検証する",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "VALIDATION_ERROR",
+                  "message": "入力内容を確かめてください",
+                  "fields": [
+                    "cursor"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "createCompanyChannelFolder",
+        "summary": "共通フォルダを作成（EP-2-21c）",
+        "description": "認証が必要。会社直属は全体管理者だけ、部署は全体管理者かその部署のオーナーが管理できる（無効な部署も全体管理者の対象）。再認証は求めない。すべての応答は Cache-Control: no-store。",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChannelFolderCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "成功。Cache-Control: no-store",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChannelFolder"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "この範囲を管理できない（FORBIDDEN）、許可されない送信元（FORBIDDEN_ORIGIN）、または初回パスワードのまま（PASSWORD_CHANGE_REQUIRED）",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "FORBIDDEN",
+                  "message": "この操作を行う権限がありません"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "部署・フォルダが存在しない",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "NOT_FOUND",
+                  "message": "フォルダが見つかりません"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "同じ名前（大文字・小文字を区別しない）または同時作成の並び順の競合。加えて、画面の想定する利用者と Cookie のセッションの利用者が食い違うとき（要求ヘッダー X-Expected-User-Id。SESSION_USER_MISMATCH。共通の応答 SessionUserMismatch と同じ形で、Cache-Control: no-store）も409になる",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "CONFLICT",
+                  "message": "同じ名前のフォルダがあります"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "入力が正しくない。fields に該当する項目名。名前は空白除去後の制約で検証する",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "VALIDATION_ERROR",
+                  "message": "入力内容を確かめてください",
+                  "fields": [
+                    "name"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/channel-folders/{folderId}": {
+      "patch": {
+        "operationId": "renameChannelFolder",
+        "summary": "共通フォルダの名前を変更（EP-2-22）",
+        "description": "認証が必要。会社直属は全体管理者だけ、部署は全体管理者かその部署のオーナーが管理できる（無効な部署も全体管理者の対象）。再認証は求めない。すべての応答は Cache-Control: no-store。",
+        "parameters": [
+          {
+            "name": "folderId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChannelFolderRename"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功。Cache-Control: no-store",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChannelFolder"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "この範囲を管理できない（FORBIDDEN）、許可されない送信元（FORBIDDEN_ORIGIN）、または初回パスワードのまま（PASSWORD_CHANGE_REQUIRED）",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "FORBIDDEN",
+                  "message": "この操作を行う権限がありません"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "部署・フォルダが存在しない",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "NOT_FOUND",
+                  "message": "フォルダが見つかりません"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "名前の重複または版が変わった。加えて、画面の想定する利用者と Cookie のセッションの利用者が食い違うとき（要求ヘッダー X-Expected-User-Id。SESSION_USER_MISMATCH。共通の応答 SessionUserMismatch と同じ形で、Cache-Control: no-store）も409になる",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "CONFLICT",
+                  "message": "ほかの人が先に変更しました。読み込み直してください"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "入力が正しくない。fields に該当する項目名。名前は空白除去後の制約で検証する",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "VALIDATION_ERROR",
+                  "message": "入力内容を確かめてください",
+                  "fields": [
+                    "name"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteChannelFolder",
+        "summary": "共通フォルダを削除（EP-2-31）。中のチャンネルは削除しない",
+        "description": "認証が必要。会社直属は全体管理者だけ、部署は全体管理者かその部署のオーナーが管理できる（無効な部署も全体管理者の対象）。再認証は求めない。すべての応答は Cache-Control: no-store。",
+        "parameters": [
+          {
+            "name": "folderId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "成功。Cache-Control: no-store",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "この範囲を管理できない（FORBIDDEN）、許可されない送信元（FORBIDDEN_ORIGIN）、または初回パスワードのまま（PASSWORD_CHANGE_REQUIRED）",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "FORBIDDEN",
+                  "message": "この操作を行う権限がありません"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "部署・フォルダが存在しない",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "NOT_FOUND",
+                  "message": "フォルダが見つかりません"
+                }
+              }
+            }
+          },
+          "409": {
+            "$ref": "#/components/responses/SessionUserMismatch"
+          },
+          "422": {
+            "description": "入力が正しくない。fields に該当する項目名。名前は空白除去後の制約で検証する",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "VALIDATION_ERROR",
+                  "message": "入力内容を確かめてください",
+                  "fields": [
+                    "cursor"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/channel-folders/{folderId}/channels/{channelId}": {
+      "put": {
+        "operationId": "putChannelInFolder",
+        "summary": "チャンネルを共通フォルダに入れる・移す（EP-2-34）",
+        "description": "認証が必要。会社直属は全体管理者だけ、部署は全体管理者かその部署のオーナーが管理できる（無効な部署も全体管理者の対象）。再認証は求めない。すべての応答は Cache-Control: no-store。",
+        "parameters": [
+          {
+            "name": "folderId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+            }
+          },
+          {
+            "name": "channelId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "成功。Cache-Control: no-store",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "この範囲を管理できない（FORBIDDEN）、許可されない送信元（FORBIDDEN_ORIGIN）、または初回パスワードのまま（PASSWORD_CHANGE_REQUIRED）",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "FORBIDDEN",
+                  "message": "この操作を行う権限がありません"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "フォルダがない、チャンネルが不存在・範囲外・案件専用・アーカイブ済み（いずれも同じ404）",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "NOT_FOUND",
+                  "message": "フォルダが見つかりません"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "お知らせ専用はフォルダへ入れられない。加えて、画面の想定する利用者と Cookie のセッションの利用者が食い違うとき（要求ヘッダー X-Expected-User-Id。SESSION_USER_MISMATCH。共通の応答 SessionUserMismatch と同じ形で、Cache-Control: no-store）も409になる",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "CONFLICT",
+                  "message": "お知らせのチャンネルはフォルダに入れられません"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "入力が正しくない。fields に該当する項目名。名前は空白除去後の制約で検証する",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "VALIDATION_ERROR",
+                  "message": "入力内容を確かめてください",
+                  "fields": [
+                    "cursor"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "removeChannelFromFolder",
+        "summary": "チャンネルを共通フォルダから外す（EP-2-24）",
+        "description": "認証が必要。会社直属は全体管理者だけ、部署は全体管理者かその部署のオーナーが管理できる（無効な部署も全体管理者の対象）。再認証は求めない。すべての応答は Cache-Control: no-store。",
+        "parameters": [
+          {
+            "name": "folderId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+            }
+          },
+          {
+            "name": "channelId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "成功。Cache-Control: no-store",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "この範囲を管理できない（FORBIDDEN）、許可されない送信元（FORBIDDEN_ORIGIN）、または初回パスワードのまま（PASSWORD_CHANGE_REQUIRED）",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "FORBIDDEN",
+                  "message": "この操作を行う権限がありません"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "フォルダがない、またはチャンネルがそのフォルダに所属していない",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "NOT_FOUND",
+                  "message": "フォルダが見つかりません"
+                }
+              }
+            }
+          },
+          "409": {
+            "$ref": "#/components/responses/SessionUserMismatch"
+          },
+          "422": {
+            "description": "入力が正しくない。fields に該当する項目名。名前は空白除去後の制約で検証する",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "VALIDATION_ERROR",
+                  "message": "入力内容を確かめてください",
+                  "fields": [
+                    "cursor"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/channel-folders/{folderId}/move": {
+      "post": {
+        "operationId": "moveChannelFolder",
+        "summary": "共通フォルダを上・下へ動かす",
+        "description": "認証が必要。会社直属は全体管理者だけ、部署は全体管理者かその部署のオーナーが管理できる（無効な部署も全体管理者の対象）。再認証は求めない。すべての応答は Cache-Control: no-store。",
+        "parameters": [
+          {
+            "name": "folderId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChannelFolderMove"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功。Cache-Control: no-store",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChannelFolderMoveResult"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "この範囲を管理できない（FORBIDDEN）、許可されない送信元（FORBIDDEN_ORIGIN）、または初回パスワードのまま（PASSWORD_CHANGE_REQUIRED）",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "FORBIDDEN",
+                  "message": "この操作を行う権限がありません"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "部署・フォルダが存在しない",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "NOT_FOUND",
+                  "message": "フォルダが見つかりません"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "版・隣のフォルダが変わった、または移動先が端。加えて、画面の想定する利用者と Cookie のセッションの利用者が食い違うとき（要求ヘッダー X-Expected-User-Id。SESSION_USER_MISMATCH。共通の応答 SessionUserMismatch と同じ形で、Cache-Control: no-store）も409になる",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "CONFLICT",
+                  "message": "これ以上動かせません"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "入力が正しくない。fields に該当する項目名。名前は空白除去後の制約で検証する",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "code": "VALIDATION_ERROR",
+                  "message": "入力内容を確かめてください",
+                  "fields": [
+                    "version"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -10935,7 +12121,7 @@
             "properties": {
               "permissions": {
                 "type": "array",
-                "description": "現在の利用者が持つ管理権限（表示の制御用。認可はサーバー側で行う）。perm.channel.request.approve.owner は全体管理者かいずれかの部署のオーナー。perm.workspace.manage はいずれかの部署のオーナー（全体管理者でも、部署のオーナーに任命されていなければ含めない）。それ以外は空配列。perm.audit_log.view は全体管理者だけ（監査ログの閲覧。管理メニュー・画面の表示用）",
+                "description": "現在の利用者が持つ管理権限（表示の制御用。認可はサーバー側で行う）。perm.channel.request.approve.owner は全体管理者かいずれかの部署のオーナー。perm.workspace.manage はいずれかの部署のオーナー（全体管理者でも、部署のオーナーに任命されていなければ含めない）。それ以外は空配列。perm.audit_log.view は全体管理者だけ（監査ログの閲覧。管理メニュー・画面の表示用）。perm.channel.folder.manage は全体管理者か、いずれかの部署のオーナーに返す共通フォルダ管理（S-32）の入口の表示用",
                 "items": {
                   "type": "string",
                   "enum": [
@@ -12582,73 +13768,80 @@
           "action": {
             "type": "string",
             "enum": [
-              "setup.initial_admin.create",
-              "setup.rate_limited",
-              "auth.login",
-              "auth.logout",
-              "auth.password_change",
-              "auth.reauthenticate",
-              "auth.rate_limited",
-              "client.create",
-              "client.rename",
-              "client.code_change",
-              "client.deactivate",
-              "department.create",
-              "department.rename",
-              "department.owner_change",
-              "department.channel_backfill",
-              "account.create",
-              "account.deactivate",
-              "account.reactivate",
-              "account.transfer",
-              "channel.join",
-              "channel.invite",
-              "channel.company_general_backfill",
-              "channel.update",
-              "channel.archive",
-              "channel.restore",
-              "status.proxy_set",
-              "profile.display_name_change",
-              "channel_request.create",
-              "channel_request.approve",
-              "channel_request.reject",
-              "channel_request.withdraw",
-              "case_request.create",
-              "case_request.withdraw",
-              "retirement_request.create",
-              "retirement_request.reject",
-              "retirement_request.withdraw",
-              "case_request.approve",
-              "case_request.reject",
-              "case.participant.add",
-              "case.participant.remove",
-              "case.due_date.change",
-              "case.close",
-              "case.reopen",
-              "case.edit",
-              "case.attachment.visibility.change",
-              "message.delete",
-              "attachment.delete",
-              "audit_log.view"
-            ],
+  "setup.initial_admin.create",
+  "setup.rate_limited",
+  "auth.login",
+  "auth.logout",
+  "auth.password_change",
+  "auth.reauthenticate",
+  "auth.rate_limited",
+  "client.create",
+  "client.rename",
+  "client.code_change",
+  "client.deactivate",
+  "department.create",
+  "department.rename",
+  "department.owner_change",
+  "department.channel_backfill",
+  "account.create",
+  "account.deactivate",
+  "account.reactivate",
+  "account.transfer",
+  "channel.join",
+  "channel.invite",
+  "channel.company_general_backfill",
+  "channel.update",
+  "channel.archive",
+  "channel.restore",
+  "status.proxy_set",
+  "profile.display_name_change",
+  "channel_request.create",
+  "channel_request.approve",
+  "channel_request.reject",
+  "channel_request.withdraw",
+  "case_request.create",
+  "case_request.withdraw",
+  "retirement_request.create",
+  "retirement_request.reject",
+  "retirement_request.withdraw",
+  "case_request.approve",
+  "case_request.reject",
+  "case.participant.add",
+  "case.participant.remove",
+  "case.due_date.change",
+  "case.close",
+  "case.reopen",
+  "case.edit",
+  "case.attachment.visibility.change",
+  "message.delete",
+  "attachment.delete",
+  "audit_log.view",
+  "channel_folder.create",
+  "channel_folder.rename",
+  "channel_folder.delete",
+  "channel_folder.channel_put",
+  "channel_folder.channel_remove",
+  "channel_folder.move"
+],
             "description": "操作の種類"
           },
           "targetType": {
             "type": "string",
             "enum": [
-              "user",
-              "department",
-              "client",
-              "channel",
-              "channel_request",
-              "case_request",
-              "case",
-              "retirement_request",
-              "message",
-              "attachment",
-              "source",
-              "audit_log"
-            ],
+  "user",
+  "department",
+  "client",
+  "channel",
+  "channel_request",
+  "case_request",
+  "case",
+  "retirement_request",
+  "message",
+  "attachment",
+  "source",
+  "audit_log",
+  "channel_folder"
+],
             "description": "対象の種類。targetId と組で指定する（片方だけは422）"
           },
           "targetId": {
@@ -12699,55 +13892,61 @@
           "action": {
             "type": "string",
             "enum": [
-              "setup.initial_admin.create",
-              "setup.rate_limited",
-              "auth.login",
-              "auth.logout",
-              "auth.password_change",
-              "auth.reauthenticate",
-              "auth.rate_limited",
-              "client.create",
-              "client.rename",
-              "client.code_change",
-              "client.deactivate",
-              "department.create",
-              "department.rename",
-              "department.owner_change",
-              "department.channel_backfill",
-              "account.create",
-              "account.deactivate",
-              "account.reactivate",
-              "account.transfer",
-              "channel.join",
-              "channel.invite",
-              "channel.company_general_backfill",
-              "channel.update",
-              "channel.archive",
-              "channel.restore",
-              "status.proxy_set",
-              "profile.display_name_change",
-              "channel_request.create",
-              "channel_request.approve",
-              "channel_request.reject",
-              "channel_request.withdraw",
-              "case_request.create",
-              "case_request.withdraw",
-              "retirement_request.create",
-              "retirement_request.reject",
-              "retirement_request.withdraw",
-              "case_request.approve",
-              "case_request.reject",
-              "case.participant.add",
-              "case.participant.remove",
-              "case.due_date.change",
-              "case.close",
-              "case.reopen",
-              "case.edit",
-              "case.attachment.visibility.change",
-              "message.delete",
-              "attachment.delete",
-              "audit_log.view"
-            ]
+  "setup.initial_admin.create",
+  "setup.rate_limited",
+  "auth.login",
+  "auth.logout",
+  "auth.password_change",
+  "auth.reauthenticate",
+  "auth.rate_limited",
+  "client.create",
+  "client.rename",
+  "client.code_change",
+  "client.deactivate",
+  "department.create",
+  "department.rename",
+  "department.owner_change",
+  "department.channel_backfill",
+  "account.create",
+  "account.deactivate",
+  "account.reactivate",
+  "account.transfer",
+  "channel.join",
+  "channel.invite",
+  "channel.company_general_backfill",
+  "channel.update",
+  "channel.archive",
+  "channel.restore",
+  "status.proxy_set",
+  "profile.display_name_change",
+  "channel_request.create",
+  "channel_request.approve",
+  "channel_request.reject",
+  "channel_request.withdraw",
+  "case_request.create",
+  "case_request.withdraw",
+  "retirement_request.create",
+  "retirement_request.reject",
+  "retirement_request.withdraw",
+  "case_request.approve",
+  "case_request.reject",
+  "case.participant.add",
+  "case.participant.remove",
+  "case.due_date.change",
+  "case.close",
+  "case.reopen",
+  "case.edit",
+  "case.attachment.visibility.change",
+  "message.delete",
+  "attachment.delete",
+  "audit_log.view",
+  "channel_folder.create",
+  "channel_folder.rename",
+  "channel_folder.delete",
+  "channel_folder.channel_put",
+  "channel_folder.channel_remove",
+  "channel_folder.move"
+]
           },
           "result": {
             "type": "string",
@@ -12808,18 +14007,19 @@
                   "type": {
                     "type": "string",
                     "enum": [
-                      "user",
-                      "department",
-                      "client",
-                      "channel",
-                      "channel_request",
-                      "case_request",
-                      "case",
-                      "retirement_request",
-                      "message",
-                      "source",
-                      "audit_log"
-                    ]
+  "user",
+  "department",
+  "client",
+  "channel",
+  "channel_request",
+  "case_request",
+  "case",
+  "retirement_request",
+  "message",
+  "source",
+  "audit_log",
+  "channel_folder"
+]
                   },
                   "id": {
                     "type": "string",
@@ -14508,6 +15708,234 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "ChannelFolder": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name",
+          "sortOrder",
+          "version"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+          },
+          "name": {
+            "type": "string"
+          },
+          "sortOrder": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      },
+      "FolderChannel": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name",
+          "visibility",
+          "purpose",
+          "joined"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+          },
+          "name": {
+            "type": "string"
+          },
+          "visibility": {
+            "type": "string",
+            "enum": [
+              "public",
+              "private"
+            ]
+          },
+          "purpose": {
+            "type": "string",
+            "enum": [
+              "normal",
+              "department",
+              "announcement",
+              "company_general"
+            ]
+          },
+          "joined": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ChannelFolderItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name",
+          "sortOrder",
+          "version",
+          "channels"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+          },
+          "name": {
+            "type": "string"
+          },
+          "sortOrder": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "channels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FolderChannel"
+            }
+          }
+        }
+      },
+      "ChannelFolderPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "items",
+          "unfiledChannels",
+          "nextCursor",
+          "canManage"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChannelFolderItem"
+            }
+          },
+          "unfiledChannels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FolderChannel"
+            },
+            "description": "最初のページだけ。2ページ目以降は空の配列"
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "canManage": {
+            "type": "boolean",
+            "description": "この範囲の管理資格（表示用）。認可は操作ごとにサーバーで行う"
+          }
+        }
+      },
+      "ChannelFolderCreate": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 50,
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$",
+            "description": "前後の空白（全角を含む）を除いて、UTF-16 の単位で1〜50文字。制御文字は使えない。比較キーは前後の空白を除いた小文字。同じ範囲で重複不可"
+          }
+        }
+      },
+      "ChannelFolderRename": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "version"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 50,
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$",
+            "description": "前後の空白（全角を含む）を除いて、UTF-16 の単位で1〜50文字。制御文字は使えない。比較キーは前後の空白を除いた小文字。同じ範囲で重複不可"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      },
+      "ChannelFolderMove": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "direction",
+          "version"
+        ],
+        "properties": {
+          "direction": {
+            "type": "string",
+            "enum": [
+              "up",
+              "down"
+            ]
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      },
+      "ChannelFolderMoveResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "sortOrder",
+                "version"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                },
+                "sortOrder": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "version": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
           }
         }
       }

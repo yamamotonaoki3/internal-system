@@ -194,6 +194,11 @@ export function authRoutes(
         principal.userId,
         "perm.channel.delete",
       );
+      const canManageFolders = await canManageAnyChannel(
+        c.env,
+        principal.userId,
+        "perm.channel.folder.manage",
+      );
       return c.json({
         user: {
           id: principal.userId,
@@ -216,6 +221,7 @@ export function authRoutes(
           // チャンネル管理（S-39）とアーカイブ（S-38）の入口（#143-b：全体管理者か、いずれかの部署のオーナー。表示用）
           ...(canEditChannels ? ["perm.channel.edit"] : []),
           ...(canDeleteChannels ? ["perm.channel.delete"] : []),
+          ...(canManageFolders ? ["perm.channel.folder.manage"] : []),
         ],
       });
     });

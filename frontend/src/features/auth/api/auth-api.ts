@@ -19,6 +19,7 @@ export type SessionInfo = {
     | "perm.audit_log.view"
     | "perm.channel.edit"
     | "perm.channel.delete"
+    | "perm.channel.folder.manage"
   )[];
 };
 
@@ -52,6 +53,7 @@ const sessionWithPermissionsSchema = sessionInfoSchema.extend({
       "perm.audit_log.view",
       "perm.channel.edit",
       "perm.channel.delete",
+      "perm.channel.folder.manage",
     ]),
   ),
 });

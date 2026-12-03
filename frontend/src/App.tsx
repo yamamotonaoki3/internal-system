@@ -14,6 +14,7 @@ import { ArchivePage } from "./pages/ArchivePage";
 import { ChannelApprovalsPage } from "./pages/ChannelApprovalsPage";
 import { ChannelDetailPage } from "./pages/ChannelDetailPage";
 import { ChannelManagePage } from "./pages/ChannelManagePage";
+import { ChannelFoldersPage } from "./pages/ChannelFoldersPage";
 import { CaseApprovalsPage } from "./pages/CaseApprovalsPage";
 import { CaseDetailPage } from "./pages/CaseDetailPage";
 import { CaseRequestPage } from "./pages/CaseRequestPage";
@@ -114,6 +115,12 @@ function AccountManageRoute({ page }: { page: "list" | "create" }) {
   return page === "list" ? <AccountsPage /> : <AccountCreatePage />;
 }
 
+function ChannelFoldersRoute() {
+  const userId = useSignedInUserId();
+  if (userId === undefined) return <p role="status">確認中です</p>;
+  return <ChannelFoldersPage key={userId} />;
+}
+
 export function App() {
   return (
     <Routes>
@@ -144,6 +151,7 @@ export function App() {
           element={<ChannelAdminRoute page="manage" />}
         />
         <Route path="/archive" element={<ChannelAdminRoute page="archive" />} />
+        <Route path="/channel-folders" element={<ChannelFoldersRoute />} />
         <Route path="/channels" element={<ChannelsPage />} />
         <Route path="/channels/:channelId" element={<ChannelDetailPage />} />
         <Route path="/channel-requests" element={<ChannelRequestPage />} />

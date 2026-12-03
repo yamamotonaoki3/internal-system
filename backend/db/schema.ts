@@ -16,6 +16,7 @@ import {
   PUBLICATION_VISIBILITIES,
 } from "../../shared/attachment-rules";
 import { USER_STATUS_KINDS } from "../../shared/profile-rules";
+import { FOLDER_NAME_MAX_LENGTH } from "../../shared/folder-name-rules";
 
 export const sampleUsers = sqliteTable("sample_users", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -362,6 +363,52 @@ export const channelMembers = sqliteTable(
     primaryKey({ columns: [t.channelId, t.userId] }),
     index("channel_members_user_id_idx").on(t.userId),
   ],
+);
+
+// NULL は会社直属。同じ範囲の名前・並び順は、生成列の一意索引で保証する。
+export const channelFolders = sqliteTable(
+  "channel_folders",
+  {
+    id: text("id").primaryKey(),
+    departmentId: text("department_id").references(() => departments.id),
+    scopeKey: text("scope_key")
+      .notNull()
+      .generatedAlwaysAs(sql`ifnull(department_id, '')`, { mode: "virtual" }),
+    name: text("name").notNull(),
+    nameKey: text("name_key").notNull(),
+    sortOrder: integer("sort_order").notNull(),
+    version: integer("version").notNull().default(1),
+    createdBy: text("created_by")
+      .notNull()
+      .references(() => users.id),
+    createdAt: text("created_at").notNull().default(nowUtc),
+    updatedAt: text("updated_at").notNull().default(nowUtc),
+  },
+  (t) => [
+    uniqueIndex("channel_folders_scope_name_unique").on(t.scopeKey, t.nameKey),
+    uniqueIndex("channel_folders_scope_order_unique").on(
+      t.scopeKey,
+      t.sortOrder,
+    ),
+    check(
+      "channel_folders_name_length_check",
+      sql`length(${t.name}) between 1 and ${sql.raw(String(FOLDER_NAME_MAX_LENGTH))}`,
+    ),
+  ],
+);
+
+export const channelFolderItems = sqliteTable(
+  "channel_folder_items",
+  {
+    channelId: text("channel_id")
+      .primaryKey()
+      .references(() => channels.roomId),
+    folderId: text("folder_id")
+      .notNull()
+      .references(() => channelFolders.id),
+    createdAt: text("created_at").notNull().default(nowUtc),
+  },
+  (t) => [index("channel_folder_items_folder_id_idx").on(t.folderId)],
 );
 
 // DM（1対1）。direct_key は2人の組を一意にするキー（同じ2人のDMを重ねて作らない）。
