@@ -981,8 +981,9 @@ describe("#418 2-7 AC-1・AC-3: FE-09 S-32 の利用者切り替え", () => {
     { label: "一般社員", permissions: [] },
     { label: "自部署のオーナー", permissions: [FOLDER_PERMISSION] },
   ])(
-    "#418 2-7 AC-1・AC-3: FE-09 全体管理者から$labelへ替わると、旧scope・ダイアログ・入力・非公開一覧がどの確定にも描かれない",
+    "#418 2-7 AC-1・AC-3: S-32 全体管理者から$labelへ替わると、旧scope・ダイアログ・入力・非公開一覧がどの確定にも描かれない",
     async ({ permissions }) => {
+      stubs.setDesktop(true);
       const world = respondWorld(USER_A);
       const gate = deferred();
       const adminFolderName = "[UNIT_TEST_418]管理者のフォルダ";
@@ -1112,7 +1113,15 @@ describe("#418 2-7 AC-1・AC-3: FE-09 S-32 の利用者切り替え", () => {
         expect(requestUserSwitchReload).toHaveBeenCalledTimes(1);
         gate.release();
         if (permissions.length === 0) {
-          await screen.findByText("この画面を使う権限がありません");
+          await screen.findByRole("heading", {
+            name: "ページが見つかりません",
+          });
+          expect(
+            screen.queryByRole("heading", { name: "共通フォルダ" }),
+          ).toBeNull();
+          expect(
+            screen.queryByRole("button", { name: "フォルダを作成" }),
+          ).toBeNull();
           expect(
             screen.queryByRole("combobox", { name: "管理対象" }),
           ).toBeNull();

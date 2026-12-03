@@ -1,7 +1,7 @@
 // #418 2-7: S-32 の主な操作と権限を、架空の専用利用者・部署で確かめる。
 import { execFile } from "node:child_process";
 import type { Locator, Page } from "@playwright/test";
-import { allowConsoleError, expect, test } from "./console-guard";
+import { expect, test } from "./console-guard";
 import { allowSessionCheck401 } from "./session-console";
 
 const DEPARTMENT = "01JTE2E4180000000000000D01";
@@ -289,25 +289,41 @@ test("#418 2-7 AC-1・AC-2・AC-4〜AC-9: E2E01 オーナーが作成・投入�
   expect(outsideScopeRequests).toEqual([]);
 });
 
-test("#418 2-7 AC-1: E2E02 一般社員には入口がなく、直接開いても権限エラーで管理APIは403になる", async ({
+test("#418 2-7 AC-1: S-32 一般社員の直接アクセスはページなしで管理画面とAPIを使わず、APIへの直接要求は403になる", async ({
   page,
 }) => {
   await login(page, "e2euser_418_member");
   await expect(
     page.getByRole("link", { name: "共通フォルダ", exact: true }),
   ).toHaveCount(0);
-  allowConsoleError(
-    page,
-    /Failed to load resource: the server responded with a status of 403/,
-    "一般社員による共通フォルダ管理の直接アクセスを拒否するため",
-  );
+  const folderRequests: string[] = [];
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (path.includes("/channel-folders")) folderRequests.push(path);
+  });
   await page.goto(`/channel-folders?scope=${DEPARTMENT}`);
   await expect(
-    page.getByText("この画面を使う権限がありません", { exact: true }),
+    page.getByRole("heading", { name: "ページが見つかりません", exact: true }),
   ).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "共通フォルダ", exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("combobox", { name: "管理対象", exact: true }),
+  ).toHaveCount(0);
   await expect(
     page.getByRole("button", { name: "フォルダを作成", exact: true }),
   ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", {
+      name: "チャンネルをフォルダに入れる",
+      exact: true,
+    }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("region", { name: "フォルダなし", exact: true }),
+  ).toHaveCount(0);
+  expect(folderRequests.filter((path) => path.startsWith("/api/"))).toEqual([]);
   const denied = await page.request.get(
     `/api/departments/${DEPARTMENT}/channel-folders?view=manage`,
   );
@@ -335,6 +351,156 @@ test("#418 2-7 AC-1・AC-6・AC-8: E2E03 全体管理者は会社直属と無効
   );
   await expect(folderRegion(page, "[E2E_TEST] 会社直属418")).toHaveCount(0);
   await createFolder(page, INACTIVE_DEPARTMENT, "[E2E_TEST] 無効部署418の連絡");
+  await expectSameDocument(page);
+});
+
+test("#418 2-7 AC-1・AC-2・AC-4: S-32 375pxでは1列で横にはみ出さず折りたたみと行メニューを使え、1280pxでは従来のボタンを表示する", async ({
+  page,
+}) => {
+  await login(page, "e2euser_418_owner");
+  await openManager(page);
+  const longName = "[E2E_TEST] " + "あ".repeat(39);
+  const nextName = "[E2E_TEST] 折りたたみ418";
+  const folderId = await createFolder(page, DEPARTMENT, longName);
+  await createFolder(page, DEPARTMENT, nextName);
+  await putChannel(page, longName, folderId);
+  const first = folderRegion(page, longName);
+  const second = folderRegion(page, nextName);
+  const renameName = `フォルダ「${longName}」の名前を変更`;
+  const folderMenuName = `フォルダ「${longName}」の操作`;
+  const channelMenuName = `チャンネル「${CHANNEL_NAME}」の操作`;
+  const removeName = `チャンネル「${CHANNEL_NAME}」をフォルダ「${longName}」から外す`;
+
+  await page.setViewportSize({ width: 375, height: 800 });
+  const firstHeading = first.getByRole("heading");
+  const toggle = firstHeading.getByRole("button");
+  const otherToggle = second.getByRole("heading").getByRole("button");
+  for (const control of [toggle, otherToggle]) {
+    await expect(control).toHaveAttribute("aria-expanded", /^(true|false)$/);
+    if ((await control.getAttribute("aria-expanded")) === "false")
+      await control.click();
+    await expect(control).toHaveAttribute("aria-expanded", "true");
+  }
+  await expect(firstHeading).toContainText(longName);
+  await expect(firstHeading).toContainText("開いています");
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => document.documentElement.scrollWidth - window.innerWidth,
+      ),
+    )
+    .toBeLessThanOrEqual(0);
+  await first.scrollIntoViewIfNeeded();
+  const firstBounds = await first.boundingBox();
+  const secondBounds = await second.boundingBox();
+  if (firstBounds === null || secondBounds === null)
+    throw new Error("フォルダの位置を取得できません");
+  for (const bounds of [firstBounds, secondBounds]) {
+    expect(bounds.x).toBeGreaterThanOrEqual(0);
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(375);
+  }
+  expect(Math.abs(firstBounds.x - secondBounds.x)).toBeLessThanOrEqual(1);
+  expect(Math.abs(firstBounds.width - secondBounds.width)).toBeLessThanOrEqual(
+    1,
+  );
+  expect(secondBounds.y).toBeGreaterThanOrEqual(
+    firstBounds.y + firstBounds.height,
+  );
+  await expect(
+    first.getByRole("button", { name: renameName, exact: true }),
+  ).toBeHidden();
+  await expect(
+    first.getByRole("button", { name: removeName, exact: true }),
+  ).toBeHidden();
+
+  await toggle.focus();
+  await toggle.press("Enter");
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(firstHeading).toContainText("閉じています");
+  await expect(first.getByText(CHANNEL_NAME, { exact: true })).toBeHidden();
+  await expect(otherToggle).toHaveAttribute("aria-expanded", "true");
+  await expect(toggle).toBeFocused();
+  await toggle.press("Space");
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(first.getByText(CHANNEL_NAME, { exact: true })).toBeVisible();
+
+  for (const name of [folderMenuName, channelMenuName]) {
+    const button = first.getByRole("button", { name, exact: true });
+    await expect(button).toHaveText(/^(…|⋯|\.\.\.)$/);
+    await button.focus();
+    await button.press("Enter");
+    const menu = page.getByRole("menu", { name, exact: true });
+    await expect(menu).toBeVisible();
+    await expect(menu.getByRole("menuitem").first()).toBeFocused();
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () => document.documentElement.scrollWidth - window.innerWidth,
+        ),
+      )
+      .toBeLessThanOrEqual(0);
+    await page.keyboard.press("Escape");
+    await expect(menu).toBeHidden();
+    await expect(button).toBeFocused();
+  }
+  const folderMenuButton = first.getByRole("button", {
+    name: folderMenuName,
+    exact: true,
+  });
+  await folderMenuButton.press("Enter");
+  const menu = page.getByRole("menu", { name: folderMenuName, exact: true });
+  const renameItem = menu.getByRole("menuitem", {
+    name: "名前を変更",
+    exact: true,
+  });
+  await expect(menu.getByRole("menuitem").first()).toBeFocused();
+  const itemCount = await menu.getByRole("menuitem").count();
+  for (let index = 0; index < itemCount; index += 1) {
+    if (
+      await renameItem.evaluate((element) => element === document.activeElement)
+    )
+      break;
+    await page.keyboard.press("ArrowDown");
+  }
+  await expect(renameItem).toBeFocused();
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("dialog", { name: renameName, exact: true });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByLabel("フォルダ名", { exact: true })).toHaveValue(
+    longName,
+  );
+  await dialog.getByRole("button", { name: "キャンセル", exact: true }).click();
+  await expect(dialog).toBeHidden();
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect(
+    first.getByRole("heading", { name: longName, exact: true }),
+  ).toBeVisible();
+  await expect(first.getByRole("heading").getByRole("button")).toHaveCount(0);
+  await expect(
+    first.getByRole("button", { name: folderMenuName, exact: true }),
+  ).toBeHidden();
+  await expect(
+    first.getByRole("button", { name: channelMenuName, exact: true }),
+  ).toBeHidden();
+  for (const name of [
+    renameName,
+    `フォルダ「${longName}」を削除`,
+    `フォルダ「${longName}」を上へ`,
+    `フォルダ「${longName}」を下へ`,
+    removeName,
+  ]) {
+    await expect(
+      first.getByRole("button", { name, exact: true }),
+    ).toBeVisible();
+  }
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => document.documentElement.scrollWidth - window.innerWidth,
+      ),
+    )
+    .toBeLessThanOrEqual(0);
   await expectSameDocument(page);
 });
 

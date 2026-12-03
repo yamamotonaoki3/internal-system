@@ -26,6 +26,7 @@ import { server } from "./test/server";
 let stubs: DomStubs;
 beforeEach(() => {
   stubs = installDomStubs();
+  stubs.setDesktop(true);
   respondFolderProfile();
 });
 afterEach(() => {
@@ -78,7 +79,7 @@ describe("#418 2-7 AC-1: FE-01 共通フォルダの入口", () => {
 });
 
 describe("#418 2-7 AC-1: FE-01・FE-05 S-32 のルート", () => {
-  it("#418 2-7 AC-1: FE-01・FE-05 確認中に権限なしと誤判定せず、利用者IDの確定前は一覧を呼ばない", async () => {
+  it("#418 2-7 AC-1: S-32 確認中にページなしと誤判定せず、利用者IDの確定前は一覧を呼ばない", async () => {
     const gate = deferredFolderResponse();
     server.use(
       http.get("/api/auth/session", async () => {
@@ -92,6 +93,9 @@ describe("#418 2-7 AC-1: FE-01・FE-05 S-32 のルート", () => {
     try {
       expect(await screen.findByText("確認中です")).toBeTruthy();
       expect(screen.queryByText("この画面を使う権限がありません")).toBeNull();
+      expect(
+        screen.queryByRole("heading", { name: "ページが見つかりません" }),
+      ).toBeNull();
       expect(reads).toHaveLength(0);
       expect(departments).toHaveLength(0);
     } finally {
@@ -106,15 +110,27 @@ describe("#418 2-7 AC-1: FE-01・FE-05 S-32 のルート", () => {
     { permissions: ["perm.channel.edit"] },
     { permissions: ["perm.workspace.create"] },
   ])(
-    "#418 2-7 AC-1: FE-01・FE-05 権限がない($permissions)直接アクセスは権限なしを表示し、フォルダ一覧を呼ばない",
+    "#418 2-7 AC-1: S-32 権限がない($permissions)直接アクセスはページなしを表示し、管理画面もAPIも使わない",
     async ({ permissions }) => {
       respondFolderSession(permissions);
       const reads = respondFolderLists();
       const departments = respondFolderDepartments();
       renderApp("/channel-folders");
       expect(
-        await screen.findByText("この画面を使う権限がありません"),
+        await screen.findByRole("heading", { name: "ページが見つかりません" }),
       ).toBeTruthy();
+      expect(
+        screen.queryByRole("heading", { name: "共通フォルダ" }),
+      ).toBeNull();
+      expect(screen.queryByRole("combobox", { name: "管理対象" })).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: "フォルダを作成" }),
+      ).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: "チャンネルをフォルダに入れる" }),
+      ).toBeNull();
+      expect(screen.queryByRole("region", { name: "フォルダなし" })).toBeNull();
+      expect(screen.queryByText("この画面を使う権限がありません")).toBeNull();
       expect(reads).toHaveLength(0);
       expect(departments).toHaveLength(0);
     },

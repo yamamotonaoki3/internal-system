@@ -1,11 +1,12 @@
 // #418：2-7 の S-32 を、利用者の操作と HTTP の境界で確かめる。API は MSW の架空の応答だけを使う。
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { MemoryRouter, useLocation } from "react-router";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ChannelFolderManager } from ".";
+import { installDomStubs, type DomStubs } from "../../test/app-shell-harness";
 import {
   FOLDER_ADMIN,
   FOLDER_DEPARTMENT,
@@ -29,6 +30,7 @@ import {
 import { server } from "../../test/server";
 
 type User = ReturnType<typeof userEvent.setup>;
+let stubs: DomStubs;
 const DEPARTMENT_PATH = `/api/departments/${FOLDER_DEPARTMENT.id}/channel-folders`;
 
 function CurrentLocation() {
@@ -115,13 +117,57 @@ async function tabTo(user: User, element: HTMLElement) {
   throw new Error("キーボードで対象に移動できませんでした");
 }
 
+async function expectSaved() {
+  await waitFor(() =>
+    expect(
+      screen.getAllByRole("status").map((status) => status.textContent),
+    ).toContain("保存しました"),
+  );
+}
+
+async function expandFolder(user: User, region: HTMLElement) {
+  const heading = within(region).getByRole("heading");
+  const toggle = within(heading).getByRole("button");
+  if (toggle.getAttribute("aria-expanded") === "false") {
+    await tabTo(user, toggle);
+    await user.keyboard("{Enter}");
+  }
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  return { heading, toggle };
+}
+
+async function openRowMenu(user: User, name: string) {
+  const button = await screen.findByRole("button", { name });
+  await tabTo(user, button);
+  await user.keyboard("{Enter}");
+  const menu = await screen.findByRole("menu", { name });
+  const items = within(menu).getAllByRole("menuitem");
+  expect(button.getAttribute("aria-haspopup")).toBe("menu");
+  expect(button.getAttribute("aria-expanded")).toBe("true");
+  expect(button.textContent?.trim()).toMatch(/^(…|⋯|\.\.\.)$/);
+  await waitFor(() => expect(document.activeElement).toBe(items[0]));
+  return { button, menu, items };
+}
+
+async function selectMenuItem(user: User, menu: HTMLElement, name: string) {
+  const items = within(menu).getAllByRole("menuitem");
+  const index = items.indexOf(within(menu).getByRole("menuitem", { name }));
+  for (let step = 0; step < index; step += 1)
+    await user.keyboard("{ArrowDown}");
+  expect(document.activeElement).toBe(items[index]);
+  await user.keyboard("{Enter}");
+}
+
 beforeEach(() => {
+  stubs = installDomStubs();
+  stubs.setDesktop(true);
   respondFolderSession();
   respondFolderProfile();
 });
+afterEach(() => stubs.restore());
 
 describe("#418 2-7 AC-2・AC-5・AC-6: FE-02 一覧の4つの状態", () => {
-  it("#418 2-7 AC-2: FE-02 読み込み中は空の表示と区別し、選んだ部署へ view=manage で取得する", async () => {
+  it("#418 2-7 AC-2: S-32 読み込み中は空の表示と区別し、選んだ部署へ view=manage で取得する", async () => {
     const gate = deferredFolderResponse();
     const calls = respondFolderLists(async () => {
       await gate.promise;
@@ -131,6 +177,7 @@ describe("#418 2-7 AC-2・AC-5・AC-6: FE-02 一覧の4つの状態", () => {
     try {
       expect(await screen.findByText("読み込み中です")).toBeTruthy();
       expect(screen.queryByText("チャンネルがありません")).toBeNull();
+      expect(screen.queryByText("フォルダはまだありません")).toBeNull();
       await waitFor(() => expect(calls).toHaveLength(1));
       expect(calls[0]?.pathname).toBe(DEPARTMENT_PATH);
       expect(calls[0]?.searchParams.get("view")).toBe("manage");
@@ -175,14 +222,53 @@ describe("#418 2-7 AC-2・AC-5・AC-6: FE-02 一覧の4つの状態", () => {
     expect(within(unfiledRegion).queryByText(publicChannel.name)).toBeNull();
   });
 
-  it("#418 2-7 AC-5: FE-02 フォルダもチャンネルも0件なら「チャンネルがありません」を出す", async () => {
+  it("#418 2-7 AC-5: S-32 フォルダもチャンネルも0件なら「フォルダはまだありません」と作成の入口を出す", async () => {
     respondFolderLists();
     renderManager();
     expect(await screen.findByText("チャンネルがありません")).toBeTruthy();
+    expect(await screen.findByText("フォルダはまだありません")).toBeTruthy();
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", { name: "フォルダを作成" })
+        .disabled,
+    ).toBe(false);
     expect(folderRegions()).toHaveLength(0);
   });
 
-  it("#418 2-7 AC-2: FE-02 一覧の失敗を空として扱わず、再読み込みで回復する", async () => {
+  it("#418 2-7 AC-5: S-32 フォルダなしにチャンネルがあってもフォルダ0件の案内と作成ボタンを出す", async () => {
+    const channel = folderChannel(1);
+    respondFolderLists(() => folderPage([], [channel]));
+    renderManager();
+    expect(await screen.findByText("フォルダはまだありません")).toBeTruthy();
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", { name: "フォルダを作成" })
+        .disabled,
+    ).toBe(false);
+    expect(
+      within(screen.getByRole("region", { name: "フォルダなし" })).getByText(
+        channel.name,
+      ),
+    ).toBeTruthy();
+  });
+
+  it("#418 2-7 AC-3・AC-5・AC-7: S-32 見える範囲と空フォルダ・削除後の注意を要件どおりに表示する", async () => {
+    respondFolderLists(() => folderPage([channelFolder(1)]));
+    renderManager();
+    await findFolder(folderName(1));
+    expect(
+      screen.getByText(
+        "フォルダに入れても、参加していない非公開チャンネルは、見えるようになりません（公開チャンネルは参加していなくても閲覧できます）",
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        "空のフォルダも表示されます。フォルダ削除後もチャンネルは残り「フォルダなし」に移ります",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText("フォルダはまだありません")).toBeNull();
+    expect(screen.queryByText("保存しました")).toBeNull();
+  });
+
+  it("#418 2-7 AC-2: S-32 一覧の失敗を空として扱わず、再読み込みで回復する", async () => {
     const calls = respondFolderLists((_url, call) =>
       call === 1
         ? HttpResponse.json(
@@ -195,6 +281,7 @@ describe("#418 2-7 AC-2・AC-5・AC-6: FE-02 一覧の4つの状態", () => {
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("エラー");
     expect(screen.queryByText("チャンネルがありません")).toBeNull();
+    expect(screen.queryByText("フォルダはまだありません")).toBeNull();
     await user.click(screen.getByRole("button", { name: "再読み込み" }));
     await findFolder(folderName(1));
     expect(calls).toHaveLength(2);
@@ -202,7 +289,7 @@ describe("#418 2-7 AC-2・AC-5・AC-6: FE-02 一覧の4つの状態", () => {
 });
 
 describe("#418 2-7 AC-1・AC-4・AC-7・AC-8: FE-03 更新の即時反映", () => {
-  it("#418 2-7 AC-1・AC-8: FE-03 作成は部署へ名前だけをPOSTし、201の後は一覧を取り直して再認証なしで表示する", async () => {
+  it("#418 2-7 AC-1・AC-8: S-32 作成は部署へ名前だけをPOSTし、201の後は一覧と「保存しました」を再認証なしで表示する", async () => {
     const name = "[UNIT_TEST_418]新規";
     let current = folderPage();
     const reads = respondFolderLists(() => current);
@@ -215,6 +302,7 @@ describe("#418 2-7 AC-1・AC-4・AC-7・AC-8: FE-03 更新の即時反映", () =
     await enterName(user, dialog, name);
     await user.click(within(dialog).getByRole("button", { name: "作成" }));
     await findFolder(name);
+    await expectSaved();
     expect(writes).toEqual([
       { method: "POST", path: DEPARTMENT_PATH, body: { name } },
     ]);
@@ -222,7 +310,7 @@ describe("#418 2-7 AC-1・AC-4・AC-7・AC-8: FE-03 更新の即時反映", () =
     expect(screen.queryByRole("dialog", { name: "再認証" })).toBeNull();
   });
 
-  it("#418 2-7 AC-1・AC-8: FE-03 改名は開いた版をPATCHし、200の後に新しい名前を表示する", async () => {
+  it("#418 2-7 AC-1・AC-8: S-32 改名は開いた版をPATCHし、200の後に新しい名前と「保存しました」を表示する", async () => {
     const name = "[UNIT_TEST_418]改名後";
     let current = folderPage([channelFolder(1)]);
     const reads = respondFolderLists(() => current);
@@ -235,6 +323,7 @@ describe("#418 2-7 AC-1・AC-4・AC-7・AC-8: FE-03 更新の即時反映", () =
     await enterName(user, dialog, name);
     await user.click(within(dialog).getByRole("button", { name: "保存" }));
     await findFolder(name);
+    await expectSaved();
     expect(
       screen.queryByRole("region", { name: `フォルダ「${folderName(1)}」` }),
     ).toBeNull();
@@ -249,7 +338,7 @@ describe("#418 2-7 AC-1・AC-4・AC-7・AC-8: FE-03 更新の即時反映", () =
     expect(screen.queryByRole("dialog", { name: "再認証" })).toBeNull();
   });
 
-  it("#418 2-7 AC-7・AC-8: FE-03 削除は確認まで送らず、取り消すと残る。確定204の後もチャンネルはフォルダなしに残る", async () => {
+  it("#418 2-7 AC-7・AC-8: S-32 削除の取消では残り、確定204の後はチャンネルを残して「保存しました」を表示する", async () => {
     const channel = folderChannel(1);
     let current = folderPage([channelFolder(1, { channels: [channel] })]);
     const reads = respondFolderLists(() => current);
@@ -267,11 +356,13 @@ describe("#418 2-7 AC-1・AC-4・AC-7・AC-8: FE-03 更新の即時反映", () =
     );
     expect(writes).toHaveLength(0);
     expect(await findFolder(folderName(1))).toBeTruthy();
+    expect(screen.queryByText("保存しました")).toBeNull();
     await user.click(screen.getByRole("button", { name }));
     dialog = await screen.findByRole("dialog", { name });
     await user.click(within(dialog).getByRole("button", { name: "削除する" }));
     const unfiled = await screen.findByRole("region", { name: "フォルダなし" });
     await within(unfiled).findByText(channel.name);
+    await expectSaved();
     expect(
       screen.queryByRole("region", { name: `フォルダ「${folderName(1)}」` }),
     ).toBeNull();
@@ -283,7 +374,7 @@ describe("#418 2-7 AC-1・AC-4・AC-7・AC-8: FE-03 更新の即時反映", () =
   });
 
   it.each([false, true])(
-    "#418 2-7 AC-4・AC-8: FE-03 所属済み=$0 のチャンネルをPUTで入れ、元の区画から外して移動先に一度だけ表示する",
+    "#418 2-7 AC-4・AC-8: S-32 所属済み=$0 のチャンネルをPUTで入れ、移動先への反映と「保存しました」を表示する",
     async (alreadyFiled) => {
       const channel = folderChannel(1);
       let current = folderPage(
@@ -336,11 +427,12 @@ describe("#418 2-7 AC-1・AC-4・AC-7・AC-8: FE-03 更新の即時反映", () =
         },
       ]);
       expect(reads.length).toBeGreaterThanOrEqual(2);
+      await expectSaved();
       expect(screen.queryByRole("dialog", { name: "再認証" })).toBeNull();
     },
   );
 
-  it("#418 2-7 AC-4・AC-5・AC-8: FE-03 外す操作は所属だけをDELETEし、204の後にフォルダなしへ移す", async () => {
+  it("#418 2-7 AC-4・AC-5・AC-8: S-32 外す操作は所属だけをDELETEし、204の後にフォルダなしと「保存しました」を表示する", async () => {
     const channel = folderChannel(1);
     let current = folderPage([channelFolder(1, { channels: [channel] })]);
     const reads = respondFolderLists(() => current);
@@ -371,6 +463,7 @@ describe("#418 2-7 AC-1・AC-4・AC-7・AC-8: FE-03 更新の即時反映", () =
       },
     ]);
     expect(reads.length).toBeGreaterThanOrEqual(2);
+    await expectSaved();
     expect(screen.queryByRole("dialog", { name: "再認証" })).toBeNull();
   });
 });
@@ -467,7 +560,7 @@ describe("#418 2-7 AC-9: FE-04 名前と競合", () => {
   });
 
   it.each(["作成", "改名"])(
-    "#418 2-7 AC-9: FE-04 %s の送信中は名前欄と送信を無効にし、二重送信しない",
+    "#418 2-7 AC-9: S-32 %s の送信中は名前欄と送信を無効にし、二重送信せず成功の案内を出さない",
     async (operation) => {
       const gate = deferredFolderResponse();
       let current =
@@ -496,6 +589,7 @@ describe("#418 2-7 AC-9: FE-04 名前と競合", () => {
         await waitFor(() => expect(writes).toHaveLength(1));
         expect(submit.disabled).toBe(true);
         expect(input.disabled).toBe(true);
+        expect(screen.queryByText("保存しました")).toBeNull();
         await user.click(submit);
         expect(writes).toHaveLength(1);
       } finally {
@@ -557,6 +651,54 @@ describe("#418 2-7 AC-9: FE-04 名前と競合", () => {
 });
 
 describe("#418 2-7 AC-1: FE-05 管理対象の資格", () => {
+  it("#418 2-7 AC-1: S-32 利用中の一覧再取得が403ならサーバーの案内を出し、ページなしにせず再読み込みできる", async () => {
+    const message = "この操作を行う権限がありません";
+    const reads = respondFolderLists((_url, call) =>
+      call === 2 ? folderFailure(403, message) : folderPage([channelFolder(1)]),
+    );
+    const { user, client } = renderManager();
+    await findFolder(folderName(1));
+    await act(async () => {
+      await client.refetchQueries({ queryKey: ["channel-folders"] });
+    });
+    expect((await screen.findByRole("alert")).textContent).toContain(message);
+    expect(
+      screen.queryByRole("heading", { name: "ページが見つかりません" }),
+    ).toBeNull();
+    expect(screen.queryByText("保存しました")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "再読み込み" }));
+    await findFolder(folderName(1));
+    expect(reads).toHaveLength(3);
+  });
+
+  it("#418 2-7 AC-1・AC-9: S-32 利用中の改名が403ならダイアログでサーバーの案内を出し、入力を保って成功にしない", async () => {
+    respondFolderLists(() => folderPage([channelFolder(1)]));
+    const writes = respondFolderWrites(() =>
+      folderFailure(403, "この操作を行う権限がありません"),
+    );
+    const { user } = renderManager();
+    const dialog = await openRename(user);
+    const input = await enterName(
+      user,
+      dialog,
+      "[UNIT_TEST_418]権限喪失時の入力",
+    );
+    await user.click(within(dialog).getByRole("button", { name: "保存" }));
+    expect((await within(dialog).findByRole("alert")).textContent).toContain(
+      "この操作を行う権限がありません",
+    );
+    expect(
+      screen.getByRole("dialog", {
+        name: `フォルダ「${folderName(1)}」の名前を変更`,
+      }),
+    ).toBe(dialog);
+    expect(input.value).toBe("[UNIT_TEST_418]権限喪失時の入力");
+    expect(
+      screen.queryByRole("heading", { name: "ページが見つかりません" }),
+    ).toBeNull();
+    expect(screen.queryByText("保存しました")).toBeNull();
+    expect(writes).toHaveLength(1);
+  });
   it("#418 2-7 AC-1: FE-05 所属部署オーナーは自部署だけを選べ、会社直属・全体部署一覧を一度も要求しない", async () => {
     const departments = respondFolderDepartments();
     const reads = respondFolderLists(() => folderPage([channelFolder(1)]));
@@ -606,7 +748,7 @@ describe("#418 2-7 AC-1: FE-05 管理対象の資格", () => {
   });
 
   it.each([false, true])(
-    "#418 2-7 AC-1: FE-05 canManage=false・403（HTTP拒否=$0）は同じ権限なしを表示し、操作と応答内の名前を出さない",
+    "#418 2-7 AC-1: S-32 canManage=falseは権限なし、403（HTTP拒否=$0）はサーバーの案内を表示し、操作と名前を出さない",
     async (forbidden) => {
       respondFolderLists(() =>
         forbidden
@@ -615,8 +757,16 @@ describe("#418 2-7 AC-1: FE-05 管理対象の資格", () => {
       );
       renderManager();
       expect(
-        await screen.findByText("この画面を使う権限がありません"),
+        await screen.findByText(
+          forbidden ? "この操作はできません" : "この画面を使う権限がありません",
+        ),
       ).toBeTruthy();
+      expect((await screen.findByRole("alert")).textContent).toContain(
+        forbidden ? "この操作はできません" : "この画面を使う権限がありません",
+      );
+      expect(
+        screen.queryByRole("heading", { name: "ページが見つかりません" }),
+      ).toBeNull();
       expect(screen.queryByText(folderName(1))).toBeNull();
       expect(
         screen.queryByRole("button", { name: "フォルダを作成" }),
@@ -759,7 +909,7 @@ describe("#418 2-7 AC-2・AC-8: FE-06 キーボードと並び替え", () => {
     { direction: "up", label: "上へ", focusLabel: "下へ", order: [2, 1, 3] },
     { direction: "down", label: "下へ", focusLabel: "上へ", order: [1, 3, 2] },
   ])(
-    "#418 2-7 AC-2・AC-8: FE-03・FE-06 $direction は版を送って再取得し、端へ移ったら逆方向へフォーカスを移す",
+    "#418 2-7 AC-2・AC-8: S-32 $direction は版を送って再取得し、「保存しました」を表示して端では逆方向へフォーカスを移す",
     async ({ direction, label, focusLabel, order }) => {
       let current = folderPage([
         channelFolder(1),
@@ -802,6 +952,7 @@ describe("#418 2-7 AC-2・AC-8: FE-06 キーボードと並び替え", () => {
         },
       ]);
       expect(reads.length).toBeGreaterThanOrEqual(2);
+      await expectSaved();
       await waitFor(() =>
         expect(document.activeElement).toBe(
           screen.getByRole("button", {
@@ -1061,6 +1212,230 @@ describe("#418 2-7 AC-2: FE-08 ページ送り", () => {
       calls.every((url) => url.searchParams.get("view") === "manage"),
     ).toBe(true);
     expect(screen.queryByRole("button", { name: "さらに表示" })).toBeNull();
+  });
+});
+
+describe("#418 2-7 AC-1・AC-2・AC-4: S-32 狭い幅の折りたたみと行メニュー", () => {
+  it("#418 2-7 AC-2: S-32 狭い幅ではフォルダを見出しにし、文字で開閉を示し、EnterとSpaceで個別に開閉できる", async () => {
+    stubs.setDesktop(false);
+    const firstChannel = folderChannel(1);
+    const secondChannel = folderChannel(2);
+    respondFolderLists(() =>
+      folderPage([
+        channelFolder(1, { channels: [firstChannel] }),
+        channelFolder(2, { channels: [secondChannel] }),
+      ]),
+    );
+    const { user } = renderManager();
+    const first = await findFolder(folderName(1));
+    const second = await findFolder(folderName(2));
+    const { heading, toggle } = await expandFolder(user, first);
+    const other = await expandFolder(user, second);
+    expect(heading.textContent).toContain(folderName(1));
+    expect(
+      within(heading).getByRole("button", {
+        name: (name) => name.includes(folderName(1)),
+      }),
+    ).toBe(toggle);
+    expect(heading.textContent).toContain("開いています");
+    const controls = toggle.getAttribute("aria-controls");
+    expect(controls).toBeTruthy();
+    expect(document.getElementById(controls ?? "")).not.toBeNull();
+    await tabTo(user, toggle);
+    await user.keyboard("{Enter}");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(heading.textContent).toContain("閉じています");
+    expect(
+      within(first).queryByRole("button", {
+        name: `チャンネル「${firstChannel.name}」の操作`,
+      }),
+    ).toBeNull();
+    expect(other.toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(
+      within(second).getByRole("button", {
+        name: `チャンネル「${secondChannel.name}」の操作`,
+      }),
+    ).toBeTruthy();
+    expect(document.activeElement).toBe(toggle);
+    await user.keyboard(" ");
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(heading.textContent).toContain("開いています");
+    expect(
+      within(first).getByRole("button", {
+        name: `チャンネル「${firstChannel.name}」の操作`,
+      }),
+    ).toBeTruthy();
+    expect(other.toggle.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it.each(["フォルダ", "チャンネル"])(
+    "#418 2-7 AC-1・AC-4: S-32 狭い幅の%s行は対象名つきの…メニューに操作をまとめ、Escで閉じてボタンにフォーカスを戻す",
+    async (target) => {
+      stubs.setDesktop(false);
+      const channel = folderChannel(1);
+      respondFolderLists(() =>
+        folderPage([
+          channelFolder(1, { channels: [channel] }),
+          channelFolder(2),
+        ]),
+      );
+      const { user } = renderManager();
+      const first = await findFolder(folderName(1));
+      await expandFolder(user, first);
+      for (const name of [
+        `フォルダ「${folderName(1)}」の名前を変更`,
+        `フォルダ「${folderName(1)}」を削除`,
+        `フォルダ「${folderName(1)}」を上へ`,
+        `フォルダ「${folderName(1)}」を下へ`,
+        `チャンネル「${channel.name}」をフォルダ「${folderName(1)}」から外す`,
+      ])
+        expect(within(first).queryByRole("button", { name })).toBeNull();
+      const name =
+        target === "フォルダ"
+          ? `フォルダ「${folderName(1)}」の操作`
+          : `チャンネル「${channel.name}」の操作`;
+      const { button, menu } = await openRowMenu(user, name);
+      expect(
+        within(menu)
+          .getAllByRole("menuitem")
+          .map((item) => item.textContent?.trim())
+          .sort(),
+      ).toEqual(
+        (target === "フォルダ"
+          ? ["名前を変更", "削除", "上へ", "下へ"]
+          : ["フォルダから外す"]
+        ).sort(),
+      );
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      expect(button.getAttribute("aria-expanded")).toBe("false");
+      expect(document.activeElement).toBe(button);
+      expect(screen.queryByRole("dialog")).toBeNull();
+    },
+  );
+
+  it.each(["名前を変更", "削除", "上へ", "下へ"])(
+    "#418 2-7 AC-1・AC-2: S-32 狭い幅のフォルダ行のメニューからキーボードで%sを選べる",
+    async (action) => {
+      stubs.setDesktop(false);
+      let current = folderPage([
+        channelFolder(1),
+        channelFolder(2),
+        channelFolder(3),
+      ]);
+      respondFolderLists(() => current);
+      const order = action === "上へ" ? [2, 1, 3] : [1, 3, 2];
+      const writes = respondFolderWrites(() => {
+        current = folderPage(
+          order.map((n, index) =>
+            channelFolder(n, { sortOrder: index + 1, version: 4 }),
+          ),
+        );
+        return HttpResponse.json({
+          items: current.items.map(({ id, sortOrder, version }) => ({
+            id,
+            sortOrder,
+            version,
+          })),
+        });
+      });
+      const { user } = renderManager();
+      await findFolder(folderName(2));
+      const { menu } = await openRowMenu(
+        user,
+        `フォルダ「${folderName(2)}」の操作`,
+      );
+      await selectMenuItem(user, menu, action);
+      expect(screen.queryByRole("menu")).toBeNull();
+      if (action === "名前を変更" || action === "削除") {
+        expect(
+          await screen.findByRole("dialog", {
+            name:
+              action === "名前を変更"
+                ? `フォルダ「${folderName(2)}」の名前を変更`
+                : `フォルダ「${folderName(2)}」を削除`,
+          }),
+        ).toBeTruthy();
+        expect(writes).toHaveLength(0);
+      } else {
+        await waitFor(() =>
+          expect(writes).toEqual([
+            {
+              method: "POST",
+              path: `/api/channel-folders/${folderId(2)}/move`,
+              body: {
+                direction: action === "上へ" ? "up" : "down",
+                version: 3,
+              },
+            },
+          ]),
+        );
+        await waitFor(() =>
+          expect(
+            folderRegions().map(
+              (region) => within(region).getByRole("heading").textContent,
+            ),
+          ).toEqual(order.map((n) => expect.stringContaining(folderName(n)))),
+        );
+        await expectSaved();
+      }
+    },
+  );
+
+  it("#418 2-7 AC-4・AC-5: S-32 狭い幅のチャンネル行のメニューからキーボードで外し、フォルダなしへ反映する", async () => {
+    stubs.setDesktop(false);
+    const channel = folderChannel(1);
+    let current = folderPage([channelFolder(1, { channels: [channel] })]);
+    respondFolderLists(() => current);
+    const writes = respondFolderWrites(() => {
+      current = folderPage([channelFolder(1)], [channel]);
+      return noContent();
+    });
+    const { user } = renderManager();
+    await expandFolder(user, await findFolder(folderName(1)));
+    const { menu } = await openRowMenu(
+      user,
+      `チャンネル「${channel.name}」の操作`,
+    );
+    await selectMenuItem(user, menu, "フォルダから外す");
+    expect(
+      await within(
+        screen.getByRole("region", { name: "フォルダなし" }),
+      ).findByText(channel.name),
+    ).toBeTruthy();
+    expect(
+      within(await findFolder(folderName(1))).queryByText(channel.name),
+    ).toBeNull();
+    expect(writes.map(({ method, path }) => ({ method, path }))).toEqual([
+      {
+        method: "DELETE",
+        path: `/api/channel-folders/${folderId(1)}/channels/${channel.id}`,
+      },
+    ]);
+    await expectSaved();
+  });
+
+  it("#418 2-7 AC-1・AC-2・AC-4: S-32 広い幅では従来の名前変更・削除・上へ・下へ・外すボタンを並べる", async () => {
+    const channel = folderChannel(1);
+    respondFolderLists(() =>
+      folderPage([channelFolder(1, { channels: [channel] }), channelFolder(2)]),
+    );
+    renderManager();
+    const first = await findFolder(folderName(1));
+    const heading = within(first).getByRole("heading", { name: folderName(1) });
+    expect(within(heading).queryByRole("button")).toBeNull();
+    expect(within(first).queryByRole("button", { name: /の操作$/ })).toBeNull();
+    expect(
+      within(first)
+        .getAllByRole("button")
+        .map((button) => button.getAttribute("aria-label")),
+    ).toEqual([
+      `チャンネル「${channel.name}」をフォルダ「${folderName(1)}」から外す`,
+      `フォルダ「${folderName(1)}」の名前を変更`,
+      `フォルダ「${folderName(1)}」を削除`,
+      `フォルダ「${folderName(1)}」を上へ`,
+      `フォルダ「${folderName(1)}」を下へ`,
+    ]);
   });
 });
 
