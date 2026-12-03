@@ -3,7 +3,7 @@
 //  - 見出し（h1）「チャンネルを探す」
 //  - 一覧は listitem。チャンネル名は /channels/:id へのリンク。参加済みは文字「参加済み」を出し、参加ボタンを出さない
 //  - 未参加には、チャンネル名と「参加」を含む名前のボタン（例「○○に参加する」）を出す。送信中は押せない
-//  - 部署の絞り込みは、アクセシブルな名前に「部署」を含む combobox。選択肢「すべて」と、一覧にある部署の名前。選ぶと departmentId で取り直す
+//  - 部署の絞り込みは、アクセシブルな名前に「部署」を含む combobox。選択肢「すべて」「会社直属」と一覧にある部署。範囲を選ぶとフォルダ別の並びを出す（#419）
 //  - 読み込み中は「読み込み中」、0件は「参加できるチャンネルがありません」、失敗は role=alert に API のメッセージ
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -22,10 +22,18 @@ import {
   channelItem,
   respondChannels,
 } from "../test/channel-handlers";
+import {
+  channelFolder,
+  folderChannel,
+  folderPage,
+  respondFolderLists,
+  respondFolderSession,
+} from "../test/channel-folder-handlers";
 import { server } from "../test/server";
 import { ChannelsPage } from "./ChannelsPage";
 
 function renderPage() {
+  respondFolderSession();
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -190,34 +198,42 @@ describe("#200 AC-4 チャンネル一覧（S-09）", () => {
     expect(button.disabled).toBe(false);
   });
 
-  it("#200 AC-4: 部署の絞り込みで departmentId を付けて取り直し、「すべて」で付けない", async () => {
+  it("#200 AC-4: 部署の絞り込みはフォルダ別だけを出し、「すべて」でdepartmentIdなしの平らな一覧へ戻る", async () => {
     const recorded = respondChannels([general, sales, dev]);
+    const reads = respondFolderLists({
+      normal: () =>
+        folderPage([
+          channelFolder(4191, {
+            name: "[UNIT_TEST]部署のフォルダ",
+            channels: [folderChannel(4191, { name: dev.name, id: dev.id })],
+          }),
+        ]),
+      manage: () => folderPage(),
+    });
     renderPage();
-    await screen.findByRole("link", { name: "[E2E_TEST]開発部" });
-    const filter = screen.getByRole("combobox", { name: /部署/ });
-    expect(within(filter).getByRole("option", { name: "すべて" })).toBeTruthy();
-    fireEvent.change(filter, { target: { value: DEPT_DEV.id } });
-    await waitFor(() =>
-      expect(
-        screen.queryByRole("link", { name: "[E2E_TEST]営業部" }),
-      ).toBeNull(),
+    await screen.findByRole("link", { name: sales.name });
+    fireEvent.change(screen.getByRole("combobox", { name: /部署/ }), {
+      target: { value: DEPT_DEV.id },
+    });
+    await screen.findByRole("heading", {
+      level: 2,
+      name: "[UNIT_TEST]部署のフォルダ",
+    });
+    expect(screen.queryByRole("link", { name: sales.name })).toBeNull();
+    expect(screen.getAllByRole("link", { name: dev.name })).toHaveLength(1);
+    expect(reads[0]?.pathname).toBe(
+      `/api/departments/${DEPT_DEV.id}/channel-folders`,
     );
-    expect(screen.getByRole("link", { name: "[E2E_TEST]開発部" })).toBeTruthy();
-    expect(
-      recorded.listRequests.some(
-        (url) => url.searchParams.get("departmentId") === DEPT_DEV.id,
-      ),
-    ).toBe(true);
     fireEvent.change(screen.getByRole("combobox", { name: /部署/ }), {
       target: { value: "" },
     });
-    await waitFor(() =>
-      expect(
-        screen.getByRole("link", { name: "[E2E_TEST]営業部" }),
-      ).toBeTruthy(),
-    );
-    const last = recorded.listRequests.at(-1);
-    expect(last?.searchParams.has("departmentId")).toBe(false);
+    await screen.findByRole("link", { name: sales.name });
+    expect(screen.queryByText("[UNIT_TEST]部署のフォルダ")).toBeNull();
+    expect(
+      recorded.listRequests.every(
+        (url) => !url.searchParams.has("departmentId"),
+      ),
+    ).toBe(true);
   });
 
   it("#200 AC-3: 参加中の非公開チャンネルは「非公開」と分かる表示で出る", async () => {

@@ -12,17 +12,26 @@ import { useJoinedChannels } from "../hooks/useJoinedChannels";
 type JoinedChannelsSectionProps = {
   linkClassName: (state: { isActive: boolean }) => string;
   onNavigate?: () => void;
+  excludeDepartmentId?: string;
 };
 
 export function JoinedChannelsSection({
   linkClassName,
   onNavigate,
+  excludeDepartmentId,
 }: JoinedChannelsSectionProps) {
   const joined = useJoinedChannels();
   const unread = useUnreadCounts();
   // 取得に失敗している間は、件数を出さない（古い件数を出し続けない）
   const counts = unread.isError ? undefined : unread.data;
-  const items = joined.data?.pages.flatMap((page) => page.items) ?? [];
+  const items =
+    joined.data?.pages
+      .flatMap((page) => page.items)
+      .filter(
+        (channel) =>
+          excludeDepartmentId === undefined ||
+          channel.departmentId !== excludeDepartmentId,
+      ) ?? [];
   return (
     <div className="mb-4">
       <p className="mb-2 px-3 text-xs font-bold text-text-muted">
@@ -35,7 +44,7 @@ export function JoinedChannelsSection({
           {describeError(joined.error)}
         </p>
       )}
-      {joined.isSuccess && items.length === 0 && (
+      {joined.isSuccess && items.length === 0 && !joined.hasNextPage && (
         <p className="px-3 text-sm">参加中のチャンネルはありません</p>
       )}
       <ul>

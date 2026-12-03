@@ -425,7 +425,7 @@ describe("#200 AC-3・AC-4 一覧の1行（ChannelSummary）", () => {
 });
 
 describe("#200 AC-4 部署の絞り込み（DepartmentFilter）", () => {
-  it("#200 AC-4: 選択肢は「すべて」と、一覧にある部署を1つずつ。部署のない（会社直属の）チャンネルは選択肢にしない", async () => {
+  it("#200 AC-4: 選択肢は「すべて」「会社直属」と、一覧にある部署を1つずつ出す", async () => {
     respondChannels([
       channelItem("1", { name: "全社連絡" }),
       channelItem("2", {
@@ -444,7 +444,7 @@ describe("#200 AC-4 部署の絞り込み（DepartmentFilter）", () => {
     renderWith(<DepartmentFilter value="" onChange={() => {}} />);
     const filter = screen.getByRole("combobox", { name: /部署/ });
     await waitFor(() =>
-      expect(within(filter).getAllByRole("option")).toHaveLength(3),
+      expect(within(filter).getAllByRole("option")).toHaveLength(4),
     );
     expect(
       within(filter)
@@ -452,6 +452,7 @@ describe("#200 AC-4 部署の絞り込み（DepartmentFilter）", () => {
         .map((o) => [o.textContent, (o as HTMLOptionElement).value]),
     ).toEqual([
       ["すべて", ""],
+      ["会社直属", "company"],
       [DEPT_SALES.name, DEPT_SALES.id],
       [DEPT_DEV.name, DEPT_DEV.id],
     ]);
@@ -468,7 +469,7 @@ describe("#200 AC-4 部署の絞り込み（DepartmentFilter）", () => {
     renderWith(<DepartmentFilter value="" onChange={onChange} />);
     const filter = screen.getByRole("combobox", { name: /部署/ });
     await waitFor(() =>
-      expect(within(filter).getAllByRole("option")).toHaveLength(2),
+      expect(within(filter).getAllByRole("option")).toHaveLength(3),
     );
     fireEvent.change(filter, { target: { value: DEPT_SALES.id } });
     expect(onChange).toHaveBeenCalledWith(DEPT_SALES.id);

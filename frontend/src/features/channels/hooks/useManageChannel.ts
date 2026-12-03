@@ -3,6 +3,7 @@
 // アーカイブ・復元は、未読・スレッド・通知も取り直す（#143-b。復元したチャンネルが再読み込みなしでサイドバー・未読に戻る）。
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useReauth } from "../../auth";
+import { channelFolderKeys } from "../../channel-folders/keys";
 import { notificationKeys } from "../../notifications";
 import { threadKeys } from "../../threads";
 import { unreadKeys } from "../../unread";
@@ -63,7 +64,11 @@ export function useUpdateChannel(channelId: string) {
   return useMutation({
     mutationFn: (input: ChannelUpdateInput) => updateChannel(channelId, input),
     onSuccess: () =>
-      queryClient.invalidateQueries({ queryKey: channelKeys.all }),
+      Promise.all(
+        [channelKeys.all, channelFolderKeys.all].map((queryKey) =>
+          queryClient.invalidateQueries({ queryKey }),
+        ),
+      ),
   });
 }
 
@@ -82,6 +87,7 @@ export function useArchiveChannel(channelId: string) {
           queryKey: channelKeys.all,
           predicate: (query) => !isDetailOf(query.queryKey, channelId),
         }),
+        queryClient.invalidateQueries({ queryKey: channelFolderKeys.all }),
         ...ROOM_EFFECT_KEYS.map((queryKey) =>
           queryClient.invalidateQueries({ queryKey }),
         ),
@@ -99,8 +105,8 @@ export function useRestoreChannel(channelId: string) {
       ),
     onSuccess: () =>
       Promise.all(
-        [channelKeys.all, ...ROOM_EFFECT_KEYS].map((queryKey) =>
-          queryClient.invalidateQueries({ queryKey }),
+        [channelKeys.all, channelFolderKeys.all, ...ROOM_EFFECT_KEYS].map(
+          (queryKey) => queryClient.invalidateQueries({ queryKey }),
         ),
       ),
   });

@@ -1,6 +1,7 @@
 // チャンネルに参加する。成功したら、一覧・サイドバー・詳細を取り直す（再読込なしで画面に反映する）。
 // 取り直しが終わるまで送信中のままにして、二重に送らせない。
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { channelFolderKeys } from "../../channel-folders/keys";
 import { joinChannel } from "../api/channel-api";
 import { channelKeys } from "../api/query-keys";
 
@@ -9,6 +10,10 @@ export function useJoinChannel() {
   return useMutation({
     mutationFn: (channelId: string) => joinChannel(channelId),
     onSuccess: () =>
-      queryClient.invalidateQueries({ queryKey: channelKeys.all }),
+      Promise.all(
+        [channelKeys.all, channelFolderKeys.all].map((queryKey) =>
+          queryClient.invalidateQueries({ queryKey }),
+        ),
+      ),
   });
 }

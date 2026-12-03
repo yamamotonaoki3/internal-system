@@ -2,6 +2,7 @@
 // 招待が成功したら、一覧・サイドバー・詳細を取り直す（参加者に相手が出る）。
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useReauth } from "../../auth";
+import { channelFolderKeys } from "../../channel-folders/keys";
 import { inviteToChannel } from "../api/channel-api";
 import { channelKeys } from "../api/query-keys";
 
@@ -17,7 +18,11 @@ export function useInviteToChannel(channelId: string) {
     invite: useMutation({
       mutationFn: (userId: string) => inviteToChannel(channelId, userId),
       onSuccess: () =>
-        queryClient.invalidateQueries({ queryKey: channelKeys.all }),
+        Promise.all(
+          [channelKeys.all, channelFolderKeys.all].map((queryKey) =>
+            queryClient.invalidateQueries({ queryKey }),
+          ),
+        ),
     }),
   };
 }

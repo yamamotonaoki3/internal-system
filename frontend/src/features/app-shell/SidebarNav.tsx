@@ -1,7 +1,7 @@
 // サイドバーとドロワーが共用する、メニューの中身。
 // 後続のIssueが足す場所：データを取るセクションは、下の「ここに差し込む」の位置に機能の部品を1行で足す。固定のリンクは navigation.ts に足す。
 import { NavLink } from "react-router";
-import { JoinedChannelsSection } from "../channels";
+import { ChannelSidebarSections } from "../channel-folders";
 import { DmSection } from "../dms";
 import { CaseSidebarSection } from "../cases";
 import { useSession } from "../auth/hooks/useSession";
@@ -21,7 +21,7 @@ export function SidebarNav({ onNavigate }: { onNavigate?: () => void }) {
   return (
     <div>
       {/* ここに差し込む：データを取るセクション（会社・自部署・他部署 → DM → 案件） */}
-      <JoinedChannelsSection
+      <ChannelSidebarSections
         linkClassName={navLinkClassName}
         onNavigate={onNavigate}
       />

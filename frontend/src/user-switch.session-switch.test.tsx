@@ -33,6 +33,10 @@ import { dmDetail, dmItem, dmRoomId } from "./test/dm-handlers";
 import { message, reply, type TestMessage } from "./test/message-handlers";
 import { createRenderWatch } from "./test/render-watch";
 import { server } from "./test/server";
+import {
+  DISPLAY_PRIVATE,
+  DISPLAY_SECRET,
+} from "./test/channel-folder-display-harness";
 import { threadItem } from "./test/thread-handlers";
 import {
   disposeUserSwitchApps,
@@ -1021,22 +1025,28 @@ describe("#418 2-7 AC-1・AC-3: FE-09 S-32 の利用者切り替え", () => {
         }),
       );
       respondFolderDepartments();
-      const reads = respondFolderLists(async () => {
-        if (world.user === USER_A)
-          return folderPage([
-            channelFolder(1, {
-              name: adminFolderName,
-              channels: [
-                folderChannel(1, {
-                  name: privateName,
-                  visibility: "private",
-                  joined: false,
-                }),
-              ],
-            }),
-          ]);
-        await gate.promise;
-        return folderPage([channelFolder(2, { name: ownerFolderName })]);
+      const reads = respondFolderLists({
+        normal: async () => {
+          if (world.user === USER_B) await gate.promise;
+          return folderPage();
+        },
+        manage: async () => {
+          if (world.user === USER_A)
+            return folderPage([
+              channelFolder(1, {
+                name: adminFolderName,
+                channels: [
+                  folderChannel(1, {
+                    name: privateName,
+                    visibility: "private",
+                    joined: false,
+                  }),
+                ],
+              }),
+            ]);
+          await gate.promise;
+          return folderPage([channelFolder(2, { name: ownerFolderName })]);
+        },
       });
       const app = renderUserSwitchApp("/channel-folders?scope=company", {
         needles,
@@ -1049,7 +1059,11 @@ describe("#418 2-7 AC-1・AC-3: FE-09 S-32 の利用者切り替え", () => {
         OTHER_FOLDER_DEPARTMENT.id,
       );
       await waitFor(() =>
-        expect(reads.at(-1)?.pathname).toBe(
+        expect(
+          reads
+            .filter((url) => url.searchParams.get("view") === "manage")
+            .at(-1)?.pathname,
+        ).toBe(
           `/api/departments/${OTHER_FOLDER_DEPARTMENT.id}/channel-folders`,
         ),
       );
@@ -1164,3 +1178,88 @@ describe("#418 2-7 AC-1・AC-3: FE-09 S-32 の利用者切り替え", () => {
     },
   );
 });
+
+it.each(["direct", "remove-then-set", "refetch"] as const)(
+  "#419 2-7 AC-3: FE-15 %sの利用者切り替えで前の自部署と参加中の非公開が次の利用者のどの確定にも出ない",
+  async (route) => {
+    stubs.setDesktop(true);
+    const world = respondWorld(USER_A);
+    const gate = deferred();
+    const aDepartment = {
+      id: FOLDER_DEPARTMENT.id,
+      name: "[UNIT_TEST]切替前の部署",
+    };
+    const bDepartment = {
+      id: OTHER_FOLDER_DEPARTMENT.id,
+      name: "[UNIT_TEST]切替後の部署",
+    };
+    const aFolderName = "[UNIT_TEST]切替前のフォルダ";
+    const bFolderName = "[UNIT_TEST]切替後のフォルダ";
+    const needles = [
+      aDepartment.name,
+      aFolderName,
+      DISPLAY_PRIVATE.name,
+      DISPLAY_SECRET.name,
+    ];
+    server.use(
+      http.get("/api/me/profile", async () => {
+        const user = world.user ?? USER_B;
+        if (user === USER_B) await gate.promise;
+        return HttpResponse.json({
+          ...user,
+          legalName: "testuser_419_switch",
+          email: "testuser_419_switch@example.com",
+          jobTitle: null,
+          extension: null,
+          department: user === USER_A ? aDepartment : bDepartment,
+          status: { kind: "available", returnAt: null, message: null },
+        });
+      }),
+    );
+    const reads = respondFolderLists({
+      normal: async () => {
+        const user = world.user;
+        if (user === USER_B) await gate.promise;
+        return folderPage(
+          [
+            channelFolder(4191, {
+              name: user === USER_A ? aFolderName : bFolderName,
+              channels: user === USER_A ? [DISPLAY_PRIVATE] : [],
+            }),
+          ],
+          [],
+          { canManage: false },
+        );
+      },
+      manage: () => folderPage([], [DISPLAY_SECRET]),
+    });
+    const app = renderUserSwitchApp("/", { needles });
+    await screen.findByRole("link", { name: DISPLAY_PRIVATE.name });
+    await within(
+      screen.getByRole("navigation", { name: "メインメニュー" }),
+    ).findByText(`自部署のチャンネル（${aDepartment.name}）`);
+    await waitFor(() => expect(app.client.isFetching()).toBe(0));
+    try {
+      app.watch.arm();
+      await switchToB(app, world, route, gate);
+      expect(app.watch.hits).toEqual([]);
+      expect(shows(DISPLAY_PRIVATE.name)).toBe(false);
+      gate.release();
+      await within(
+        screen.getByRole("navigation", { name: "メインメニュー" }),
+      ).findByText(`自部署のチャンネル（${bDepartment.name}）`);
+      await within(
+        screen.getByRole("navigation", { name: "メインメニュー" }),
+      ).findByText(bFolderName);
+      await waitFor(() => expect(app.client.isFetching()).toBe(0));
+      expect(app.watch.commits()).toBeGreaterThan(0);
+      expect(app.watch.hits).toEqual([]);
+      expect(document.body.innerHTML).not.toContain(DISPLAY_PRIVATE.id);
+      expect(
+        reads.every((url) => url.searchParams.get("view") !== "manage"),
+      ).toBe(true);
+    } finally {
+      gate.release();
+    }
+  },
+);

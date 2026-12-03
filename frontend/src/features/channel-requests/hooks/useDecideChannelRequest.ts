@@ -2,6 +2,7 @@
 // 承認では、チャンネルが増え申請者が参加するため、チャンネルの一覧も取り直す。成功しても失敗（すでに処理されていた等）しても、申請の一覧を取り直す。
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { channelKeys } from "../../channels";
+import { channelFolderKeys } from "../../channel-folders/keys";
 import { useReauth } from "../../auth";
 import {
   approveChannelRequest,
@@ -51,7 +52,11 @@ export function useDecideChannelRequest() {
         ),
       onSuccess: (_result, input) =>
         input.kind === "approve"
-          ? queryClient.invalidateQueries({ queryKey: channelKeys.all })
+          ? Promise.all(
+              [channelKeys.all, channelFolderKeys.all].map((queryKey) =>
+                queryClient.invalidateQueries({ queryKey }),
+              ),
+            )
           : undefined,
       onSettled: () =>
         queryClient.invalidateQueries({ queryKey: channelRequestKeys.all }),

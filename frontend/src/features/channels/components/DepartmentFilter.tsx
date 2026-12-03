@@ -21,6 +21,7 @@ export function DepartmentFilter({ value, onChange }: DepartmentFilterProps) {
       onChange={(event) => onChange(event.target.value)}
     >
       <option value="">すべて</option>
+      <option value="company">会社直属</option>
       {[...departments].map(([id, name]) => (
         <option key={id} value={id}>
           {name}

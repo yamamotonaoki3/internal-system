@@ -57,10 +57,13 @@ describe("#418 2-7 AC-1: FE-01 共通フォルダの入口", () => {
     ).toBeTruthy();
     await screen.findByRole("region", { name: `フォルダ「${folderName(1)}」` });
     expect(screen.getByTestId("path").textContent).toBe("/channel-folders");
-    expect(reads[0]?.pathname).toBe(
+    const manageReads = reads.filter(
+      (url) => url.searchParams.get("view") === "manage",
+    );
+    expect(manageReads[0]?.pathname).toBe(
       `/api/departments/${FOLDER_DEPARTMENT.id}/channel-folders`,
     );
-    expect(reads[0]?.searchParams.get("view")).toBe("manage");
+    expect(manageReads[0]?.searchParams.get("view")).toBe("manage");
   });
 
   it.each([
@@ -119,19 +122,18 @@ describe("#418 2-7 AC-1: FE-01・FE-05 S-32 のルート", () => {
       expect(
         await screen.findByRole("heading", { name: "ページが見つかりません" }),
       ).toBeTruthy();
+      const main = within(screen.getByRole("main"));
+      expect(main.queryByRole("heading", { name: "共通フォルダ" })).toBeNull();
+      expect(main.queryByRole("combobox", { name: "管理対象" })).toBeNull();
+      expect(main.queryByRole("button", { name: "フォルダを作成" })).toBeNull();
       expect(
-        screen.queryByRole("heading", { name: "共通フォルダ" }),
+        main.queryByRole("button", { name: "チャンネルをフォルダに入れる" }),
       ).toBeNull();
-      expect(screen.queryByRole("combobox", { name: "管理対象" })).toBeNull();
-      expect(
-        screen.queryByRole("button", { name: "フォルダを作成" }),
-      ).toBeNull();
-      expect(
-        screen.queryByRole("button", { name: "チャンネルをフォルダに入れる" }),
-      ).toBeNull();
-      expect(screen.queryByRole("region", { name: "フォルダなし" })).toBeNull();
+      expect(main.queryByRole("region", { name: "フォルダなし" })).toBeNull();
       expect(screen.queryByText("この画面を使う権限がありません")).toBeNull();
-      expect(reads).toHaveLength(0);
+      expect(
+        reads.filter((url) => url.searchParams.get("view") === "manage"),
+      ).toHaveLength(0);
       expect(departments).toHaveLength(0);
     },
   );
@@ -151,8 +153,10 @@ describe("#418 2-7 AC-1: FE-01・FE-05 S-32 のルート", () => {
         throw new Error("管理対象の欄が select ではありません");
       expect(scope.value).toBe(FOLDER_DEPARTMENT.id);
     });
-    expect(reads.map((url) => url.pathname)).toEqual([
-      `/api/departments/${FOLDER_DEPARTMENT.id}/channel-folders`,
-    ]);
+    expect(
+      reads
+        .filter((url) => url.searchParams.get("view") === "manage")
+        .map((url) => url.pathname),
+    ).toEqual([`/api/departments/${FOLDER_DEPARTMENT.id}/channel-folders`]);
   });
 });
