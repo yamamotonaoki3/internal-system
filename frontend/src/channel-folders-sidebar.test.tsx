@@ -763,11 +763,9 @@ it("#430 AC-3: T-17 2つの続きのボタンは別の名前を持ち、それ�
   const { user } = renderFolderDisplay(<SidebarNav />);
   const departmentMore = await screen.findByRole("button", {
     name: "自部署のチャンネルをさらに表示",
-    exact: true,
   });
   const joinedMore = await screen.findByRole("button", {
     name: "さらに表示",
-    exact: true,
   });
   const folderCursors = () =>
     folderReads.map((url) => url.searchParams.get("cursor"));

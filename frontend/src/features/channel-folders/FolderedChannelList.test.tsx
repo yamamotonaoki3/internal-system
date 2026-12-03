@@ -420,7 +420,7 @@ it.each([
       manage: () => folderPage(),
     });
     renderFolderDisplay(list(variant));
-    const button = await screen.findByRole("button", { name, exact: true });
+  const button = await screen.findByRole("button", { name });
     expect(screen.getAllByRole("button")).toEqual([button]);
   },
 );
