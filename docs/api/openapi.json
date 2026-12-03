@@ -1436,6 +1436,60 @@
         }
       }
     },
+    "/api/admin/accounts/{id}": {
+      "patch": {
+        "operationId": "updateAccountInfo",
+        "summary": "社員の役職・メールアドレス・内線番号を変更する",
+        "description": "全体管理者（perm.employee.info.edit）だけが、再認証後に有効な社員の情報を更新できる。変更する項目だけを送り、同じ項目への保存が重なれば後の保存が勝つ。メールの確認者と確認日時はアドレスが変わったときだけ更新する。監査には変更した項目名を記録する。",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "minProperties": 1,
+                "properties": {
+                  "email": { "type": "string", "format": "email", "maxLength": 254 },
+                  "emailConfirmed": { "type": "boolean", "const": true, "description": "新しいメールアドレスが会社発行のものだと確認した" },
+                  "extension": { "type": ["string", "null"], "pattern": "^[0-9-]{1,10}$", "description": "null で内線を空にする" },
+                  "jobTitle": { "type": ["string", "null"], "minLength": 1, "maxLength": 30, "description": "制御文字や空白だけの値は使えない。null で役職を空にする" }
+                },
+                "dependentRequired": { "email": ["emailConfirmed"], "emailConfirmed": ["email"] }
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "保存した（本文なし）",
+            "headers": { "Cache-Control": { "schema": { "type": "string", "const": "no-store" } } }
+          },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": {
+            "description": "権限不足（FORBIDDEN）、送信元不正（FORBIDDEN_ORIGIN）、再認証が必要（REAUTH_REQUIRED）",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "404": {
+            "description": "対象のアカウントがない（NOT_FOUND）",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "409": {
+            "description": "対象が無効（CONFLICT、reason: inactive）、または同じメールを別の社員が使用中（CONFLICT、reason: email_taken、fields: [email]）。要求ヘッダー X-Expected-User-Id と Cookie のセッションの利用者が異なる場合も 409（SESSION_USER_MISMATCH、共通の応答 SessionUserMismatch と同じ形で Cache-Control: no-store）",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "422": { "$ref": "#/components/responses/ValidationError" }
+        }
+      }
+    },
     "/api/admin/accounts/{id}/deactivate": {
       "post": {
         "operationId": "deactivateAccount",
@@ -15212,6 +15266,7 @@
               "account.deactivate",
               "account.reactivate",
               "account.transfer",
+              "account.info_change",
               "channel.join",
               "channel.invite",
               "channel.company_general_backfill",
@@ -15336,6 +15391,7 @@
               "account.deactivate",
               "account.reactivate",
               "account.transfer",
+              "account.info_change",
               "channel.join",
               "channel.invite",
               "channel.company_general_backfill",

@@ -19,6 +19,7 @@ export const AUDIT_ACTIONS = [
   "account.deactivate",
   "account.reactivate",
   "account.transfer",
+  "account.info_change",
   "channel.join",
   "channel.invite",
   "channel.company_general_backfill",

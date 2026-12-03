@@ -14,7 +14,10 @@ import {
 import { afterCursor, toPage, type CursorPayload } from "../lib/cursor";
 import { ROLE_IDS } from "../lib/permissions";
 import { isUlid } from "../lib/ulid";
-import { auditLogInsert } from "./audit-log.repository";
+import {
+  auditLogInsert,
+  auditLogInsertWithDetailSql,
+} from "./audit-log.repository";
 import {
   assigneeScope,
   readUnassignPlan,
@@ -151,6 +154,60 @@ export type AccountTransferInput = {
   now: string;
   traceId: string;
 };
+
+export const ACCOUNT_INFO_FIELDS = ["email", "extension", "jobTitle"] as const;
+export type AccountInfoField = (typeof ACCOUNT_INFO_FIELDS)[number];
+
+export type AccountInfoState = {
+  id: string;
+  isActive: boolean;
+  email: string;
+  extension: string | null;
+  jobTitle: string | null;
+};
+
+export type AccountInfoChanges = {
+  [Field in AccountInfoField]?: AccountInfoState[Field] | undefined;
+};
+
+type AccountInfoInput = AccountDeactivateInput & {
+  changes: AccountInfoChanges;
+  /** 判定時の差。書き込み・監査に使う差は batch 内で比較する。 */
+  changedFields: readonly AccountInfoField[];
+};
+
+const INFO_COLUMNS = {
+  email: users.email,
+  extension: users.extension,
+  jobTitle: users.jobTitle,
+};
+
+function infoFieldDiff(
+  field: AccountInfoField,
+  changes: AccountInfoChanges,
+): SQL {
+  const value = changes[field];
+  // IS NOT は、役職や内線を null にする場合も値の差を判定できる。
+  return value === undefined
+    ? sql`0`
+    : sql`${INFO_COLUMNS[field]} IS NOT ${value}`;
+}
+
+function infoAuditDetail(
+  targetId: string,
+  diff: Record<AccountInfoField, SQL>,
+): SQL {
+  const names = sql.join(
+    ACCOUNT_INFO_FIELDS.map(
+      (field) => sql`CASE WHEN ${diff[field]} THEN ${`${field},`} ELSE '' END`,
+    ),
+    sql` || `,
+  );
+  return sql`(SELECT json_patch(
+    json_object('changedFields', rtrim(${names}, ',')),
+    CASE WHEN ${diff.email} THEN json_object('emailVerification', 'admin') ELSE '{}' END
+  ) FROM users WHERE id = ${targetId})`;
+}
 
 type Constraint = { kind: "unique" | "not_null"; target: string };
 
@@ -667,6 +724,60 @@ export function createAccountRepository(db: Database) {
               cancelledCaseRequestCount: cancelledCountOf(caseRequests),
             },
           }),
+        ]);
+      } catch (error) {
+        throw translateError(error);
+      }
+    },
+    async findInfoState(id: string): Promise<AccountInfoState | null> {
+      const [row] = await db
+        .select({ id: users.id, isActive: users.isActive, ...INFO_COLUMNS })
+        .from(users)
+        .where(eq(users.id, id))
+        .limit(1);
+      return row ?? null;
+    },
+    async updateInfo(input: AccountInfoInput): Promise<void> {
+      const { changes, targetId, actorId, now, traceId } = input;
+      if (input.changedFields.length === 0)
+        throw new AccountStateChangedError();
+      const diff = {
+        email: infoFieldDiff("email", changes),
+        extension: infoFieldDiff("extension", changes),
+        jobTitle: infoFieldDiff("jobTitle", changes),
+      };
+      const condition = sql`EXISTS (SELECT 1 FROM users
+        WHERE id = ${targetId} AND is_active = 1 AND (${diff.email} OR ${diff.extension} OR ${diff.jobTitle}))
+        AND ${actorIsGlobalAdmin(actorId)}`;
+      const { email, extension, jobTitle } = changes;
+      try {
+        await db.batch([
+          assertStatement(db, input, condition),
+          // 保存の直前の値から項目名だけを組み立てる。後続の更新に失敗すれば監査も取り消される。
+          auditLogInsertWithDetailSql(db, {
+            actorId,
+            action: "account.info_change",
+            targetType: "user",
+            targetId,
+            result: "success",
+            traceId,
+            detail: infoAuditDetail(targetId, diff),
+          }),
+          db
+            .update(users)
+            .set({
+              extension,
+              jobTitle,
+              ...(email === undefined
+                ? {}
+                : {
+                    email,
+                    emailNormalized: sql`CASE WHEN ${diff.email} THEN ${email.toLowerCase()} ELSE ${users.emailNormalized} END`,
+                    emailVerifiedBy: sql`CASE WHEN ${diff.email} THEN ${actorId} ELSE ${users.emailVerifiedBy} END`,
+                    emailVerifiedAt: sql`CASE WHEN ${diff.email} THEN ${now} ELSE ${users.emailVerifiedAt} END`,
+                  }),
+            })
+            .where(eq(users.id, targetId)),
         ]);
       } catch (error) {
         throw translateError(error);

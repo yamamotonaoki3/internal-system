@@ -3,11 +3,13 @@
 // 初期パスワードは、ハッシュにしたものだけを保存する。平文は呼び出し元への戻り値にだけ入れ、ログ・監査・エラーには入れない。
 // 無効化・再有効化・部署異動（#128）の判定の順：404 → 403 → 422 → 再認証 → 409。書き込みの前提が崩れたら、同じ判定を読み直して理由を決める。
 import {
+  ACCOUNT_INFO_FIELDS,
   AccountConflictError,
   AccountStateChangedError,
   CompanyGeneralChannelMissingError,
   withAccounts,
   type AccountConflictReason,
+  type AccountInfoChanges,
   type AccountListOptions,
   type AccountRepository,
 } from "../db/account.repository";
@@ -229,6 +231,36 @@ export function createAccountService(
     return target.departmentId;
   }
 
+  async function decideInfoChange(
+    actor: AccountLifecycleActor,
+    targetId: string,
+    changes: AccountInfoChanges,
+  ) {
+    const target = await repository.findInfoState(targetId);
+    if (target === null) {
+      throw new AppError("NOT_FOUND", "アカウントが見つかりません");
+    }
+    await authorizeFor(actor, "perm.employee.info.edit");
+    const requested = ACCOUNT_INFO_FIELDS.filter(
+      (field) => changes[field] !== undefined,
+    );
+    const changedFields = requested.filter(
+      (field) => changes[field] !== target[field],
+    );
+    if (changedFields.length === 0) {
+      throw new AppError("VALIDATION_ERROR", "変更された項目がありません", {
+        fields: requested,
+      });
+    }
+    assertRecentReauth(actor.reauthenticatedAt);
+    if (!target.isActive) {
+      throw new AppError("CONFLICT", "無効な社員の情報は変更できません", {
+        reason: "inactive",
+      });
+    }
+    return changedFields;
+  }
+
   return {
     /** 管理者かどうかだけを確かめる（入力の検証より前に、Controller が呼ぶ） */
     authorize,
@@ -381,6 +413,34 @@ export function createAccountService(
           traceId: actor.traceId,
         }),
       );
+    },
+    async updateInfo(
+      actor: AccountLifecycleActor,
+      targetId: string,
+      changes: AccountInfoChanges,
+    ): Promise<void> {
+      const decide = () => decideInfoChange(actor, targetId, changes);
+      const changedFields = await decide();
+      try {
+        await writeWithRecheck(decide, () =>
+          repository.updateInfo({
+            targetId,
+            actorId: actor.userId,
+            now: new Date().toISOString(),
+            traceId: actor.traceId,
+            changes,
+            changedFields,
+          }),
+        );
+      } catch (error) {
+        if (error instanceof AccountConflictError && error.reason === "email") {
+          throw new AppError("CONFLICT", CONFLICT_MESSAGES.email, {
+            reason: "email_taken",
+            fields: ["email"],
+          });
+        }
+        throw error;
+      }
     },
   };
 }
