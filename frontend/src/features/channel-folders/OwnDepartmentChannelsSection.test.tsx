@@ -1,8 +1,9 @@
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { http } from "msw";
 import { beforeEach, expect, it } from "vitest";
 import { OwnDepartmentChannelsSection } from "./components/OwnDepartmentChannelsSection";
 import {
+  FOLDER_ADMIN,
   FOLDER_DEPARTMENT,
   deferredFolderResponse,
   folderFailure,
@@ -140,3 +141,59 @@ it.each([true, false])(
       expect(screen.queryByRole("link", { name: "フォルダを管理" })).toBeNull();
   },
 );
+
+it("#430 AC-1: T-05 プロフィールの取り直しに失敗しても自部署の見出しと行を残す", async () => {
+  respondFolderLists({
+    normal: () => displayPage(),
+    manage: () => folderPage(),
+  });
+  const { client } = renderFolderDisplay(section());
+  await screen.findByRole("link", { name: DISPLAY_JOINED.name });
+  const message = "[UNIT_TEST]プロフィールを取り直せません";
+  server.use(http.get("/api/me/profile", () => folderFailure(503, message)));
+  const refetch = () =>
+    act(async () => {
+      await client.refetchQueries({ queryKey: ["profile", "me"] });
+    });
+  await refetch();
+  expect((await screen.findByRole("alert")).textContent).toBe(message);
+  const ownSection = within(
+    sectionOf(`自部署のチャンネル（${FOLDER_DEPARTMENT.name}）`),
+  );
+  expect(ownSection.getAllByRole("alert")).toHaveLength(1);
+  expect(
+    ownSection.getByRole("link", { name: DISPLAY_JOINED.name }),
+  ).toBeTruthy();
+
+  respondFolderProfile();
+  await refetch();
+  await waitFor(() => expect(ownSection.queryByRole("alert")).toBeNull());
+  expect(
+    ownSection.getByRole("link", { name: DISPLAY_JOINED.name }),
+  ).toBeTruthy();
+});
+
+it("#430 AC-1: T-06 取り直しに失敗しても別の利用者のプロフィールから自部署の一覧を取得しない", async () => {
+  respondFolderProfile(FOLDER_DEPARTMENT, FOLDER_ADMIN);
+  const reads = respondFolderLists({
+    normal: () => displayPage(),
+    manage: () => folderPage(),
+  });
+  const { client } = renderFolderDisplay(section());
+  const key = ["profile", "me"];
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(client.getQueryData(key)).toMatchObject({ id: FOLDER_ADMIN.id });
+  const message = "[UNIT_TEST]プロフィールを取り直せません";
+  server.use(http.get("/api/me/profile", () => folderFailure(503, message)));
+
+  await act(async () => {
+    await client.refetchQueries({ queryKey: key });
+  });
+  expect((await screen.findByRole("alert")).textContent).toBe(message);
+  expect(client.getQueryData(key)).toMatchObject({ id: FOLDER_ADMIN.id });
+  expect(
+    screen.queryByText(`自部署のチャンネル（${FOLDER_DEPARTMENT.name}）`),
+  ).toBeNull();
+  expect(screen.queryByRole("link", { name: DISPLAY_JOINED.name })).toBeNull();
+  expect(reads).toEqual([]);
+});

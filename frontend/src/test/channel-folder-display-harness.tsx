@@ -2,10 +2,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { Profiler, useRef, type ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router";
 import {
   channelFolder,
+  deferredFolderResponse,
   folderChannel,
   folderPage,
 } from "./channel-folder-handlers";
@@ -50,10 +51,10 @@ export const displayPage = (canManage = false) =>
 
 export const displayLinkClassName = ({ isActive }: { isActive: boolean }) =>
   isActive ? "active" : "idle";
-export function displayClient() {
+export function displayClient(refetchOnWindowFocus = false) {
   return new QueryClient({
     defaultOptions: {
-      queries: { retry: false, refetchOnWindowFocus: false },
+      queries: { retry: false, refetchOnWindowFocus },
       mutations: { retry: false },
     },
   });
@@ -97,6 +98,50 @@ export function linkNames(root: HTMLElement) {
   return within(root)
     .queryAllByRole("link")
     .map((link) => link.textContent?.trim());
+}
+
+export function watchSidebarLinks(readyName: string, names: readonly string[]) {
+  const violations: { commit: number; name: string; count: number }[] = [];
+  let ready = false;
+  let commits = 0;
+
+  function Watch({ children }: { children: ReactNode }) {
+    const menu = useRef<HTMLDivElement>(null);
+    return (
+      <Profiler
+        id="sidebar-link-watch"
+        onRender={() => {
+          if (menu.current === null) return;
+          const sidebar = within(menu.current);
+          // 対象リンクと別の目印を使い、参加中の一覧が描かれた最初の確定も数える。
+          ready ||= sidebar.queryByRole("link", { name: readyName }) !== null;
+          if (!ready) return;
+          commits += 1;
+          for (const name of names) {
+            const count = sidebar.queryAllByRole("link", { name }).length;
+            if (count !== 1) violations.push({ commit: commits, name, count });
+          }
+        }}
+      >
+        <div ref={menu}>{children}</div>
+      </Profiler>
+    );
+  }
+  return { Watch, violations, commits: () => commits };
+}
+
+export function holdDisplayResponse<Result>(result: () => Result) {
+  const gate = deferredFolderResponse();
+  let requests = 0;
+  return {
+    requests: () => requests,
+    release: gate.release,
+    respond: async () => {
+      requests += 1;
+      await gate.promise;
+      return result();
+    },
+  };
 }
 export async function chooseScope(
   user: ReturnType<typeof userEvent.setup>,

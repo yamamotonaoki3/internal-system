@@ -19,6 +19,7 @@ import {
   chooseScope,
   renderFolderDisplay,
   rowOf,
+  sectionOf,
 } from "../test/channel-folder-display-harness";
 import { channelItem, respondChannels } from "../test/channel-handlers";
 import { server } from "../test/server";
@@ -69,7 +70,9 @@ it("#419 2-7 AC-2: FE-12 すべて／会社直属／部署を選び、範囲を�
     level: 2,
     name: "[UNIT_TEST]会社のフォルダ",
   });
-  expect(screen.getByText("チャンネルがありません")).toBeTruthy();
+  expect(
+    within(sectionOf("[UNIT_TEST]空")).getByText("チャンネルがありません"),
+  ).toBeTruthy();
   expect(screen.queryByRole("link", { name: flatOwn.name })).toBeNull();
   expect(screen.queryByRole("link", { name: flatOther.name })).toBeNull();
   expect(

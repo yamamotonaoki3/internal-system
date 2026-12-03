@@ -2,6 +2,7 @@
 // App を通して描画する（枠 AppShell のサイドバーを含む）。API は MSW で返す。データはすべて架空。
 // 契約（実装前。引き継ぎに明記）：
 //  - サイドバー（nav「メインメニュー」）に、固定リンク「チャンネルを探す」（/channels）と、参加中のチャンネルのリンク（/channels/:id）を出す
+//  - #419 の自部署の欄には未参加の公開も出る（channel-folders-sidebar.test.tsx）。このテストの利用者は所属なし。
 //  - 参加中の取得は GET /api/channels?joined=true。失敗すると nav の中に role=alert を出し、枠全体は壊さない
 //  - /channels/:channelId はチャンネルの名前を見出し（h1）に出す。見つからない（404）ときは「見つかりません」を出す
 import { screen, waitFor, within } from "@testing-library/react";
@@ -50,7 +51,7 @@ describe("#200 AC-4 サイドバー", () => {
     expect(link.getAttribute("href")).toBe("/channels");
   });
 
-  it("#200 AC-4: 参加中のチャンネルだけをリンクで出す（未参加は出さない）", async () => {
+  it("#200 AC-4: 所属なしの利用者には参加中の欄に参加中のチャンネルだけをリンクで出す", async () => {
     const recorded = respondChannels([general, sales]);
     renderApp("/");
     const link = await within(await menu()).findByRole("link", {
