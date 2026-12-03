@@ -394,6 +394,30 @@ batchの中身は、先頭の前提の確認の後に、申請の更新（作成
 - フロントエンド（#128 退職処理の申請）：`frontend/src/features/retirement-requests/retirement-request.members.test.tsx`（S-20のボタンの出し分け・申請・リンク）、`retirement-request.pages.test.tsx`（S-22のタブ・却下・無効化・自分の申請の一覧と取り下げ）、`frontend/src/features/notifications/notification-views.retirement-request.test.ts`（通知の文言と移動先）
 - E2E（#128 退職処理の申請）：`e2e/retirement-requests.spec.ts`（1本。オーナーがS-20で申請 → 全体管理者が通知からS-22のタブを開いて無効化 → オーナーに完了の通知。シードは`e2e/seeds/retirement-requests.sql`・`retirement-requests-cleanup.sql`。[e2e.md](../testing/e2e.md)）
 
+## 社員情報の変更（Issue #221）
+
+### API と判定の順
+
+`PATCH /api/admin/accounts/:id`（`updateAccountInfo`）は有効な社員の役職・メールアドレス・内線を更新する。全体管理者は自分の行も変更できる。要求には指定する項目だけを含める。役職・内線を消すときは `null` を送る。メールの指定と会社発行の確認 `emailConfirmed: true` は組にする。成功時は `204` と `Cache-Control: no-store` を返す。レート上限は [ADR-0043](../adr/0043-hold-rate-limit-for-account-info-api.md) のとおり保留した。
+
+`routes/accounts.ts` の `requireAccountAdmin` が本文の検証より先に管理者の権限を確かめる。`account.service.ts` の `decideInfoChange` は対象の存在（404）、会社範囲の `perm.employee.info.edit`（403）、差分の有無（422）、再認証（403 `REAUTH_REQUIRED`）、対象が有効か（409 `inactive`）を順に判定する。メールの一意制約違反は 409 `email_taken` と `fields: ["email"]` を返す。判定の前提が変わったときは `writeWithRecheck` が同じ順に確かめる。
+
+### 書き込みと監査
+
+`account.repository.ts` の `findInfoState` は判定に使う値だけを読む。`updateInfo` は対象が有効で操作者が全体管理者であることと、保存直前に差があることを `assertStatement` で確かめる。次に監査を挿入し、指定された項目を更新する。3 文は同じ `db.batch` で確定する。監査を更新より先に置くことで、保存直前の差を同じ batch 内で求められる。
+
+事前の差分 `changedFields` は変更なしの判定に使う。更新の候補に残すのは要求に含まれた項目すべてで、保存時の比較にはその時点の値を使う。同じ項目は後の保存が勝ち、別の項目への変更は維持する。すでに同じ値になったメールは、確認者と確認日時を更新しない。メールの大小文字の差は変更として扱い、正規化列の一意制約で重複を防ぐ。
+
+監査の操作は `account.info_change` で、操作者・日時・対象者・実際に変わった項目を 1 件記録する。`detail.changedFields` は昇順の項目名をコンマでつなぎ、メールを変えたときだけ `emailVerification: "admin"` を添える。現在値と変更後の値は業務データに限って扱い、監査・アプリのログ・エラー応答には出さない。
+
+### 画面と取得データ
+
+S-22 の `AccountsList.tsx` は有効な行に「情報を変更」を表示する。`AccountInfoDialog.tsx` と `schemas/account-info-form.ts` が現在の値を表示・検証し、差分だけを構成する。メールを編集したときは会社発行の確認を求め、保存時に再認証する。成功するとダイアログを閉じ、一覧の上に「社員情報を変更しました」と表示する。
+
+`useAccountInfo.ts` は成功時に `accountKeys.all` と `profileKeys.all` を取り直す。メールは同じブラウザの一覧でも取得する情報であるため、`useMutation` の入力に一時的に置く。別のブラウザのプロフィールには次の取得で反映する。ログインは社員 ID を使い、セッションは維持する。通知はアプリ内で、パスワードの再発行もメールに依存しない。変更前のメールは、新たに登録できるようになる。
+
+確認箇所は `accounts.info.test.ts`、`account.repository.info.db.test.ts`、`account.service.info.test.ts`、`openapi.account-info.test.ts`、`account-info.test.tsx`、`account-info-form.test.ts`、`action-labels.account-info.test.ts`、`e2e/accounts-info.spec.ts`。
+
 ## 要件定義書との食い違い（記録）
 
 実装は、要件定義書の下書きと次の点で異なる。要件定義書の本文は変えず、API下書き（[api-draft.md](../requirements/api-draft.md)）のEP-0-07・EP-0-09に、このIssueで決めたことを追記した。
@@ -403,9 +427,12 @@ batchの中身は、先頭の前提の確認の後に、申請の更新（作成
 - 一覧はメールを含み本名を含まない。項目は`department`・`active`・`mustChangePassword`・`createdAt`で、下書きの`status`・`deactivatedAt`・絞り込みは持たない
 - 部署の候補APIは下書きにない
 
+- 社員情報変更の実装（#221）は草案の `PATCH /api/users/:userId`・`200` を、`PATCH /api/admin/accounts/:id`・`204` にした。C-224 を参照。
+
 ## 関係するIssue・ADR
 
 - Issue #199：アカウントの個別発行とアカウント一覧
+- Issue #221：全体管理者による社員情報の変更。C-224 と [ADR-0043](../adr/0043-hold-rate-limit-for-account-info-api.md) を参照。
 - Issue #126：アカウント管理（親）。#127・#128・#129
 - Issue #128：無効化・再有効化・部署異動・退職処理の申請。128-a（無効化・再有効化）・128-b（部署異動。即時）・128-c（退職処理の申請と通知）を実装した。決定は決定記録 C-177
 - Issue #146（146-A）：無効化・異動の`db.batch`に、案件の作成申請の自動取消を足した（[case-requests.md](case-requests.md)）
