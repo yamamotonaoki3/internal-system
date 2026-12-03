@@ -1,0 +1,203 @@
+# 共通フォルダの管理（Issue #418。親 #144 の144-A1）
+
+## 目的
+
+部署のオーナーと全体管理者が、チャンネルを整理するための共通フォルダを管理できるようにする。DB・API・監査・管理の画面（S-32）と、その入口を作る。コードは書き写さず、ファイル名・関数名で指す。
+
+フォルダの管理は、同じ要件（2-7）を3回に分けて作る。#418（この文書）は管理の側。社員の画面（フォルダ別の表示）は #419、自分専用の整理スペース（2-8）は #420 で作る（C-220）。
+
+## 範囲
+
+| 区分 | 内容 |
+| --- | --- |
+| #418 で作ったもの | 表2つ（`channel_folders`・`channel_folder_items`。migration 0037）／API 9操作／監査（対象の種類`channel_folder`・操作6つ）／お知らせ専用チャンネルをフォルダに入れることをサーバーで断る／管理の画面 S-32（`/channel-folders`）と入口（管理メニュー「部署」＞「共通フォルダ」）／セッションの表示用の権限`perm.channel.folder.manage`／名前の規則`shared/folder-name-rules.ts`／レート上限を入れないことの ADR |
+| #419 で作るもの | 左のメニューの「自部署のチャンネル」の欄と参加中の欄からの除外／お知らせの先頭固定の表示／S-09 の「すべて／会社直属／部署」の絞り込みとフォルダ別の並び／ほかの機能の操作の後の取り直し（`channelFolderKeys.all`。部署の名前の変更の後は`profileKeys.all`も）／サイドバーの「フォルダを管理」の入口／それに伴う既存のテストの調整 |
+| #420 で作るもの | 自分専用の整理スペース（2-8）。フォルダ名の規則は`shared/folder-name-rules.ts`を使う |
+| 作らないもの | レート制限（[ADR-0041](../adr/0041-hold-rate-limit-for-channel-folder-api.md)）／フォルダの入れ子／拠点ラベル（2-7 AC-4 の後半。7-1）／案件専用チャンネルをフォルダに入れること（#46 が未決定）／チャンネルの物理削除（143-c） |
+
+#418 のマージから #419 のマージまでは、フォルダは管理者の S-32 でだけ見え、社員の画面には出ない。
+
+## ファイルと役割
+
+### バックエンド
+
+| ファイル | 役割 |
+| --- | --- |
+| `shared/folder-name-rules.ts` | 名前の規則の定義元。`FOLDER_NAME_MAX_LENGTH`（50）、`folderNameSchema`（前後の空白を除き、UTF-16 の単位で1〜50文字。制御文字 U+0000〜U+001F・U+007F〜U+009F は拒否）、`folderNameKey`（前後の空白を除いて小文字にした比較キー）、`FOLDER_NAME_TAKEN_MESSAGE`。`backend/db/schema.ts` の CHECK の上限も、ここを参照する |
+| `backend/db/schema.ts`、`backend/db/migrations/0037_add_channel_folders.sql`、`meta/` | 表2つと索引。生成した migration（DDL だけ。既存の表は変えない） |
+| `backend/src/db/channel-folder.sql.ts` | SQL の部品。`channelFolderManagerSql`（管理の資格を SQL の条件にしたもの）、一覧の SELECT（`folderListQuery`・`folderChannelsQuery`）、隣の取得（`folderNeighborQuery`）、書き込みの文の組（`folder*Statements`）、監査の文 |
+| `backend/src/db/channel-folder.repository.ts` | `createChannelFolderRepository`。読み取り・書き込みの batch の実行。制約の違反を専用のエラー（`FolderNameTakenError`・`ChannelFolderConflictError`）に変える。未知の DB エラーはそのまま投げる。`withChannelFolders`が構成する |
+| `backend/src/services/channel-folder.service.ts` | `createChannelFolderService`。判定の順・認可・0行の後の読み直し・`AppError`への変換。`withChannelFolderService`が構成する |
+| `backend/src/routes/channel-folders.ts` | `departmentChannelFolderRoutes`・`companyChannelFolderRoutes`・`channelFolderRoutes`。対象の解決と認可（`requireFolderManagement`）の後に入力を確かめる。応答は`noStore` |
+| `backend/src/lib/channel-folder-cursor.ts` | ページ送りのカーソルの形の知識を1か所にまとめる（`createChannelFolderCursor`・`readChannelFolderCursor`） |
+| `backend/src/index.ts` | 3つのルート群を登録する（`/api/departments`・`/api/company/channel-folders`・`/api/channel-folders`） |
+| `backend/src/lib/audit-actions.ts` | 対象の種類`channel_folder`と、操作`channel_folder.create`・`.rename`・`.delete`・`.channel_put`・`.channel_remove`・`.move` |
+| `backend/src/routes/auth.ts` | セッションの`permissions`に`perm.channel.folder.manage`を足す（既存の`canManageAnyChannel`を使う） |
+| `backend/db/seeds/cleanup.sql` | `channel_folder_items`、`channel_folders`の順の後始末と、残数の確認 |
+| `docs/api/openapi.json`、`backend/src/openapi.test.ts` | 9操作の API 仕様（操作の総数は118）と、実際のルートとの突き合わせ |
+| `stryker.config.json` | ミューテーションの対象に、`shared/folder-name-rules.ts`・`channel-folder.sql.ts`・`channel-folder.repository.ts`・`routes/channel-folders.ts`・`routes/auth.ts`を足した |
+
+### フロントエンド
+
+依存の向きは、pages → features → 共通。`features/channel-folders/`は`index.ts`だけを公開する。
+
+| ファイル | 役割 |
+| --- | --- |
+| `frontend/src/features/channel-folders/api/channel-folder-api.ts` | 9操作の呼び出し。`apiClient`だけを使い、応答は zod で確かめる。範囲（`company`か部署の ID）からパスを決める |
+| `frontend/src/features/channel-folders/api/query-keys.ts` | `channelFolderKeys`。`all`と、利用者の ID・範囲・通常/管理を入れた`list` |
+| `frontend/src/features/channel-folders/hooks/useChannelFolders.ts`・`useManageChannelFolders.ts` | 一覧の取得（`useInfiniteQuery`。利用者の ID が分かる前は取得しない）と、6つの操作（成功・失敗とも`channelFolderKeys.all`を取り直す） |
+| `frontend/src/features/channel-folders/components/ChannelFolderManager.tsx` | S-32 の本体。入口の分岐・範囲の選択・一覧・各操作 |
+| `components/FolderNameDialog.tsx`・`FolderDeleteDialog.tsx`・`ScopeSelect.tsx`、`describe-error.ts` | 名前のダイアログ（作成・変更）、削除の確認、範囲の選択欄、エラーの文と 403 の判定 |
+| `frontend/src/features/departments/index.ts`・`useAllDepartments.ts`・`query-keys.ts` | 全体管理者の範囲の選択のために、部署を最後のページまで読む（`departmentKeys.allForUser`）。機能をまたぐ参照のために`index.ts`を足した |
+| `frontend/src/pages/ChannelFoldersPage.tsx`、`frontend/src/App.tsx` | ページは組み立てだけ。`/channel-folders`は、利用者の ID を`key`にして描く |
+| `frontend/src/features/app-shell/navigation.ts` | 管理メニュー「部署」に「共通フォルダ」を足す（`requires: perm.channel.folder.manage`） |
+| `frontend/src/features/auth/api/auth-api.ts`、`frontend/src/features/audit-logs/action-labels.ts` | セッションの権限の許可リストと、監査ログの表示名の追加 |
+
+## DB（migration 0037）
+
+| 表 | 内容 |
+| --- | --- |
+| `channel_folders` | `id`・`department_id`（NULL は会社直属）・`name`・`name_key`・`sort_order`・`version`・`created_by`・日時。**生成列`scope_key`**（`department_id`が NULL なら空文字、そうでなければ部署の ID。VIRTUAL）を持つ。CHECK で名前の長さを1〜50に限る |
+| `channel_folder_items` | `channel_id`（主キー。1つのチャンネルは1つのフォルダまで）・`folder_id`・`created_at`。フォルダごとの並びの列は持たない（フォルダの中は名前順） |
+
+- 一意索引は2つ：`channel_folders_scope_name_unique`（`scope_key`・`name_key`。同じ範囲で名前の重複を拒む）、`channel_folders_scope_order_unique`（`scope_key`・`sort_order`。同じ範囲で並びの値が重ならない。一覧の並びにも使う）。索引`channel_folder_items_folder_id_idx`
+- **生成列にした理由**：当初の計画は、`ifnull(department_id, '')`の式を使う一意索引だった。drizzle-kit 0.31.11 は、式の中のカンマで索引の列を分割し、壊れた SQL を生成した。生成物は手で書き換えず、退避した。代わりに、同じ式を生成列として持ち、その列に普通の一意索引を張る形にした（SQLite・D1 は生成列への索引に対応している）。会社直属の行（NULL）が、通常の一意索引では重複を許してしまう問題も、この形で避けられる
+- 外部キーは`ON DELETE`で連鎖させない（no action）。フォルダの削除は、中の行を先に消す（下の書き込み）
+- 既存の表は変えない。既存のチャンネルはどのフォルダにも入らない（補完は要らない）。アーカイブしてもフォルダの行は消さず（復元で戻る。2-6 AC-6）、一覧ではアーカイブ済みを出さない
+- **本番の DB への適用は、利用者だけが行う**。表の追加だけなので、前の版のアプリに戻しても動く
+
+## 処理の流れ
+
+### 判定の順
+
+route の`requireFolderManagement`が、入力の検証より先に、対象の解決と認可を行う。権限のない人に入力の規則を返さないため。
+
+1. 対象の解決：部署のパスは部署の存在、フォルダのパスはフォルダの存在（無ければ404。無効な部署は存在するものとして扱う）
+2. 認可：`perm.channel.folder.manage`を範囲で確かめる（403）。会社直属は会社の範囲で、全体管理者だけ。無効な部署でも、全体管理者は管理できる（C-143(2)）。拒否は`authorize`が記録する
+3. 入力：`validate`（不正は422。名前・`version`・`direction`・`limit`・`cursor`）
+4. 状態・版：入れる操作では、チャンネルが範囲のもの・案件専用でない・アーカイブ済みでないことを確かめる（違えば、存在を区別せず404）。お知らせ専用なら409（範囲の管理者にだけ届くので、種類を明かしても漏れない）。出す操作では、そのフォルダに入っていなければ404。名前の変更・並べ替えでは`version`が違えば409。並べ替えで、その向きに隣が無ければ409
+5. 書き込み（batch）。0行・前提の確認の失敗のときは「0行の後の読み直し」へ
+
+通常の一覧（`view=normal`）は、認可なしで有効な社員なら呼べる。`view=manage`だけが、範囲の管理者に限られる。再認証は求めない（2-7 AC-8）。
+
+### 管理用の一覧の資格と読み直し
+
+- 管理用の一覧は、フォルダの SELECT と、チャンネルの SELECT の**両方の WHERE に`channelFolderManagerSql`を入れる**。操作者が、その文を実行する時点で有効で、その範囲の管理者かを、SQL の中で割り当てから読む。認可の後に資格を失っても、非公開チャンネルの名前は返らない
+- 取得が0件（フォルダもチャンネルも無い）のときだけ、資格を読み直す。失っていれば403、あれば空の200。資格を失った人に、空の成功を返さない
+- 2つの SELECT は、同じ`db.batch`の中で読む
+- 通常の一覧は、チャンネルを`roomViewableBy`（その人が見られるもの）で絞る。参加していない非公開チャンネルの名前・ID は、応答のどこにも出ない。`canManage`（表示用）は、その人が範囲の管理者かを返す
+
+### 一覧の読み方
+
+- フォルダは`sort_order`の順（範囲の中で一意なので、ID での追加のソートは要らない）。1ページは既定20件・最大100件
+- チャンネルの取得は、**返すフォルダ（今回のページ）に入っているものに限る**。最初のページだけ、「フォルダなし」のチャンネルも取る。2ページ目以降の`unfiledChannels`は空の配列
+- チャンネルは案件専用でなく、アーカイブ済みでなく、フォルダの所属を LEFT JOIN で1回に読む。フォルダの中は名前の比較キー順
+- `joined`は、その人が有効な参加者かを表す
+
+### カーソルの形
+
+共通のカーソル（`backend/src/lib/cursor.ts`）は変えない。`v`に「範囲のキーと並びの値」を1つの文字列で入れる（`<部署の ID か company>:<並びの値を10桁の0埋め>`）。形の知識は`channel-folder-cursor.ts`だけが持つ。範囲が要求と違う・並びの値が数字でない・壊れているときは、422（`fields`に`cursor`）。
+
+### 書き込み（1つの`db.batch`）
+
+どの書き込みも、**その時点の管理の資格**（フォルダがあり、操作者が有効で、その範囲の管理者）を、業務の文にも、監査の文にも、同じ条件として付ける。資格を失っていれば、業務も監査も0行になる。監査は業務の文より前に置く。
+
+| 操作 | 文の組み立て |
+| --- | --- |
+| 作成 | 監査 → `INSERT … SELECT`（並びの値は、その範囲の最大値＋1を、同じ1文の中で読んで入れる。D1 は書き込みを直列に実行するので、同時の作成でも値が重ならない。万一重なれば一意索引で失敗し、409） |
+| 名前の変更 | 前提の確認（版が同じ。`assertStatement`の型）→ 監査 → UPDATE（名前・比較キー・版+1） |
+| 削除 | 監査（`releasedCount`）→ 中の所属の行の DELETE → フォルダの DELETE。チャンネル本体は消さず、「フォルダなし」に戻る（2-7 AC-7） |
+| 入れる・移す | 監査（`fromFolderId`）→ `INSERT … ON CONFLICT(channel_id) DO UPDATE`（別のフォルダなら、元から外して移す。2-7 AC-4）。条件に、チャンネルが範囲のもの・案件専用でない・お知らせ専用でない・アーカイブ済みでないことを入れる |
+| 出す | 監査 → DELETE。条件に、そのチャンネルがそのフォルダに入っていることを入れる（別のフォルダへ移った後の「出す」は、業務も監査も0行） |
+| 並べ替え | 前提の確認（自分の版・並びの値、隣の ID・版・並びの値が読んだとおり、隣が向きの先の最も近い行）→ 監査 → 自分の並びの値を一時の負の値にする → 隣を自分の元の値にして版+1 → 自分を隣の元の値にして版+1 |
+
+- 並べ替えは、一意索引に当たらないよう、自分を一時の負の値に置いてから入れ替える。負の値は、途中で失敗すれば全体が取り消されるので、batch の外には残らない。応答は、入れ替えた2行（`id`・`sortOrder`・`version`）だけを返す（batch の後にもう一度一覧を読むと、資格を失ったときに空の成功に見えるため）
+- 監査の`detail`は、ID・件数・向きだけ（名前は入れない）。管理者の操作の監査は、業務と同じ batch に入れる（`auditLogInsert`）
+- 削除の前に、中の所属の行を先に消す（外部キーが連鎖しないため）。隣の行は、同じ範囲で`sort_order`が自分のすぐ上（up）・すぐ下（down）の行
+
+### 0行の後の読み直し
+
+batch が0行・前提の確認の失敗だったとき、Service は次の順で原因を読み直す。どれにも当てはまらなければ、成功にせず、例外を投げ直す（未知の DB エラーも、置き換えずにそのまま投げる）。
+
+1. 操作者が無効 → 401
+2. フォルダ（部署）が無い → 404
+3. 権限を失った → 403
+4. 入れる：チャンネルが範囲の外・案件専用・アーカイブ済み・無い → 404、お知らせ専用 → 409
+5. 出す：そのフォルダに入っていない → 404
+6. 版・隣が変わった・端になった → 409
+7. 一意索引の違反：名前の重複 → 409（`FOLDER_NAME_TAKEN_MESSAGE`）、並びの値の重なり → 409（「ほかの操作と重なりました。もう一度お試しください」）
+
+### 同時の操作
+
+| 競合 | 結果 |
+| --- | --- |
+| 同じ版からの2つの名前の変更 | 先が成功、後は409 |
+| 同じ名前の同時の作成 | 後が409（名前の一意索引） |
+| 同時の作成 | 並びの値は重ならない |
+| 同じチャンネルを2つのフォルダへ | 後のフォルダに1行だけ。監査は2件 |
+| 入れると、そのフォルダの削除 | 削除が先なら、入れるは0行・監査0件・404 |
+| 出すと、別のフォルダへの移動 | 移動が先なら、出すは0行・監査0件・404 |
+| 並べ替えと、隣の削除・並べ替え | 前提の確認で後が取り消され、409 |
+| 管理用の一覧と、オーナーの交代・無効化 | SQL の条件で範囲外の行は出ない。0件なら読み直して403 |
+
+## 主な入出力
+
+| 操作 | 入力 | 成功 |
+| --- | --- | --- |
+| `GET /api/departments/{departmentId}/channel-folders`（EP-2-20）・`GET /api/company/channel-folders`（EP-2-20c） | `view`（`normal`・`manage`）・`limit`・`cursor` | 200：`items`（フォルダの`id`・`name`・`sortOrder`・`version`・`channels`）・`unfiledChannels`・`nextCursor`・`canManage` |
+| `POST …/channel-folders`（EP-2-21・EP-2-21c） | `name` | 201：`id`・`name`・`sortOrder`・`version` |
+| `PATCH /api/channel-folders/{folderId}`（EP-2-22） | `name`・`version` | 200：同上 |
+| `DELETE /api/channel-folders/{folderId}`（EP-2-31） | — | 204 |
+| `PUT /api/channel-folders/{folderId}/channels/{channelId}`（EP-2-34） | — | 204 |
+| `DELETE /api/channel-folders/{folderId}/channels/{channelId}`（EP-2-24） | — | 204 |
+| `POST /api/channel-folders/{folderId}/move`（API 仕様の`moveChannelFolder`。草案に番号は無い） | `direction`（`up`・`down`）・`version` | 200：`items`（入れ替えた2行の`id`・`sortOrder`・`version`） |
+
+エラーは、401／403（`FORBIDDEN`・`FORBIDDEN_ORIGIN`）／404／409（重複・版・端・お知らせ専用・重なり。共通の`SESSION_USER_MISMATCH`を含む）／422。応答はすべて`Cache-Control: no-store`。
+
+## 入口とセッションの権限
+
+- セッションの`permissions`に、`perm.channel.folder.manage`を、全体管理者と、いずれかの部署のオーナーに返す。表示用で、管理メニューの「共通フォルダ」の入口（S-32）の出し分けと、画面のガードにだけ使う。認可は API が毎回行う。詳しくは[auth-session.md](auth-session.md)
+- 既存の`perm.channel.edit`を流用しなかったのは、既存のメニューのテストの期待が変わり、意味も違うため
+
+## 画面 S-32（`/channel-folders`）
+
+- 入口の分岐：セッションに`perm.channel.folder.manage`が無ければ「この画面を使う権限がありません」を出す。あれば、セッションの`perm.workspace.create`の有無で、全体管理者の画面（`AdminScopes`）とオーナーの画面（`OwnerScope`）に分ける。全体管理者は「会社直属」と全部署（無効な部署は「（無効）」）から範囲を選ぶ。オーナーは本人のプロフィールの部署だけで、**会社直属の一覧と全部署の一覧は取得しない**（呼ぶと403になるため）。選んだ範囲は URL のクエリ`scope`に持つ
+- 一覧は`view=manage`だけを使う。フォルダごとに、チャンネル（名前・公開/非公開）と「フォルダから出す」、名前の変更、削除（確認を挟む）、上へ・下へ（端では押せない）。最後に「フォルダなし」。チャンネルをフォルダに入れる操作では、お知らせ専用・案件専用を候補に出さない。フォルダが21件以上のときは「さらに表示」
+- 操作ごとにすぐ送る（C-220）。ボタンの名前に対象を含める。並べ替えの後は、押したボタンにフォーカスを残し、端になったらもう一方のボタンへ移す
+- 名前のダイアログは、開いた時点の版を送る。重複の409は名前の欄に、422の`fields`は該当の欄に出す。版の409の後は入力を保ち、「最新の内容を読み込む」を出す
+- 403 は、画面全体を「この画面を使う権限がありません」に切り替える（資格を失った場合）
+- **キャッシュ**：キーは`channelFolderKeys.list(利用者の ID, 範囲, 通常/管理)`。通常の一覧と管理用の一覧は別のキーで、管理用の一覧（非公開チャンネルの名前を含む）が社員の画面の通常の一覧に混ざらない。操作の成功・失敗とも`channelFolderKeys.all`を取り直す。ほかの機能の操作の後の取り直しは #419
+- **利用者の切り替え**：ページは利用者の ID を`key`にして描き直し、`ChannelFolderManager`は、セッションの利用者の ID と同期して読む ID が食い違う間は「確認中です」だけを描く。前の利用者の範囲・ダイアログ・入力・管理用の一覧は一度も描かれない（[ADR-0030](../adr/0030-clear-cache-on-user-switch.md)・#284）。切り替えのテストに S-32 を足した
+
+## テストの場所
+
+| 対象 | ファイル |
+| --- | --- |
+| 名前の規則 | `backend/src/lib/folder-name-rules.test.ts` |
+| DB（Workers の D1） | `backend/src/db/channel-folders.schema.db.test.ts`・`channel-folder.repository.db.test.ts`・`channel-folder.manager-sql.db.test.ts`・`channel-folder.concurrency.db.test.ts`・`channel-folder.explain.db.test.ts`・`cleanup-sql.channel-folders.db.test.ts` |
+| Service | `backend/src/services/channel-folder.service.test.ts` |
+| API | `backend/src/routes/channel-folders.test.ts`・`channel-folders.authz.test.ts`・`channel-folders.read-safety.test.ts`・`auth.folder-permission.test.ts` |
+| テストの部品 | `backend/test/channel-folder-fixtures.ts`・`channel-folder-api-fixtures.ts` |
+| 画面 | `frontend/src/features/channel-folders/ChannelFolderManager.test.tsx`・`frontend/src/channel-folders-route.test.tsx`・`frontend/src/features/app-shell/navigation.channel-folders.test.tsx`・`frontend/src/user-switch.session-switch.test.tsx`（S-32 の分）・`frontend/src/test/channel-folder-handlers.ts` |
+| E2E | `e2e/channel-folders.spec.ts`・`e2e/seeds/channel-folders.sql`・`channel-folders-cleanup.sql` |
+
+- 実行計画（`EXPLAIN QUERY PLAN`）のテストは、一覧が並びの一意索引を使うこと、取得の回数が行数によらないことを確かめる
+- 既存のテストの変更（利用者の承認済み。C-220）：`openapi.test.ts`の操作の総数（109→118。テスト内のルートの一覧にも3つのルート群を登録）、`audit-actions.test.ts`の対象の種類の一覧、`auth.test.ts`のセッションの権限の組（全体管理者 8→9、部署のオーナー 5→6）、`frontend/src/test/server.ts`の既定の応答にフォルダの一覧の空の応答を足した
+
+## 既知の限界・保留
+
+- **チャンネルの物理削除（143-c）を作るときは、`channel_folder_items`の所属の行を先に消す**。外部キーが`ON DELETE`で連鎖しない（no action）ため、行が残るとチャンネルを消せない。いまは物理削除の処理が無いので、起きない
+- 1つの範囲のチャンネルの数に上限を設けず、1回で読む（返すフォルダの分と、最初のページの「フォルダなし」だけ）
+- ほかの人の変更は、開いている S-32 には自動では届かない（操作・開き直しで取り直す）
+- フォルダの削除や並べ替えで、並びの値に欠番ができても、順は変わらない
+- レート上限は入れていない（[ADR-0041](../adr/0041-hold-rate-limit-for-channel-folder-api.md)）。上限の値（要件 X-8）が決まった回に入れる
+- テストは Workers の D1（ローカルの再現）で行った。本番の D1 での確かめは未了（リリース前の検証 #160）
+- **利用者に確かめている点（決まったものとして書かない）**：(1) 権限の無い社員が管理の画面のアドレスを直接開いたときの表示（いまは「この画面を使う権限がありません」。要件は「画面を出さない」、既存の先例は「ページが見つかりません」）。(2) S-32 の要件のうち作っていないもの（データが無いときの案内・保存の成功の案内・注意の文・スマートフォンでの折りたたみと「…」のメニュー）
+
+## 関係する Issue・ADR・決定記録
+
+- Issue：#144（親。2-7・2-8）、#418（この文書）、#419（フォルダの表示）、#420（自分専用の整理スペース）
+- ADR：[0041](../adr/0041-hold-rate-limit-for-channel-folder-api.md)（レート上限を入れないこと）、[0030](../adr/0030-clear-cache-on-user-switch.md)（利用者の切り替え）、[0006](../adr/0006-id-cursor-unread.md)（ID・カーソル）
+- 決定記録：[C-220](../requirements/decision-register.md)（#418。C-97・C-110・C-111・C-143(2)に関係）
+- 要件：[2-7](../requirements/02-workspace-channel.md)・[S-32](../requirements/screens.md)・[R-74](../requirements/permissions.md)
+- 似た設計：チャンネル管理の一覧（S-39）の見える範囲・0件のときの読み直しは、[channels.md](channels.md)の143-b
