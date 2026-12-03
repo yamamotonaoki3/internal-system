@@ -11,11 +11,11 @@
 | 区分 | 内容 |
 | --- | --- |
 | #418 で作ったもの | 表2つ（`channel_folders`・`channel_folder_items`。migration 0037）／API 9操作／監査（対象の種類`channel_folder`・操作6つ）／お知らせ専用チャンネルをフォルダに入れることをサーバーで断る／管理の画面 S-32（`/channel-folders`）と入口（管理メニュー「部署」＞「共通フォルダ」）／セッションの表示用の権限`perm.channel.folder.manage`／名前の規則`shared/folder-name-rules.ts`／レート上限を入れないことの ADR |
-| #419 で作るもの | 左のメニューの「自部署のチャンネル」の欄と参加中の欄からの除外／お知らせの先頭固定の表示／S-09 の「すべて／会社直属／部署」の絞り込みとフォルダ別の並び／ほかの機能の操作の後の取り直し（`channelFolderKeys.all`。部署の名前の変更の後は`profileKeys.all`も）／サイドバーの「フォルダを管理」の入口／それに伴う既存のテストの調整 |
+| #419 で作ったもの（下の「社員の画面（#419）」） | 左のメニューの「自部署のチャンネル」の欄と参加中の欄からの除外／お知らせの先頭固定の表示／S-09 の「すべて／会社直属／部署」の絞り込みとフォルダ別の並び／ほかの機能の操作の後の取り直し（`channelFolderKeys.all`。部署の名前の変更の後は`profileKeys.all`も）／サイドバーの「フォルダを管理」の入口／それに伴う既存のテストの調整 |
 | #420 で作るもの | 自分専用の整理スペース（2-8）。フォルダ名の規則は`shared/folder-name-rules.ts`を使う |
 | 作らないもの | レート制限（[ADR-0041](../adr/0041-hold-rate-limit-for-channel-folder-api.md)）／フォルダの入れ子／拠点ラベル（2-7 AC-4 の後半。7-1）／案件専用チャンネルをフォルダに入れること（#46 が未決定）／チャンネルの物理削除（143-c） |
 
-#418 のマージから #419 のマージまでは、フォルダは管理者の S-32 でだけ見え、社員の画面には出ない。
+#418 のマージから #419 のマージまでは、フォルダは管理者の S-32 でだけ見え、社員の画面には出なかった。#419 以降は、自部署のフォルダが左のメニューに、会社直属・部署のフォルダが S-09 に出る。
 
 ## ファイルと役割
 
@@ -169,8 +169,46 @@ batch が0行・前提の確認の失敗だったとき、Service は次の順�
 - 空の案内：フォルダが1件も無いときは「フォルダはまだありません」と作成のボタンを出す。成功は「保存しました」（`role="status"`）。注意の文は2つ（非公開チャンネルは見えるようにならない・空のフォルダと削除後の扱い）
 - **狭い幅（768px 未満）の切り替え**：`useFolderDesktop.ts`が`matchMedia`で広い・狭いを返す。狭いときは1列で、`FolderRows.tsx`がフォルダを見出しにして折りたたむ（`aria-expanded`と文字で開閉を示す）。各行の操作は`RowActionsMenu.tsx`の「…」メニューにまとめる。広いときは従来のボタン
 - 部品の分担：`ChannelFolderManager.tsx`は状態・操作の送信・ダイアログ、`FolderRows.tsx`はフォルダとチャンネルの行の描画（広い・狭い両方）、`RowActionsMenu.tsx`は「…」メニュー
-- **キャッシュ**：キーは`channelFolderKeys.list(利用者の ID, 範囲, 通常/管理)`。通常の一覧と管理用の一覧は別のキーで、管理用の一覧（非公開チャンネルの名前を含む）が社員の画面の通常の一覧に混ざらない。操作の成功・失敗とも`channelFolderKeys.all`を取り直す。ほかの機能の操作の後の取り直しは #419
+- **キャッシュ**：キーは`channelFolderKeys.list(利用者の ID, 範囲, 通常/管理)`。通常の一覧と管理用の一覧は別のキーで、管理用の一覧（非公開チャンネルの名前を含む）が社員の画面の通常の一覧に混ざらない。操作の成功・失敗とも`channelFolderKeys.all`を取り直す。ほかの機能の操作の後の取り直しは、下の「社員の画面（#419）」の表のとおり
 - **利用者の切り替え**：ページは利用者の ID を`key`にして描き直し、`ChannelFolderManager`は、セッションの利用者の ID と同期して読む ID が食い違う間は「確認中です」だけを描く。前の利用者の範囲・ダイアログ・入力・管理用の一覧は一度も描かれない（[ADR-0030](../adr/0030-clear-cache-on-user-switch.md)・#284）。切り替えのテストに S-32 を足した
+
+## 社員の画面（#419。親 #144 の144-A2）
+
+社員に、共通フォルダ別の並びを見せる。API・DB は足さない（操作の総数は118のまま）。#418 の通常用の一覧（`view=normal`）を使う。
+
+### ファイルと役割
+
+| ファイル | 役割 |
+| --- | --- |
+| `frontend/src/features/channel-folders/components/FolderedChannelList.tsx` | 表示の本体。引数は範囲（`scope`。部署の ID か `company`）と`variant`（`sidebar`か`browse`）。サイドバー用だけが`linkClassName`・`onNavigate`・`unreadCounts`を受ける（型の分岐。`SidebarLinkProps`）。並び：お知らせ専用（最初のページの`unfiledChannels`の中）を先頭 → フォルダを並びの値の順 → 「フォルダなし」。空のフォルダは「チャンネルがありません」。21件以上は「さらに表示」。2ページ目以降は`unfiledChannels`が空なので、先頭と末尾は最初のページから読む |
+| `components/OwnDepartmentChannelsSection.tsx` | 左のメニューの自部署の欄。本人の部署は`useMyProfile`。読み込み中・取得失敗（欄の中の`role="alert"`）・所属なし（欄を出さず、フォルダの要求もしない）を分ける。見出しは1つの要素の1つの文字列（「自部署のチャンネル（部署名）」。h1・h2にしない）。未読は`useUnreadCounts`を共用し、取得に失敗している間は件数を渡さない（参加中の欄と同じ）。`canManage`が真なら「フォルダを管理」（`/channel-folders?scope=<部署の ID>`）。表示の制御だけで、認可は API |
+| `components/ChannelSidebarSections.tsx` | 左のメニューの欄の並び：自部署の欄 → 参加中の欄（`JoinedChannelsSection`）。本人の部署の ID を参加中の欄の`excludeDepartmentId`に渡す。`SidebarNav.tsx`は、参加中の欄の1行を、この1行に置き換えた |
+| `components/FolderChannelBrowseRow.tsx` | S-09 の行。名前のリンク・「非公開」・「参加済み」・未参加の公開の「参加する」（`useJoinChannel`。送信中は押せない。失敗は行の近くの`role="alert"`。成功は再読み込みなしで「参加済み」）。参加者の数・説明は出さない |
+| `features/channel-folders/keys.ts` | `channelFolderKeys`だけを再公開する。ほかの機能の操作のフックが読む入口（下の「循環の回避」） |
+| `features/channels/components/JoinedChannelsSection.tsx`・`DepartmentFilter.tsx`・`index.ts` | 参加中の欄に任意の`excludeDepartmentId`（渡されたら、その部署の項目を出さない）。絞り込みに「会社直属」（値`company`）。`useJoinChannel`を公開 |
+| `frontend/src/pages/ChannelsPage.tsx` | 絞り込みが「すべて」なら従来の平らな一覧（`ChannelList`）。会社直属か部署なら、`FolderedChannelList`（`browse`）だけを出す。会社直属を表す値`company`が`GET /api/channels`に渡る経路は無い |
+
+### 処理の流れ
+
+- **通常用と管理用の分け方**：`FolderedChannelList`は`useChannelFolders(利用者の ID, 範囲, "normal")`だけを使い、管理を選ぶ引数を持たない。管理用の応答（参加していない非公開の名前を含みうる）を社員の画面で使う経路を作らないため。キャッシュのキーは`channelFolderKeys.list(利用者の ID, 範囲, 通常/管理)`で、通常と管理は別。利用者の ID が確かになる前は取得しない。サーバーが通常の一覧から、参加していない非公開を除く（#418）。画面は応答をそのまま出す
+- **左のメニューの欄の並び**：自部署の欄 → 参加中の欄。自部署のチャンネルは、参加中の欄から除く（重ねない。C-221）。除いた後に1件も無く、かつ続きのページも無いときだけ、参加中の欄の空の案内を出す。続きがあれば「さらに表示」を出し続け、続きのページでも同じく除く。自部署の欄のフォルダは、いつも開いて出す（C-221）。案件専用チャンネルは、API が出さないので、どちらの欄にも出ない
+- **ドロワーを閉じる通知の受け渡し**：`Drawer` → `SidebarNav`（`onNavigate`）→ `ChannelSidebarSections` → 自部署の欄 → `FolderedChannelList`のチャンネルのリンク（`onClick`）。「フォルダを管理」のリンクも同じ。パソコンのサイドバーでは`onNavigate`が無く、何もしない。入力中に離れる前の確認（`e2e/message-drafts.spec.ts`）は、この閉じ方に頼る
+- **S-09**：会社直属か部署を選んだときは、フォルダ別の並びだけを出す（平らな一覧は描かない。C-221）。お知らせ専用は他部署・会社直属でも先頭。フォルダの見出しは、サイドバーでは小見出しの`p`、S-09 では h2。名前付きの`region`にしない（S-32 の`region`の名前と重ならないため）
+- **読み込み中の文言**：左のメニューの欄は「自部署のチャンネルを読み込み中です」、S-09 の本文は「読み込み中です」。常に出ている左のメニューと本文で同じ文言が重なると、画面全体を描くテストの`findByText`が複数に当たって壊れるため、場所が分かる文言にした
+- **取り直し**：次の表のとおり。成功のときだけ足す
+
+| 操作（フック） | 足したキー |
+| --- | --- |
+| 参加・招待（`useJoinChannel`・`useInviteToChannel`）、名前・説明の変更・アーカイブ・復元（`useManageChannel`）、作成の承認（`useDecideChannelRequest`） | `channelFolderKeys.all` |
+| 部署の作成・名前の変更・オーナーの交代（`useDepartmentMutations`） | `channelFolderKeys.all`・`profileKeys.all`（名前の変更は自部署の欄の見出しに出る） |
+| 異動・無効化・再有効化（`useAccountLifecycle`） | `channelFolderKeys.all`（`profileKeys.all`は既存） |
+
+- **取り直す契機と限界**：左のメニューの自部署の欄は、最初の描画、上の表の操作の成功、窓に戻ったとき、接続が戻ったとき、利用者が替わったとき（キャッシュを捨てる。ADR-0030）に取り直す。**左のメニューは常に出ている（本文の外でマウントされたまま）ので、本文の画面の切り替えでは取り直さない**。S-09 の並びは、開くたび・絞り込みを変えるたびにも取り直す（`refetchOnMount: "always"`）。**ほかの人によるフォルダの変更は、窓に戻る・開き直すまで、左のメニューにすぐには届かない**（管理者の操作で頻度が低い。要件に、ほかの人の変更をすぐ届ける決まりは無い。参加中の欄も同じ扱い）
+- **循環の回避**：`channel-folders`は`channels`・`departments`・`profile`・`auth`・`unread`を参照する。逆に、`channels`・`departments`・`accounts`の操作のフックが`index.ts`から`channelFolderKeys`を読むと循環するため、キー専用の`keys.ts`から読む（`project-rules.md`方針5の例外。`npm run deps:check`で確かめる）
+
+### 画面全体を描く既存のテストへの影響
+
+常に出ている左のメニューに部品を足すと、画面全体を描く既存のテストで、通信の数え方・文言の検索がぶつかる。#419 は、期待を10か所変えた（利用者の承認済み。C-221）：前の4か所（S-09 の絞り込みの選択肢に「会社直属」、未読の E2E など）と、#418 のテストの数え方6か所。
 
 ## テストの場所
 
@@ -182,7 +220,9 @@ batch が0行・前提の確認の失敗だったとき、Service は次の順�
 | API | `backend/src/routes/channel-folders.test.ts`・`channel-folders.authz.test.ts`・`channel-folders.read-safety.test.ts`・`auth.folder-permission.test.ts` |
 | テストの部品 | `backend/test/channel-folder-fixtures.ts`・`channel-folder-api-fixtures.ts` |
 | 画面 | `frontend/src/features/channel-folders/ChannelFolderManager.test.tsx`（権限の無い人・403・空の案内・「保存しました」・狭い幅の折りたたみと「…」メニューを含む）・`frontend/src/channel-folders-route.test.tsx`・`frontend/src/features/app-shell/navigation.channel-folders.test.tsx`・`frontend/src/user-switch.session-switch.test.tsx`（S-32 の分）・`frontend/src/test/channel-folder-handlers.ts` |
+| 画面（#419） | `frontend/src/features/channel-folders/components/FolderedChannelList.test.tsx`・`OwnDepartmentChannelsSection.test.tsx`・`frontend/src/channel-folders-sidebar.test.tsx`（左のメニュー・ドロワー）・`channel-folders-refetch.test.tsx`（取り直し）・`frontend/src/pages/ChannelsPage.folders.test.tsx`（S-09）・`frontend/src/user-switch.session-switch.test.tsx`（社員の画面の分）・テストの部品`frontend/src/test/channel-folder-display-harness.tsx` |
 | E2E | `e2e/channel-folders.spec.ts`（狭い幅の操作を含む）・`e2e/seeds/channel-folders.sql`・`channel-folders-cleanup.sql` |
+| E2E（#419） | `e2e/channel-folders-display.spec.ts`・`e2e/seeds/channel-folders-display.sql`・`channel-folders-display-cleanup.sql`。既存の`e2e/channel-folders.spec.ts`・`e2e/unread.spec.ts`の期待も調整した |
 
 - 実行計画（`EXPLAIN QUERY PLAN`）のテストは、一覧が並びの一意索引を使うこと、取得の回数が行数によらないことを確かめる
 - 既存のテストの変更（利用者の承認済み。C-220）：`openapi.test.ts`の操作の総数（109→118。テスト内のルートの一覧にも3つのルート群を登録）、`audit-actions.test.ts`の対象の種類の一覧、`auth.test.ts`のセッションの権限の組（全体管理者 8→9、部署のオーナー 5→6）、`frontend/src/test/server.ts`の既定の応答にフォルダの一覧の空の応答を足した
@@ -191,6 +231,9 @@ batch が0行・前提の確認の失敗だったとき、Service は次の順�
 
 - **チャンネルの物理削除（143-c）を作るときは、`channel_folder_items`の所属の行を先に消す**。外部キーが`ON DELETE`で連鎖しない（no action）ため、行が残るとチャンネルを消せない。いまは物理削除の処理が無いので、起きない
 - 1つの範囲のチャンネルの数に上限を設けず、1回で読む（返すフォルダの分と、最初のページの「フォルダなし」だけ）
+- 左のメニューは、本文の画面の切り替えでは取り直さない。ほかの人のフォルダの変更は、窓に戻る・開き直すまで届かない（上の「取り直す契機と限界」）
+- 管理の画面（S-32）で、幅が変わるとキーボードの位置が失われる問題は、#424 で直す（C-221）
+- 会社・他部署のフォルダを左のメニューに出すこと（要件の最後の形）と、拠点ラベル・整理スペース（#420）は、まだ作っていない
 - ほかの人の変更は、開いている S-32 には自動では届かない（操作・開き直しで取り直す）
 - フォルダの削除や並べ替えで、並びの値に欠番ができても、順は変わらない
 - レート上限は入れていない（[ADR-0041](../adr/0041-hold-rate-limit-for-channel-folder-api.md)）。上限の値（要件 X-8）が決まった回に入れる
@@ -198,8 +241,8 @@ batch が0行・前提の確認の失敗だったとき、Service は次の順�
 
 ## 関係する Issue・ADR・決定記録
 
-- Issue：#144（親。2-7・2-8）、#418（この文書）、#419（フォルダの表示）、#420（自分専用の整理スペース）
+- Issue：#144（親。2-7・2-8）、#418（管理）、#419（フォルダの表示）、#424（S-32 の幅の境のキーボードの位置）、#420（自分専用の整理スペース）
 - ADR：[0041](../adr/0041-hold-rate-limit-for-channel-folder-api.md)（レート上限を入れないこと）、[0030](../adr/0030-clear-cache-on-user-switch.md)（利用者の切り替え）、[0006](../adr/0006-id-cursor-unread.md)（ID・カーソル）
-- 決定記録：[C-220](../requirements/decision-register.md)（#418。C-97・C-110・C-111・C-143(2)に関係）
+- 決定記録：[C-221](../requirements/decision-register.md)（#419）、[C-220](../requirements/decision-register.md)（#418。C-97・C-110・C-111・C-143(2)に関係）
 - 要件：[2-7](../requirements/02-workspace-channel.md)・[S-32](../requirements/screens.md)・[R-74](../requirements/permissions.md)
 - 似た設計：チャンネル管理の一覧（S-39）の見える範囲・0件のときの読み直しは、[channels.md](channels.md)の143-b
