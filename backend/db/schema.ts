@@ -3,6 +3,7 @@ import { sql } from "drizzle-orm";
 import {
   type AnySQLiteColumn,
   check,
+  foreignKey,
   index,
   integer,
   primaryKey,
@@ -17,6 +18,7 @@ import {
 } from "../../shared/attachment-rules";
 import { USER_STATUS_KINDS } from "../../shared/profile-rules";
 import { FOLDER_NAME_MAX_LENGTH } from "../../shared/folder-name-rules";
+import { PERSONAL_TARGET_TYPES } from "../../shared/personal-space-rules";
 
 export const sampleUsers = sqliteTable("sample_users", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -412,6 +414,63 @@ export const channelFolderItems = sqliteTable(
 );
 
 // DM（1対1）。direct_key は2人の組を一意にするキー（同じ2人のDMを重ねて作らない）。
+export const personalFolders = sqliteTable(
+  "personal_folders",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id),
+    name: text("name").notNull(),
+    nameKey: text("name_key").notNull(),
+    createdAt: text("created_at").notNull().default(nowUtc),
+    updatedAt: text("updated_at").notNull().default(nowUtc),
+  },
+  (t) => [
+    uniqueIndex("personal_folders_user_name_unique").on(t.userId, t.nameKey),
+    uniqueIndex("personal_folders_id_user_unique").on(t.id, t.userId),
+    check(
+      "personal_folders_name_check",
+      sql`length(${t.name}) between 1 and ${sql.raw(String(FOLDER_NAME_MAX_LENGTH))}`,
+    ),
+  ],
+);
+
+export const personalItems = sqliteTable(
+  "personal_items",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id),
+    targetType: text("target_type", { enum: PERSONAL_TARGET_TYPES }).notNull(),
+    // 元が消えた後も登録は保持し、部屋で先に今の閲覧資格を確かめる。
+    targetId: text("target_id").notNull(),
+    accessRoomId: text("access_room_id").notNull(),
+    folderId: text("folder_id"),
+    createdAt: text("created_at").notNull().default(nowUtc),
+  },
+  (t) => [
+    uniqueIndex("personal_items_user_target_unique").on(
+      t.userId,
+      t.targetType,
+      t.targetId,
+    ),
+    index("personal_items_user_folder_id_idx").on(t.userId, t.folderId, t.id),
+    foreignKey({
+      columns: [t.folderId, t.userId],
+      foreignColumns: [personalFolders.id, personalFolders.userId],
+    }),
+    check(
+      "personal_items_target_type_check",
+      sql`${t.targetType} in (${sql.join(
+        PERSONAL_TARGET_TYPES.map((type) => sql.raw(`'${type}'`)),
+        sql`, `,
+      )})`,
+    ),
+  ],
+);
+
 export const conversations = sqliteTable("conversations", {
   roomId: text("room_id")
     .primaryKey()

@@ -2,6 +2,12 @@
   "testRunner": "vitest",
   "mutate": [
     "backend/src/services/**/*.ts",
+    "backend/src/db/personal-item.sql.ts",
+    "backend/src/db/personal-space.repository.ts",
+    "backend/src/db/room-visibility.sql.ts",
+    "backend/src/lib/personal-item-cursor.ts",
+    "backend/src/routes/personal-space.ts",
+    "shared/personal-space-rules.ts",
     "backend/src/lib/authorization.ts",
     "backend/src/lib/password.ts",
     "backend/src/lib/password-policy.ts",

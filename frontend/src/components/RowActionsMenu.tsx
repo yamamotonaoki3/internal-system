@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
-import { Button } from "../../../components/Button";
+import { Button } from "./Button";
 
 type MenuAction = {
   label: string;
