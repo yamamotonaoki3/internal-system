@@ -755,6 +755,19 @@
 | EP-2-42 | クエリ：`q`（任意。前後の空白を除いて1〜55文字）、`state`（`all`〔既定〕・`active`・`archived`）、`limit`・`cursor`。余分なクエリは422 | `200`：`items`（`id`、`name`、`description`、`purpose`（`normal`・`department`・`announcement`・`company_general`）、`visibility`、`department`（`id`・`name`・`isActive`。会社直属は`null`）、`state`（`active`・`archived`）、`version`、`memberCount`（有効な参加者の数）、`archive`（アーカイブ中なら`archivedBy`・`archivedAt`・`reason`。使用中は`null`）、`manage`（`canRename`・`canEditDescription`・`canArchive`・`canRestore`））、`nextCursor`。件数は返さない。【#143（143-b）で実装】 | `401：UNAUTHENTICATED`<br>`403：FORBIDDEN`（どの範囲でも管理者でない）<br>`422：VALIDATION_ERROR`（`fields`） |
 | EP-2-43 | パス：`channelId`（文字列・ULID） | `200`：EP-2-42の1行と同じ形。【#143（143-b）で実装】 | `401：UNAUTHENTICATED`<br>`403：FORBIDDEN`（どの範囲でも管理者でない）<br>`404：NOT_FOUND`（存在しない・案件専用・範囲外で同じ）<br>`422：VALIDATION_ERROR`（`channelId`の形式） |
 
+**C-223（Issue #420）の確定事項**
+
+| 操作 | 実装の取り決め |
+| --- | --- |
+| EP-2-25 | クエリ `folder` は必須。ULID または文字列 `none` を受け付ける。値に `none` を含むため、名前が `Id` で終わる項目は ULID とする決まりと両立する名前にした。カーソルは指定したフォルダに結び付く。`sourceStatus` に `archived` を追加し、`display` と `destination` は `available` の場合だけ返す |
+| EP-2-26 | 新規は 201 と `alreadyRegistered: false`。重複は 200 と `alreadyRegistered: true`。既存のフォルダを保つ。案件は参加者だけが登録できる |
+| EP-2-27・28 | 本人のフォルダの名前が大文字・小文字を区別せず重複する場合は 409 CONFLICT |
+| EP-2-29 | 出し入れする登録と、指定した行き先はどちらも本人のものに限る |
+| EP-2-30 | 名前順に取得する。`unfiledItemCount` は先頭ページだけ件数を返し、2 ページ目以降は `null` |
+| EP-2-32・33 | 再認証は不要。フォルダの削除では中の登録をフォルダなしへ移し、登録の解除は元の行に影響しない |
+
+8 操作のレート上限と 429 は保留する。送信元を拒否する共通処理は個人のデータを含まない 403 を返し、それ以外の保護された応答には `Cache-Control: no-store` を付ける。[OpenAPI](../api/openapi.json)・[ADR-0042](../adr/0042-hold-rate-limit-for-personal-space-api.md)
+
 ### 6.4 この機能の入力の規則
 
 | 項目 | 適用する規則 | 使う EP |
