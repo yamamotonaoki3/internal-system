@@ -84,19 +84,22 @@ export function FolderedChannelList(props: FolderedChannelListProps) {
     session.data?.user.id === signedInUserId ? signedInUserId : undefined;
   // 社員の表示には管理用の応答を使わず、キャッシュも通常用に限定する。
   const list = useChannelFolders(userId, props.scope, "normal");
-  if (session.isError || list.isError)
-    return (
+  const error = session.error ?? list.error;
+  const alert =
+    error !== null ? (
       <p role="alert" className="px-3 text-sm text-danger">
-        {describeError(session.error ?? list.error)}
+        {describeError(error)}
       </p>
-    );
-  if (userId === undefined || list.isPending)
+    ) : null;
+  if (userId === undefined || list.data === undefined)
     return (
-      <p className="px-3 text-sm">
-        {props.variant === "sidebar"
-          ? "自部署のチャンネルを読み込み中です"
-          : "読み込み中です"}
-      </p>
+      alert ?? (
+        <p className="px-3 text-sm">
+          {props.variant === "sidebar"
+            ? "自部署のチャンネルを読み込み中です"
+            : "読み込み中です"}
+        </p>
+      )
     );
 
   const folders = list.data.pages
@@ -111,10 +114,11 @@ export function FolderedChannelList(props: FolderedChannelListProps) {
     (channel) => channel.purpose !== "announcement",
   );
   if (folders.length === 0 && unfiled.length === 0 && !list.hasNextPage)
-    return <p className="px-3 text-sm">チャンネルはありません</p>;
+    return alert ?? <p className="px-3 text-sm">チャンネルはありません</p>;
 
   return (
     <div>
+      {alert}
       <ChannelRows channels={announcements} display={props} />
       {folders.map((folder) => (
         <div key={folder.id} className="mb-4">
@@ -127,14 +131,20 @@ export function FolderedChannelList(props: FolderedChannelListProps) {
         </div>
       ))}
       <FolderHeading name="フォルダなし" variant={props.variant} />
-      <ChannelRows channels={otherUnfiled} display={props} />
+      {otherUnfiled.length === 0 ? (
+        <p className="px-3 text-sm">チャンネルがありません</p>
+      ) : (
+        <ChannelRows channels={otherUnfiled} display={props} />
+      )}
       {list.hasNextPage && (
         <Button
           variant="ghost"
           disabled={list.isFetchingNextPage}
           onClick={() => void list.fetchNextPage()}
         >
-          さらに表示
+          {props.variant === "sidebar"
+            ? "自部署のチャンネルをさらに表示"
+            : "さらに表示"}
         </Button>
       )}
     </div>

@@ -6,6 +6,7 @@ import { z } from "zod";
 import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
 import { SelectField } from "../../../components/SelectField";
+import { COMPANY_SCOPE } from "../../../constants/channel-scope";
 import { useSession, useSignedInUserId } from "../../auth";
 import { useAllDepartments } from "../../departments";
 import { useMyProfile } from "../../profile";
@@ -76,7 +77,7 @@ function AdminScopes({ userId }: { userId: string }) {
       />
     );
   const options = [
-    { id: "company", name: "会社直属" },
+    { id: COMPANY_SCOPE, name: "会社直属" },
     ...departments.data.map((d) => ({
       id: d.id,
       name: d.isActive ? d.name : `${d.name}（無効）`,

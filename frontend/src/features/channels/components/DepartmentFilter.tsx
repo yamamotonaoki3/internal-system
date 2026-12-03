@@ -1,5 +1,6 @@
 // 部署での絞り込み。選択肢は、絞り込まない一覧（読み込んだ分）にある部署から作る。
 import { SelectField } from "../../../components/SelectField";
+import { COMPANY_SCOPE } from "../../../constants/channel-scope";
 import { useChannels } from "../hooks/useChannels";
 
 type DepartmentFilterProps = {
@@ -21,7 +22,7 @@ export function DepartmentFilter({ value, onChange }: DepartmentFilterProps) {
       onChange={(event) => onChange(event.target.value)}
     >
       <option value="">すべて</option>
-      <option value="company">会社直属</option>
+      <option value={COMPANY_SCOPE}>会社直属</option>
       {[...departments].map(([id, name]) => (
         <option key={id} value={id}>
           {name}
