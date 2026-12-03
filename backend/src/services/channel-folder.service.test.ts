@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ChannelFolderConflictError,
   FolderNameTakenError,
+  type ChannelFolderRepository,
 } from "../db/channel-folder.repository";
 import type { UserWithAssignments } from "../db/role-assignment.repository";
 import { AppError } from "../lib/app-error";
@@ -96,6 +97,7 @@ function repository(
     actorActive?: boolean;
     outcome?: Outcome;
     emptyList?: boolean;
+    page?: Awaited<ReturnType<ChannelFolderRepository["list"]>>;
   } = {},
 ) {
   const events: string[] = [];
@@ -105,21 +107,23 @@ function repository(
       if (options.outcome instanceof Error) throw options.outcome;
       return options.outcome === "zero" ? zero : success;
     });
-  const page = options.emptyList
-    ? { items: [], unfiledChannels: [], nextCursor: null }
-    : {
-        items: [
-          {
-            id: FOLDER,
-            name: "[UNIT_TEST_418]単体",
-            sortOrder: 1,
-            version: 3,
-            channels: [],
-          },
-        ],
-        unfiledChannels: [],
-        nextCursor: null,
-      };
+  const page =
+    options.page ??
+    (options.emptyList
+      ? { items: [], unfiledChannels: [], nextCursor: null }
+      : {
+          items: [
+            {
+              id: FOLDER,
+              name: "[UNIT_TEST_418]単体",
+              sortOrder: 1,
+              version: 3,
+              channels: [],
+            },
+          ],
+          unfiledChannels: [],
+          nextCursor: null,
+        });
   return {
     events,
     findDepartment: vi.fn(async () => {
@@ -678,6 +682,143 @@ describe("#418 2-7 AC-1・AC-8: 資格の再読と再認証不要", () => {
         details: { fields: ["cursor"] },
       });
       expect(ctx.repo.list).not.toHaveBeenCalled();
+    },
+  );
+});
+
+describe("#418 2-7: 残った変異の判定に基づくServiceの境界", () => {
+  it("#418 2-7 AC-1: 変異 S002 利用者の割り当てが消えた通常一覧はcanManage=falseを返す", async () => {
+    const { service } = build(repository(), [null]);
+    const page = await service.list(ACTOR, DEPT, { view: "normal", limit: 20 });
+    expect(page.canManage).toBe(false);
+    expect(page.items.map((item) => item.id)).toEqual([FOLDER]);
+  });
+
+  it("#418 2-7 AC-1: 変異 S003 部署の不存在は404と利用者向けの説明を返す", async () => {
+    const { service } = build(repository({ departmentExists: false }));
+    expect(await errorOf(() => run(service, "create"))).toMatchObject({
+      status: 404,
+      code: "NOT_FOUND",
+      userMessage: "部署が見つかりません",
+    });
+  });
+
+  it("#418 2-7 AC-4: 変異 S004 所属しないチャンネルを外す操作は404と説明を返す", async () => {
+    const { service } = build(repository({ memberships: [null] }));
+    expect(await errorOf(() => run(service, "remove"))).toMatchObject({
+      status: 404,
+      code: "NOT_FOUND",
+      userMessage: "チャンネルが見つかりません",
+    });
+  });
+
+  it("#418 2-7 AC-1: 変異 S005 書き込みの前提を失った無効な操作者に再ログインを案内する", async () => {
+    const { service } = build(
+      repository({ outcome: "zero", actorActive: false }),
+    );
+    expect(await errorOf(() => run(service, "rename"))).toMatchObject({
+      status: 401,
+      code: "UNAUTHENTICATED",
+      userMessage: "ログインしてください",
+    });
+  });
+
+  it("#418 2-7 AC-2: 変異 S007・S008 読み直し時の版が同じでも既知の前提違反は再読を案内する409", async () => {
+    const { service } = build(
+      repository({ outcome: new ChannelFolderConflictError() }),
+    );
+    expect(await errorOf(() => run(service, "rename"))).toMatchObject({
+      status: 409,
+      code: "CONFLICT",
+      userMessage: "ほかの人が先に変更しました。読み込み直してください",
+    });
+  });
+
+  it.each([
+    { mutants: "S011・S012・S013", label: "フォルダだけ", hasFolder: true },
+    {
+      mutants: "S011・S012・S014",
+      label: "フォルダなしのチャンネルだけ",
+      hasFolder: false,
+    },
+  ])(
+    "#418 2-7 AC-1: 変異 $mutants $labelの取得は空一覧として資格を再読しない",
+    async ({ hasFolder }) => {
+      const items = [
+        {
+          id: FOLDER,
+          name: "[UNIT_TEST_418]単体",
+          sortOrder: 1,
+          version: 3,
+          channels: [],
+        },
+      ];
+      const unfiledChannels = [
+        {
+          id: CHANNEL,
+          name: "[UNIT_TEST_418]未分類",
+          visibility: "public" as const,
+          purpose: "normal" as const,
+          joined: false,
+        },
+      ];
+      const page = {
+        items: hasFolder ? items : [],
+        unfiledChannels: hasFolder ? [] : unfiledChannels,
+        nextCursor: null,
+      };
+      const { service, roleAssignments } = build(repository({ page }), [
+        facts("owner"),
+        facts("member"),
+      ]);
+      expect(await run(service, "list")).toEqual({ ...page, canManage: true });
+      expect(roleAssignments.findByUserId).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("#418 2-7 AC-1: 変異 S015 空一覧の取得後に資格を失った人へ403と説明を返す", async () => {
+    const { service } = build(repository({ emptyList: true }), [
+      facts("owner"),
+      facts("member"),
+    ]);
+    expect(await errorOf(() => run(service, "list"))).toMatchObject({
+      status: 403,
+      code: "FORBIDDEN",
+      userMessage: "この操作を行う権限がありません",
+    });
+  });
+
+  it.each([
+    { mutants: "S017", label: "消失", latest: null },
+    {
+      mutants: "S017・S018",
+      label: "別の隣",
+      latest: folder({ id: "01J418FXDR0000000000000002", sortOrder: 2 }),
+    },
+    {
+      mutants: "S017・S019",
+      label: "隣の版",
+      latest: folder({ id: NEIGHBOR, sortOrder: 2, version: 4 }),
+    },
+    {
+      mutants: "S017・S020",
+      label: "隣の並びの値",
+      latest: folder({ id: NEIGHBOR, sortOrder: 3 }),
+    },
+  ])(
+    "#418 2-7 AC-2: 変異 $mutants 0行後の$labelの変化は原因不明の500にせず409",
+    async ({ latest }) => {
+      const { service } = build(
+        repository({
+          outcome: "zero",
+          neighbors: [folder({ id: NEIGHBOR, sortOrder: 2 }), latest],
+        }),
+      );
+      expect(await errorOf(() => run(service, "move"))).toMatchObject({
+        status: 409,
+        code: "CONFLICT",
+        userMessage: "ほかの人が先に変更しました。読み込み直してください",
+      });
     },
   );
 });
