@@ -79,12 +79,15 @@ describe("#418 2-7 AC-2: 一覧の実行計画とSQLの回数", () => {
         await folderChannel(s.deptA, "索引チャンネル"),
       );
       const queries = await recordedList(view);
-      const folders = queries.filter((entry) =>
-        /\bfrom\s+"?channel_folders"?\b/i.test(entry.sql),
+      const folders = queries.filter(
+        (entry) =>
+          /\bfrom\s+"?channel_folders"?\b/i.test(entry.sql) &&
+          !/\bfrom\s+"?channels"?\b/i.test(entry.sql),
       );
       const channels = queries.filter((entry) =>
         /\bfrom\s+"?channels"?\b/i.test(entry.sql),
       );
+      expect(queries).toHaveLength(2);
       expect(folders).toHaveLength(1);
       expect(channels).toHaveLength(1);
       const folderQuery = folders[0];
