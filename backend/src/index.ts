@@ -21,6 +21,11 @@ import { caseTodoRoutes } from "./routes/case-todos";
 import { caseRoutes } from "./routes/cases";
 import { channelRequestRoutes } from "./routes/channel-requests";
 import { channelRoutes } from "./routes/channels";
+import {
+  channelFolderRoutes,
+  companyChannelFolderRoutes,
+  departmentChannelFolderRoutes,
+} from "./routes/channel-folders";
 import { adminClientRoutes, clientRoutes } from "./routes/clients";
 import { adminDepartmentRoutes, departmentRoutes } from "./routes/departments";
 import { dmRoutes } from "./routes/dms";
@@ -62,6 +67,9 @@ export const app = createApp({
     { path: "/api/clients", app: clientRoutes() },
     { path: "/api/admin/departments", app: adminDepartmentRoutes() },
     { path: "/api/departments", app: departmentRoutes() },
+    { path: "/api/departments", app: departmentChannelFolderRoutes() },
+    { path: "/api/company/channel-folders", app: companyChannelFolderRoutes() },
+    { path: "/api/channel-folders", app: channelFolderRoutes() },
     { path: "/api/admin/accounts", app: adminAccountRoutes() },
     { path: "/api/admin/audit-logs", app: adminAuditLogRoutes() },
     { path: "/api/admin/channels", app: adminChannelRoutes() },

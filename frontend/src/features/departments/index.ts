@@ -1,0 +1,1 @@
+export { useAllDepartments } from "./useAllDepartments";

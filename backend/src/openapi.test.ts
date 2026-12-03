@@ -29,6 +29,11 @@ import { caseRequestRoutes } from "./routes/case-requests";
 import { caseTodoRoutes } from "./routes/case-todos";
 import { caseRoutes } from "./routes/cases";
 import { channelRequestRoutes } from "./routes/channel-requests";
+import {
+  channelFolderRoutes,
+  companyChannelFolderRoutes,
+  departmentChannelFolderRoutes,
+} from "./routes/channel-folders";
 import { channelRoutes } from "./routes/channels";
 import { adminClientRoutes, clientRoutes } from "./routes/clients";
 import { adminDepartmentRoutes, departmentRoutes } from "./routes/departments";
@@ -71,6 +76,10 @@ const app = createApp({
     // #196：部署の管理。index.ts と同じパスに組み込む
     { path: "/api/admin/departments", app: adminDepartmentRoutes() },
     { path: "/api/departments", app: departmentRoutes() },
+    // #418：共通フォルダ9操作。index.tsと同じパスに組み込む
+    { path: "/api/departments", app: departmentChannelFolderRoutes() },
+    { path: "/api/company/channel-folders", app: companyChannelFolderRoutes() },
+    { path: "/api/channel-folders", app: channelFolderRoutes() },
     // #200：チャンネルの一覧・詳細・参加。index.ts と同じパスに組み込む
     { path: "/api/channels", app: channelRoutes() },
     // #201：メッセージの一覧・投稿。index.ts と同じパスに組み込む
@@ -1783,8 +1792,8 @@ describe("#298 AC-9 API の仕様書：利用者の食い違い（SESSION_USER_M
     ).toContain("X-Expected-User-Id");
   });
 
-  it("#298 AC-9: 全109操作に 409 があり、SESSION_USER_MISMATCH を説明している", () => {
-    expect(operations).toHaveLength(109);
+  it("#298 AC-9・#418 2-7 AC-1: 全118操作に 409 があり、SESSION_USER_MISMATCH を説明している", () => {
+    expect(operations).toHaveLength(118);
     const missing = operations
       .filter(({ name }) => !text409(name).includes("SESSION_USER_MISMATCH"))
       .map(({ name }) => name);

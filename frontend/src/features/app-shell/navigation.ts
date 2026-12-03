@@ -97,6 +97,12 @@ export const adminNavGroups: AdminNavGroup[] = [
         to: "/channel-management",
         requires: "perm.channel.edit",
       },
+      {
+        id: "channel-folders",
+        label: "共通フォルダ",
+        to: "/channel-folders",
+        requires: "perm.channel.folder.manage",
+      },
     ],
   },
   {

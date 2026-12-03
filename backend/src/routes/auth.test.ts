@@ -806,6 +806,7 @@ describe("#192 AC-1・AC-6: セッションの取引先管理権限", () => {
     // #146（146-B）：案件作成の承認（管理メニュー「承認＞案件承認」）の perm.case.request.approve が加わる
     // #156（0-6 AC-1）：監査ログの閲覧の権限 perm.audit_log.view が加わる（並びは問わず、権限の組が完全に一致することを確かめる）
     // #143-b：チャンネル管理（S-39）の perm.channel.edit と、アーカイブ（S-38）の perm.channel.delete が加わる
+    // #418（2-7 AC-1）：共通フォルダ管理の perm.channel.folder.manage が加わり、全体管理者は9権限
     const { permissions } = (await response.json()) as {
       permissions: string[];
     };
@@ -820,6 +821,7 @@ describe("#192 AC-1・AC-6: セッションの取引先管理権限", () => {
         // #143-b（S-39・S-38 の入口の表示）：チャンネル管理の perm.channel.edit と、アーカイブの perm.channel.delete が加わる
         "perm.channel.edit",
         "perm.channel.delete",
+        "perm.channel.folder.manage",
       ].sort(),
     );
   });
@@ -911,7 +913,7 @@ describe("#131 AC-7: セッションのチャンネル作成の承認の権限",
     return ((await response.json()) as { permissions: string[] }).permissions;
   };
 
-  it("#131 AC-7・#128 C-177・#146 5-3 AC-3: 部署のオーナーのセッションは perm.channel.request.approve.owner・perm.workspace.manage・perm.case.request.approve を返す。#143-b b-AC-1・b-AC-2：perm.channel.edit・perm.channel.delete も返す（オーナーの権限はこの5つだけ）", async () => {
+  it("#131 AC-7・#128 C-177・#146 5-3 AC-3: 部署のオーナーのセッションは perm.channel.request.approve.owner・perm.workspace.manage・perm.case.request.approve を返す。#143-b b-AC-1・b-AC-2：perm.channel.edit・perm.channel.delete、#418 2-7 AC-1：perm.channel.folder.manageも返す（オーナーの権限はこの6つだけ）", async () => {
     const department = await insertDepartment("チャンネル承認テスト部署");
     const owner = await insertUser("testuser_chreq_session_owner", department);
     await insertAssignment(owner, ROLE_IDS.owner, "department", department);
@@ -920,6 +922,7 @@ describe("#131 AC-7: セッションのチャンネル作成の承認の権限",
         "perm.case.request.approve",
         "perm.channel.delete",
         "perm.channel.edit",
+        "perm.channel.folder.manage",
         "perm.channel.request.approve.owner",
         "perm.workspace.manage",
       ].sort(),

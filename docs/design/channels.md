@@ -566,6 +566,7 @@
 | レート制限（EP-2-04〜06） | 入れていない。上限がX-8で決まっていないため、別Issueで扱う（[project-rules.md](../project-rules.md)） |
 | 本番のD1での0010・0011の適用 | **未実施**。ローカルの使い捨てD1でのリハーサル（0009まで適用 → 部署・有効2名・無効1名を投入 → 0010・0011を適用 → 再適用／名前衝突／新規DB）は実施済み。本番への適用は、利用者の承認が別途必要（[ADR-0022](../adr/0022-company-general-channel-seed-migration-exception.md)） |
 | `DepartmentFilter`の選択肢 | 読み込み済みの一覧にある部署だけが選べる（上記） |
+| 共通フォルダ（2-7） | #418で、管理の側（DB・API・S-32）を[channel-folders.md](channel-folders.md)に作った。社員の画面（S-09の絞り込み・サイドバー）は#419。チャンネルの物理削除（143-c）を作るときは、`channel_folder_items`の所属の行を先に消す（外部キーが連鎖しないため） |
 
 ## 関係するIssue・ADR
 
