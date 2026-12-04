@@ -21,7 +21,7 @@ export type LeaveGuardContextValue = {
   hasChanges: () => boolean;
   /** 確認を出し、離れてよいか（破棄して離れる）を返す。確認の待ち中・離脱の確認の表示中は、すぐ false */
   confirmLeave: (options?: ConfirmLeaveOptions) => Promise<boolean>;
-  /** 破棄を選んでクエリが変わったとき、移動先に起点の要素を一度だけ渡す */
+  /** 止めたクエリの変更を再開したとき、移動先に起点の要素を一度だけ渡す */
   takeQueryNavigationOpener: (location: Location) => HTMLElement | null;
 };
 

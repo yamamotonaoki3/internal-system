@@ -1,6 +1,10 @@
 import { useContext } from "react";
-import { LeaveGuardContext } from "../leave-guard-context";
+import {
+  LeaveGuardContext,
+  type LeaveGuardContextValue,
+} from "../leave-guard-context";
 
-export function useQueryNavigationOpener() {
+export function useQueryNavigationOpener():
+  LeaveGuardContextValue["takeQueryNavigationOpener"] | undefined {
   return useContext(LeaveGuardContext)?.takeQueryNavigationOpener;
 }
