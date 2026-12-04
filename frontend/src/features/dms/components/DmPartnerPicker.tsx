@@ -12,7 +12,7 @@ import { StartDmButton } from "./StartDmButton";
 export function DmPartnerPicker() {
   const [departmentId, setDepartmentId] = useState("");
   const [q, setQ] = useState("");
-  const members = useMembers(departmentId, q);
+  const members = useMembers(departmentId, q, { refreshStatus: true });
   const session = useSession();
   const selfId = session.data?.user.id;
 

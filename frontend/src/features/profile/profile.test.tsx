@@ -310,24 +310,32 @@ describe("#130 AC-1（0-4 AC-1・AC-9・AC-11）S-19 プロフィール設定", 
     ).toBe("テスト体調不良");
   });
 
-  it("#130 AC-2（6-1 AC-2）: ヘッダーで切り替えると、開いている S-19 の値も変わる", async () => {
+  it("#440 AC-2（#130 AC-2）: ヘッダーで切り替えても S-19 は開いている間は変わらず、開き直すと変わる", async () => {
     respondProfileWorld();
     const { user } = renderApp("/profile");
     const main = await profileMain();
     const group = await within(main).findByRole("radiogroup", {
       name: "ステータス",
     });
-    const { panel } = await headerStatus();
+    const { panel, trigger } = await headerStatus();
     fireToggle(panel, "open");
     await user.click(within(panel).getByRole("button", { name: /会議中/ }));
+    await waitFor(() => expect(trigger.textContent).toContain("会議中"));
+    expect(within(group).getByRole("radio", { name: "在席" })).toHaveProperty(
+      "checked",
+      true,
+    );
+
+    await user.click(screen.getByRole("link", { name: "社員一覧" }));
+    await screen.findByRole("heading", { name: "社員一覧" });
+    await user.click(screen.getByRole("link", { name: "プロフィール設定" }));
+    const reopened = await profileMain();
     await waitFor(() =>
       expect(
-        (
-          within(group).getByRole("radio", {
-            name: "会議中",
-          }) as HTMLInputElement
-        ).checked,
-      ).toBe(true),
+        within(reopened).getByRole("radio", {
+          name: "会議中",
+        }),
+      ).toHaveProperty("checked", true),
     );
   });
 

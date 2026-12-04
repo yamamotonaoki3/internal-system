@@ -5,7 +5,13 @@ import { useState, type ReactNode } from "react";
 import { Alert } from "../../components/Alert";
 import { Button } from "../../components/Button";
 import { useSession } from "../auth";
-import { describeError, ProfileCardTrigger, StatusBadge } from "../profile";
+import {
+  describeError,
+  isTemporaryRefreshError,
+  ProfileCardTrigger,
+  StatusBadge,
+  StatusRefreshNotice,
+} from "../profile";
 import type { Member } from "./api/member-api";
 import { useMembers } from "./hooks/useMembers";
 import { ProxyStatusDialog } from "./ProxyStatusDialog";
@@ -26,13 +32,14 @@ export function MembersList({
   renderMemberAction,
   renderProfileActions,
 }: MembersListProps) {
-  const members = useMembers(departmentId, q);
+  const members = useMembers(departmentId, q, { refreshStatus: true });
   const session = useSession();
   const [target, setTarget] = useState<Member | null>(null);
   const selfId = session.data?.user.id;
 
   if (members.isPending) return <p role="status">読み込み中です</p>;
-  if (members.isError)
+  const refreshFailed = isTemporaryRefreshError(members.error);
+  if (members.data === undefined || (members.isError && !refreshFailed))
     return (
       <Alert tone="error" role="alert">
         {describeError(members.error)}
@@ -40,10 +47,18 @@ export function MembersList({
     );
 
   const items = members.data.pages.flatMap((page) => page.items);
-  if (items.length === 0) return <p>該当する社員がいません</p>;
+  const notice = refreshFailed ? <StatusRefreshNotice /> : null;
+  if (items.length === 0)
+    return (
+      <>
+        {notice}
+        <p>該当する社員がいません</p>
+      </>
+    );
 
   return (
     <>
+      {notice}
       <div className="mb-4 overflow-x-auto">
         <table className="w-full text-left">
           <thead>

@@ -10,6 +10,8 @@ import { useMyProfile } from "./hooks/useMyProfile";
 import { useUpdateMyProfile } from "./hooks/useUpdateMyProfile";
 import { localToIso, returnAtBounds } from "./return-at";
 import { STATUS_LABELS } from "./status-labels";
+import { isTemporaryRefreshError } from "./status-refresh";
+import { StatusRefreshNotice } from "./StatusRefreshNotice";
 
 export function StatusPicker() {
   const profile = useMyProfile();
@@ -21,6 +23,9 @@ export function StatusPicker() {
 
   return (
     <div>
+      {profile.data !== undefined && isTemporaryRefreshError(profile.error) && (
+        <StatusRefreshNotice />
+      )}
       <div className="mb-2 flex flex-wrap gap-2">
         {USER_STATUS_KINDS.map((kind) => (
           <Button

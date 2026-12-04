@@ -1,5 +1,5 @@
 // プロフィールカード S-27。表示名のボタン（ProfileCardTrigger）を押すと、ネイティブ popover でカードを開く。
-// 本名はこのカードと自分のプロフィールだけに出す。カードの内容は開いたときに取り、閉じたら起動ボタンにフォーカスを戻す（ブラウザの既定だけに頼らない）。
+// 本名はこのカードと自分のプロフィールだけに出す。開いている間は 30 秒ごとに取り直し、閉じたら起動ボタンにフォーカスを戻す。
 import { useQuery } from "@tanstack/react-query";
 import {
   useId,
@@ -14,6 +14,11 @@ import { getProfileCard } from "./api/profile-api";
 import { profileKeys } from "./api/query-keys";
 import { describeError } from "./describe-error";
 import { StatusBadge } from "./StatusBadge";
+import {
+  isTemporaryRefreshError,
+  statusRefreshInterval,
+} from "./status-refresh";
+import { StatusRefreshNotice } from "./StatusRefreshNotice";
 import { UserAvatar } from "./UserAvatar";
 
 function ProfileCardBody({ userId }: { userId: string }) {
@@ -21,9 +26,11 @@ function ProfileCardBody({ userId }: { userId: string }) {
     queryKey: profileKeys.card(userId),
     queryFn: () => getProfileCard(userId),
     retry: false,
+    refetchInterval: (query) => statusRefreshInterval(query.state.error),
   });
   if (card.isPending) return <p role="status">読み込み中です</p>;
-  if (card.isError)
+  const refreshFailed = isTemporaryRefreshError(card.error);
+  if (card.data === undefined || (card.isError && !refreshFailed))
     return (
       <Alert tone="error" role="alert">
         {describeError(card.error)}
@@ -32,6 +39,7 @@ function ProfileCardBody({ userId }: { userId: string }) {
   const { data } = card;
   return (
     <>
+      {refreshFailed && <StatusRefreshNotice />}
       <div className="mb-2">
         <UserAvatar
           userId={data.userId}

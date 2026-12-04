@@ -48,7 +48,7 @@ Issue #121（親 #108）で実装した、ログイン後の全画面が使う�
 | ファイル | 役割 |
 | --- | --- |
 | `AppShell.tsx` | レイアウトルートの要素。スキップリンク・`Header`・`Sidebar`・`<main id="main-content" tabIndex={-1}>`（`<Outlet />`）・`MobileNav`・`Drawer`を並べ、`AvatarMenuProvider`で包む。ドロワーの開閉は`useState`で持つ。`body`の左右の余白（ログイン前の画面用）を打ち消して画面いっぱいに広げる【Issue #239：`Header`の直下に、ログアウトの失敗の案内`LogoutFailureNotice`（`features/auth`から公開）を置く。アバターメニュー（popover）は離脱の確認の`showModal()`で閉じ、メニューの中の失敗表示が隠れるため。依存の向きは`app-shell → auth`。[drafts.md](drafts.md)。元の記述は残す】【Issue #338：ヘッダーの下に、資格を失って読み込み直した後の知らせ`AccessLossNotice`（`features/access-loss`から公開）を置く。出す・捨てる判定は`access-loss`が持ち、ここは置き場所だけ。依存の向きは`app-shell → access-loss`。[access-loss.md](access-loss.md)】【#355（C-215）：現在の並びは `Header` → `LogoutFailureNotice` → `SessionCheckFailureNotice` → `AccessLossNotice`。セッションの失敗の知らせは `features/auth/index.ts` から使い、表示の判定は認証の機能が持つ】 |
-| `Header.tsx` | `<header>`。左にメニューボタン（768px未満だけ）とロゴ、右に通知（`NotificationBell`。未読の件数の印つきのリンクで、S-14へ直接移る。`StatusButton`の前。Issue #124）とステータスのボタン（`StatusButton`。全幅で出す。読み込み中・エラーでも灰色の丸と読み上げ名を出す。Issue #130）とアバターのボタン（768px以上だけ） |
+| `Header.tsx` | `<header>`。左にメニューボタン（768px未満だけ）とロゴ、右に通知（`NotificationBell`。未読の件数の印つきのリンクで、S-14へ直接移る。`StatusButton`の前。Issue #124）とステータスのボタン（`StatusButton`。全幅で出す。取得済みのデータがない場合は灰色の丸と読み上げ名を出す。Issue #130）とアバターのボタン（768px以上だけ） |
 | `Sidebar.tsx` | `<nav aria-label="メインメニュー">`。768px以上だけ表示。中身は`SidebarNav` |
 | `SidebarNav.tsx` | サイドバーとドロワーが共用するメニューの中身。参加中のチャンネルのセクション（`JoinedChannelsSection`。Issue #200）、その直後のダイレクトメッセージのセクション（`DmSection`。Issue #136）、`primaryNavItems`のリンク、下部の`AdminMenu` |
 | `AdminMenu.tsx` | 管理メニュー。`visibleAdminGroups`の結果が0件なら何も描画しない。まとまりごとの開閉は`<details>`と`<summary>` |
@@ -102,11 +102,13 @@ Issue #121（親 #108）で実装した、ログイン後の全画面が使う�
 
 - `Header.tsx`の右側に、**検索 → 通知 → ステータス → アバター**の順で、1行ずつ足す（今は検索（Issue #155。`HeaderSearch`）・通知（Issue #124）・ステータス（Issue #130）・アバター）。通知は`NotificationBell`で、`features/notifications/index.ts`を通して使う。ステータスは`StatusButton`で、popoverで5種類と戻り予定を選ぶ（`StatusPicker`のヒント文：入力してから種類を押すと一緒に送る／同じ種類をもう一度押すと戻り予定だけ変える／在席を選ぶと消える）。アバターメニューと同じ`popover="auto"`なので、同時に開くのは1つだけ
 - スマホ幅での扱い：検索はヘッダーに出さず（`HeaderSearch`が、検索の form ごと、768px未満では隠れる。`hidden md:block`）、ドロワーの先頭のリンク「メッセージを検索」から開く（Issue #337）。ヘッダーに置くアイコンだけの検索ボタンは後の Issue（通知のアイコン化と一緒に）。通知は今は文字のまま（アイコン化は後続）、ステータスは色つきの丸だけ。アバターはヘッダーに出さず、下部メニューの「自分」から開く（今の作りと同じ）
+- Issue #440（C-226）で、ヘッダーの `useMyProfile` は表示中かつ通信できる間に 30 秒ごとに取り直す。前のデータがある状態で一時的に失敗すると、`StatusButton` が全幅で印「!」を添え、読み上げ名に取得失敗を加える。ヘッダーとアバターメニューの `StatusPicker` の先頭に知らせを出す
 
 ### アバターメニューの項目
 
 - `AvatarMenu.tsx`の`AvatarMenuProvider`の中の、popoverの中身に足す。順は **プロフィール（S-19）→ ステータス → パスワード変更（S-04）→ ログアウト（最後）**。Issue #130で、プロフィール設定のリンクとステータス（`StatusPicker`）を足し、この順になった
 - 項目が増えても、ヘッダーと「自分」は同じ1つのpopoverを開く。アバターメニューのpopoverを2つ作らない（ヘッダーのステータスボタンのpopoverは別で、アバターメニューと同時には開かない）
+- `AvatarMenuTrigger` は一時的な取得失敗でも、前の `avatarVersion` で画像を表示する。401・403・404 または画像の版が得られていない場合は、頭文字に戻す（Issue #440）
 
 ### 下部メニュー
 

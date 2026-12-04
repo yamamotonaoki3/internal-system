@@ -9,7 +9,11 @@ import { SelectField } from "../../../components/SelectField";
 import { COMPANY_SCOPE } from "../../../constants/channel-scope";
 import { useSession, useSignedInUserId } from "../../auth";
 import { useAllDepartments } from "../../departments";
-import { useMyProfile } from "../../profile";
+import {
+  isTemporaryRefreshError,
+  StatusRefreshNotice,
+  useMyProfile,
+} from "../../profile";
 import type {
   ChannelFolder,
   FolderChannel,
@@ -89,7 +93,8 @@ function AdminScopes({ userId }: { userId: string }) {
 function OwnerScope({ userId }: { userId: string }) {
   const profile = useMyProfile();
   if (profile.isPending) return <p role="status">読み込み中です</p>;
-  if (profile.isError)
+  const refreshFailed = isTemporaryRefreshError(profile.error);
+  if (profile.data === undefined || (profile.isError && !refreshFailed))
     return (
       <QueryFailure
         error={profile.error}
@@ -99,7 +104,12 @@ function OwnerScope({ userId }: { userId: string }) {
   if (profile.data.id !== userId) return <p role="status">確認中です</p>;
   const department = profile.data.department;
   if (department === null) return <p role="alert">{DENIED}</p>;
-  return <ScopedManager userId={userId} options={[department]} />;
+  return (
+    <>
+      {refreshFailed && <StatusRefreshNotice />}
+      <ScopedManager userId={userId} options={[department]} />
+    </>
+  );
 }
 
 function ScopedManager({

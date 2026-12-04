@@ -16,7 +16,13 @@
 //    読み込み中は「読み込み中」、0 件は「申請はまだありません」、失敗は role=alert。次のページがあればボタン「次のページ」
 //  - 承認待ちの行にだけ「取り下げ」を含むボタン → dialog「申請の取り下げ」→「取り下げる」で POST …/withdraw、「キャンセル」で送らない
 //  - 却下・取り下げ・自動取消の行に「修正して再申請」：フォームに元の値を入れ、送るときに resubmitOf を付ける。納期が過去なら納期の欄を aria-invalid にする
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { delay, http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -101,6 +107,38 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+it("#440 AC-3 S-18 はプロフィール取得が 500 になっても入力と申請操作を保ち、回復で知らせを消す", async () => {
+  const notice = "最新の状態を取得できませんでした。自動で取り直します";
+  const { user, client } = setup();
+  await fillRequired(user, "[UNIT_TEST]編集中の案件");
+  const title = titleInput();
+  const description = descriptionInput();
+  fireEvent.change(description, { target: { value: "テストの未送信の説明" } });
+  const expectInput = () => {
+    expect(titleInput()).toBe(title);
+    expect(titleInput()).toHaveProperty("value", "[UNIT_TEST]編集中の案件");
+    expect(descriptionInput()).toBe(description);
+    expect(descriptionInput()).toHaveProperty("value", "テストの未送信の説明");
+    expect(submitButton()).toHaveProperty("disabled", false);
+  };
+  await waitFor(expectInput);
+  const refetch = () =>
+    act(async () => {
+      await client.refetchQueries({ queryKey: ["profile", "me"], exact: true });
+    });
+  server.use(
+    http.get("/api/me/profile", () => new HttpResponse(null, { status: 500 })),
+  );
+  await refetch();
+  expect((await screen.findByText(notice)).getAttribute("role")).toBe("status");
+  expectInput();
+
+  respondProfileDepartment(DEPT_SALES);
+  await refetch();
+  await waitFor(() => expect(screen.queryByText(notice)).toBeNull());
+  expectInput();
 });
 
 describe("#146 S-18 申請のフォーム", () => {

@@ -5,7 +5,11 @@ import { useState } from "react";
 import { Alert } from "../../../components/Alert";
 import { useSession, useSignedInUserId } from "../../auth";
 import { caseRequestDraftScope, useDraft } from "../../drafts";
-import { useMyProfile } from "../../profile";
+import {
+  isTemporaryRefreshError,
+  StatusRefreshNotice,
+  useMyProfile,
+} from "../../profile";
 import type { CaseRequestItem } from "../api/case-request-api";
 import { describeError } from "../describe-error";
 import {
@@ -30,8 +34,10 @@ export function CaseRequestWorkspace() {
     key: number;
   } | null>(null);
 
+  const profileRefreshFailed =
+    profile.data !== undefined && isTemporaryRefreshError(profile.error);
   const failed = [session, profile, clients, departments].find(
-    (query) => query.isError,
+    (query) => query.isError && (query !== profile || !profileRefreshFailed),
   );
 
   function startResubmit(item: CaseRequestItem) {
@@ -46,12 +52,13 @@ export function CaseRequestWorkspace() {
           {describeError(failed.error)}
         </Alert>
       )}
+      {profileRefreshFailed && <StatusRefreshNotice />}
       <CaseRequestForm
         key={resubmit?.key ?? 0}
         clients={clients.data}
         departments={departments.data}
         canRequest={
-          profile.isSuccess && session.isSuccess
+          (profile.isSuccess || profileRefreshFailed) && session.isSuccess
             ? profile.data.department !== null ||
               session.data.permissions?.includes(ADMIN_PERMISSION) === true
             : undefined
