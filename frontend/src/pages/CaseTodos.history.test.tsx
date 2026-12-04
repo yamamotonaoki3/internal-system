@@ -104,6 +104,7 @@ function renderPage(n: number, options: { status?: "active" | "closed" } = {}) {
         id: String(params.userId),
         displayName: "testuser_149c_card",
         legalName: "テスト本名149C",
+        avatarVersion: null,
         department: null,
         status: { kind: "available", returnAt: null, message: null },
       }),

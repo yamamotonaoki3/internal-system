@@ -1,0 +1,249 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import { http, HttpResponse, type HttpResponseResolver } from "msw";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+  fireToggle,
+  installDomStubs,
+  renderApp,
+  type DomStubs,
+} from "../../test/app-shell-harness";
+import { TEST_PASSWORD } from "../../test/auth-handlers";
+import { deferred } from "../../test/channel-admin-handlers";
+import { member, respondProfileWorld } from "../../test/profile-handlers";
+import { server } from "../../test/server";
+
+const OLD = "01JTESTAVATAR0000000000001";
+const NEXT = "01JTESTAVATAR0000000000002";
+const PICKER = "アバター画像を選ぶ";
+const REMOVE = "アバター画像を削除";
+const png = () =>
+  new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], "test.png", {
+    type: "image/png",
+  });
+let stubs: DomStubs;
+
+beforeEach(() => {
+  stubs = installDomStubs();
+});
+afterEach(() => stubs.restore());
+
+async function settings() {
+  const app = renderApp("/profile");
+  const file = await screen.findByLabelText(PICKER);
+  const main = screen.getByRole("main");
+  const header = screen.getByRole("button", { name: /^アカウントメニュー（/ });
+  return { ...app, file, main, header };
+}
+
+it("#141 AC-2: 大きすぎる画像と GIF は理由を伝えて送信しない", async () => {
+  respondProfileWorld();
+  const upload = vi.fn(() => HttpResponse.json({ avatarVersion: NEXT }));
+  server.use(http.put("/api/me/avatar", upload));
+  const { user, file, main } = await settings();
+  expect(within(main).queryByRole("button", { name: REMOVE })).toBeNull();
+  await user.upload(file, new File(["GIF89a"], "test.gif"));
+  expect(
+    await within(main).findByText("JPEG・PNG・WebP の画像を選んでください"),
+  ).toBeDefined();
+  await user.upload(file, new File([new Uint8Array(2_000_001)], "test.png"));
+  expect(
+    await within(main).findByText("2MB 以下の画像を選んでください"),
+  ).toBeDefined();
+  expect(upload).not.toHaveBeenCalled();
+});
+
+it("#141 AC-1: アップロード成功時に設定画面とヘッダーに新しい画像が出る", async () => {
+  const world = respondProfileWorld({ self: { avatarVersion: OLD } });
+  const gate = deferred();
+  let received:
+    | {
+        contentType: string | null;
+        bytes: number[];
+      }
+    | undefined;
+  const handleUpload: HttpResponseResolver = async ({ request }) => {
+    received = {
+      contentType: request.headers.get("content-type"),
+      bytes: Array.from(new Uint8Array(await request.arrayBuffer())),
+    };
+    await gate.promise;
+    world.self.avatarVersion = NEXT;
+    return HttpResponse.json({ avatarVersion: NEXT });
+  };
+  const upload = vi.fn(handleUpload);
+  server.use(http.put("/api/me/avatar", upload));
+  const { user, file, main, header } = await settings();
+  expect(header).toBe(
+    screen.getByRole("button", {
+      name: `アカウントメニュー（${world.self.displayName}）`,
+    }),
+  );
+  expect(header.querySelector("img")?.getAttribute("src")).toContain(OLD);
+  await user.upload(file, png());
+  try {
+    await waitFor(() =>
+      expect(received).toEqual({
+        contentType: "application/octet-stream",
+        bytes: [0x89, 0x50, 0x4e, 0x47],
+      }),
+    );
+    expect(file.hasAttribute("disabled")).toBe(true);
+    expect(
+      within(main)
+        .getByRole("button", { name: REMOVE })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+  } finally {
+    gate.release();
+  }
+  expect(
+    await within(main).findByText("アバター画像を変更しました"),
+  ).toBeDefined();
+  await waitFor(() =>
+    expect(header.querySelector("img")?.getAttribute("src")).toContain(NEXT),
+  );
+  expect(
+    within(main)
+      .getByRole("img", { name: world.self.displayName })
+      .getAttribute("src"),
+  ).toContain(NEXT);
+  expect(upload).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  [422, "VALIDATION_ERROR", "画像を読み取れませんでした"],
+  [
+    409,
+    "CONFLICT",
+    "状態が変わったため、アバター画像を変えられませんでした。読み込み直してからお試しください",
+  ],
+] as const)(
+  "#141 AC-1・AC-2: %i では理由を表示して画像を維持する",
+  async (status, code, message) => {
+    const world = respondProfileWorld({ self: { avatarVersion: OLD } });
+    server.use(
+      http.put("/api/me/avatar", () =>
+        HttpResponse.json({ code, message, fields: ["file"] }, { status }),
+      ),
+    );
+    const { user, file, main } = await settings();
+    await user.upload(file, png());
+    expect(await within(main).findByText(message)).toBeDefined();
+    expect(
+      within(main)
+        .getByRole("img", { name: world.self.displayName })
+        .getAttribute("src"),
+    ).toContain(OLD);
+  },
+);
+
+it.each([true, false])(
+  "#141 AC-3: 再認証の成功時だけ削除する（成功 %s）",
+  async (confirm) => {
+    const world = respondProfileWorld({ self: { avatarVersion: OLD } });
+    const remove = vi.fn(() => {
+      world.self.avatarVersion = null;
+      return new HttpResponse(null, { status: 204 });
+    });
+    server.use(
+      http.delete("/api/me/avatar", remove),
+      http.post("/api/auth/reauthenticate", () =>
+        HttpResponse.json({ reauthenticatedAt: new Date().toISOString() }),
+      ),
+    );
+    const { user, main, header } = await settings();
+    await user.click(within(main).getByRole("button", { name: REMOVE }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "再認証",
+    });
+    expect(within(dialog).getByRole("heading", { level: 2 }).textContent).toBe(
+      "アバター画像の削除の再認証",
+    );
+    if (confirm) {
+      await user.type(
+        within(dialog).getByLabelText("パスワード"),
+        TEST_PASSWORD,
+      );
+      await user.click(within(dialog).getByRole("button", { name: "再認証" }));
+      expect(
+        await within(main).findByText("アバター画像を削除しました"),
+      ).toBeDefined();
+      expect(within(main).queryByRole("button", { name: REMOVE })).toBeNull();
+      expect(header.textContent).toBe(Array.from(world.self.displayName)[0]);
+      expect(header.querySelector("img")).toBeNull();
+      expect(remove).toHaveBeenCalledTimes(1);
+    } else {
+      await user.click(
+        within(dialog).getByRole("button", { name: "キャンセル" }),
+      );
+      expect(
+        await within(main).findByText("再認証を中止しました"),
+      ).toBeDefined();
+      expect(remove).not.toHaveBeenCalled();
+      expect(
+        within(main).getByRole("img", { name: world.self.displayName }),
+      ).toBeDefined();
+    }
+  },
+);
+
+it("#141 AC-1: ヘッダーはプロフィール取得中も失敗時もアカウント名と頭文字を表示する", async () => {
+  const world = respondProfileWorld();
+  const gate = deferred();
+  server.use(
+    http.get("/api/me/profile", async () => {
+      await gate.promise;
+      return HttpResponse.json(
+        { code: "SERVICE_UNAVAILABLE", message: "取得に失敗しました" },
+        { status: 503 },
+      );
+    }),
+  );
+  renderApp("/");
+  const button = await screen.findByRole("button", {
+    name: `アカウントメニュー（${world.self.displayName}）`,
+  });
+  const first = Array.from(world.self.displayName)[0];
+  expect(button.textContent).toBe(first);
+  gate.release();
+  await screen.findByRole("button", { name: /ステータス：\s*取得できません/ });
+  expect(button.textContent).toBe(first);
+  expect(button.querySelector("img")).toBeNull();
+});
+
+it.each([OLD, null])(
+  "#141 AC-1: S-27 に社員の画像または頭文字が出る（版 %s）",
+  async (avatarVersion) => {
+    const employee = member(141, { displayName: "架空社員" });
+    respondProfileWorld({ members: [employee] });
+    server.use(
+      http.get(`/api/users/${employee.id}/profile-card`, () =>
+        HttpResponse.json({
+          userId: employee.id,
+          displayName: employee.displayName,
+          legalName: employee.legalName,
+          department: employee.department,
+          status: employee.status,
+          avatarVersion,
+        }),
+      ),
+    );
+    renderApp("/members");
+    const trigger = await screen.findByRole("button", {
+      name: employee.displayName,
+    });
+    const panelId = trigger.getAttribute("aria-controls");
+    const panel = panelId === null ? null : document.getElementById(panelId);
+    if (panel === null) throw new Error("プロフィールカードを開けません");
+    fireToggle(panel, "open");
+    if (avatarVersion === null) {
+      expect(await within(panel).findByText("架")).toBeDefined();
+    } else {
+      expect(
+        (
+          await within(panel).findByRole("img", { name: employee.displayName })
+        ).getAttribute("src"),
+      ).toContain(avatarVersion);
+    }
+  },
+);

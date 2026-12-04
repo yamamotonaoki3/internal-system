@@ -93,6 +93,7 @@ export function respondProfileDepartment(
         loginId: TEST_USER.loginId,
         displayName: TEST_USER.displayName,
         legalName: "テスト花子",
+        avatarVersion: null,
         email: "testuser_001@example.com",
         extension: null,
         jobTitle: null,

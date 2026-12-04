@@ -52,6 +52,7 @@ function ownProfile(overrides: Partial<OwnProfile> = {}): OwnProfile {
   return {
     id: USER_ID,
     loginId: "testuser_prof_rules",
+    avatarKey: null,
     displayName: "テスト太郎",
     legalNameEncrypted: "v1:AAAAAAAAAAAAAAAA:AAAAAAAAAAAAAAAAAAAAAAAA",
     department: { id: DEPT_ID, name: "[UNIT_TEST]部署" },
@@ -75,6 +76,7 @@ function fakeProfiles(overrides: Record<string, unknown> = {}) {
     })),
     findProfileCard: vi.fn(async () => ({
       id: TARGET_ID,
+      avatarKey: null,
       displayName: "テスト花子",
       legalNameEncrypted: "v1:AAAAAAAAAAAAAAAA:AAAAAAAAAAAAAAAAAAAAAAAA",
       isActive: true,

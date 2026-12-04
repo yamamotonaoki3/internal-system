@@ -77,6 +77,7 @@ export const server = setupServer(
       loginId: "testuser_001",
       displayName: "testuser_001",
       legalName: "テスト花子",
+      avatarVersion: null,
       email: "testuser_001@example.com",
       extension: null,
       jobTitle: null,

@@ -298,6 +298,7 @@ function prepareRefetch() {
       return HttpResponse.json({
         ...FOLDER_OWNER,
         legalName: "testuser_profile",
+        avatarVersion: null,
         email: "testuser_profile@example.com",
         extension: null,
         jobTitle: null,

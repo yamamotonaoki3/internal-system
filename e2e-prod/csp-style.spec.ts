@@ -280,6 +280,7 @@ async function mockLoggedIn(page: Page): Promise<void> {
         loginId: "e2euser_style_997",
         displayName: "テスト一郎",
         legalName: "テスト一郎",
+        avatarVersion: null,
         email: "e2euser_style_997@example.com",
         extension: null,
         jobTitle: null,

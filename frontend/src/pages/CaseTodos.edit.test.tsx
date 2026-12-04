@@ -101,6 +101,7 @@ function renderPage(
         id: String(params.userId),
         displayName: "testuser_149b_card",
         legalName: "テスト本名149B",
+        avatarVersion: null,
         department: null,
         status: { kind: "available", returnAt: null, message: null },
       }),
