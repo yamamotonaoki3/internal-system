@@ -27,7 +27,7 @@ function AvatarImage({
   if (failed) return fallback;
   return (
     <img
-      className="h-full w-full object-contain"
+      className="h-full w-full object-cover"
       src={src}
       alt={alt}
       onError={() => setFailed(true)}

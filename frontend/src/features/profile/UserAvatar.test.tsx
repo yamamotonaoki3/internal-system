@@ -17,6 +17,21 @@ it("#141 AC-1・AC-2: 表示名を代替テキストにし、ID と版を URL �
   ).toBe("/api/users/test%2Favatar/avatar?v=test%2Bversion");
 });
 
+it("#141 AC-1: 画像を丸い枠いっぱいに表示し、枠からはみ出す部分を隠す", () => {
+  render(
+    <UserAvatar
+      userId="testuser_avatar_display"
+      displayName="テスト画像"
+      avatarVersion="test-version"
+      size="lg"
+    />,
+  );
+  const image = screen.getByRole("img", { name: "テスト画像" });
+  expect(image.classList.contains("object-cover")).toBe(true);
+  expect(image.parentElement?.classList.contains("rounded-full")).toBe(true);
+  expect(image.parentElement?.classList.contains("overflow-hidden")).toBe(true);
+});
+
 it("#141 AC-2: 画像が無い場合はサロゲートペアを含めて頭文字だけを出す", () => {
   render(
     <UserAvatar
