@@ -1,4 +1,4 @@
-import { QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, renderHook, screen, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import type { ReactNode } from "react";
@@ -655,35 +655,58 @@ it("#450 AC-3: スレッドの切り替えで前の手動取得を止め、次�
 });
 
 it("#450 AC-3: 拒否を確かめ直す間にセッションが替わったら、古い要求の再試行を案内しない", async () => {
-  const view = setup();
+  const client = newClient();
+  const cached: ThreadRepliesData = {
+    parent: PARENT,
+    replies: [LATEST],
+    olderCursor: "older",
+    joined: true,
+    roomWritable: true,
+    replyBlockedReason: null,
+    caseId: null,
+    caseRoom: false,
+  };
+  const current = { ...cached, replies: [LATEST, NEWEST] };
   const receivingVerification = deferred<void>();
-  const verification = deferred<Response>();
-  view.pollWith(() => {
-    receivingVerification.resolve();
-    return verification.promise;
-  });
+  const verification = deferred<ThreadRepliesData>();
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  server.use(
+    http.get(`/api/messages/${PARENT.id}/replies`, () =>
+      apiErrorResponse(403, "TEST_ERROR", "[UNIT_TEST] 閲覧不可"),
+    ),
+  );
+  const { result } = renderHook(
+    () => {
+      useQuery({
+        queryKey: key,
+        initialData: cached,
+        staleTime: Infinity,
+        queryFn: () => {
+          receivingVerification.resolve();
+          return verification.promise;
+        },
+      });
+      return useLoadOlderReplies(PARENT.id);
+    },
+    { wrapper },
+  );
 
   try {
-    await start(view);
-    await act(async () =>
-      view.older.resolve(
-        apiErrorResponse(403, "TEST_ERROR", "[UNIT_TEST] 閲覧不可"),
-      ),
-    );
+    let loading: Promise<boolean> | undefined;
+    act(() => {
+      loading = result.current.load();
+    });
     await receivingVerification.promise;
     await act(async () => {
-      view.client.removeQueries({ queryKey: authKeys.session, exact: true });
-      verification.resolve(page([NEWEST]));
+      client.removeQueries({ queryKey: authKeys.session, exact: true });
+      verification.resolve(current);
+      expect(await loading).toBe(false);
     });
-    await waitFor(() =>
-      expect(view.client.getMutationCache().getAll().at(-1)?.state.data).toBe(
-        false,
-      ),
-    );
-    expect(await screen.findByText("[UNIT_TEST] 別の人の新着")).toBeDefined();
-    expect(screen.queryByText(/以前の返信を読み込めませんでした/)).toBeNull();
+    expect(client.getQueryData(key)).toEqual(current);
+    expect(result.current.errorMessage).toBeUndefined();
   } finally {
-    view.older.resolve(page([OLDER]));
-    verification.resolve(page([NEWEST]));
+    verification.resolve(current);
   }
 });
