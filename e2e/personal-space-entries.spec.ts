@@ -99,8 +99,9 @@ test("#450 AC-1・AC-3・AC-6: 古い返信を手動で表示し、整理スペ�
   });
   await expect(notice).toHaveCount(2);
   for (const kind of ["メッセージ", "ファイル"]) {
-    const label = main.getByText(`［${kind}］`, { exact: true });
-    const card = main.locator("li").filter({ has: label });
+    const label = page.getByText(`［${kind}］`, { exact: true });
+    const card = main.getByRole("listitem").filter({ has: label });
+    await expect(card).toHaveCount(1);
     await expect(card.getByRole("link")).toHaveCount(0);
     await card
       .getByRole("button", { name: `登録できなくなった${kind}の登録を解除` })
