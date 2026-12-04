@@ -26,9 +26,10 @@ import {
 import { stripExif } from "./exif-strip";
 
 const MARKER = ascii("[UNIT_TEST]GPS");
+const FRAME = new Uint8Array([0xff, 0xc0, 0, 11, 8, 0, 1, 0, 1, 1, 1, 0x11, 0]);
 
-it("#141 AC-2: 添付と共通の処理で、JPEG の最初の画像とスキャン間の画像データだけを残す", () => {
-  const firstScan = buildJpeg().slice(0, -2);
+it("#141 AC-2: アバター用の処理で、JPEG の最初の画像とスキャン間の画像データだけを残す", () => {
+  const firstScan = buildJpeg({ segments: [FRAME] }).slice(0, -2);
   const input = concat(
     firstScan,
     JPEG_APP1_XMP,
@@ -36,13 +37,13 @@ it("#141 AC-2: 添付と共通の処理で、JPEG の最初の画像とスキャ
     JPEG_SCAN,
     ascii("[UNIT_TEST]trailer"),
   );
-  expect(stripExif(input, "image/jpeg")).toEqual(concat(firstScan, JPEG_SCAN));
+  expect(stripExif(input, "image/jpeg", { requireStructure: true })).toEqual(
+    concat(firstScan, JPEG_SCAN),
+  );
 });
 
 describe("#141 AC-2: JPEG のフレームとスキャン", () => {
-  const frame = new Uint8Array([
-    0xff, 0xc0, 0, 11, 8, 0, 1, 0, 1, 1, 1, 0x11, 0,
-  ]);
+  const frame = FRAME;
   const strict = (bytes: Uint8Array) =>
     stripExif(bytes, "image/jpeg", { requireStructure: true });
 
@@ -306,7 +307,14 @@ const vp8x = (flags: number) =>
 
 describe("#141 AC-2: WebP の必須構造", () => {
   const staticImage = buildWebp().slice(12);
-  const lossless = chunk("VP8L", new Uint8Array([0x2f, 0, 0, 0, 0, 1]));
+  // 1×1 の赤を libwebp で可逆圧縮し、ffmpeg で復号できることを確認した。
+  const lossless = chunk(
+    "VP8L",
+    new Uint8Array([
+      0x2f, 0, 0, 0, 0, 0x07, 0x10, 0xfd, 0x8f, 0xfe, 0x07, 0x22, 0xa2, 0xff,
+      0x01,
+    ]),
+  );
   const animation = chunk("ANIM", new Uint8Array(6));
   const frame = (...chunks: Uint8Array[]) =>
     chunk("ANMF", concat(new Uint8Array(16), ...chunks));

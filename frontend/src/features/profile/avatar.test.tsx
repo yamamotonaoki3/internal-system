@@ -1,6 +1,14 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { http, HttpResponse, type HttpResponseResolver } from "msw";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { apiClient } from "../../services/api-client";
 import {
   fireToggle,
   installDomStubs,
@@ -11,6 +19,7 @@ import { TEST_PASSWORD } from "../../test/auth-handlers";
 import { deferred } from "../../test/channel-admin-handlers";
 import { member, respondProfileWorld } from "../../test/profile-handlers";
 import { server } from "../../test/server";
+import { profileKeys } from "./api/query-keys";
 
 const OLD = "01JTESTAVATAR0000000000001";
 const NEXT = "01JTESTAVATAR0000000000002";
@@ -21,11 +30,19 @@ const png = () =>
     type: "image/png",
   });
 let stubs: DomStubs;
+const closeBitmap = vi.fn();
+const readAvatar = vi.fn<(file: File) => Promise<{ close: () => void }>>();
 
 beforeEach(() => {
   stubs = installDomStubs();
+  closeBitmap.mockClear();
+  readAvatar.mockReset().mockResolvedValue({ close: closeBitmap });
+  vi.stubGlobal("createImageBitmap", readAvatar);
 });
-afterEach(() => stubs.restore());
+afterEach(() => {
+  stubs.restore();
+  vi.unstubAllGlobals();
+});
 
 async function settings() {
   const app = renderApp("/profile");
@@ -50,7 +67,136 @@ it("#141 AC-2: 大きすぎる画像と GIF は理由を伝えて送信しない
     await within(main).findByText("2MB 以下の画像を選んでください"),
   ).toBeDefined();
   expect(upload).not.toHaveBeenCalled();
+  expect(readAvatar).not.toHaveBeenCalled();
 });
+
+it.each(["jpg", "png", "webp"])(
+  "#141 AC-2: ブラウザで読めない .%s は送信せず、前の画像を保つ",
+  async (extension) => {
+    const world = respondProfileWorld({ self: { avatarVersion: OLD } });
+    const upload = vi.fn(() => HttpResponse.json({ avatarVersion: NEXT }));
+    server.use(http.put("/api/me/avatar", upload));
+    readAvatar.mockRejectedValueOnce(
+      new DOMException("単体テスト用の復号失敗", "InvalidStateError"),
+    );
+    const { user, file, main } = await settings();
+    const selected = new File(["[UNIT_TEST] decode"], `test.${extension}`);
+    await user.upload(file, selected);
+    expect(
+      await within(main).findByText("画像を読み取れませんでした"),
+    ).toBeDefined();
+    expect(readAvatar).toHaveBeenCalledWith(selected);
+    expect(upload).not.toHaveBeenCalled();
+    expect(file.hasAttribute("disabled")).toBe(false);
+    expect(
+      within(main)
+        .getByRole("img", { name: world.self.displayName })
+        .getAttribute("src"),
+    ).toContain(OLD);
+  },
+);
+
+it("#141 AC-1: 読み込みを確認するまでは送信せず、開いた画像を閉じてから送る", async () => {
+  respondProfileWorld({ self: { avatarVersion: OLD } });
+  const gate = deferred();
+  readAvatar.mockImplementationOnce(async () => {
+    await gate.promise;
+    return { close: closeBitmap };
+  });
+  const upload = vi.fn(() => {
+    expect(closeBitmap).toHaveBeenCalledTimes(1);
+    return HttpResponse.json({ avatarVersion: NEXT });
+  });
+  server.use(http.put("/api/me/avatar", upload));
+  const { user, file, main } = await settings();
+  const selected = png();
+  try {
+    await user.upload(file, selected);
+    expect(readAvatar).toHaveBeenCalledWith(selected);
+    expect(upload).not.toHaveBeenCalled();
+    expect(file.hasAttribute("disabled")).toBe(true);
+    expect(
+      within(main)
+        .getByRole("button", { name: REMOVE })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+  } finally {
+    gate.release();
+  }
+  expect(
+    await within(main).findByText("アバター画像を変更しました"),
+  ).toBeDefined();
+  expect(upload).toHaveBeenCalledTimes(1);
+});
+
+it("#141 AC-1: 読み込み中に画面を離れた場合は、画像を閉じて送信しない", async () => {
+  respondProfileWorld();
+  const gate = deferred();
+  readAvatar.mockImplementationOnce(async () => {
+    await gate.promise;
+    return { close: closeBitmap };
+  });
+  const put = vi.spyOn(apiClient, "put");
+  try {
+    const { user, file } = await settings();
+    await user.upload(file, png());
+    expect(readAvatar).toHaveBeenCalledTimes(1);
+    cleanup();
+    await act(async () => {
+      gate.release();
+      await gate.promise;
+    });
+    expect(closeBitmap).toHaveBeenCalledTimes(1);
+    expect(put).not.toHaveBeenCalled();
+  } finally {
+    gate.release();
+    put.mockRestore();
+  }
+});
+
+it.each([false, true])(
+  "#141 AC-1: 読み込み中に利用者が変わったら、前の画像の結果は使わない（読込失敗 %s）",
+  async (fail) => {
+    const world = respondProfileWorld({ self: { avatarVersion: OLD } });
+    const gate = deferred();
+    readAvatar.mockImplementationOnce(async () => {
+      await gate.promise;
+      if (fail)
+        throw new DOMException("単体テスト用の復号失敗", "InvalidStateError");
+      return { close: closeBitmap };
+    });
+    const put = vi.spyOn(apiClient, "put");
+    try {
+      const { user, file, client, main } = await settings();
+      await user.upload(file, png());
+      expect(readAvatar).toHaveBeenCalledTimes(1);
+      server.use(
+        http.get("/api/me/profile", () =>
+          HttpResponse.json({
+            ...world.self,
+            id: NEXT,
+            loginId: "testuser_avatar_switched",
+            displayName: "アバター切替試験の社員",
+          }),
+        ),
+      );
+      await act(async () =>
+        client.invalidateQueries({ queryKey: profileKeys.me }),
+      );
+      await within(main).findByRole("img", { name: "アバター切替試験の社員" });
+      await act(async () => {
+        gate.release();
+        await gate.promise;
+      });
+      expect(closeBitmap).toHaveBeenCalledTimes(fail ? 0 : 1);
+      expect(put).not.toHaveBeenCalled();
+      expect(within(main).queryByText("画像を読み取れませんでした")).toBeNull();
+    } finally {
+      gate.release();
+      put.mockRestore();
+    }
+  },
+);
 
 it("#141 AC-1: アップロード成功時に設定画面とヘッダーに新しい画像が出る", async () => {
   const world = respondProfileWorld({ self: { avatarVersion: OLD } });

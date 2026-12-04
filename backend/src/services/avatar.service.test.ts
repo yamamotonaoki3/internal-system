@@ -7,6 +7,7 @@ import {
   insertDepartment,
   cleanupRoleTestData,
 } from "../../test/role-fixtures";
+import { withAvatars } from "../db/avatar.repository";
 import { AppError } from "../lib/app-error";
 import { createAvatarService, avatarCleanupJob } from "./avatar.service";
 
@@ -18,6 +19,18 @@ const ACTOR = {
 const NOW = new Date(ACTOR.reauthenticatedAt);
 const OLD = "avatars/01JTESTAVATAR0000000000002";
 const NEXT = "avatars/01JTESTAVATAR0000000000003";
+
+function shortPages(real: R2Bucket): R2Bucket {
+  return new Proxy(real, {
+    get(target, property, receiver) {
+      if (property === "list")
+        return (options: R2ListOptions) =>
+          target.list({ ...options, limit: 2 });
+      const value = Reflect.get(target, property, receiver) as unknown;
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
 
 function fixture() {
   let current: string | null = OLD;
@@ -406,5 +419,127 @@ it("#141 AC-3・U-6: Cron は失敗時刻と回数を更新し、復旧後に古
       .run();
     await ATTACHMENTS.delete([OLD, NEXT]);
     await cleanupRoleTestData();
+  }
+});
+
+it("#141 AC-3・U-6: 予約の削除より後に R2 の書き込みが完了しても、次回の Cron で回収する", async () => {
+  const real = bucket();
+  const userId = await insertUser(
+    "testuser_avatar_late_write",
+    await insertDepartment("アバターの遅延書き込み試験"),
+  );
+  const pendingPut = barrier();
+  const finishPut = barrier();
+  const { run } = avatarCleanupJob();
+  const start = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+  const afterDeadline = new Date(Date.now() + 60_000);
+  let candidate: string | undefined;
+  const reservation = (key: string) =>
+    env.DB.prepare(
+      "SELECT storage_key FROM avatar_cleanup_queue WHERE storage_key = ?",
+    )
+      .bind(key)
+      .first<string>("storage_key");
+  try {
+    await env.DB.prepare("UPDATE users SET avatar_key = ? WHERE id = ?")
+      .bind(OLD, userId)
+      .run();
+    await real.put(OLD, await buildPng());
+    await real.put(NEXT, await buildPng());
+    const input = await uploadOf();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(start);
+    await withAvatars(env, async (repository) => {
+      await repository.reserveUpload(NEXT, "9999-01-01T00:00:00.000Z");
+      const service = createAvatarService(
+        repository,
+        {
+          async put(key, bytes, options) {
+            candidate = key;
+            pendingPut.release();
+            await finishPut.reached;
+            await real.put(key, bytes, options);
+          },
+          get: real.get.bind(real),
+          delete: real.delete.bind(real),
+        },
+        { authorize: vi.fn(async () => {}) },
+      );
+      const outcome = expect(
+        service.upload({ ...ACTOR, userId }, input),
+      ).rejects.toMatchObject({ code: "CONFLICT" });
+      try {
+        await pendingPut.reached;
+        if (!candidate) throw new Error("保存候補のキーがありません");
+        expect(await reservation(candidate)).toBe(candidate);
+        vi.setSystemTime(afterDeadline);
+        await run(env);
+        expect(await reservation(candidate)).toBeNull();
+        expect(await real.head(candidate)).toBeNull();
+      } finally {
+        finishPut.release();
+        await outcome;
+      }
+      if (!candidate) throw new Error("保存候補のキーがありません");
+      expect(await real.head(candidate)).not.toBeNull();
+      await env.DB.prepare("UPDATE users SET is_active = 0 WHERE id = ?")
+        .bind(userId)
+        .run();
+      await run(env);
+      expect(await real.head(candidate)).toBeNull();
+      expect(await repository.findOwnAvatarKey(userId)).toBe(OLD);
+      expect(await real.head(OLD)).not.toBeNull();
+      expect(await real.head(NEXT)).not.toBeNull();
+      expect(await reservation(NEXT)).toBe(NEXT);
+    });
+  } finally {
+    vi.useRealTimers();
+    await env.DB.prepare(
+      "DELETE FROM avatar_cleanup_queue WHERE storage_key IN (?, ?)",
+    )
+      .bind(NEXT, candidate ?? "")
+      .run();
+    await real.delete(candidate ? [OLD, NEXT, candidate] : [OLD, NEXT]);
+    await cleanupRoleTestData();
+  }
+});
+
+it("#141 AC-3・U-6: 次回の照合は続きから始め、アバター以外の保存物は残す", async () => {
+  const real = bucket();
+  const { run } = avatarCleanupJob();
+  const later = "avatars/01JTESTAVATAR0000000000004";
+  const attachment = "attachments/01JTESTAVATAR0000000000005";
+  const afterSweepStart = [
+    "avatars/7ZZZZZZZZZZZZZZZZZZZZZZZZ0",
+    "avatars/7ZZZZZZZZZZZZZZZZZZZZZZZZ1",
+  ];
+  try {
+    const png = await buildPng();
+    for (const key of [OLD, NEXT, later, attachment]) await real.put(key, png);
+    const paginated = { ...env, ATTACHMENTS: shortPages(real) };
+    await run(paginated);
+    expect(await real.head(OLD)).toBeNull();
+    expect(await real.head(NEXT)).toBeNull();
+    expect(await real.head(later)).not.toBeNull();
+    // 先頭側に遅い保存が届き、末尾側に次の周期の実体が増える。
+    await real.put(OLD, png);
+    for (const key of afterSweepStart) await real.put(key, png);
+    await run(paginated);
+    expect(await real.head(later)).toBeNull();
+    expect(await real.head(OLD)).not.toBeNull();
+    for (const key of afterSweepStart)
+      expect(await real.head(key)).not.toBeNull();
+    await run(paginated);
+    expect(await real.head(OLD)).toBeNull();
+    expect(await real.head(attachment)).not.toBeNull();
+  } finally {
+    await real.delete([
+      OLD,
+      NEXT,
+      later,
+      attachment,
+      "maintenance/avatar-cleanup-cursor",
+      ...afterSweepStart,
+    ]);
   }
 });
