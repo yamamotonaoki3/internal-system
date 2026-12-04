@@ -55,6 +55,7 @@ export function member(n: number, overrides: Partial<Member> = {}): Member {
 
 export type ProfileWorld = {
   self: {
+    avatarVersion: string | null;
     displayName: string;
     legalName: string;
     email: string;
@@ -100,6 +101,7 @@ export function respondProfileWorld(
 ): ProfileWorld {
   const world: ProfileWorld = {
     self: {
+      avatarVersion: null,
       displayName: SHELL_USER.displayName,
       legalName: "テスト花子",
       email: "testuser_001@example.com",
@@ -211,6 +213,7 @@ export function respondProfileWorld(
       return HttpResponse.json({
         userId: found.id,
         displayName: found.displayName,
+        avatarVersion: null,
         legalName: found.legalName,
         department: found.department,
         status: found.status,

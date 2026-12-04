@@ -1,5 +1,7 @@
 # 設計書：メッセージの添付
 
+Issue #141 のアバター画像も `readExactBody` で申告どおりの長さを読み、画像の検査・メタデータの除去を共用する。`avatars/` の保存物はアバター画像の定期処理が扱い、添付の掃除は `message_attachments` のキーを対象にする。[アバター画像の設計](avatar.md)
+
 Issue #140（親：#133）。チャンネル・DMの投稿とスレッドの返信に、画像・文書・動画を添付し、見てよい人だけが取得する（S-05・S-06・S-07）。要件は[1-6](../requirements/01-messaging.md)と1-4 AC-5、決定は[decision-register.md](../requirements/decision-register.md)のC-176。コードは書き写さず、ファイル名・関数名で指す。
 
 ## 目的と範囲
@@ -346,7 +348,7 @@ SQLのテンプレートの中の条件は、Strykerが変異を作らない（[
 | ブラウザでの実行 | SVG・HTMLを受け付けない／テキストは`text/plain; charset=utf-8`／`nosniff`／配信の`Content-Security-Policy: default-src 'none'; sandbox`と`Cross-Origin-Resource-Policy: same-origin` |
 | `Content-Disposition`の注入 | 改行・「"」・制御文字を含む名前は保存時に422。配信でも`filename`はASCIIに置き換え、`filename*`はパーセントエンコード |
 | キャッシュ | `Cache-Control: private, no-store`（共通のミドルウェアが`no-store`を含む値を残す） |
-| 位置情報 | JPEG（APP1・APP13）・PNG（`eXIf`・`tEXt`・`zTXt`・`iTXt`）・WebP（`EXIF`・`XMP `）のメタデータを保存前に除く。壊れた画像は422 |
+| 位置情報 | JPEG（最初の SOS より前の APP1・APP13）・PNG（`eXIf`・`tEXt`・`zTXt`・`iTXt`）・WebP（`EXIF`・`XMP `）のメタデータを保存前に除く。添付の JPEG は SOS から入力の末尾までを保存する。壊れた構造を検出した画像は422 |
 | zipによる資源の消費 | エントリ数・展開後のサイズを展開しながら数えて上限を守る |
 | ログ | ファイル名・保存先のキーを出さない |
 

@@ -10,10 +10,14 @@ import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   MP4_BYTES,
+  JPEG_APP1_XMP,
+  JPEG_SCAN,
   TEXT_BYTES,
+  ascii,
   buildJpeg,
   buildPng,
   buildWebp,
+  concat,
 } from "../../test/attachment-files";
 import {
   attachmentTotal,
@@ -181,6 +185,24 @@ describe("#140 AC-1（1-6 AC-3・AC-6）入力の検証（fields）", () => {
 });
 
 describe("#140 AC-1（1-6 AC-5）形式の検査と画像の読み取り", () => {
+  it("#140 AC-1・#141 レビュー2: 添付 JPEG は最初のスキャンから末尾まで main と同じバイト列を保存する", async () => {
+    const trailing = ascii("[UNIT_TEST] attachment JPEG trailer");
+    const laterScans = concat(JPEG_APP1_XMP, JPEG_SCAN, trailing);
+    const original = concat(buildJpeg({ exif: true }).slice(0, -2), laterScans);
+    const expected = concat(buildJpeg().slice(0, -2), laterScans);
+    const response = await upload(
+      "photo.jpg",
+      original.length,
+      bytesOf(original),
+    );
+    expect(response.error).toBeNull();
+    const [key] = await storedKeys();
+    if (!key) throw new Error("添付が保存されていません");
+    const stored = await bucket().get(key);
+    if (!stored) throw new Error("添付の実体がありません");
+    expect(new Uint8Array(await stored.arrayBuffer())).toEqual(expected);
+  });
+
   it('#140 AC-1（1-6 AC-5）: 画像の拡張子で中身が違う（PNG を .jpg）と fields ["file"]・「このファイルの形式は添付できません」で、保存しない', async () => {
     const png = await buildPng();
     const { counter, bucket: wrapped } = bucketWith();

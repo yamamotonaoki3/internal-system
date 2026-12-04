@@ -619,6 +619,7 @@ describe("#130 AC-1（0-4 AC-10・AC-11）GET /api/users/:userId/profile-card", 
       displayName: "テストB一",
       legalName: "テスト本名B一",
       department: { id: deptB, name: "[UNIT_TEST]プロフB開発" },
+      avatarVersion: null,
       status: { kind: "meeting", returnAt: iso(HOUR), message: "テスト会議中" },
     });
   });

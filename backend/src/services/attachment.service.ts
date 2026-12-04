@@ -28,6 +28,7 @@ import { inspectAttachment } from "../lib/attachment-inspection";
 import { parseByteRange } from "../lib/byte-range";
 import { stripExif, type ImageContentType } from "../lib/exif-strip";
 import { createLogger, type Logger } from "../lib/logger/logger";
+import { readExactBody } from "../lib/read-exact-body";
 import { newUlid } from "../lib/ulid";
 import {
   ATTACHMENT_SIZE_LIMITS,
@@ -103,30 +104,6 @@ function bucketOf(env: Env): R2Bucket {
   return env.ATTACHMENTS;
 }
 
-/** 本文を全部読む。Content-Length を超えたら途中で止める */
-async function readAll(
-  body: ReadableStream<Uint8Array> | null,
-  expected: number,
-): Promise<Uint8Array> {
-  const out = new Uint8Array(expected);
-  let total = 0;
-  if (body !== null) {
-    const reader = body.getReader();
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (total + value.length > expected) {
-        await reader.cancel();
-        throw lengthMismatch();
-      }
-      out.set(value, total);
-      total += value.length;
-    }
-  }
-  if (total !== expected) throw lengthMismatch();
-  return out;
-}
-
 export function createAttachmentService(
   env: Env,
   { authorizer }: Dependencies,
@@ -176,7 +153,7 @@ export function createAttachmentService(
     upload: AttachmentUpload,
     contentLength: number,
   ) {
-    const bytes = await readAll(upload.body, contentLength);
+    const bytes = await readExactBody(upload.body, contentLength);
     const inspected = await inspectAttachment(name, bytes);
     if (!inspected.ok || inspected.kind === "video") throw unsupported();
     let stored = bytes;

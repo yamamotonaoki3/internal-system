@@ -11,7 +11,28 @@ import {
   USER_STATUS_KINDS,
   statusMessageSchema,
   userStatusKindSchema,
+  validateAvatarCandidate,
 } from "../../../shared/profile-rules";
+
+describe("#141 AC-2 アバター画像の選択", () => {
+  it.each(["a.jpg", "a.JPEG", "a.png", "a.WeBp"])(
+    "#141 AC-2: %s は上限ちょうどでも受け付ける",
+    (name) =>
+      expect(validateAvatarCandidate({ name, size: 2_000_000 })).toBeNull(),
+  );
+  it.each([0, 2_000_001])("#141 AC-2: %i バイトは拒否する", (size) => {
+    expect(validateAvatarCandidate({ name: "a.png", size })).toBe("size");
+  });
+  it("#141 AC-2: .png の1バイトのファイルは形式とサイズの補助検査を通る", () => {
+    expect(validateAvatarCandidate({ name: "a.png", size: 1 })).toBeNull();
+  });
+  it.each(["a.gif", "a.svg", "a.pdf", "png", "a.png.tmp"])(
+    "#141 AC-2: %s は拒否する",
+    (name) => {
+      expect(validateAvatarCandidate({ name, size: 1 })).toBe("type");
+    },
+  );
+});
 
 describe("#130 AC-2（6-1 AC-3）ステータスの種類", () => {
   it("#130 AC-2（6-1 AC-3）: 種類はちょうど5つ（在席・外出・欠席・休暇・会議中）", () => {

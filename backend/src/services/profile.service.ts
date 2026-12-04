@@ -13,6 +13,7 @@ import {
   type UserStatusKind,
 } from "../../../shared/profile-rules";
 import { AppError } from "../lib/app-error";
+import { avatarVersionOf } from "../lib/avatar-key";
 import type { CursorPayload } from "../lib/cursor";
 import { createLogger } from "../lib/logger/logger";
 import { decryptLegalName } from "../lib/pii-crypto";
@@ -95,10 +96,11 @@ export function createProfileService(
       const own = await profiles.findOwnProfile(actor.userId);
       if (own === null)
         throw new AppError("NOT_FOUND", "利用者が見つかりません");
-      const { legalNameEncrypted, ...rest } = own;
+      const { legalNameEncrypted, avatarKey, ...rest } = own;
       return {
         ...rest,
         legalName: await decrypt(legalNameEncrypted, own.id),
+        avatarVersion: avatarVersionOf(avatarKey),
       };
     },
 
@@ -156,6 +158,7 @@ export function createProfileService(
         userId: card.id,
         displayName: card.displayName,
         legalName: await decrypt(card.legalNameEncrypted, card.id),
+        avatarVersion: avatarVersionOf(card.avatarKey),
         department: card.department,
         status: card.status satisfies UserStatus,
       };

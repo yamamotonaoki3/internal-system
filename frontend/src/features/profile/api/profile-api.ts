@@ -18,6 +18,7 @@ const myProfileSchema = z.object({
   loginId: z.string(),
   displayName: z.string(),
   legalName: z.string(),
+  avatarVersion: z.string().nullable(),
   department: departmentRefSchema.nullable(),
   jobTitle: z.string().nullable(),
   email: z.string(),
@@ -35,6 +36,7 @@ const profileCardSchema = z.object({
   userId: z.string().min(1),
   displayName: z.string(),
   legalName: z.string(),
+  avatarVersion: z.string().nullable(),
   department: departmentRefSchema.nullable(),
   status: userStatusSchema,
 });
@@ -66,4 +68,21 @@ export async function getProfileCard(userId: string): Promise<ProfileCardData> {
     `/users/${encodeURIComponent(userId)}/profile-card`,
   );
   return profileCardSchema.parse(response.data);
+}
+
+const avatarChangeSchema = z.object({ avatarVersion: z.string().min(1) });
+
+export async function uploadMyAvatar(file: File) {
+  const response = await apiClient.put("/me/avatar", file, {
+    headers: { "Content-Type": "application/octet-stream" },
+  });
+  return avatarChangeSchema.parse(response.data);
+}
+
+export async function deleteMyAvatar(): Promise<void> {
+  await apiClient.delete("/me/avatar");
+}
+
+export function avatarUrl(userId: string, version: string): string {
+  return `${apiClient.defaults.baseURL ?? "/api"}/users/${encodeURIComponent(userId)}/avatar?v=${encodeURIComponent(version)}`;
 }

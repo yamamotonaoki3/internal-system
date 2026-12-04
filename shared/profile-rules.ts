@@ -3,6 +3,22 @@
 import { z } from "zod";
 import { noControlCharacters } from "./account-rules";
 
+export const AVATAR_MAX_BYTES = 2_000_000;
+export const AVATAR_CONTENT_TYPES = [
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+] as const;
+
+export function validateAvatarCandidate(file: {
+  name: string;
+  size: number;
+}): "type" | "size" | null {
+  if (!/\.(jpe?g|png|webp)$/i.test(file.name)) return "type";
+  if (file.size < 1 || file.size > AVATAR_MAX_BYTES) return "size";
+  return null;
+}
+
 // 在席・外出・欠席・休暇・会議中（6-1 AC-3）
 export const USER_STATUS_KINDS = [
   "available",

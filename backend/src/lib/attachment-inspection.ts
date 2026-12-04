@@ -6,6 +6,7 @@ import {
   type AttachmentContentType,
   type AttachmentKind,
 } from "../../../shared/attachment-rules";
+import type { ImageContentType } from "./exif-strip";
 import { checkOoxml, type OoxmlExtension } from "./ooxml-check";
 
 export type InspectionResult =
@@ -26,6 +27,17 @@ const isGif = (b: Uint8Array) =>
   startsWith(b, toCodes("GIF87a")) || startsWith(b, toCodes("GIF89a"));
 const isWebp = (b: Uint8Array) =>
   startsWith(b, toCodes("RIFF")) && startsWith(b, toCodes("WEBP"), 8);
+
+export function detectImageContentType(
+  bytes: Uint8Array,
+): ImageContentType | null {
+  if (isJpeg(bytes)) return "image/jpeg";
+  if (isPng(bytes)) return "image/png";
+  if (isGif(bytes)) return "image/gif";
+  if (isWebp(bytes)) return "image/webp";
+  return null;
+}
+
 const isPdf = (b: Uint8Array) => startsWith(b, toCodes("%PDF-"));
 const isMp4 = (b: Uint8Array) => startsWith(b, toCodes("ftyp"), 4);
 const isZip = (b: Uint8Array) => startsWith(b, [0x50, 0x4b, 0x03, 0x04]);

@@ -90,6 +90,7 @@ function respondProfileCards(cards: readonly CardFixture[] = [OTHER_CARD]) {
         );
       return HttpResponse.json({
         ...card,
+        avatarVersion: null,
         department: { id: "testdept_pc243", name: "[UNIT_TEST]部署243" },
         status: { kind: "available", returnAt: null, message: null },
       });

@@ -139,6 +139,7 @@ async function mockApi(page: Page): Promise<void> {
       loginId: "e2euser_md_001",
       displayName: "テスト記法",
       legalName: "テスト記法",
+      avatarVersion: null,
       email: "e2euser_md_001@example.com",
       extension: null,
       jobTitle: null,

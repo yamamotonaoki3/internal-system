@@ -34,6 +34,8 @@ export const AUDIT_ACTIONS = [
   "channel_folder.move",
   "status.proxy_set",
   "profile.display_name_change",
+  "profile.avatar_change",
+  "profile.avatar_delete",
   "channel_request.create",
   "channel_request.approve",
   "channel_request.reject",

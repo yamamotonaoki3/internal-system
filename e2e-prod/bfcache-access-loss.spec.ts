@@ -163,6 +163,7 @@ async function mockApi(page: Page): Promise<Controls> {
       loginId: "e2euser_bfcache342_prod",
       displayName: "テスト戻る",
       legalName: "テスト戻る",
+      avatarVersion: null,
       email: "e2euser_bfcache342_prod@example.com",
       extension: null,
       jobTitle: null,

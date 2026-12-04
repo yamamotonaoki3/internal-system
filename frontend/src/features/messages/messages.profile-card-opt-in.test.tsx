@@ -84,6 +84,7 @@ describe("#243 投稿者のプロフィールカードの opt-in", () => {
           userId: ACTIVE.id,
           displayName: "テスト花子",
           legalName: "テスト本名243花子",
+          avatarVersion: null,
           department: { id: "testdept_pc243", name: "[UNIT_TEST]部署243" },
           status: { kind: "available", returnAt: null, message: null },
         }),

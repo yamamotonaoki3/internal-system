@@ -489,6 +489,7 @@ function holdSidebarResponses(fail: boolean) {
         : HttpResponse.json({
             ...folderSession().user,
             legalName: "testuser_418_profile",
+            avatarVersion: null,
             email: "testuser_418@example.com",
             extension: null,
             jobTitle: null,

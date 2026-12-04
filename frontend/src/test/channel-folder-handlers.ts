@@ -131,6 +131,7 @@ export function respondFolderProfile(
       HttpResponse.json({
         ...user,
         legalName: "testuser_418_profile",
+        avatarVersion: null,
         email: "testuser_418@example.com",
         extension: null,
         jobTitle: null,

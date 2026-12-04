@@ -53,6 +53,7 @@ import {
   attachmentPurgeJob,
 } from "./services/attachment.service";
 import { authCleanupJob } from "./services/auth.service";
+import { avatarCleanupJob } from "./services/avatar.service";
 import { createScheduledHandler } from "./scheduled";
 
 export const app = createApp({
@@ -107,5 +108,6 @@ export default {
     authCleanupJob(withAuth),
     attachmentCleanupJob(),
     attachmentPurgeJob(),
+    avatarCleanupJob(),
   ]),
 } satisfies ExportedHandler<Env>;

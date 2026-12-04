@@ -105,6 +105,7 @@ export const users = sqliteTable(
     loginIdNormalized: text("login_id_normalized").notNull().unique(),
     displayName: text("display_name").notNull(),
     legalName: text("legal_name").notNull(),
+    avatarKey: text("avatar_key"),
     email: text("email").notNull(),
     emailNormalized: text("email_normalized").notNull().unique(),
     emailVerifiedBy: text("email_verified_by").references(
@@ -138,6 +139,22 @@ export const users = sqliteTable(
     ),
     index("users_directory_idx").on(t.departmentId, t.displayName, t.id),
     index("users_display_name_idx").on(t.displayName, t.id),
+  ],
+);
+
+export const avatarCleanupQueue = sqliteTable(
+  "avatar_cleanup_queue",
+  {
+    storageKey: text("storage_key").primaryKey(),
+    readyAt: text("ready_at").notNull(),
+    purgeFailedAt: text("purge_failed_at"),
+    attempts: integer("attempts").notNull().default(0),
+  },
+  (table) => [
+    index("avatar_cleanup_queue_ready_at_idx").on(
+      table.readyAt,
+      table.storageKey,
+    ),
   ],
 );
 

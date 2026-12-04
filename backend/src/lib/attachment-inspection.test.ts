@@ -28,7 +28,26 @@ import {
   buildWebp,
   buildZip,
 } from "../../test/attachment-files";
-import { inspectAttachment } from "./attachment-inspection";
+import {
+  detectImageContentType,
+  inspectAttachment,
+} from "./attachment-inspection";
+
+describe("#141 AC-2・AC-4 画像のバイト列から形式を判定する", () => {
+  it.each([
+    ["image/jpeg", () => buildJpeg()],
+    ["image/png", () => buildPng()],
+    ["image/webp", () => buildWebp()],
+    ["image/gif", () => GIF_BYTES],
+    [null, () => SVG_BYTES],
+    [null, () => PDF_BYTES],
+    [null, () => buildZip([])],
+    [null, () => new Uint8Array()],
+    [null, () => ascii("RIFF")],
+  ] as const)("#141 AC-2・AC-4: 期待する形式は %s", async (type, makeBytes) => {
+    expect(detectImageContentType(await makeBytes())).toBe(type);
+  });
+});
 
 const DOCX =
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document";

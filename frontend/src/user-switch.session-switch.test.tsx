@@ -330,6 +330,7 @@ function respondWorld(initialUser: TestUser | null): World {
         loginId: user.loginId,
         displayName: user.displayName,
         legalName: `${markOf(user)}の氏名`,
+        avatarVersion: null,
         email: `${user.loginId}@example.com`,
         extension: null,
         jobTitle: `${markOf(user)}の役職`,
@@ -1028,6 +1029,7 @@ describe("#418 2-7 AC-1・AC-3: FE-09 S-32 の利用者切り替え", () => {
           return HttpResponse.json({
             ...user,
             legalName: "testuser_418_switch",
+            avatarVersion: null,
             email: "testuser_418_switch@example.com",
             department: FOLDER_DEPARTMENT,
             jobTitle: null,
@@ -1220,6 +1222,7 @@ it.each(["direct", "remove-then-set", "refetch"] as const)(
         return HttpResponse.json({
           ...user,
           legalName: "testuser_419_switch",
+          avatarVersion: null,
           email: "testuser_419_switch@example.com",
           jobTitle: null,
           extension: null,
@@ -1355,6 +1358,7 @@ it("#430 AC-1: T-21 利用者切り替え後、参加中の一覧が出た確定
       return HttpResponse.json({
         ...user,
         legalName: "testuser_430_switch",
+        avatarVersion: null,
         email: "testuser_430_switch@example.com",
         jobTitle: null,
         extension: null,
