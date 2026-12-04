@@ -85,7 +85,7 @@ test("#440 AC-4（AC-1・AC-2）社員の変更はオーナーの一覧に、代
     const row = main.getByRole("row", { name: new RegExp(MEMBER) });
     const status = employee
       .getByRole("banner")
-      .getByRole("button", { name: /ステータス/ });
+      .getByRole("button", { name: /^ステータス：/ });
     await expect(row).toContainText("在席");
     await expect(status).toContainText("在席");
     await Promise.all(
