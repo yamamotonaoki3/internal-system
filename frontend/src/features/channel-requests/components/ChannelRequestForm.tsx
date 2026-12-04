@@ -7,7 +7,11 @@ import { Button } from "../../../components/Button";
 import { SelectField } from "../../../components/SelectField";
 import { TextAreaField } from "../../../components/TextAreaField";
 import { TextField } from "../../../components/TextField";
-import { useMyProfile } from "../../profile";
+import {
+  isTemporaryRefreshError,
+  StatusRefreshNotice,
+  useMyProfile,
+} from "../../profile";
 import { describeError, isApiError } from "../describe-error";
 import { useCreateChannelRequest } from "../hooks/useCreateChannelRequest";
 import {
@@ -130,11 +134,17 @@ function RequestFields({ hasDepartment }: { hasDepartment: boolean }) {
 export function ChannelRequestForm() {
   const profile = useMyProfile();
   if (profile.isPending) return <p role="status">入力欄を準備しています</p>;
-  if (profile.isError)
+  const refreshFailed = isTemporaryRefreshError(profile.error);
+  if (profile.data === undefined || (profile.isError && !refreshFailed))
     return (
       <Alert tone="error" role="alert">
         {describeError(profile.error)}
       </Alert>
     );
-  return <RequestFields hasDepartment={profile.data.department !== null} />;
+  return (
+    <>
+      {refreshFailed && <StatusRefreshNotice />}
+      <RequestFields hasDepartment={profile.data.department !== null} />
+    </>
+  );
 }

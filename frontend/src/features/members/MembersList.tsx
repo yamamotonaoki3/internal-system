@@ -32,7 +32,7 @@ export function MembersList({
   renderMemberAction,
   renderProfileActions,
 }: MembersListProps) {
-  const members = useMembers(departmentId, q);
+  const members = useMembers(departmentId, q, { refreshStatus: true });
   const session = useSession();
   const [target, setTarget] = useState<Member | null>(null);
   const selfId = session.data?.user.id;
