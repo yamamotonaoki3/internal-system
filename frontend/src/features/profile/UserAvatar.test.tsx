@@ -1,5 +1,6 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { expect, it } from "vitest";
+import { apiClient } from "../../services/api-client";
 import { UserAvatar } from "./UserAvatar";
 
 it("#141 AC-1・AC-2: 表示名を代替テキストにし、ID と版を URL に組み込む", () => {
@@ -38,5 +39,54 @@ it("#141 AC-1: 名前を持つボタンでは代替テキストを空にでき�
       decorative
     />,
   );
-  expect(container.querySelector("img")?.getAttribute("alt")).toBe("");
+  const image = container.querySelector("img");
+  if (!image) throw new Error("画像がありません");
+  expect(image.getAttribute("alt")).toBe("");
+  fireEvent.error(image);
+  expect(screen.getByText("テ").getAttribute("aria-hidden")).toBe("true");
+});
+
+it("#141 AC-1: 配信エラーで頭文字に戻り、版や社員が変われば再び画像を読み込む", () => {
+  const avatar = (id: string, version: string) => (
+    <UserAvatar
+      userId={id}
+      displayName="𠮷テスト"
+      avatarVersion={version}
+      size="sm"
+    />
+  );
+  const { rerender } = render(avatar("test1", "version1"));
+  fireEvent.error(screen.getByRole("img", { name: "𠮷テスト" }));
+  expect(screen.queryByRole("img")).toBeNull();
+  expect(screen.getByText("𠮷").getAttribute("aria-hidden")).toBeNull();
+  rerender(avatar("test1", "version2"));
+  const updated = screen.getByRole("img", { name: "𠮷テスト" });
+  expect(updated.getAttribute("src")).toBe(
+    "/api/users/test1/avatar?v=version2",
+  );
+  fireEvent.error(updated);
+  rerender(avatar("test2", "version2"));
+  expect(
+    screen.getByRole("img", { name: "𠮷テスト" }).getAttribute("src"),
+  ).toBe("/api/users/test2/avatar?v=version2");
+});
+
+it("#141 AC-1: 配信の URL はクライアントに設定した API の起点を使う", () => {
+  const original = apiClient.defaults.baseURL;
+  try {
+    apiClient.defaults.baseURL = "/test-api";
+    render(
+      <UserAvatar
+        userId="test"
+        displayName="テスト画像"
+        avatarVersion="version"
+        size="sm"
+      />,
+    );
+    expect(
+      screen.getByRole("img", { name: "テスト画像" }).getAttribute("src"),
+    ).toBe("/test-api/users/test/avatar?v=version");
+  } finally {
+    apiClient.defaults.baseURL = original;
+  }
 });

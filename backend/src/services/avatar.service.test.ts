@@ -48,6 +48,14 @@ function fixture() {
       },
     ),
     recordCleanupFailure: vi.fn(async () => {}),
+    reserveUpload: vi.fn<(key: string, readyAt: string) => Promise<void>>(
+      async () => {},
+    ),
+    expireUnreferencedUpload: vi.fn(
+      async (userId: string, key: string) =>
+        userId === ACTOR.userId && key !== current,
+    ),
+    clearCleanupTarget: vi.fn<(key: string) => Promise<void>>(async () => {}),
   };
   const authorize = vi.fn(async () => {});
   const service = createAvatarService(repository, storage, {
@@ -133,7 +141,17 @@ it("#141 AC-5: 参照先が無ければ R2 へ問い合わせず 404 にする",
   expect(storage.get).not.toHaveBeenCalled();
 });
 
-it("#141 AC-3・U-6: 失敗を表に記録できないときはログを残し、削除の確定を維持する", async () => {
+it("#141 AC-3・U-6: 削除予定の記録に失敗したら参照と保存物を維持する", async () => {
+  const { service, repository, storage, current, files } = fixture();
+  const failure = new Error("unit cleanup scheduling failure");
+  repository.replaceAvatarKey.mockRejectedValueOnce(failure);
+  await expect(service.remove(ACTOR)).rejects.toBe(failure);
+  expect(current()).toBe(OLD);
+  expect(files.has(OLD)).toBe(true);
+  expect(storage.delete).not.toHaveBeenCalled();
+});
+
+it("#141 AC-3・U-6: 再試行時刻を更新できなくても削除予定を解除せず記録する", async () => {
   const { service, repository, storage, current } = fixture();
   const error = vi.spyOn(console, "error").mockImplementation(() => {});
   storage.delete.mockRejectedValueOnce(new Error(`unit object failure ${OLD}`));
@@ -142,11 +160,101 @@ it("#141 AC-3・U-6: 失敗を表に記録できないときはログを残し�
   );
   await expect(service.remove(ACTOR)).resolves.toBeUndefined();
   expect(current()).toBeNull();
+  expect(repository.clearCleanupTarget).not.toHaveBeenCalled();
   expect(error).toHaveBeenCalledTimes(2);
   const logs = JSON.stringify(error.mock.calls);
   expect(logs).toContain("アバター画像の保存物を削除できませんでした");
   expect(logs).toContain("アバター画像の削除再試行を記録できませんでした");
   expect(logs).not.toContain(OLD);
+});
+
+it("#141 AC-1・U-6: 保存前に復旧用の行を用意し、用意できなければ保存しない", async () => {
+  const { service, repository, storage, current } = fixture();
+  const failure = new Error("unit upload reservation failure");
+  repository.reserveUpload.mockRejectedValueOnce(failure);
+  await expect(service.upload(ACTOR, await uploadOf())).rejects.toBe(failure);
+  expect(current()).toBe(OLD);
+  expect(storage.put).not.toHaveBeenCalled();
+  expect(storage.delete).not.toHaveBeenCalled();
+});
+
+it("#141 AC-1・U-6: D1 の確定後に失敗が返っても参照中の画像は消さない", async () => {
+  const { service, repository, storage, current, files } = fixture();
+  const failure = new Error("unit response lost after commit");
+  const commit = repository.replaceAvatarKey.getMockImplementation();
+  if (commit === undefined) throw new Error("試験用の更新処理がありません");
+  repository.replaceAvatarKey.mockImplementationOnce(async (change) => {
+    await commit(change);
+    throw failure;
+  });
+  await expect(service.upload(ACTOR, await uploadOf())).rejects.toBe(failure);
+  const key = storage.put.mock.calls[0]?.[0];
+  expect(current()).toBe(key);
+  expect([...files]).toEqual([OLD, key]);
+  expect(storage.delete).not.toHaveBeenCalled();
+  expect(repository.expireUnreferencedUpload).toHaveBeenCalledWith(
+    ACTOR.userId,
+    key,
+  );
+});
+
+it("#141 AC-1・U-6: 確定を読み直せなければ候補を削除せず再試行の行を維持する", async () => {
+  const { service, repository, storage } = fixture();
+  const failure = new Error("unit database unavailable");
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  repository.expireUnreferencedUpload.mockRejectedValueOnce(failure);
+  repository.replaceAvatarKey.mockRejectedValueOnce(failure);
+  await expect(service.upload(ACTOR, await uploadOf())).rejects.toBe(failure);
+  expect(repository.reserveUpload).toHaveBeenCalledWith(
+    storage.put.mock.calls[0]?.[0],
+    expect.any(String),
+  );
+  expect(storage.delete).not.toHaveBeenCalled();
+  expect(repository.clearCleanupTarget).not.toHaveBeenCalled();
+  const log = JSON.stringify(error.mock.calls);
+  expect(log).toContain("アバター画像の更新結果を確認できませんでした");
+  expect(log).toContain(ACTOR.traceId);
+  expect(log).not.toContain(storage.put.mock.calls[0]?.[0]);
+});
+
+it("#141 AC-3・U-6: R2 の削除が完了するまで削除予定の行を消さない", async () => {
+  const { service, repository, storage, current } = fixture();
+  const reached = barrier();
+  const resume = barrier();
+  storage.delete.mockImplementationOnce(async () => {
+    reached.release();
+    await resume.reached;
+  });
+  const removal = service.remove(ACTOR);
+  await reached.reached;
+  try {
+    expect(current()).toBeNull();
+    expect(repository.clearCleanupTarget).not.toHaveBeenCalled();
+  } finally {
+    resume.release();
+    await removal;
+  }
+  expect(repository.clearCleanupTarget).toHaveBeenCalledWith(OLD);
+});
+
+it("#141 AC-1・U-6: R2 の保存結果が分からないときは予約を残して実体を定期処理に委ねる", async () => {
+  const { service, repository, storage, files, current } = fixture();
+  const failure = new Error("unit lost object storage response");
+  storage.put.mockImplementationOnce(async (key) => {
+    expect(repository.reserveUpload).toHaveBeenCalledWith(
+      key,
+      "2026-12-05T00:00:00.000Z",
+    );
+    files.add(key);
+    throw failure;
+  });
+  await expect(service.upload(ACTOR, await uploadOf())).rejects.toBe(failure);
+  const key = storage.put.mock.calls[0]?.[0];
+  expect(repository.replaceAvatarKey).not.toHaveBeenCalled();
+  expect(repository.clearCleanupTarget).not.toHaveBeenCalled();
+  expect(storage.delete).not.toHaveBeenCalled();
+  expect(current()).toBe(OLD);
+  expect([...files]).toEqual([OLD, key]);
 });
 
 it("#141 AC-1: D1の更新失敗では新しい実体を消して元のエラーを伝える", async () => {
@@ -271,9 +379,9 @@ it("#141 AC-3・U-6: Cron は失敗時刻と回数を更新し、復旧後に古
     await ATTACHMENTS.put(OLD, stored);
     await ATTACHMENTS.put(NEXT, stored);
     await env.DB.prepare(
-      "INSERT INTO avatar_cleanup_queue (storage_key, purge_failed_at, attempts) VALUES (?, ?, 1)",
+      "INSERT INTO avatar_cleanup_queue (storage_key, ready_at, purge_failed_at, attempts) VALUES (?, ?, ?, 1)",
     )
-      .bind(OLD, before)
+      .bind(OLD, before, before)
       .run();
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(NOW);

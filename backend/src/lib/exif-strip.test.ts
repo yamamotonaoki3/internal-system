@@ -27,6 +27,107 @@ import { stripExif } from "./exif-strip";
 
 const MARKER = ascii("[UNIT_TEST]GPS");
 
+it("#141 AC-2: 添付と共通の処理で、JPEG の最初の画像とスキャン間の画像データだけを残す", () => {
+  const firstScan = buildJpeg().slice(0, -2);
+  const input = concat(
+    firstScan,
+    JPEG_APP1_XMP,
+    JPEG_APP13,
+    JPEG_SCAN,
+    ascii("[UNIT_TEST]trailer"),
+  );
+  expect(stripExif(input, "image/jpeg")).toEqual(concat(firstScan, JPEG_SCAN));
+});
+
+describe("#141 AC-2: JPEG のフレームとスキャン", () => {
+  const frame = new Uint8Array([
+    0xff, 0xc0, 0, 11, 8, 0, 1, 0, 1, 1, 1, 0x11, 0,
+  ]);
+  const strict = (bytes: Uint8Array) =>
+    stripExif(bytes, "image/jpeg", { requireStructure: true });
+
+  it("マーカーの埋め草を読み飛ばし、画像内の最後の再開マーカーを保存する", () => {
+    const jpeg = buildJpeg({
+      segments: [concat(new Uint8Array([0xff]), frame)],
+    });
+    const bytes = concat(
+      jpeg.slice(0, -2),
+      new Uint8Array([0xff, 0xd7, 1]),
+      jpeg.slice(-2),
+    );
+    expect(strict(bytes)).toEqual(bytes);
+  });
+
+  it.each([
+    [
+      "フレームの幅がゼロ",
+      () => {
+        const segment = frame.slice();
+        segment[8] = 0;
+        return buildJpeg({ segments: [segment] });
+      },
+    ],
+    [
+      "フレームの成分数と長さが不一致",
+      () => {
+        const segment = frame.slice();
+        segment[9] = 2;
+        return buildJpeg({ segments: [segment] });
+      },
+    ],
+    [
+      "エントロピー符号化データが無い",
+      () => {
+        const jpeg = buildJpeg({ segments: [frame] });
+        return concat(jpeg.slice(0, -7), jpeg.slice(-2));
+      },
+    ],
+  ])("%s JPEG を拒否する", (_, build) => {
+    expect(() => strict(build())).toThrow("JPEG の構造が壊れています");
+  });
+});
+
+describe("#141 AC-2: PNG のヘッダーとデータ", () => {
+  it.each([
+    [
+      "IHDR が2つある",
+      (png: Uint8Array) => concat(png.slice(0, 33), png.slice(8)),
+    ],
+    [
+      "幅がゼロ",
+      (png: Uint8Array) => {
+        const bytes = png.slice();
+        bytes[19] = 0;
+        return bytes;
+      },
+    ],
+    [
+      "高さがゼロ",
+      (png: Uint8Array) => {
+        const bytes = png.slice();
+        bytes[23] = 0;
+        return bytes;
+      },
+    ],
+    [
+      "IDAT にデータが無い",
+      (png: Uint8Array) =>
+        concat(
+          png.slice(0, 33),
+          new Uint8Array(4),
+          ascii("IDAT"),
+          new Uint8Array(4),
+          png.slice(-12),
+        ),
+    ],
+  ])("%s PNG を拒否する", async (_, change) => {
+    const png = change(await buildPng());
+    expect(() =>
+      stripExif(png, "image/png", { requireStructure: true }),
+    ).toThrow("PNG の構造が壊れています");
+  });
+});
+
 describe("#140 AC-1 Exif の除去", () => {
   it("#140 AC-1: JPEG の APP1（Exif）を除き、ほかのセグメントと画像の本体はそのまま残す", async () => {
     const result = await stripExif(buildJpeg({ exif: true }), "image/jpeg");
@@ -202,6 +303,60 @@ const chunk = (type: string, data: Uint8Array) =>
   );
 const vp8x = (flags: number) =>
   chunk("VP8X", new Uint8Array([flags, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+
+describe("#141 AC-2: WebP の必須構造", () => {
+  const staticImage = buildWebp().slice(12);
+  const lossless = chunk("VP8L", new Uint8Array([0x2f, 0, 0, 0, 0, 1]));
+  const animation = chunk("ANIM", new Uint8Array(6));
+  const frame = (...chunks: Uint8Array[]) =>
+    chunk("ANMF", concat(new Uint8Array(16), ...chunks));
+  const verify = (bytes: Uint8Array) =>
+    stripExif(bytes, "image/webp", { requireStructure: true });
+
+  it.each([
+    ["可逆圧縮", riff(lossless)],
+    [
+      "アニメーション",
+      riff(vp8x(2), animation, frame(staticImage), frame(lossless)),
+    ],
+  ])("#141 AC-2: %s の画像チャンクを保つ", (_, bytes) => {
+    expect(verify(bytes)).toEqual(bytes);
+  });
+
+  it.each([
+    ["画像より後ろに VP8X がある", riff(staticImage, vp8x(0))],
+    [
+      "VP8X の長さが不足する",
+      riff(chunk("VP8X", new Uint8Array(9)), staticImage),
+    ],
+    ["画像チャンクが複数ある", riff(staticImage, lossless)],
+    ["空のフレーム", riff(vp8x(2), animation, frame())],
+    ["ANIM なし", riff(vp8x(2), frame(staticImage))],
+    ["ANIM が重複", riff(vp8x(2), animation, animation, frame(staticImage))],
+    [
+      "ANIM の長さが不足する",
+      riff(vp8x(2), chunk("ANIM", new Uint8Array(5)), frame(staticImage)),
+    ],
+    [
+      "アニメーションに静止画が紛れている",
+      riff(vp8x(2), animation, frame(staticImage), staticImage),
+    ],
+    ["VP8 に必要な署名がない", riff(chunk("VP8 ", new Uint8Array(12)))],
+    ["VP8 にヘッダーだけがある", riff(chunk("VP8 ", staticImage.slice(8, 18)))],
+    ["VP8L に必要な署名がない", riff(chunk("VP8L", new Uint8Array(6)))],
+    ["VP8L にヘッダーだけがある", riff(chunk("VP8L", lossless.slice(8, 13)))],
+    [
+      "フレームの VP8L の署名が不正",
+      riff(vp8x(2), animation, frame(chunk("VP8L", new Uint8Array(6)))),
+    ],
+    [
+      "VP8L の版が不正",
+      riff(chunk("VP8L", new Uint8Array([0x2f, 0, 0, 0, 0x20, 1]))),
+    ],
+  ])("#141 AC-2: %s 場合は拒否する", (_, bytes) => {
+    expect(() => verify(bytes)).toThrow("WebP の構造が壊れています");
+  });
+});
 
 const brokenName = async (run: () => unknown) => {
   try {

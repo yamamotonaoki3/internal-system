@@ -6,10 +6,13 @@ import {
   buildPng,
   buildPngWithText,
   buildWebp,
+  concat,
   FAKE_EXIF_TIFF,
   GIF_BYTES,
   includesBytes,
   JPEG_APP13,
+  JPEG_APP1_XMP,
+  JPEG_SCAN,
   PDF_BYTES,
   PNG_SIGNATURE,
   SVG_BYTES,
@@ -33,6 +36,9 @@ import { insertDepartment } from "../../test/role-fixtures";
 const PATH = "/api/me/avatar";
 const ULID = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
 const GPS = "[UNIT_TEST]GPS-35.0000N";
+const JPEG_FRAME = new Uint8Array([
+  0xff, 0xc0, 0, 11, 8, 0, 1, 0, 1, 1, 1, 0x11, 0,
+]);
 let context: ProfileContext;
 let selfId: string;
 let otherId: string;
@@ -107,7 +113,10 @@ describe("#141 アバター画像の設定と削除", () => {
       () =>
         buildPngWithText([{ type: "tEXt", keyword: "Location", text: GPS }]),
     ],
-    ["image/jpeg", () => buildJpeg({ exif: true, segments: [JPEG_APP13] })],
+    [
+      "image/jpeg",
+      () => buildJpeg({ exif: true, segments: [JPEG_APP13, JPEG_FRAME] }),
+    ],
     ["image/webp", () => buildWebp({ exif: true, xmp: true })],
   ] as const)(
     "#141 AC-1・AC-2: %s は中身で判定し位置情報を除いて保存する",
@@ -127,6 +136,93 @@ describe("#141 アバター画像の設定と削除", () => {
       expect(
         includesBytes(new Uint8Array(await object.arrayBuffer()), ascii(GPS)),
       ).toBe(false);
+    },
+  );
+
+  it.each([
+    ["末尾の架空データ", ascii("[UNIT_TEST]avatar-trailer")],
+    ["2枚目の画像", buildJpeg({ exif: true, segments: [JPEG_FRAME] })],
+  ])("#141 AC-2: JPEG は %s を保存せず最初の EOI で切る", async (_, tail) => {
+    const first = buildJpeg({ segments: [JPEG_FRAME] });
+    expect((await upload(concat(first, tail))).status).toBe(200);
+    const [key] = await keys();
+    if (key === undefined) throw new Error("保存した画像がありません");
+    const object = await bucket().get(key);
+    expect(await object?.arrayBuffer()).toEqual(new Uint8Array(first).buffer);
+  });
+
+  it("#141 AC-2: JPEG のスキャン間の APP1・APP13 を除き、画像のデータを保つ", async () => {
+    const firstScan = buildJpeg({ segments: [JPEG_FRAME] }).slice(0, -2);
+    const stuffedAndRestart = new Uint8Array([0xff, 0, 0xd9, 0xff, 0xd0, 1]);
+    const beforeMetadata = concat(firstScan, stuffedAndRestart);
+    const bytes = concat(beforeMetadata, JPEG_APP1_XMP, JPEG_APP13, JPEG_SCAN);
+    expect((await upload(bytes)).status).toBe(200);
+    const [key] = await keys();
+    if (key === undefined) throw new Error("保存した画像がありません");
+    const object = await bucket().get(key);
+    expect(await object?.arrayBuffer()).toEqual(
+      new Uint8Array(concat(beforeMetadata, JPEG_SCAN)).buffer,
+    );
+  });
+
+  it.each([
+    ["JPEG の SOF なし", () => buildJpeg()],
+    [
+      "JPEG の EOI なし",
+      () => buildJpeg({ segments: [JPEG_FRAME] }).slice(0, -2),
+    ],
+    [
+      "JPEG の SOS なし",
+      () =>
+        concat(new Uint8Array([0xff, 0xd8]), JPEG_FRAME, JPEG_SCAN.slice(-2)),
+    ],
+    [
+      "PNG の IHDR なし",
+      async () => concat(PNG_SIGNATURE, (await buildPng()).slice(33)),
+    ],
+    [
+      "PNG の IDAT なし",
+      async () => {
+        const png = await buildPng();
+        return concat(png.slice(0, 33), png.slice(-12));
+      },
+    ],
+    ["PNG の IEND なし", async () => (await buildPng()).slice(0, -12)],
+    ["WebP の RIFF ヘッダーだけ", () => ascii("RIFF\x04\0\0\0WEBP")],
+    ["WebP の VP8 が空", () => ascii("RIFF\x0c\0\0\0WEBPVP8 \0\0\0\0")],
+    [
+      "WebP の VP8X だけ",
+      () => {
+        const bytes = buildWebp({ exif: true }).slice(0, 30);
+        new DataView(bytes.buffer).setUint32(4, 22, true);
+        return bytes;
+      },
+    ],
+    ["WebP の VP8L が空", () => ascii("RIFF\x0c\0\0\0WEBPVP8L\0\0\0\0")],
+    [
+      "WebP のアニメーション用 VP8X だけ",
+      () => {
+        const bytes = buildWebp({ exif: true }).slice(0, 30);
+        new DataView(bytes.buffer).setUint32(4, 22, true);
+        bytes[20] = 2;
+        return bytes;
+      },
+    ],
+  ] as const)(
+    "#141 AC-2: %s は拒否し、もとの参照と保存物を保つ",
+    async (_, invalid) => {
+      const original = await buildPng();
+      expect((await upload(original)).status).toBe(200);
+      const [key] = await keys();
+      if (key === undefined) throw new Error("保存した画像がありません");
+      const rejected = await upload(await invalid());
+      expect(rejected.status).toBe(422);
+      expect(await rejected.json()).toMatchObject({ fields: ["file"] });
+      expect(await keyOf(selfId)).toBe(key);
+      expect(await keys()).toEqual([key]);
+      expect(await (await bucket().get(key))?.arrayBuffer()).toEqual(
+        new Uint8Array(original).buffer,
+      );
     },
   );
 

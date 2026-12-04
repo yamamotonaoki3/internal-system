@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { http, HttpResponse, type HttpResponseResolver } from "msw";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
@@ -79,6 +79,16 @@ it("#141 AC-1: アップロード成功時に設定画面とヘッダーに新�
     }),
   );
   expect(header.querySelector("img")?.getAttribute("src")).toContain(OLD);
+  const initialImage = header.querySelector("img");
+  if (!initialImage) throw new Error("ヘッダーの画像がありません");
+  fireEvent.error(initialImage);
+  expect(header.querySelector("img")).toBeNull();
+  expect(header.textContent).toBe(Array.from(world.self.displayName)[0]);
+  expect(
+    screen.getByRole("button", {
+      name: `アカウントメニュー（${world.self.displayName}）`,
+    }),
+  ).toBe(header);
   await user.upload(file, png());
   try {
     await waitFor(() =>
