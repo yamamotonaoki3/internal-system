@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { Link } from "react-router";
 import { beforeEach, expect, it } from "vitest";
 import {
@@ -6,9 +6,15 @@ import {
   discardAndLeave,
   renderLeaveGuard,
 } from "../../test/leave-guard-harness";
-import { message, respondReplies, ROOM_ID } from "../../test/message-handlers";
+import {
+  message,
+  reply as makeReply,
+  respondReplies,
+  ROOM_ID,
+} from "../../test/message-handlers";
 import { respondThreadReadOnly } from "../../test/thread-handlers";
 import { respondSelf, SELF } from "../../test/thread-harness";
+import { authKeys } from "../auth";
 import { ThreadPane, useThreadParam } from "./index";
 
 const a = message(1, { body: "[E2E_TEST]親A" });
@@ -90,4 +96,53 @@ it("#245 AC-4・AC-5 T-24c: 切り替えを破棄で進めると、元の返信�
   );
   expect(window.localStorage.getItem(draftKey(a.id))).toBeNull();
   expect(window.localStorage.getItem(roomDraft)).toContain("[E2E_TEST]部屋");
+  await user.click(close());
+  expect(document.activeElement).toBe(opener("スレッドB"));
 });
+
+it.each(["閉じる", "切り替える"])(
+  "#245 AC-1・AC-5: 投稿済みの返信を編集中にスレッドを%s場合も確認する",
+  async (action) => {
+    respondReplies({
+      parent: a,
+      replies: [
+        makeReply(a, 1, {
+          body: "[E2E_TEST]自分の返信",
+          author: { id: SELF.id, displayName: SELF.displayName },
+        }),
+      ],
+    });
+    const { client, user, router } = renderLeaveGuard(<Threads />);
+    act(() => {
+      client.setQueryData(authKeys.session, {
+        user: SELF,
+        permissions: [],
+        mustChangePassword: false,
+        reauthenticatedAt: null,
+      });
+    });
+    await user.click(opener("スレッドA"));
+    await user.click(
+      await within(pane()).findByRole("button", { name: "編集" }),
+    );
+    const edit = within(pane()).getByRole("textbox", {
+      name: "メッセージの編集",
+    });
+    await user.type(edit, "の変更");
+    expect(await reply()).toHaveProperty("value", "");
+    const actionButton = action === "閉じる" ? close() : opener("スレッドB");
+    await user.click(actionButton);
+    await user.click(await continueEditing());
+    expect(edit).toHaveProperty("value", "[E2E_TEST]自分の返信の変更");
+    expect(router.state.location.search).toBe(`?thread=${a.id}`);
+
+    await user.click(actionButton);
+    await user.click(await discardAndLeave());
+    expect(router.state.location.search).toBe(
+      action === "閉じる" ? "" : `?thread=${b.id}`,
+    );
+    expect(
+      screen.queryByRole("textbox", { name: "メッセージの編集" }),
+    ).toBeNull();
+  },
+);

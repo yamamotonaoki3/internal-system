@@ -132,11 +132,13 @@ testWithSeed(
       exact: true,
     });
     await roomInput.fill("[E2E_TEST]部屋の書きかけ");
-    const opener = page
-      .getByRole("log", { name: "メッセージ一覧" })
-      .getByRole("listitem")
-      .filter({ hasText: PARENT })
-      .getByRole("button", { name: /^返信/ });
+    const openThread = (text: string) =>
+      page
+        .getByRole("log", { name: "メッセージ一覧" })
+        .getByRole("listitem")
+        .filter({ hasText: text })
+        .getByRole("button", { name: /^返信/ });
+    const opener = openThread(PARENT);
     const pane = page.getByRole("region", { name: "スレッド", exact: true });
     const reply = pane.getByRole("textbox", { name: "返信", exact: true });
     const close = pane.getByRole("button", {
@@ -157,5 +159,19 @@ testWithSeed(
       await expect(opener).toBeFocused();
       await expect(roomInput).toHaveValue("[E2E_TEST]部屋の書きかけ");
     }
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const otherOpener = openThread("[E2E_TEST]親3の新しいスレッド");
+    await opener.click();
+    await reply.fill("[E2E_TEST]切り替え前の返信");
+    await otherOpener.click();
+    await discard(page).click();
+    await expect(pane.getByRole("heading", { name: "スレッド" })).toBeFocused();
+    await expect(
+      pane.getByText("[E2E_TEST]親3の新しいスレッド", { exact: true }),
+    ).toBeVisible();
+    await close.click();
+    await expect(pane).toHaveCount(0);
+    await expect(otherOpener).toBeFocused();
   },
 );

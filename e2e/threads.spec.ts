@@ -359,6 +359,14 @@ test("#137 AC-1（1-4 AC-3）⑥: 返信の下書きはスレッドごとに端�
       (key) => window.localStorage.getItem(key),
       draftKey(parentId),
     );
+  const reloadWithDraft = async () => {
+    const handled = page.waitForEvent("dialog").then(async (dialog) => {
+      await dialog.accept();
+      return dialog.type();
+    });
+    const [type] = await Promise.all([handled, page.reload()]);
+    expect(type).toBe("beforeunload");
+  };
 
   // P2 を開いて書く。書きかけは P2 のキーだけに保存される
   await rowWith(page, TEXT_P2)
@@ -382,11 +390,23 @@ test("#137 AC-1（1-4 AC-3）⑥: 返信の下書きはスレッドごとに端�
   await expect(page).toHaveURL(new RegExp(`/channels/${C01}\\?thread=${P2}$`));
   await expect(replyBox(page)).toHaveValue("[E2E_TEST]P2の書きかけ");
 
-  // ?thread= だけを P3 に替えると、P3 の入力欄は空で始まり、P2 の書きかけは混ざらない
-  await rowWith(page, TEXT_P3)
-    .getByRole("button", { name: /^返信 1 件/ })
-    .click();
+  // 返信の変更があると、同じ部屋のスレッド切り替えでも確認する。
+  const openP3 = rowWith(page, TEXT_P3).getByRole("button", {
+    name: /^返信 1 件/,
+  });
+  await openP3.click();
+  await expect(leave).toBeVisible();
+  await leave.getByRole("button", { name: "編集を続ける" }).click();
+  await expect(leave).toHaveCount(0);
+  await expect(page).toHaveURL(new RegExp(`\\?thread=${P2}$`));
+  await expect(replyBox(page)).toHaveValue("[E2E_TEST]P2の書きかけ");
+
+  // 再読み込みで下書きを復元し、その値を基準にして別のスレッドへ移る。
+  await reloadWithDraft();
+  await expect(replyBox(page)).toHaveValue("[E2E_TEST]P2の書きかけ");
+  await openP3.click();
   await expect(page).toHaveURL(new RegExp(`\\?thread=${P3}$`));
+  await expect(leave).toHaveCount(0);
   await expect(replyLog(page)).toContainText("[E2E_TEST]返信3のAから");
   await expect(replyBox(page)).toHaveValue("");
   await replyBox(page).fill("[E2E_TEST]P3の書きかけ");
@@ -395,6 +415,8 @@ test("#137 AC-1（1-4 AC-3）⑥: 返信の下書きはスレッドごとに端�
     .toContain("[E2E_TEST]P3の書きかけ");
 
   // P2 に戻すと、P2 の書きかけが戻る。P3 の書きかけは P3 に残る
+  await reloadWithDraft();
+  await expect(replyBox(page)).toHaveValue("[E2E_TEST]P3の書きかけ");
   await rowWith(page, TEXT_P2)
     .getByRole("button", { name: /^返信 1 件/ })
     .click();

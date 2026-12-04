@@ -4,6 +4,7 @@ import {
   caseRequestItem,
   CANDIDATE,
   CLIENT_A,
+  DEPT_DEV,
   DEPT_SALES,
   failPost,
   respondChoices,
@@ -35,7 +36,7 @@ function Form({
   return (
     <CaseRequestForm
       clients={[CLIENT_A]}
-      departments={[DEPT_SALES]}
+      departments={[DEPT_SALES, DEPT_DEV]}
       userId={USER_ID}
       draft={draft}
       resubmit={resubmit}
@@ -78,6 +79,33 @@ function requestToResubmit() {
 
 const removeCandidate = () =>
   screen.getByRole("button", { name: `${CANDIDATE.displayName}を外す` });
+
+it("#245 AC-2: 再申請で担当部署を選び直して元に戻すと、確認なしで離れ、説明の下書きが残る", async () => {
+  respondSimilar(false);
+  const saved = JSON.stringify({ body: BODY, updatedAt: Date.now() });
+  window.localStorage.setItem(KEY, saved);
+  const source = caseRequestItem("245", {
+    status: "rejected",
+    description: BODY,
+    departments: [
+      { ...DEPT_SALES, isActive: true },
+      { ...DEPT_DEV, isActive: true },
+    ],
+  });
+  const { user } = renderLeaveGuard(<Form resubmit={source} />);
+  const sales = screen.getByRole("checkbox", { name: DEPT_SALES.name });
+  const development = screen.getByRole("checkbox", { name: DEPT_DEV.name });
+  expect(sales).toHaveProperty("checked", true);
+  expect(development).toHaveProperty("checked", true);
+
+  await user.click(sales);
+  await user.click(leaveLink());
+  await user.click(await continueEditing());
+  await user.click(sales);
+  await user.click(leaveLink());
+  await screen.findByRole("heading", { name: "別の画面です" });
+  expect(window.localStorage.getItem(KEY)).toBe(saved);
+});
 
 it("#245 AC-2 T-10b: 候補を外して足し直したとき、順番の違いだけでは確認しない", async () => {
   respondChoices();
