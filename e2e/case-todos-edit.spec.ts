@@ -175,6 +175,11 @@ test("#149 AC-1・AC-2 149-B 5-4 AC-7・AC-8・AC-12: 題名の変更が別の�
     await expect(dialog.getByText(`最新の内容：${SECOND_TITLE}`)).toBeVisible();
     b.allowConflict.on = false;
     await dialog.getByRole("button", { name: "キャンセル" }).click();
+    const leave = b.page.getByRole("dialog", {
+      name: "入力した内容は失われます",
+    });
+    await expect(leave).toBeVisible();
+    await leave.getByRole("button", { name: "破棄して離れる" }).click();
     await expect(dialog).toHaveCount(0);
 
     // 4. member が TODO を消す → 両方の一覧と進捗（区画とヘッダー）から消える

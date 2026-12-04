@@ -708,15 +708,18 @@ describe("#134 AC-1（改訂1 の軽微5 ③・C-170(5)）投稿の下書きと�
     expect(window.localStorage.length).toBe(0);
   });
 
-  it("#134 AC-1（C-170(5)）: 編集欄に書きかけがあっても、離脱の確認（beforeunload）の対象にしない", async () => {
-    respondMessages([mine(1, "[E2E_TEST]元の本文")]);
-    const { user } = renderRoom();
-    const box = await openEdit(user, "[E2E_TEST]元の本文");
-    await user.type(box, "追記");
-    const event = new Event("beforeunload", { cancelable: true });
-    window.dispatchEvent(event);
-    expect(event.defaultPrevented).toBe(false);
-  });
+  it.each([false, true])(
+    "#245 AC-1・AC-2（U-3 A）: 編集欄に変更がある場合だけ再読み込み前に確認する（変更 %s）",
+    async (dirty) => {
+      respondMessages([mine(1, "[E2E_TEST]元の本文")]);
+      const { user } = renderRoom();
+      const box = await openEdit(user, "[E2E_TEST]元の本文");
+      if (dirty) await user.type(box, "追記");
+      const event = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(dirty);
+    },
+  );
 
   it("#134 AC-1（改訂1 の軽微5 ③）: 編集を保存しても、投稿の入力欄の書きかけと端末の下書きを変えない", async () => {
     respondMessages([mine(1, "[E2E_TEST]元の本文")]);

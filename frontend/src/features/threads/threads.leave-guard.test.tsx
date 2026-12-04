@@ -1,0 +1,93 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import { Link } from "react-router";
+import { beforeEach, expect, it } from "vitest";
+import {
+  continueEditing,
+  discardAndLeave,
+  renderLeaveGuard,
+} from "../../test/leave-guard-harness";
+import { message, respondReplies, ROOM_ID } from "../../test/message-handlers";
+import { respondThreadReadOnly } from "../../test/thread-handlers";
+import { respondSelf, SELF } from "../../test/thread-harness";
+import { ThreadPane, useThreadParam } from "./index";
+
+const a = message(1, { body: "[E2E_TEST]親A" });
+const b = message(2, { body: "[E2E_TEST]親B" });
+const draftKey = (parent: string) =>
+  `internal-system:draft:v1:${SELF.id}:thread:${ROOM_ID}:${parent}`;
+const pane = () => screen.getByRole("region", { name: "スレッド" });
+const opener = (name: string) => screen.getByRole("link", { name });
+const close = () =>
+  within(pane()).getByRole("button", { name: "スレッドを閉じる" });
+const reply = () => within(pane()).findByRole("textbox", { name: "返信" });
+
+function Threads() {
+  const { parentMessageId } = useThreadParam();
+  return (
+    <>
+      <Link to={`?thread=${a.id}`}>スレッドA</Link>
+      <Link to={`?thread=${b.id}`}>スレッドB</Link>
+      {parentMessageId !== null && (
+        <ThreadPane parentMessageId={parentMessageId} />
+      )}
+    </>
+  );
+}
+
+beforeEach(() => {
+  respondSelf();
+  respondThreadReadOnly();
+  respondReplies({ parent: a, replies: [] });
+  respondReplies({ parent: b, replies: [] });
+});
+
+it("#245 AC-4・AC-5 T-24: 返信を続けると閉じるボタンへ戻り、破棄すると開いたリンクへ戻る", async () => {
+  const { user } = renderLeaveGuard(<Threads />);
+  await user.click(opener("スレッドA"));
+  await user.type(await reply(), "[[E2E_TEST]返信");
+  await user.click(close());
+  await user.click(await continueEditing());
+  expect(document.activeElement).toBe(close());
+  expect(await reply()).toHaveProperty("value", "[E2E_TEST]返信");
+  await user.click(close());
+  await user.click(await discardAndLeave());
+  await waitFor(() =>
+    expect(screen.queryByRole("region", { name: "スレッド" })).toBeNull(),
+  );
+  expect(document.activeElement).toBe(opener("スレッドA"));
+  expect(window.localStorage.getItem(draftKey(a.id))).toBeNull();
+});
+
+it("#245 AC-4 T-24b: 変更なしで切り替えた後に閉じると、現在のスレッドを開いたリンクへ戻る", async () => {
+  const { user } = renderLeaveGuard(<Threads />);
+  await user.click(opener("スレッドA"));
+  await reply();
+  await user.click(opener("スレッドB"));
+  await reply();
+  await user.click(close());
+  expect(document.activeElement).toBe(opener("スレッドB"));
+});
+
+it("#245 AC-4・AC-5 T-24c: 切り替えを破棄で進めると、元の返信の下書きだけを消す", async () => {
+  const roomDraft = `internal-system:draft:v1:${SELF.id}:room:${ROOM_ID}`;
+  window.localStorage.setItem(
+    roomDraft,
+    JSON.stringify({ body: "[E2E_TEST]部屋", updatedAt: Date.now() }),
+  );
+  const { user, router } = renderLeaveGuard(<Threads />);
+  await user.click(opener("スレッドA"));
+  await user.type(await reply(), "[[E2E_TEST]返信");
+  await user.click(opener("スレッドB"));
+  await user.click(await continueEditing());
+  expect(document.activeElement).toBe(opener("スレッドB"));
+  expect(router.state.location.search).toBe(`?thread=${a.id}`);
+  expect(await reply()).toHaveProperty("value", "[E2E_TEST]返信");
+  await user.click(opener("スレッドB"));
+  await user.click(await discardAndLeave());
+  expect(router.state.location.search).toBe(`?thread=${b.id}`);
+  expect(document.activeElement).toBe(
+    within(pane()).getByRole("heading", { name: "スレッド" }),
+  );
+  expect(window.localStorage.getItem(draftKey(a.id))).toBeNull();
+  expect(window.localStorage.getItem(roomDraft)).toContain("[E2E_TEST]部屋");
+});
