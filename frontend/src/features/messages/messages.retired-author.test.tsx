@@ -143,14 +143,18 @@ describe("#238 AC-1 無効な投稿者に「退職者」を併記する", () => 
 });
 
 describe("#238 AC-2 無効な投稿者の名前から、プロフィールカード・「DMを送る」を出さない", () => {
-  it("#238 AC-2（退行防止。今も通る）: 退職者の行に、ボタン・リンクがなく、「DMを送る」もない", async () => {
+  it("#238 AC-2: 退職者の行のボタンは整理スペースへの登録だけで、プロフィールや DM の入口はない", async () => {
     respondMessages([
       message(1, { author: RETIRED, body: "[E2E_TEST]元社員の投稿" }),
     ]);
     renderRoom();
     const log = await screen.findByRole("log");
     await within(log).findByText("[E2E_TEST]元社員の投稿");
-    expect(within(log).queryAllByRole("button")).toEqual([]);
+    expect(within(log).getAllByRole("button")).toEqual([
+      within(log).getByRole("button", {
+        name: `${RETIRED.displayName}の投稿を整理スペースに登録`,
+      }),
+    ]);
     expect(within(log).queryAllByRole("link")).toEqual([]);
     expect(log.textContent).not.toMatch(/DM ?を送る/);
     expect(log.querySelector("[popover]")).toBeNull();
@@ -173,9 +177,12 @@ describe("#238 AC-3 有効な投稿者の表示は変わらない", () => {
     expect(activeItem?.textContent).toContain(ACTIVE.displayName);
     expect(activeItem?.textContent).not.toContain("退職者");
     expect(activeItem?.querySelector("time")).not.toBeNull();
-    expect(within(activeItem as HTMLElement).queryAllByRole("button")).toEqual(
-      [],
-    );
+    const row = within(activeItem as HTMLElement);
+    expect(row.getAllByRole("button")).toEqual([
+      row.getByRole("button", {
+        name: `${ACTIVE.displayName}の投稿を整理スペースに登録`,
+      }),
+    ]);
   });
 
   it("#238 AC-3: 既定の isActive（真）の投稿者のみの一覧には、「退職者」が一切出ない", async () => {

@@ -2,6 +2,7 @@ import { Link } from "react-router";
 import type { PersonalItem } from "../../../../../shared/personal-space-rules";
 import { Button } from "../../../components/Button";
 import { RowActionsMenu } from "../../../components/RowActionsMenu";
+import { ATTACHMENT_ONLY_LABEL } from "../../../constants/message-labels";
 import { useFolderDesktop } from "../../../hooks/useFolderDesktop";
 import { formatMessageTime } from "../../../utils/format-time";
 import { personalItemLink } from "../item-link";
@@ -19,9 +20,17 @@ const statusLabels = {
   archived: { text: "アーカイブされました", qualifier: "アーカイブ済みの" },
 };
 
+function kindOf(item: PersonalItem): string {
+  return item.targetType === "message" &&
+    item.sourceStatus === "available" &&
+    item.display.isReply
+    ? "返信"
+    : kindNames[item.targetType];
+}
+
 function displayOf(
   item: Extract<PersonalItem, { sourceStatus: "available" }>,
-): { name: string; action: string; detail?: string } {
+): { name: string; action: string; detail?: string; preview?: string } {
   switch (item.targetType) {
     case "channel":
       return {
@@ -46,6 +55,11 @@ function displayOf(
         name: item.display.roomName,
         action: item.display.isReply ? "返信へ移動" : "元の場所へ移動",
         detail: `${item.display.authorDisplayName}・${formatMessageTime(item.display.createdAt)}`,
+        preview:
+          item.display.excerpt ||
+          (!item.display.hasBody && item.display.hasAttachments
+            ? ATTACHMENT_ONLY_LABEL
+            : undefined),
       };
     case "file":
       return {
@@ -68,12 +82,7 @@ export function PersonalItemCard({
   onRemove: () => void;
 }) {
   const desktop = useFolderDesktop();
-  const kind =
-    item.targetType === "message" &&
-    item.sourceStatus === "available" &&
-    item.display.isReply
-      ? "返信"
-      : kindNames[item.targetType];
+  const kind = kindOf(item);
   const content = item.sourceStatus === "available" ? displayOf(item) : null;
   const status =
     item.sourceStatus === "available" ? null : statusLabels[item.sourceStatus];
@@ -88,6 +97,7 @@ export function PersonalItemCard({
             {content.detail !== undefined && (
               <p className="text-sm text-text-muted">{content.detail}</p>
             )}
+            {content.preview !== undefined && <p>{content.preview}</p>}
             <Link
               className="inline-flex min-h-11 items-center text-primary underline md:min-h-10"
               to={personalItemLink(item.destination)}

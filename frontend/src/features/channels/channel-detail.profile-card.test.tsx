@@ -282,6 +282,12 @@ describe("#243 S-05 の投稿者のプロフィールカード", () => {
         name: "テスト元社員",
       }),
     ).toBeNull();
+    const registerName = `${RETIRED.displayName}の投稿を整理スペースに登録`;
+    expect(
+      within(retiredRow).getAllByRole("button", {
+        name: registerName,
+      }),
+    ).toHaveLength(1);
     expect(
       within(retiredRow)
         .queryAllByRole("button")
@@ -289,6 +295,7 @@ describe("#243 S-05 の投稿者のプロフィールカード", () => {
           const label =
             button.getAttribute("aria-label") ?? button.textContent ?? "";
           return (
+            label !== registerName &&
             !/返信/.test(label) &&
             !label.startsWith("リアクションを付ける") &&
             !label.startsWith("付けた人") &&

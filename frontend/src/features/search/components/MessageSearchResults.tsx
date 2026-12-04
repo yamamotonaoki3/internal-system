@@ -5,6 +5,7 @@
 import { Link } from "react-router";
 import { Button } from "../../../components/Button";
 import { ATTACHMENT_ONLY_LABEL, formatMessageTime } from "../../messages";
+import { RegisterToPersonalSpaceButton } from "../../personal-space";
 import type { MessageSearchConditions } from "../api/query-keys";
 import type { MessageSearchItem } from "../api/search-api";
 import { useMessageSearch } from "../hooks/useMessageSearch";
@@ -37,6 +38,17 @@ function MatchedAttachmentNames({
           </li>
         ))}
       </ul>
+      <div className="mt-2 flex flex-wrap gap-1 wrap-anywhere">
+        {attachments.map((attachment) => (
+          <RegisterToPersonalSpaceButton
+            key={attachment.id}
+            targetType="file"
+            targetId={attachment.id}
+            targetLabel={attachment.name}
+            showTargetLabel
+          />
+        ))}
+      </div>
     </div>
   );
 }
@@ -103,6 +115,11 @@ export function MessageSearchResults({
                   keyword={conditions.q}
                 />
               )}
+              <RegisterToPersonalSpaceButton
+                targetType="message"
+                targetId={item.messageId}
+                targetLabel={`${item.author.displayName}の${item.parentMessageId === null ? "投稿" : "返信"}`}
+              />
             </li>
           ))}
         </ul>

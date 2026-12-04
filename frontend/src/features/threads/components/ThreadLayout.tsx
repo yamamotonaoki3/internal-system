@@ -27,7 +27,8 @@ export function ThreadLayout({
   publication,
   children,
 }: ThreadLayoutProps) {
-  const { parentMessageId } = useThreadParam();
+  const { parentMessageId, focusMessageId, markedAttachmentId } =
+    useThreadParam();
   // 開いていても開いていなくても同じ構造を返す。構造が変わると、React が本体（一覧・入力欄）を作り直し、開いた要素・スクロール位置・入力中の状態を失う
   return (
     <div className="mx-auto flex max-w-6xl flex-col gap-4 md:flex-row md:items-start">
@@ -35,6 +36,8 @@ export function ThreadLayout({
       {parentMessageId !== null && (
         <ThreadPane
           parentMessageId={parentMessageId}
+          focusMessageId={focusMessageId}
+          markedAttachmentId={markedAttachmentId}
           roomId={roomId}
           retiredAuthorIds={retiredAuthorIds}
           onReplied={onReplied}

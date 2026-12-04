@@ -1,8 +1,8 @@
 // スレッドの返信を、2秒ごとに「最後のID以降」で取り足す（EP-1-07。部屋と同じ取り方）。
 // 返信は Query のキャッシュだけに持つ。親と「返信できない理由」は、応答のたびに最新に置き換える（親の削除・編集が2秒以内に届く）。
 // 返信が0件のあいだは、最新の一覧を取り直す。続きがある（hasMore）間は待たずに続けて取る。
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { focusManager, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useMemo } from "react";
 import {
   fetchLatestReplies,
   fetchRepliesAfter,
@@ -10,6 +10,7 @@ import {
   type ThreadRepliesPage,
 } from "../api/message-api";
 import { messageKeys } from "../api/query-keys";
+import { MESSAGE_POLL_INTERVAL_MS } from "../polling";
 import {
   catchUpMessages,
   messagePollingOptions,
@@ -20,6 +21,7 @@ export type ThreadRepliesData = {
   parent: RoomMessage;
   /** ID昇順 */
   replies: RoomMessage[];
+  olderCursor?: string | null;
   replyBlockedReason: ThreadRepliesPage["replyBlockedReason"];
   joined: boolean;
   roomWritable: boolean;
@@ -36,7 +38,7 @@ export function useThreadReplies(parentMessageId: string) {
     [parentMessageId],
   );
   useRefetchWhenVisible(queryKey);
-  return useQuery({
+  const thread = useQuery({
     queryKey,
     queryFn: async (): Promise<ThreadRepliesData> => {
       const current = queryClient.getQueryData<ThreadRepliesData>(queryKey);
@@ -45,6 +47,7 @@ export function useThreadReplies(parentMessageId: string) {
         return {
           parent: latest.parent,
           replies: latest.items,
+          olderCursor: latest.olderCursor,
           replyBlockedReason: latest.replyBlockedReason,
           joined: latest.joined,
           roomWritable: latest.roomWritable,
@@ -59,6 +62,7 @@ export function useThreadReplies(parentMessageId: string) {
       return {
         parent: lastPage?.parent ?? current.parent,
         replies: messages,
+        olderCursor: current.olderCursor,
         // 理由なし（null）も有効な値。?? で前の値に戻さない
         replyBlockedReason:
           lastPage === undefined
@@ -72,5 +76,24 @@ export function useThreadReplies(parentMessageId: string) {
       };
     },
     ...messagePollingOptions,
+    refetchInterval: false,
   });
+  useEffect(() => {
+    // キャッシュを更新しても次回の定期取得の時刻が動かないようにする。
+    const timer = window.setInterval(() => {
+      const state = queryClient.getQueryState(queryKey);
+      if (
+        state === undefined ||
+        !focusManager.isFocused() ||
+        messagePollingOptions.refetchInterval({ state }) === false
+      )
+        return;
+      void queryClient.refetchQueries(
+        { queryKey, type: "active", exact: true },
+        { cancelRefetch: false },
+      );
+    }, MESSAGE_POLL_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+  }, [queryClient, queryKey]);
+  return thread;
 }
