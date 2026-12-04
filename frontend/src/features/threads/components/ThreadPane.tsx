@@ -3,8 +3,10 @@
 // 参加者として最新の返信が表示されたら、スレッドの既読を送る（参加していない公開チャンネルでは ThreadReplies が知らせない）。
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, type RefObject } from "react";
+import { useLocation } from "react-router";
 import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
+import { useQueryNavigationOpener } from "../../leave-guard";
 import {
   ThreadReplies,
   type AttachmentPublicationConfig,
@@ -38,21 +40,22 @@ function OpenThreadPane({
   openerRef,
 }: ThreadPaneProps & { openerRef: RefObject<HTMLElement | null> }) {
   const { close } = useThreadParam();
+  const location = useLocation();
+  const takeOpener = useQueryNavigationOpener();
   const queryClient = useQueryClient();
   const read = useMarkThreadRead(parentMessageId);
   const headingRef = useRef<HTMLHeadingElement>(null);
+  const opened = useRef(false);
 
   // 開いた要素を覚えて、見出しへフォーカスを移す（外部の DOM のフォーカスとの同期）
   useEffect(() => {
-    const active = document.activeElement;
-    // StrictMode で同じ見出しにフォーカス済みなら、開いた要素の記録を保つ。
-    if (active !== headingRef.current)
-      openerRef.current =
-        active instanceof HTMLElement && active !== document.body
-          ? active
-          : null;
+    if (opened.current) return;
+    opened.current = true;
+    const active = takeOpener?.(location) ?? document.activeElement;
+    openerRef.current =
+      active instanceof HTMLElement && active !== document.body ? active : null;
     headingRef.current?.focus();
-  }, [openerRef]);
+  }, [location, openerRef, takeOpener]);
 
   function handleClose() {
     // ルーターは同期で離脱を判定する。止めた場合は閉じるボタンを覚える。

@@ -10,10 +10,12 @@ import {
   type ReactNode,
 } from "react";
 import {
+  createPath,
   useBlocker,
   useLocation,
   type Blocker,
   type BlockerFunction,
+  type Location,
 } from "react-router";
 import { LeaveConfirmDialog } from "./components/LeaveConfirmDialog";
 import {
@@ -35,6 +37,12 @@ type ConfirmationWait = {
   resolve: (leave: boolean) => void;
   locationKey: string;
   focus?: () => void;
+};
+
+type QueryNavigationOpener = {
+  originKey: string;
+  destination: string;
+  element: HTMLElement;
 };
 
 // ログアウトの 401（自動）と、確認を済ませた手動ログアウトの移動先。ここへの移動では止めない（下書きは残す）
@@ -59,6 +67,7 @@ export function LeaveGuardProvider({ children }: { children: ReactNode }) {
   const [logoutWaiting, setLogoutWaiting] = useState(false);
   // 遷移を止めたときにフォーカスのあった要素。確認を閉じたら、そこへ戻す
   const opener = useRef<Element | null>(null);
+  const queryNavigationOpener = useRef<QueryNavigationOpener | null>(null);
   const afterClose = useRef<(() => void) | null>(null);
   // proceed・reset を呼んだ後、描画に反映されるまでの間は、もう一度呼ばない（素早い2回押し）
   // 処理した blocker のオブジェクト。新しい blocked は別のオブジェクトなので、印に引きずられない
@@ -80,6 +89,7 @@ export function LeaveGuardProvider({ children }: { children: ReactNode }) {
             ),
       );
       if (targets.size === 0) return false;
+      queryNavigationOpener.current = null;
       blockedGuards.current = targets;
       setBlockedGuardCount(targets.size);
       opener.current = document.activeElement;
@@ -117,16 +127,55 @@ export function LeaveGuardProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const settleBlocker = useCallback(
-    (action: "proceed" | "reset") => {
+    (action: "proceed" | "reset" | "discard") => {
       const latest = canSettleBlocker();
       if (latest === null || latest.state !== "blocked") return false;
       settledBlocker.current = latest;
-      if (action === "proceed") latest.proceed();
-      else latest.reset();
+      if (action === "reset") {
+        latest.reset();
+        return true;
+      }
+      if (action === "discard") {
+        const target = opener.current;
+        if (
+          latest.location.pathname === location.pathname &&
+          latest.location.search !== location.search &&
+          isFocusable(target)
+        ) {
+          // PUSH の再開時はルーターが新しいキーを作るので、移動先の URL で照合する。
+          queryNavigationOpener.current = {
+            originKey: location.key,
+            destination: createPath(latest.location),
+            element: target,
+          };
+        }
+        for (const guard of [...blockedGuards.current]) guard.discard();
+      }
+      latest.proceed();
       return true;
     },
-    [canSettleBlocker],
+    [canSettleBlocker, location.key, location.pathname, location.search],
   );
+
+  const takeQueryNavigationOpener = useCallback((at: Location) => {
+    const pending = queryNavigationOpener.current;
+    if (
+      pending === null ||
+      pending.originKey === at.key ||
+      pending.destination !== createPath(at)
+    ) {
+      return null;
+    }
+    queryNavigationOpener.current = null;
+    return isFocusable(pending.element) ? pending.element : null;
+  }, []);
+
+  useEffect(() => {
+    // 移動先の子が起点を受け取れるよう、子の初期化の後で未使用の起点を片付ける。
+    const pending = queryNavigationOpener.current;
+    if (pending !== null && pending.originKey !== location.key)
+      queryNavigationOpener.current = null;
+  }, [location.key]);
 
   const register = useCallback((guard: Guard) => {
     guards.current.add(guard);
@@ -236,15 +285,12 @@ export function LeaveGuardProvider({ children }: { children: ReactNode }) {
       settleLogout(true);
       return;
     }
-    // 判定が通らないときは、下書きも消さない
-    if (canSettleBlocker() === null) return;
-    for (const guard of [...blockedGuards.current]) guard.discard();
-    settleBlocker("proceed");
+    settleBlocker("discard");
   };
 
   const value = useMemo<LeaveGuardContextValue>(
-    () => ({ register, hasChanges, confirmLeave }),
-    [register, hasChanges, confirmLeave],
+    () => ({ register, hasChanges, confirmLeave, takeQueryNavigationOpener }),
+    [register, hasChanges, confirmLeave, takeQueryNavigationOpener],
   );
 
   return (

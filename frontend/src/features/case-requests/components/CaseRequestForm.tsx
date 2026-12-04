@@ -9,6 +9,7 @@ import {
   useForm,
   useWatch,
   type FieldError,
+  type FormState,
   type UseFormSetError,
 } from "react-hook-form";
 import {
@@ -102,14 +103,28 @@ const candidatesOf = (item: CaseRequestItem | null): CandidateUser[] =>
     displayName,
   }));
 
-function candidatesDiffer(
-  candidates: readonly CandidateUser[],
+function selectionDiffers(
+  ids: readonly string[],
   baseline: ReadonlySet<string>,
 ): boolean {
-  return (
-    candidates.length !== baseline.size ||
-    candidates.some(({ id }) => !baseline.has(id))
+  return ids.length !== baseline.size || ids.some((id) => !baseline.has(id));
+}
+
+function formFieldsDiffer(
+  departmentIds: readonly string[],
+  {
+    defaultValues,
+    dirtyFields,
+  }: Pick<FormState<CaseRequestFormValues>, "defaultValues" | "dirtyFields">,
+): boolean {
+  const otherFieldsChanged = Object.entries(dirtyFields).some(
+    ([field, changed]) => field !== "departmentIds" && changed === true,
   );
+  // 部署は選び直すと並び順が変わる。離脱の判定は、選択された ID の集合で行う。
+  const baseline = new Set(
+    defaultValues?.departmentIds?.filter((id) => id !== undefined),
+  );
+  return otherFieldsChanged || selectionDiffers(departmentIds, baseline);
 }
 
 /** 送る本文。納期が空なら送らない（納期なし）。再申請のときだけ元の申請の ID を付ける */
@@ -192,23 +207,28 @@ export function CaseRequestForm({
     reset,
     setError,
     setFocus,
-    formState: { errors, isDirty, isSubmitting },
+    formState: { defaultValues, dirtyFields, errors, isSubmitting },
   } = useForm<CaseRequestFormValues>({
     resolver: zodResolver(caseRequestFormSchema),
     defaultValues:
       resubmit === null ? blankValues(draft.initialBody) : valuesOf(resubmit),
   });
+  const [clientId, title, dueDate, departmentIds] = useWatch({
+    control,
+    name: ["clientId", "title", "dueDate", "departmentIds"],
+  });
   useLeaveGuard({
-    isDirty: isDirty || candidatesDiffer(candidates, baselineCandidateIds),
+    isDirty:
+      formFieldsDiffer(departmentIds, { defaultValues, dirtyFields }) ||
+      selectionDiffers(
+        candidates.map(({ id }) => id),
+        baselineCandidateIds,
+      ),
     onDiscard: () => {
       draft.discard();
       reset();
     },
     focus: () => setFocus("title"),
-  });
-  const [clientId, title, dueDate] = useWatch({
-    control,
-    name: ["clientId", "title", "dueDate"],
   });
   const similar = useSimilarTitle(
     useSettledValue(clientId, SIMILAR_DELAY_MS),

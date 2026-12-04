@@ -1,5 +1,6 @@
 // 離脱の確認の提供元（LeaveGuardProvider）と、見張り・ログアウトの確認の呼び出し側をつなぐ Context。
 import { createContext } from "react";
+import type { Location } from "react-router";
 
 /** 変更のある入力欄が登録する見張り */
 export type Guard = {
@@ -20,6 +21,8 @@ export type LeaveGuardContextValue = {
   hasChanges: () => boolean;
   /** 確認を出し、離れてよいか（破棄して離れる）を返す。確認の待ち中・離脱の確認の表示中は、すぐ false */
   confirmLeave: (options?: ConfirmLeaveOptions) => Promise<boolean>;
+  /** 破棄を選んでクエリが変わったとき、移動先に起点の要素を一度だけ渡す */
+  takeQueryNavigationOpener: (location: Location) => HTMLElement | null;
 };
 
 // 提供元がないとき（ルーターなしのテストなど）は null。離脱の確認だけが働かない

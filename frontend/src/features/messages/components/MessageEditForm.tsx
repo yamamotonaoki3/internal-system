@@ -61,6 +61,7 @@ export function MessageEditForm({
       setMentions([...originalMentions]);
     },
     focus: () => setFocus("body"),
+    searchParam: parentMessageId == null ? undefined : "thread",
   });
 
   const onSubmit = async (values: MessageFormValues) => {
