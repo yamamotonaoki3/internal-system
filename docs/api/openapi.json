@@ -10275,7 +10275,9 @@
                   "authorDisplayName",
                   "createdAt",
                   "isReply",
-                  "excerpt"
+                  "excerpt",
+                  "hasBody",
+                  "hasAttachments"
                 ],
                 "additionalProperties": false,
                 "properties": {
@@ -10302,7 +10304,15 @@
                   },
                   "excerpt": {
                     "type": "string",
-                    "description": "閲覧できる投稿の本文の先頭80コードポイント。続きがあるときは末尾に「…」を付ける。本文がないときは空文字。"
+                    "description": "書式を除いた本文の先頭80コードポイント。続きがあるときは末尾に「…」を付ける。本文がない場合や、書式を除くと文字が残らない場合は空文字。"
+                  },
+                  "hasBody": {
+                    "type": "boolean",
+                    "description": "書式を除く前に、空白だけではない本文があるか。"
+                  },
+                  "hasAttachments": {
+                    "type": "boolean",
+                    "description": "削除されていない添付があるか。"
                   }
                 }
               },

@@ -26,6 +26,7 @@ function isAccessError(error: unknown): boolean {
 }
 
 function rejectTransientBlock(block: QueryWriteBlock | null): void {
+  if (block?.reason === "fetching") throw new Error(REFRESH_FAILURE);
   if (block?.reason === "error" && !isAccessError(block.error))
     throw new Error(REFRESH_FAILURE, { cause: block.error });
 }
@@ -51,9 +52,11 @@ async function handleReadFailure(
   throw new Error(LOAD_FAILURE, { cause });
 }
 
+type LoadMode = "manual" | "automatic";
+
 /** 古い返信を1ページだけ取得し、最新の返信と取得状態を保って足す。 */
 export function useLoadOlderReplies(parentMessageId: string): {
-  load: () => Promise<boolean>;
+  load: (mode?: LoadMode) => Promise<boolean>;
   loading: boolean;
   errorMessage: string | undefined;
 } {
@@ -72,7 +75,13 @@ export function useLoadOlderReplies(parentMessageId: string): {
 
   const { mutateAsync, isPending, error } = useMutation({
     retry: false,
-    mutationFn: async (signal: AbortSignal): Promise<boolean> => {
+    mutationFn: async ({
+      signal,
+      mode,
+    }: {
+      signal: AbortSignal;
+      mode: LoadMode;
+    }): Promise<boolean> => {
       const key = messageKeys.thread(parentMessageId);
       const filter = { queryKey: key, exact: true };
       const before = findQueryWriteBlock(queryClient, key, {
@@ -96,8 +105,16 @@ export function useLoadOlderReplies(parentMessageId: string): {
       }
       if (!isCurrent()) return false;
 
-      // 進行中の取得は古い返信を足す前の一覧を持つため、その応答が後から上書きしないようにする。
-      await queryClient.cancelQueries(filter);
+      if (mode === "manual") {
+        // 手動の操作では、古い返信を足す前の一覧で上書きされるのを防ぐ。
+        await queryClient.cancelQueries(filter);
+      } else if (queryClient.getQueryState(key)?.fetchStatus === "fetching") {
+        // 次のページを自動で読むときは新着取得の完了を待ち、反映を繰り返し遅らせない。
+        await queryClient.refetchQueries(
+          { ...filter, type: "active" },
+          { cancelRefetch: false },
+        );
+      }
       let written = false;
       const block = setQueryDataUnlessBlocked<ThreadRepliesData>(
         queryClient,
@@ -118,21 +135,24 @@ export function useLoadOlderReplies(parentMessageId: string): {
     },
   });
 
-  const load = useCallback(() => {
-    if (active.current !== null) return active.current.promise;
-    const controller = new AbortController();
-    // エラーは Mutation の状態から画面に出す。自動の読み進めはここで止める。
-    const promise = mutateAsync(controller.signal)
-      .then(
-        (written) => written,
-        () => false,
-      )
-      .finally(() => {
-        if (active.current?.controller === controller) active.current = null;
-      });
-    active.current = { controller, promise };
-    return promise;
-  }, [mutateAsync]);
+  const load = useCallback(
+    (mode: LoadMode = "manual") => {
+      if (active.current !== null) return active.current.promise;
+      const controller = new AbortController();
+      // エラーは Mutation の状態から画面に出す。自動の読み進めはここで止める。
+      const promise = mutateAsync({ signal: controller.signal, mode })
+        .then(
+          (written) => written,
+          () => false,
+        )
+        .finally(() => {
+          if (active.current?.controller === controller) active.current = null;
+        });
+      active.current = { controller, promise };
+      return promise;
+    },
+    [mutateAsync],
+  );
 
   return { load, loading: isPending, errorMessage: error?.message };
 }

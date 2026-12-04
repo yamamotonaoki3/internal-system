@@ -133,7 +133,9 @@ function displaySql(): SQL {
     WHEN 'case' THEN json_object('caseNumber', k.case_number, 'title', k.title)
     WHEN 'message' THEN json_object('roomName', ${roomName}, 'roomKind', ${roomKind},
       'authorDisplayName', m.sender_display_name, 'createdAt', m.created_at,
-      'isReply', json(CASE WHEN m.parent_message_id IS NOT NULL THEN 'true' ELSE 'false' END))
+      'isReply', json(CASE WHEN m.parent_message_id IS NOT NULL THEN 'true' ELSE 'false' END),
+      'hasAttachments', json(CASE WHEN EXISTS (SELECT 1 FROM message_attachments ma
+        WHERE ma.message_id = m.id AND ma.deleted_at IS NULL) THEN 'true' ELSE 'false' END))
     WHEN 'file' THEN json_object('name', a.original_name, 'roomName', ${roomName}, 'roomKind', ${roomKind}) END`;
 }
 

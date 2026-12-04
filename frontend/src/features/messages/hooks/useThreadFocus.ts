@@ -46,7 +46,7 @@ export function useThreadFocus({
   focusMessageId: string | undefined;
   markedAttachmentId: string | undefined;
   data: ThreadRepliesData | undefined;
-  load: () => Promise<boolean>;
+  load: (mode: "automatic") => Promise<boolean>;
 }): ThreadFocus {
   const client = useQueryClient();
   const rowRef = useRef<HTMLLIElement>(null);
@@ -64,7 +64,7 @@ export function useThreadFocus({
         const current = client.getQueryData<ThreadRepliesData>(key);
         if (current?.olderCursor == null || findTarget(current, focusMessageId))
           return;
-        if (!(await load())) return;
+        if (!(await load("automatic"))) return;
       }
       if (active) setCappedId(focusMessageId);
     }

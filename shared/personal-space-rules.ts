@@ -66,6 +66,8 @@ const availableTarget = z.discriminatedUnion("targetType", [
       createdAt: z.iso.datetime(),
       isReply: z.boolean(),
       excerpt: z.string(),
+      hasBody: z.boolean(),
+      hasAttachments: z.boolean(),
     }),
     destination: messageDestination,
   }),

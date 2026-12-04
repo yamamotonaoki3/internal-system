@@ -46,11 +46,13 @@ function CaseRow({ item, keyword }: { item: CaseSearchItem; keyword: string }) {
           <CaseTodoProgress progress={item.progress} />
         </span>
       </p>
-      <RegisterToPersonalSpaceButton
-        targetType="case"
-        targetId={item.id}
-        targetLabel={`案件「${item.title}」`}
-      />
+      {item.isParticipant && (
+        <RegisterToPersonalSpaceButton
+          targetType="case"
+          targetId={item.id}
+          targetLabel={`案件「${item.title}」`}
+        />
+      )}
     </li>
   );
 }

@@ -5,6 +5,7 @@ import {
   FOLDER_NAME_TAKEN_MESSAGE,
   folderNameKey,
 } from "../../../shared/folder-name-rules";
+import { isBlankMessageBody } from "../../../shared/message-rules";
 import {
   PERSONAL_TARGET_TYPES,
   PERSONAL_UNFILED,
@@ -76,10 +77,8 @@ const itemRowSchema = z.object({
 
 const EXCERPT_LENGTH = 80;
 
-function messageExcerpt(storedBody: string): string {
-  const text = toSearchText(fromStoredBody(storedBody))
-    .replace(/\s+/gu, " ")
-    .trim();
+function messageExcerpt(body: string): string {
+  const text = toSearchText(body).replace(/\s+/gu, " ").trim();
   const characters = Array.from(text);
   return characters.length > EXCERPT_LENGTH
     ? `${characters.slice(0, EXCERPT_LENGTH).join("")}…`
@@ -89,12 +88,17 @@ function messageExcerpt(storedBody: string): string {
 function itemOf(row: unknown) {
   const { storedBody, ...item } = itemRowSchema.parse(row);
   const display = item.display === null ? null : JSON.parse(item.display);
+  const body = storedBody === null ? null : fromStoredBody(storedBody);
   return personalItemSchema.parse({
     ...item,
     display:
-      storedBody === null
+      body === null
         ? display
-        : { ...display, excerpt: messageExcerpt(storedBody) },
+        : {
+            ...display,
+            excerpt: messageExcerpt(body),
+            hasBody: !isBlankMessageBody(body),
+          },
     destination:
       item.destination === null ? null : JSON.parse(item.destination),
   });
