@@ -824,7 +824,7 @@ Issue #150（案件の終了・再開・再編集）も「影響大」で、3つ
 | 契約 | `docs/api/openapi.json` | 2 操作と本文・応答、409 の理由の追加（`backend/src/openapi.case-todos.test.ts`・`openapi.test.ts`が実装と照合する） |
 | フロントエンド | `features/cases/api/case-todo-api.ts`・`hooks/useCaseTodoWrites.ts` | `editCaseTodo`・`deleteCaseTodo`（応答は Zod）、`useEditCaseTodo`・`useDeleteCaseTodo`（`onError`は定義の側、`onSettled`で`caseKeys.all`）、`useCaseTodoBusy`（案件ごとの mutation のキーで、書き込みの送信中を1つにまとめる） |
 | フロントエンド | `components/CaseTodoItem.tsx` | 進行中だけ「編集」「削除」を出す。担当の名前（現在・完了時・「以前の担当」）は、有効な社員なら`ProfileCardTrigger`でプロフィールカード（S-27）を開く形にし、カードに`StartDmButton`を差す（自分には出さない。セッションが届くまでも出さない）。無効な社員は「（退職者）」つきの文字だけ。この名前の出し分け（`PersonName`・`Assignee`）は、149-C で`CaseTodoPerson.tsx`に移した（履歴・削除済みの一覧と共用） |
-| フロントエンド | `components/CaseTodoEditDialog.tsx`（新） | 題名と担当の編集のダイアログ（完了済みは題名だけ） |
+| フロントエンド | `components/CaseTodoEditDialog.tsx`（新） | 題名と担当の編集のダイアログ（完了済みは題名だけ） 【#245（C-228）で、`CaseTodoEditDialog.tsx` は題名か担当者に変更があれば閉じる前に確認する。`CaseTodoAddForm.tsx` は追加の成功時に題名を空にし、応答時点で選択されている担当者を新しい基準にする。】 |
 | フロントエンド | `components/CaseTodoAssigneeOptions.tsx`（新。計画にはなかった） | 追加と編集で共用する担当の選択肢（「担当なし」と有効な参加者）。編集では、いまの担当が選べない人（外れた・無効）でも、変えていないことが分かるよう選択肢に残す |
 | フロントエンド | `components/CaseTodoSection.tsx`・`CaseTodoAddForm.tsx`・`labels.ts` | 編集・削除のダイアログの開閉と結果の表示を区画で持つ（行の外）。送信中は追加・完了・取り消し・編集・削除をすべて止める。文言`CASE_TODO_EDIT_TEXTS`。追加の欄は選択肢の部品を使う |
 | フロントエンド | `features/profile/ProfileCard.tsx` | カードの ID に`useId`を足し、同じ人のカードを同じ画面に複数置いても重ならないようにした（TODO の各行の担当）。「閉じる」は開いている間だけ置く |
