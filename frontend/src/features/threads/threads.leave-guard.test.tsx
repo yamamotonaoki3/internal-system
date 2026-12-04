@@ -1,9 +1,11 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
+import { http, HttpResponse } from "msw";
 import { Link } from "react-router";
-import { beforeEach, expect, it } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import {
   continueEditing,
   discardAndLeave,
+  leaveDialogName,
   renderLeaveGuard,
 } from "../../test/leave-guard-harness";
 import {
@@ -12,6 +14,7 @@ import {
   respondReplies,
   ROOM_ID,
 } from "../../test/message-handlers";
+import { server } from "../../test/server";
 import { respondThreadReadOnly } from "../../test/thread-handlers";
 import { respondSelf, SELF } from "../../test/thread-harness";
 import { authKeys } from "../auth";
@@ -98,6 +101,50 @@ it("#245 AC-4・AC-5 T-24c: 切り替えを破棄で進めると、元の返信�
   expect(window.localStorage.getItem(roomDraft)).toContain("[E2E_TEST]部屋");
   await user.click(close());
   expect(document.activeElement).toBe(opener("スレッドB"));
+});
+
+it("#245 AC-4・AC-5: 送信成功で自動的に切り替わると、見出しにフォーカスし、閉じると切り替えの起点へ戻る", async () => {
+  let allowResponse: (() => void) | undefined;
+  const responseGate = new Promise<void>((resolve) => {
+    allowResponse = resolve;
+  });
+  const posted = vi.fn();
+  const sent = makeReply(a, 1, { body: "[E2E_TEST]送信した返信" });
+  server.use(
+    http.post("/api/messages/:messageId/replies", async ({ params }) => {
+      if (params.messageId !== a.id) return undefined;
+      posted();
+      await responseGate;
+      return HttpResponse.json(
+        { id: sent.id, parentMessageId: a.id, createdAt: sent.createdAt },
+        { status: 201 },
+      );
+    }),
+  );
+
+  const { user, router } = renderLeaveGuard(<Threads />);
+  const target = opener("スレッドB");
+  try {
+    await user.click(opener("スレッドA"));
+    await user.type(await reply(), "[[E2E_TEST]送信した返信");
+    await user.click(within(pane()).getByRole("button", { name: "送信" }));
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    await user.click(target);
+    await screen.findByRole("dialog", { name: leaveDialogName });
+    expect(router.state.location.search).toBe(`?thread=${a.id}`);
+  } finally {
+    allowResponse?.();
+  }
+
+  await screen.findByText("[E2E_TEST]親B", { exact: true });
+  expect(router.state.location.search).toBe(`?thread=${b.id}`);
+  expect(screen.queryByRole("dialog", { name: leaveDialogName })).toBeNull();
+  expect(document.activeElement).toBe(
+    within(pane()).getByRole("heading", { name: "スレッド" }),
+  );
+  await user.click(close());
+  await waitFor(() => expect(router.state.location.search).toBe(""));
+  expect(document.activeElement).toBe(target);
 });
 
 it.each(["閉じる", "切り替える"])(
