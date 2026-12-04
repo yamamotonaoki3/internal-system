@@ -6,7 +6,6 @@
 // ログインの試行制限に当たらないよう、ログインは 1 回だけにする。
 import { execFile } from "node:child_process";
 import { expect, test } from "./console-guard";
-import { notRegisterButton, registerButton } from "./personal-space-button";
 import { notReactionButton } from "./reaction-button";
 import { allowSessionCheck401 } from "./session-console";
 
@@ -64,13 +63,10 @@ test("#238 AC-1・AC-2・AC-3: 無効な投稿者の投稿に投稿時点の名�
 
   // AC-2：その行に、ボタン・リンク・「DMを送る」がない。#137：全投稿のスレッドの「返信」ボタン（名前に投稿者名を含む）は除く。
   // #138：「リアクションを付ける」「付けた人」ボタンとリアクションのチップ（aria-pressed を持つ）も除く（名前に投稿者名・付けた人の名前を含む。退職者の投稿にも付けられる）
-  const registerName = `${POSTED_RETIRED_NAME}の投稿を整理スペースに登録`;
-  await expect(registerButton(retiredRow, registerName)).toHaveCount(1);
   await expect(
     retiredRow
       .getByRole("button")
       .and(notReactionButton(page))
-      .and(notRegisterButton(page, registerName))
       .filter({ hasNotText: /返信/ }),
   ).toHaveCount(0);
   await expect(retiredRow.getByRole("link")).toHaveCount(0);
@@ -79,7 +75,6 @@ test("#238 AC-1・AC-2・AC-3: 無効な投稿者の投稿に投稿時点の名�
     page
       .getByRole("button", { name: POSTED_RETIRED_NAME })
       .and(notReactionButton(page))
-      .and(notRegisterButton(page, registerName))
       .filter({ hasNotText: /返信/ }),
   ).toHaveCount(0);
 

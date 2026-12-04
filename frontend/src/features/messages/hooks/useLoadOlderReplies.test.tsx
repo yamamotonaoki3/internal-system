@@ -1,4 +1,4 @@
-import { QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, renderHook, screen, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import type { ReactNode } from "react";
@@ -549,4 +549,164 @@ it("#436 2-8 AC-3・AC-5 FE-21: 古い側の拒否では対象スレッドだけ
   expect(screen.queryByText(/以前の返信を読み込めませんでした/)).toBeNull();
   expect(view.pollCount()).toBe(1);
   expect(unrelatedReads).toBe(1);
+});
+
+it("#450 AC-3: セッションが替わったら、古い返信の応答で進行中の新着取得を取り消さない", async () => {
+  const view = setup();
+  const receivingLatest = deferred<void>();
+  const latestResponse = deferred<Response>();
+  view.pollWith(() => {
+    receivingLatest.resolve();
+    return latestResponse.promise;
+  });
+
+  try {
+    await start(view);
+    const fetchingLatest = view.refetch();
+    await receivingLatest.promise;
+    view.client.removeQueries({ queryKey: authKeys.session, exact: true });
+    await act(async () => view.older.resolve(page([OLDER])));
+    await waitFor(() =>
+      expect(view.client.getMutationCache().getAll().at(-1)?.state.data).toBe(
+        false,
+      ),
+    );
+    latestResponse.resolve(page([NEWEST]));
+    await act(() => fetchingLatest);
+    expect(await screen.findByText("[UNIT_TEST] 別の人の新着")).toBeDefined();
+    expect(screen.queryByText("[UNIT_TEST] 過去の返信")).toBeNull();
+  } finally {
+    view.older.resolve(page([OLDER]));
+    latestResponse.resolve(page([NEWEST]));
+  }
+});
+
+it("#450 AC-3: スレッドの切り替えで前の手動取得を止め、次のスレッドの応答だけを反映する", async () => {
+  const other = message(2);
+  const otherKey = ["messages", "thread", other.id];
+  const client = newClient();
+  const thread: ThreadRepliesData = {
+    parent: PARENT,
+    replies: [LATEST],
+    olderCursor: "older",
+    joined: true,
+    roomWritable: true,
+    replyBlockedReason: null,
+    caseId: null,
+    caseRoom: false,
+  };
+  client.setQueryData(key, thread);
+  client.setQueryData(otherKey, { ...thread, parent: other, replies: [] });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  const firstResponse = deferred<Response>();
+  const nextResponse = deferred<Response>();
+  const requests: string[] = [];
+  const otherReply = reply(other, 8);
+  const abort = vi.spyOn(XMLHttpRequest.prototype, "abort");
+  server.use(
+    http.get("/api/messages/:messageId/replies", ({ params }) => {
+      const id = String(params.messageId);
+      requests.push(id);
+      return id === PARENT.id ? firstResponse.promise : nextResponse.promise;
+    }),
+  );
+  const { result, rerender } = renderHook(
+    ({ parentId }) => useLoadOlderReplies(parentId),
+    { wrapper, initialProps: { parentId: PARENT.id } },
+  );
+
+  try {
+    let firstLoad: Promise<boolean> | undefined;
+    act(() => {
+      firstLoad = result.current.load();
+    });
+    await waitFor(() => expect(requests).toEqual([PARENT.id]));
+    rerender({ parentId: other.id });
+    expect(abort).toHaveBeenCalledTimes(1);
+    let nextLoad: Promise<boolean> | undefined;
+    act(() => {
+      nextLoad = result.current.load();
+    });
+    await waitFor(() => expect(requests).toEqual([PARENT.id, other.id]));
+    await act(async () => {
+      firstResponse.resolve(page([OLDER]));
+      expect(await firstLoad).toBe(false);
+    });
+    let repeatedLoad: Promise<boolean> | undefined;
+    act(() => {
+      repeatedLoad = result.current.load();
+    });
+    await act(async () => {
+      nextResponse.resolve(page([otherReply]));
+      expect(await Promise.all([nextLoad, repeatedLoad])).toEqual([true, true]);
+    });
+    expect(requests).toEqual([PARENT.id, other.id]);
+    expect(client.getQueryData(key)).toMatchObject({ replies: [LATEST] });
+    expect(client.getQueryData(otherKey)).toMatchObject({
+      replies: [otherReply],
+    });
+  } finally {
+    firstResponse.resolve(page([OLDER]));
+    nextResponse.resolve(page([otherReply]));
+    abort.mockRestore();
+  }
+});
+
+it("#450 AC-3: 拒否を確かめ直す間にセッションが替わったら、古い要求の再試行を案内しない", async () => {
+  const client = newClient();
+  const cached: ThreadRepliesData = {
+    parent: PARENT,
+    replies: [LATEST],
+    olderCursor: "older",
+    joined: true,
+    roomWritable: true,
+    replyBlockedReason: null,
+    caseId: null,
+    caseRoom: false,
+  };
+  const current = { ...cached, replies: [LATEST, NEWEST] };
+  const receivingVerification = deferred<void>();
+  const verification = deferred<ThreadRepliesData>();
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  server.use(
+    http.get(`/api/messages/${PARENT.id}/replies`, () =>
+      apiErrorResponse(403, "TEST_ERROR", "[UNIT_TEST] 閲覧不可"),
+    ),
+  );
+  const { result } = renderHook(
+    () => {
+      useQuery({
+        queryKey: key,
+        initialData: cached,
+        staleTime: Infinity,
+        queryFn: () => {
+          receivingVerification.resolve();
+          return verification.promise;
+        },
+      });
+      return useLoadOlderReplies(PARENT.id);
+    },
+    { wrapper },
+  );
+
+  try {
+    let loading: Promise<boolean> | undefined;
+    act(() => {
+      loading = result.current.load();
+    });
+    await receivingVerification.promise;
+    await act(async () => {
+      client.removeQueries({ queryKey: authKeys.session, exact: true });
+      verification.resolve(current);
+      expect(await loading).toBe(false);
+    });
+    expect(client.getQueryData(key)).toEqual(current);
+    expect(result.current.errorMessage).toBeUndefined();
+  } finally {
+    verification.resolve(current);
+  }
 });

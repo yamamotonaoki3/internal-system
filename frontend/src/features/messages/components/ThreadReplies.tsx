@@ -17,7 +17,6 @@ import {
 } from "../hooks/useThreadReplies";
 import type { RoomMessage } from "../api/message-api";
 import { useLoadOlderReplies } from "../hooks/useLoadOlderReplies";
-import { useThreadFocus } from "../hooks/useThreadFocus";
 import { isRetiredAuthor } from "../retired-author";
 import type { AttachmentPublicationConfig } from "./AttachmentList";
 import { MessageComposer } from "./MessageComposer";
@@ -37,8 +36,6 @@ const BLOCKED_TEXT = {
 
 type ThreadRepliesProps = {
   parentMessageId: string;
-  focusMessageId?: string;
-  markedAttachmentId?: string;
   /** 今開いている部屋。親がこの部屋のものでなければ、見つからないスレッドとして扱う（別の部屋のスレッドを、この部屋のものとして開かない） */
   roomId?: string;
   /** 表示名に「退職者」を併記する投稿者の利用者ID */
@@ -91,20 +88,8 @@ function isNotFound(
   );
 }
 
-function splitFocus(
-  focus: ReturnType<typeof useThreadFocus>,
-  parentId: string,
-) {
-  const { focusedId } = focus;
-  if (focusedId === undefined) return { notice: focus.notice };
-  if (focusedId === parentId) return { parent: focus };
-  return { reply: { ...focus, focusedId } };
-}
-
 export function ThreadReplies({
   parentMessageId,
-  focusMessageId,
-  markedAttachmentId,
   roomId,
   retiredAuthorIds = [],
   onLatestReplyIdChange,
@@ -119,13 +104,6 @@ export function ThreadReplies({
   const data = thread.data;
   const notFound = isNotFound(thread.error, data, roomId);
   const older = useLoadOlderReplies(parentMessageId);
-  const focus = useThreadFocus({
-    parentMessageId,
-    focusMessageId,
-    markedAttachmentId,
-    data: notFound ? undefined : data,
-    load: older.load,
-  });
   const reason = data?.replyBlockedReason ?? null;
   // 見つからない・参加していない（公開チャンネルを読んでいるだけ。親が削除済みでも同じ）ときは、既読の対象にしない
   const readable = !notFound && data?.joined === true;
@@ -146,14 +124,12 @@ export function ThreadReplies({
     );
   // 自分の返信の編集・削除は、参加していて、部屋に書き込めるときだけ。入力欄の可否（reason）とは別に決める
   const canModifyOwn = data.joined && data.roomWritable;
-  const focused = splitFocus(focus, data.parent.id);
   // リアクションの付け外しも同じ条件（親が削除済みでも、書き込める部屋なら未削除の返信には付けられる）
   return (
     <div>
       <ul className="mb-4">
         <MessageItem
           message={data.parent}
-          focus={focused.parent}
           retired={isRetiredAuthor(data.parent.author, retiredAuthorIds)}
           canModify={false}
           canReact={canModifyOwn}
@@ -167,7 +143,6 @@ export function ThreadReplies({
         threadError={thread.isError}
         olderCursor={data.olderCursor}
         older={older}
-        notice={focused.notice}
       />
       <MessageList
         messages={data.replies}
@@ -182,7 +157,6 @@ export function ThreadReplies({
         pickerOpenId={pickerOpenId}
         onPickerOpenIdChange={setPickerOpenId}
         onDeleted={onDeleted}
-        focus={focused.reply}
       />
       <ReplyArea
         parent={data.parent}
@@ -200,16 +174,13 @@ function OlderRepliesControls({
   threadError,
   olderCursor,
   older,
-  notice,
 }: {
   threadError: boolean;
   olderCursor?: string | null;
   older: ReturnType<typeof useLoadOlderReplies>;
-  notice?: string;
 }) {
   return (
     <>
-      {notice !== undefined && <p role="status">{notice}</p>}
       {older.errorMessage !== undefined && (
         <Alert tone="error" role="alert">
           {older.errorMessage}

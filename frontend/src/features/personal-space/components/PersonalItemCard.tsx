@@ -2,9 +2,7 @@ import { Link } from "react-router";
 import type { PersonalItem } from "../../../../../shared/personal-space-rules";
 import { Button } from "../../../components/Button";
 import { RowActionsMenu } from "../../../components/RowActionsMenu";
-import { ATTACHMENT_ONLY_LABEL } from "../../../constants/message-labels";
 import { useFolderDesktop } from "../../../hooks/useFolderDesktop";
-import { formatMessageTime } from "../../../utils/format-time";
 import { personalItemLink } from "../item-link";
 
 const kindNames = {
@@ -20,17 +18,23 @@ const statusLabels = {
   archived: { text: "アーカイブされました", qualifier: "アーカイブ済みの" },
 };
 
-function kindOf(item: PersonalItem): string {
-  return item.targetType === "message" &&
-    item.sourceStatus === "available" &&
-    item.display.isReply
-    ? "返信"
-    : kindNames[item.targetType];
+type RetiredTarget = "message" | "file";
+type AvailableItem = Exclude<
+  Extract<PersonalItem, { sourceStatus: "available" }>,
+  { targetType: RetiredTarget }
+>;
+
+function isRetiredKind(
+  item: PersonalItem,
+): item is PersonalItem & { targetType: RetiredTarget } {
+  return item.targetType === "message" || item.targetType === "file";
 }
 
-function displayOf(
-  item: Extract<PersonalItem, { sourceStatus: "available" }>,
-): { name: string; action: string; detail?: string; preview?: string } {
+function displayOf(item: AvailableItem): {
+  name: string;
+  action: string;
+  detail?: string;
+} {
   switch (item.targetType) {
     case "channel":
       return {
@@ -50,23 +54,6 @@ function displayOf(
         action: "案件を開く",
         detail: item.display.caseNumber,
       };
-    case "message":
-      return {
-        name: item.display.roomName,
-        action: item.display.isReply ? "返信へ移動" : "元の場所へ移動",
-        detail: `${item.display.authorDisplayName}・${formatMessageTime(item.display.createdAt)}`,
-        preview:
-          item.display.excerpt ||
-          (!item.display.hasBody && item.display.hasAttachments
-            ? ATTACHMENT_ONLY_LABEL
-            : undefined),
-      };
-    case "file":
-      return {
-        name: item.display.name,
-        action: "添付元の投稿を開く",
-        detail: item.display.roomName,
-      };
   }
 }
 
@@ -81,23 +68,27 @@ export function PersonalItemCard({
   onMove: () => void;
   onRemove: () => void;
 }) {
-  const desktop = useFolderDesktop();
-  const kind = kindOf(item);
-  const content = item.sourceStatus === "available" ? displayOf(item) : null;
+  const retired = isRetiredKind(item);
+  const kind = kindNames[item.targetType];
+  const content =
+    !retired && item.sourceStatus === "available" ? displayOf(item) : null;
   const status =
     item.sourceStatus === "available" ? null : statusLabels[item.sourceStatus];
-  const subject = content?.name ?? `${status?.qualifier ?? ""}${kind}`;
+  const subject = retired
+    ? `登録できなくなった${kind}`
+    : (content?.name ?? `${status?.qualifier ?? ""}${kind}`);
   return (
     <li className="flex min-w-0 flex-wrap items-start justify-between gap-3 rounded-md border border-border bg-surface p-3">
       <div className="min-w-0 flex-1 wrap-anywhere">
         <p className="text-sm font-bold text-text-muted">［{kind}］</p>
-        {item.sourceStatus === "available" && content !== null ? (
+        {retired ? (
+          <p>この種類は登録できなくなりました</p>
+        ) : item.sourceStatus === "available" && content !== null ? (
           <>
             <p className="font-bold">{content.name}</p>
             {content.detail !== undefined && (
               <p className="text-sm text-text-muted">{content.detail}</p>
             )}
-            {content.preview !== undefined && <p>{content.preview}</p>}
             <Link
               className="inline-flex min-h-11 items-center text-primary underline md:min-h-10"
               to={personalItemLink(item.destination)}
@@ -110,35 +101,63 @@ export function PersonalItemCard({
           status !== null && <p>{status.text}</p>
         )}
       </div>
-      {desktop ? (
-        <div className="flex flex-wrap gap-1">
-          <Button
-            variant="ghost"
-            disabled={busy}
-            aria-label={`${subject}のフォルダを変える`}
-            onClick={onMove}
-          >
-            フォルダを変える
-          </Button>
-          <Button
-            variant="ghost"
-            disabled={busy}
-            aria-label={`${subject}の登録を解除`}
-            onClick={onRemove}
-          >
-            登録を解除
-          </Button>
-        </div>
-      ) : (
-        <RowActionsMenu
-          label={`${subject}の操作`}
-          busy={busy}
-          actions={[
-            { label: "フォルダを変える", onSelect: onMove },
-            { label: "登録を解除", onSelect: onRemove },
-          ]}
-        />
-      )}
+      <PersonalItemActions
+        subject={subject}
+        busy={busy}
+        onMove={retired ? undefined : onMove}
+        onRemove={onRemove}
+      />
     </li>
+  );
+}
+
+function PersonalItemActions({
+  subject,
+  busy,
+  onMove,
+  onRemove,
+}: {
+  subject: string;
+  busy: boolean;
+  onMove?: () => void;
+  onRemove: () => void;
+}) {
+  const desktop = useFolderDesktop();
+  const removeLabel = `${subject}の登録を解除`;
+  if (!desktop) {
+    const removeAction = { label: "登録を解除", onSelect: onRemove };
+    return (
+      <RowActionsMenu
+        label={onMove === undefined ? removeLabel : `${subject}の操作`}
+        busy={busy}
+        actions={
+          onMove === undefined
+            ? [removeAction]
+            : [{ label: "フォルダを変える", onSelect: onMove }, removeAction]
+        }
+      />
+    );
+  }
+  return (
+    <div className="flex flex-wrap gap-1">
+      {onMove !== undefined && (
+        <Button
+          variant="ghost"
+          disabled={busy}
+          aria-label={`${subject}のフォルダを変える`}
+          onClick={onMove}
+        >
+          フォルダを変える
+        </Button>
+      )}
+      <Button
+        variant="ghost"
+        disabled={busy}
+        aria-label={removeLabel}
+        onClick={onRemove}
+      >
+        登録を解除
+      </Button>
+    </div>
   );
 }

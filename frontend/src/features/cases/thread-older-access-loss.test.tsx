@@ -88,7 +88,7 @@ it.each([403, 404])(
   },
 );
 
-it("#436 2-8 AC-3・AC-5 FE-16: 案件の参加資格の確かめが続く間、遅れた古い返信を反映しない", async () => {
+it("#436・#450 AC-3 FE-16: 案件の参加資格の確かめが続く間、遅れた古い返信を反映しない", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   const id = caseId(436);
   const parent = message(2, { roomId: caseRoomId(436) });
@@ -133,16 +133,16 @@ it("#436 2-8 AC-3・AC-5 FE-16: 案件の参加資格の確かめが続く間、
       return summary.promise;
     }),
   );
-  renderInApp(
+  const { user } = renderInApp(
     <watch.Watch>
-      <ThreadPane
-        parentMessageId={parent.id}
-        focusMessageId={reply(parent, 5).id}
-      />
+      <ThreadPane parentMessageId={parent.id} />
     </watch.Watch>,
     { client, fakeTimers: true, path: `/threads?thread=${parent.id}` },
   );
   try {
+    await user.click(
+      await screen.findByRole("button", { name: "以前の返信を表示" }),
+    );
     await waitFor(() => expect(olderRequests).toBe(1));
     watch.arm();
     await act(() => client.refetchQueries({ queryKey: key, exact: true }));
