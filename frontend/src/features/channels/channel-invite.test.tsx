@@ -9,11 +9,18 @@
 //   成功したら、チャンネルの詳細を取り直し（再読み込みなしで）参加者に相手が出る。
 //   失敗：CONFLICT はサーバーの文言（参加済み・部署が無効）を role=alert に出す。NOT_FOUND は「見つかりません」を含む文を role=alert に出す。
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { MemoryRouter } from "react-router";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SHELL_USER, respondShellUser } from "../../test/app-shell-harness";
 import { TEST_PASSWORD } from "../../test/auth-handlers";
 import { respondMessages } from "../../test/message-handlers";
@@ -26,6 +33,39 @@ const ID = "01JTESTROOM00000000000R001";
 const CHANNEL_NAME = "E2E_TEST_invite_画面";
 const CANDIDATE = member(2);
 const CANDIDATE_BUTTON = `${CANDIDATE.displayName} さんを招待`;
+
+it("#440 AC-1 ステータスを出さないチャンネル招待は候補を定期取得せず、開き直すと取り直す", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+  vi.setSystemTime(new Date("2026-12-04T06:00:00.000Z"));
+  try {
+    respondWorld();
+    const requests = vi.fn();
+    server.use(
+      http.get("/api/users", () => {
+        requests();
+        return HttpResponse.json({ items: [CANDIDATE], nextCursor: null });
+      }),
+    );
+    const { user, client } = renderDetail();
+    const dialog = await openInvite(user);
+    await screen.findByRole("button", { name: CANDIDATE_BUTTON });
+    expect(requests).toHaveBeenCalledTimes(1);
+
+    await act(async () => vi.advanceTimersByTimeAsync(90_000));
+    expect(requests).toHaveBeenCalledTimes(1);
+    expect(client.isFetching({ queryKey: ["profile", "directory"] })).toBe(0);
+
+    await user.click(within(dialog).getByRole("button", { name: "閉じる" }));
+    await openInvite(user);
+    await waitFor(() => {
+      expect(requests).toHaveBeenCalledTimes(2);
+      expect(client.isFetching({ queryKey: ["profile", "directory"] })).toBe(0);
+    });
+  } finally {
+    cleanup();
+    vi.useRealTimers();
+  }
+});
 
 type World = {
   members: { id: string; displayName: string }[];

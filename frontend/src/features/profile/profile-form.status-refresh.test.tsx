@@ -25,6 +25,7 @@ import {
 } from "../../test/user-switch-harness";
 import { authKeys } from "../auth";
 import { MembersList } from "../members";
+import { profileKeys } from "./api/query-keys";
 import { ProfileForm } from "./ProfileForm";
 import { StatusButton } from "./StatusButton";
 
@@ -255,11 +256,16 @@ it.each([
       },
     });
     const gate = holdSave();
-    renderApp("/profile");
+    const { client } = renderApp("/profile");
     const main = await formScope();
     await main.findByRole("radio", { name: "在席", checked: true });
-    const input = field === "message" ? message(main) : displayName(main);
-    const submit = field === "message" ? saveStatus(main) : saveName(main);
+    const currentMain = () => within(screen.getByRole("main"));
+    const currentInput = () =>
+      field === "message" ? message(currentMain()) : displayName(currentMain());
+    const currentSubmit = () =>
+      field === "message" ? saveStatus(currentMain()) : saveName(currentMain());
+    const input = currentInput();
+    const submit = currentSubmit();
     const sentKey = field === "message" ? "statusMessage" : "displayName";
     const expected = during ?? "テスト送信値";
     try {
@@ -278,14 +284,23 @@ it.each([
         await headerShows("外出");
       }
       gate.release();
-      await enabled(submit);
+      await waitFor(() =>
+        expect(client.getQueryData(profileKeys.me)).toMatchObject(
+          field === "message"
+            ? { status: { message: "テスト送信値" } }
+            : { displayName: "テスト送信値" },
+        ),
+      );
+      await enabled(currentSubmit());
       expect(world.patchBodies).toHaveLength(1);
-      expect(input).toHaveProperty("value", expected);
+      expect(currentInput()).toBe(input);
+      expect(currentInput()).toHaveProperty("value", expected);
       world.self.status = { ...AWAY, kind: "meeting" };
       world.self.displayName = "テスト用の外部変更";
       await advance(30_000);
       await headerShows("会議中");
-      expect(input).toHaveProperty("value", expected);
+      expect(currentInput()).toBe(input);
+      expect(currentInput()).toHaveProperty("value", expected);
     } finally {
       gate.release();
     }
