@@ -5,7 +5,7 @@ import { Alert } from "../../../components/Alert";
 import type { RoomMessage } from "../api/message-api";
 import { describeError } from "../describe-error";
 import { isRetiredAuthor } from "../retired-author";
-import { MessageItem, type MessageFocus } from "./MessageItem";
+import { MessageItem } from "./MessageItem";
 
 type MessageListProps = {
   messages: RoomMessage[] | undefined;
@@ -30,7 +30,6 @@ type MessageListProps = {
   onPickerOpenIdChange?: (messageId: string | null) => void;
   /** 削除が成功したあとに呼ぶ（画面ごとの取り直しのため。省略できる） */
   onDeleted?: () => void;
-  focus?: MessageFocus & { focusedId: string };
 };
 
 export function MessageList({
@@ -48,7 +47,6 @@ export function MessageList({
   pickerOpenId: controlledOpenId,
   onPickerOpenIdChange,
   onDeleted,
-  focus,
 }: MessageListProps) {
   const [localOpenId, setLocalOpenId] = useState<string | null>(null);
   const pickerOpenId =
@@ -94,7 +92,6 @@ export function MessageList({
                   setPickerOpenId(open ? message.id : null)
                 }
                 onDeleted={onDeleted}
-                focus={focus?.focusedId === message.id ? focus : undefined}
               />
             ))}
           </ul>

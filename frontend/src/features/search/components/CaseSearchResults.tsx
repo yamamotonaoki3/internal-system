@@ -3,7 +3,6 @@
 import { Link } from "react-router";
 import { Button } from "../../../components/Button";
 import { CaseTodoProgress, nameWithMark } from "../../cases";
-import { RegisterToPersonalSpaceButton } from "../../personal-space";
 import type { CaseSearchItem } from "../api/search-api";
 import { useCaseSearch } from "../hooks/useCaseSearch";
 import { HighlightedExcerpt } from "./HighlightedExcerpt";
@@ -46,13 +45,6 @@ function CaseRow({ item, keyword }: { item: CaseSearchItem; keyword: string }) {
           <CaseTodoProgress progress={item.progress} />
         </span>
       </p>
-      {item.isParticipant && (
-        <RegisterToPersonalSpaceButton
-          targetType="case"
-          targetId={item.id}
-          targetLabel={`案件「${item.title}」`}
-        />
-      )}
     </li>
   );
 }

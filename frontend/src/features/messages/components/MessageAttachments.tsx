@@ -4,7 +4,6 @@
 // 本文のない投稿の最後の添付（lastOfBodyless）は、ダイアログで投稿ごとの削除を案内するだけにする（#270・決定2）。
 import { useState } from "react";
 import { Button } from "../../../components/Button";
-import { RegisterToPersonalSpaceButton } from "../../personal-space";
 import { attachmentUrl, type Attachment } from "../api/message-api";
 import type { AttachmentOwner } from "../hooks/useDeleteAttachment";
 import { DeleteAttachmentDialog } from "./DeleteAttachmentDialog";
@@ -13,14 +12,12 @@ export function MessageAttachments({
   attachments,
   owner,
   lastOfBodyless = false,
-  markedAttachmentId,
 }: {
   attachments: readonly Attachment[];
   /** 削除できるときだけ渡す（添付の持ち主のメッセージ） */
   owner?: AttachmentOwner;
   /** 本文のない投稿で、見える添付が1件だけか（#270。真なら削除は案内だけ） */
   lastOfBodyless?: boolean;
-  markedAttachmentId?: string;
 }) {
   const [deleting, setDeleting] = useState<Attachment | null>(null);
   if (attachments.length === 0) return null;
@@ -45,16 +42,6 @@ export function MessageAttachments({
                   {attachment.name}
                 </a>
               )}
-              {attachment.id === markedAttachmentId && (
-                <p className="text-sm font-bold">
-                  整理スペースに登録したファイル
-                </p>
-              )}
-              <RegisterToPersonalSpaceButton
-                targetType="file"
-                targetId={attachment.id}
-                targetLabel={attachment.name}
-              />
               {owner !== undefined && (
                 <Button
                   variant="ghost"
