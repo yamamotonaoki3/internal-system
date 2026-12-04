@@ -163,6 +163,8 @@ it("#436 2-8 AC-3・AC-5 FE-16: 案件の参加資格の確かめが続く間、
       expect(requestAccessLossReload).toHaveBeenCalledTimes(1),
     );
     expect(client.getQueryData(key)).toBeUndefined();
+    await act(() => vi.advanceTimersByTimeAsync(4_000));
+    expect(replyRequests).toBe(3);
   } finally {
     older.release(response(true));
     summary.release(HttpResponse.json(outsiderSummary(436)));

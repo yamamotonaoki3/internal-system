@@ -1,4 +1,8 @@
-import { onlineManager, QueryClientProvider } from "@tanstack/react-query";
+import {
+  onlineManager,
+  QueryClientProvider,
+  useQuery,
+} from "@tanstack/react-query";
 import {
   act,
   renderHook,
@@ -21,7 +25,10 @@ import { respondThreadReadOnly } from "../../test/thread-handlers";
 import { newClient, renderInApp } from "../../test/thread-harness";
 import { ThreadLayout, useThreadParam } from "../threads";
 import { useThreadFocus } from "./hooks/useThreadFocus";
-import type { ThreadRepliesData } from "./hooks/useThreadReplies";
+import {
+  useThreadReplies,
+  type ThreadRepliesData,
+} from "./hooks/useThreadReplies";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -207,7 +214,12 @@ it("#436 S-07 FE-16b: 古い返信を繰り返し反映しても2秒以内に新
   );
   const reads = respondThreadReadOnly();
   try {
-    open(OLDER.id);
+    const { client } = open(OLDER.id);
+    let unrelated = 0;
+    await client.fetchQuery({
+      queryKey: ["messages", "thread", PARENT.id, "test-unrelated"],
+      queryFn: () => Promise.resolve(++unrelated),
+    });
     await waitFor(() => expect(cursors).toEqual([FIRST_CURSOR]));
     const started = Date.now();
     for (const [index, pending] of older.slice(0, 3).entries()) {
@@ -237,11 +249,108 @@ it("#436 S-07 FE-16b: 古い返信を繰り返し反映しても2秒以内に新
     );
     expect(Date.now() - published).toBeLessThanOrEqual(2_000);
     await waitFor(() => expect(cursors).toHaveLength(5));
+    expect(unrelated).toBe(1);
     older[4]?.resolve(page([OLDER]));
     expect(await screen.findByText(OLDER.body ?? "")).toBeDefined();
   } finally {
     for (const pending of older) pending.resolve(page([]));
     fresh.resolve(page([]));
+    vi.useRealTimers();
+  }
+});
+
+it("#436 S-07 FE-16b: 新着取得中に次の間隔を迎えても、同じ取得と別の問い合わせは増えない", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const pending = deferred<Response>();
+  let polls = 0;
+  let related = 0;
+  respond(() => page([]), {
+    after: () => {
+      polls++;
+      return pending.promise;
+    },
+  });
+  const client = newClient();
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  try {
+    const view = renderHook(
+      () => {
+        useQuery({
+          queryKey: ["messages", "thread", PARENT.id, "test-related"],
+          queryFn: () => Promise.resolve(++related),
+        });
+        return useThreadReplies(PARENT.id);
+      },
+      { wrapper },
+    );
+    await waitFor(() =>
+      expect(view.result.current.data?.replies).toHaveLength(1),
+    );
+    await advance(4_500);
+    await waitFor(() => expect(polls).toBe(1));
+    expect(related).toBe(1);
+    pending.resolve(page([reply(PARENT, 70)]));
+    await waitFor(() =>
+      expect(view.result.current.data?.replies).toHaveLength(2),
+    );
+  } finally {
+    pending.resolve(page([]));
+    vi.useRealTimers();
+  }
+});
+
+it("#436 S-07 FE-23: スレッドを切り替え、閉じた後は、前の定期取得を続けない", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const client = newClient();
+  const other = message(99);
+  const polls: string[] = [];
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  server.use(
+    http.get("/api/messages/:messageId/replies", ({ request, params }) => {
+      const parent = params.messageId === PARENT.id ? PARENT : other;
+      if (new URL(request.url).searchParams.has("after")) polls.push(parent.id);
+      return page([reply(parent, 50)], null, parent);
+    }),
+  );
+  const clear = vi.spyOn(window, "clearInterval");
+  const set = vi.spyOn(window, "setInterval");
+  const pollingTimer = () => {
+    const index = set.mock.calls.findLastIndex(
+      ([, interval]) => interval === 2_000,
+    );
+    const timer = set.mock.results[index]?.value;
+    expect(timer).toBeDefined();
+    return timer;
+  };
+  const { result, rerender, unmount } = renderHook(
+    ({ parentId }) => useThreadReplies(parentId),
+    {
+      initialProps: { parentId: PARENT.id },
+      wrapper,
+    },
+  );
+  try {
+    await waitFor(() => expect(result.current.data?.parent.id).toBe(PARENT.id));
+    const oldTimer = pollingTimer();
+    clear.mockClear();
+    rerender({ parentId: other.id });
+    expect(clear).toHaveBeenCalledWith(oldTimer);
+    await waitFor(() => expect(result.current.data?.parent.id).toBe(other.id));
+    await advance(2_100);
+    await waitFor(() => expect(polls).toEqual([other.id]));
+    const newTimer = pollingTimer();
+    clear.mockClear();
+    unmount();
+    expect(clear).toHaveBeenCalledWith(newTimer);
+    await advance(4_000);
+    expect(polls).toEqual([other.id]);
+  } finally {
+    clear.mockRestore();
+    set.mockRestore();
     vi.useRealTimers();
   }
 });
@@ -577,6 +686,41 @@ type FocusTestProps = {
   data: ThreadRepliesData;
   focusMessageId: string | undefined;
 };
+
+it.each(["found", "lastPage", "removed"] as const)(
+  "#436 S-07 FE-19: 自動取得の前に対象とキャッシュを再確認する（%s）",
+  async (state) => {
+    const client = newClient();
+    const data = focusData(PARENT);
+    const key = ["messages", "thread", PARENT.id];
+    if (state !== "removed") {
+      client.setQueryData(key, {
+        ...data,
+        replies: state === "found" ? [OLDER] : [],
+        olderCursor: state === "lastPage" ? null : FIRST_CURSOR,
+      });
+    }
+    const load = vi.fn(() => Promise.resolve(false));
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    renderHook(
+      () =>
+        useThreadFocus({
+          parentMessageId: PARENT.id,
+          focusMessageId: OLDER.id,
+          markedAttachmentId: undefined,
+          data,
+          load,
+        }),
+      { wrapper },
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(load).not.toHaveBeenCalled();
+  },
+);
 
 it.each([false, true])(
   "#436 2-8 AC-3 FE-23: スレッドを替えたら古い自動取得を続けない。切り替え前に要求を開始=%s",

@@ -1,4 +1,4 @@
-import { screen } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
 import { expect, it } from "vitest";
 import {
   folderList,
@@ -28,7 +28,7 @@ it("#436 2-8 AC-3: 整理スペースのカードは本文の抜粋を文字と�
     registeredAt: "2026-12-03T00:00:00.000Z",
     sourceStatus: "available",
     display: {
-      roomName: "[UNIT_TEST] 投稿の部屋",
+      roomName: `[UNIT_TEST] 投稿の部屋 ${index + 1}`,
       roomKind: "channel",
       authorDisplayName: "testuser_436",
       createdAt: "2026-12-03T00:00:00.000Z",
@@ -56,4 +56,17 @@ it("#436 2-8 AC-3: 整理スペースのカードは本文の抜粋を文字と�
   expect(screen.getAllByRole("link", { name: /元の場所へ移動/ })).toHaveLength(
     5,
   );
+  for (const [index, item] of items.entries()) {
+    const link = screen.getByRole("link", {
+      name: `${item.display.roomName}の元の場所へ移動`,
+    });
+    const card = link.closest("li");
+    if (card === null)
+      throw new Error("登録したメッセージのカードがありません");
+    const label = within(card).queryByText("（添付ファイルのみ）", {
+      exact: true,
+    });
+    expect(label !== null).toBe(index === 1);
+    expect(card.querySelector("p:empty")).toBeNull();
+  }
 });
