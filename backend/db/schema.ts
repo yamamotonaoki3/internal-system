@@ -146,12 +146,13 @@ export const avatarCleanupQueue = sqliteTable(
   "avatar_cleanup_queue",
   {
     storageKey: text("storage_key").primaryKey(),
-    purgeFailedAt: text("purge_failed_at").notNull(),
-    attempts: integer("attempts").notNull().default(1),
+    readyAt: text("ready_at").notNull(),
+    purgeFailedAt: text("purge_failed_at"),
+    attempts: integer("attempts").notNull().default(0),
   },
   (table) => [
-    index("avatar_cleanup_queue_failed_at_idx").on(
-      table.purgeFailedAt,
+    index("avatar_cleanup_queue_ready_at_idx").on(
+      table.readyAt,
       table.storageKey,
     ),
   ],

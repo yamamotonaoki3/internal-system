@@ -84,5 +84,5 @@ export async function deleteMyAvatar(): Promise<void> {
 }
 
 export function avatarUrl(userId: string, version: string): string {
-  return `/api/users/${encodeURIComponent(userId)}/avatar?v=${encodeURIComponent(version)}`;
+  return `${apiClient.defaults.baseURL ?? "/api"}/users/${encodeURIComponent(userId)}/avatar?v=${encodeURIComponent(version)}`;
 }

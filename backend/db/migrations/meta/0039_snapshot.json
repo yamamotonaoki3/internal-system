@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "c9b33f3d-e0fc-4aab-93e6-3f87f5e60e94",
+  "id": "3ccf7b0c-7dda-42ce-bed9-fffb6e181449",
   "prevId": "f62726cd-8d5b-495e-88ca-04e9c3076a18",
   "tables": {
     "audit_logs": {
@@ -130,11 +130,18 @@
           "notNull": true,
           "autoincrement": false
         },
+        "ready_at": {
+          "name": "ready_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
         "purge_failed_at": {
           "name": "purge_failed_at",
           "type": "text",
           "primaryKey": false,
-          "notNull": true,
+          "notNull": false,
           "autoincrement": false
         },
         "attempts": {
@@ -143,14 +150,14 @@
           "primaryKey": false,
           "notNull": true,
           "autoincrement": false,
-          "default": 1
+          "default": 0
         }
       },
       "indexes": {
-        "avatar_cleanup_queue_failed_at_idx": {
-          "name": "avatar_cleanup_queue_failed_at_idx",
+        "avatar_cleanup_queue_ready_at_idx": {
+          "name": "avatar_cleanup_queue_ready_at_idx",
           "columns": [
-            "purge_failed_at",
+            "ready_at",
             "storage_key"
           ],
           "isUnique": false

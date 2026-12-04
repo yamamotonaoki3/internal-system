@@ -26,6 +26,7 @@ type AvatarStorage = Pick<R2Bucket, "delete"> & {
 
 type Authorize = ReturnType<typeof createAppAuthorizer>["authorize"];
 const CLEANUP_LIMIT = 100;
+const UPLOAD_RESERVATION_MS = 24 * 60 * 60 * 1000;
 const NOT_FOUND = "アバター画像が見つかりません";
 const CONFLICT =
   "状態が変わったため、アバター画像を変えられませんでした。読み込み直してからお試しください";
@@ -57,7 +58,7 @@ function stripMetadata(
   type: (typeof AVATAR_CONTENT_TYPES)[number],
 ): Uint8Array {
   try {
-    return stripExif(bytes, type);
+    return stripExif(bytes, type, { requireStructure: true });
   } catch (cause) {
     throw new AppError(
       "VALIDATION_ERROR",
@@ -89,6 +90,9 @@ export function createAvatarService(
     | "findOwnAvatarKey"
     | "findActiveAvatarKey"
     | "replaceAvatarKey"
+    | "reserveUpload"
+    | "expireUnreferencedUpload"
+    | "clearCleanupTarget"
     | "recordCleanupFailure"
   >,
   storage: AvatarStorage,
@@ -97,15 +101,31 @@ export function createAvatarService(
     now = () => new Date(),
   }: { authorize: Authorize; now?: () => Date },
 ) {
-  async function removeOrQueue(key: string, traceId: string) {
+  async function finishCleanup(key: string, traceId: string) {
     const logger = createLogger({ traceId });
-    if (await removeStored(storage, key, logger)) return;
     try {
-      await repository.recordCleanupFailure(key, now().toISOString());
+      if (await removeStored(storage, key, logger)) {
+        await repository.clearCleanupTarget(key);
+      } else {
+        await repository.recordCleanupFailure(key, now().toISOString());
+      }
     } catch {
-      // 保存先の削除に付随する後始末なので、主の処理の結果は維持する。
+      // 予定は先に確定済みなので、次回の Cron で同じキーを再処理できる。
       logger.error("アバター画像の削除再試行を記録できませんでした");
     }
+  }
+
+  async function cleanFailedUpload(key: string, actor: AvatarActor) {
+    try {
+      if (!(await repository.expireUnreferencedUpload(actor.userId, key)))
+        return;
+    } catch {
+      createLogger({ traceId: actor.traceId }).error(
+        "アバター画像の更新結果を確認できませんでした",
+      );
+      return;
+    }
+    await finishCleanup(key, actor.traceId);
   }
 
   return {
@@ -124,7 +144,13 @@ export function createAvatarService(
         );
       const cleaned = stripMetadata(bytes, type);
       const { key, version } = newAvatarKey();
-      await storage.put(key, cleaned, { httpMetadata: { contentType: type } });
+      // 保存と参照の確定の間で処理が途切れても、候補を回収できるよう先に記録する。
+      const readyAt = new Date(now().getTime() + UPLOAD_RESERVATION_MS);
+      await repository.reserveUpload(key, readyAt.toISOString());
+      // R2 の応答が失われた場合も、候補を残して後で実体を確認できる。
+      await storage.put(key, cleaned, {
+        httpMetadata: { contentType: type },
+      });
       let oldKey: string | null;
       try {
         oldKey = await repository.findOwnAvatarKey(actor.userId);
@@ -134,10 +160,10 @@ export function createAvatarService(
         );
         if (!replaced) throw new AppError("CONFLICT", CONFLICT);
       } catch (error) {
-        await removeOrQueue(key, actor.traceId);
+        await cleanFailedUpload(key, actor);
         throw error;
       }
-      if (oldKey !== null) await removeOrQueue(oldKey, actor.traceId);
+      if (oldKey !== null) await finishCleanup(oldKey, actor.traceId);
       return { avatarVersion: version };
     },
 
@@ -153,7 +179,7 @@ export function createAvatarService(
         actor,
       );
       if (!replaced) throw new AppError("CONFLICT", CONFLICT);
-      await removeOrQueue(oldKey, actor.traceId);
+      await finishCleanup(oldKey, actor.traceId);
     },
 
     async download(actor: AvatarActor, targetId: string) {
