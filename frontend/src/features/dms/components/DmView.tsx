@@ -5,13 +5,28 @@ import { useState } from "react";
 import { Alert } from "../../../components/Alert";
 import { RoomMessages } from "../../messages";
 import { RegisterToPersonalSpaceButton } from "../../personal-space";
-import { ProfileCardTrigger, StatusBadge } from "../../profile";
+import {
+  isTemporaryRefreshError,
+  ProfileCardTrigger,
+  StatusBadge,
+  StatusRefreshNotice,
+} from "../../profile";
 import { ThreadLayout, useThreadParam } from "../../threads";
 import { useMarkRoomRead } from "../../unread";
 import { dmKeys } from "../api/query-keys";
 import { describeError, isApiError } from "../describe-error";
 import { useDm } from "../hooks/useDm";
 import { isConflictError } from "../../../services/api-client";
+
+function DmLoadError({ error }: { error: unknown }) {
+  if (isApiError(error) && error.status === 404)
+    return <p>この DM は見つかりません</p>;
+  return (
+    <Alert tone="error" role="alert">
+      {describeError(error)}
+    </Alert>
+  );
+}
 
 export function DmView({ roomId }: { roomId: string }) {
   const dm = useDm(roomId);
@@ -21,15 +36,9 @@ export function DmView({ roomId }: { roomId: string }) {
   const thread = useThreadParam();
 
   if (dm.isPending) return <p role="status">読み込み中です</p>;
-  if (dm.isError) {
-    if (isApiError(dm.error) && dm.error.status === 404)
-      return <p>この DM は見つかりません</p>;
-    return (
-      <Alert tone="error" role="alert">
-        {describeError(dm.error)}
-      </Alert>
-    );
-  }
+  const refreshFailed = isTemporaryRefreshError(dm.error);
+  if (dm.data === undefined || (dm.isError && !refreshFailed))
+    return <DmLoadError error={dm.error} />;
 
   const { partner, canPost } = dm.data;
 
@@ -52,6 +61,7 @@ export function DmView({ roomId }: { roomId: string }) {
       retiredAuthorIds={partner.isActive ? [] : [partner.id]}
     >
       <section className="mx-auto w-full min-w-0 max-w-3xl flex-1 rounded-lg bg-surface p-4 md:p-6">
+        {refreshFailed && <StatusRefreshNotice />}
         <header className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-1">
           <h1 className="text-xl font-bold">
             {partner.isActive ? (

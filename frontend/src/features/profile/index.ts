@@ -9,5 +9,10 @@ export { StatusBadge } from "./StatusBadge";
 export { StatusButton } from "./StatusButton";
 export { StatusKindRadios } from "./StatusKindRadios";
 export { StatusPicker } from "./StatusPicker";
+export { StatusRefreshNotice } from "./StatusRefreshNotice";
+export {
+  isTemporaryRefreshError,
+  statusRefreshInterval,
+} from "./status-refresh";
 export { useMyProfile } from "./hooks/useMyProfile";
 export { UserAvatar } from "./UserAvatar";

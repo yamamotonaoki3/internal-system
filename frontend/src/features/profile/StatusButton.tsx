@@ -9,6 +9,7 @@ import {
   STATUS_LABELS,
   STATUS_UNKNOWN_DOT_CLASS,
 } from "./status-labels";
+import { isTemporaryRefreshError } from "./status-refresh";
 
 const STATUS_MENU_ID = "status-menu";
 
@@ -21,6 +22,8 @@ export function StatusButton() {
   }
 
   const kind = profile.data?.status.kind;
+  const refreshFailed =
+    kind !== undefined && isTemporaryRefreshError(profile.error);
   const label =
     kind !== undefined
       ? STATUS_LABELS[kind]
@@ -44,8 +47,18 @@ export function StatusButton() {
                 : STATUS_DOT_CLASSES[kind]
             }
           />
+          {refreshFailed && (
+            <span aria-hidden="true" className="text-warning-text">
+              !
+            </span>
+          )}
           <span className="sr-only">ステータス：</span>
           <span className="sr-only md:not-sr-only">{label}</span>
+          {refreshFailed && (
+            <span className="sr-only">
+              （最新の状態を取得できませんでした）
+            </span>
+          )}
         </span>
       </Button>
       <div
