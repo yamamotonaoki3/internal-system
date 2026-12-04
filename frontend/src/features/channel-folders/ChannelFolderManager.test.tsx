@@ -166,6 +166,44 @@ beforeEach(() => {
 });
 afterEach(() => stubs.restore());
 
+it("#440 AC-3 取り直しが 500 になっても共通フォルダの編集中の名前を保ち、回復で知らせを消す", async () => {
+  const notice = "最新の状態を取得できませんでした。自動で取り直します";
+  respondFolderLists(() => folderPage([channelFolder(1)]));
+  const { user, client } = renderManager();
+  const dialog = await openRename(user);
+  const input = await enterName(user, dialog, "[UNIT_TEST]編集中の名前");
+  const expectInput = () => {
+    const current = screen.getByRole("dialog", {
+      name: `フォルダ「${folderName(1)}」の名前を変更`,
+    });
+    expect(current).toBe(dialog);
+    const form = within(current);
+    expect(form.getByRole("textbox", { name: "フォルダ名" })).toBe(input);
+    expect(input.value).toBe("[UNIT_TEST]編集中の名前");
+    expect(form.getByRole("button", { name: "保存" })).toHaveProperty(
+      "disabled",
+      false,
+    );
+  };
+  const refetch = () =>
+    act(async () => {
+      await client.refetchQueries({ queryKey: ["profile", "me"], exact: true });
+    });
+  server.use(
+    http.get("/api/me/profile", () =>
+      folderFailure(500, "[UNIT_TEST]プロフィール取得に失敗"),
+    ),
+  );
+  await refetch();
+  expect((await screen.findByText(notice)).getAttribute("role")).toBe("status");
+  expectInput();
+
+  respondFolderProfile();
+  await refetch();
+  await waitFor(() => expect(screen.queryByText(notice)).toBeNull());
+  expectInput();
+});
+
 describe("#418 2-7 AC-2・AC-5・AC-6: FE-02 一覧の4つの状態", () => {
   it("#418 2-7 AC-2: S-32 読み込み中は空の表示と区別し、選んだ部署へ view=manage で取得する", async () => {
     const gate = deferredFolderResponse();

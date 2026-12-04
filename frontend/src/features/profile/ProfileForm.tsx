@@ -1,5 +1,5 @@
 // S-19 プロフィール設定。表示名のフォームと、ステータス（種類・戻り予定・一言メッセージ）のフォーム。
-// 部署・役職・メール・内線・本名は表示だけ（変更は管理者の操作で、この画面では行わない）。値はサーバーの応答（useMyProfile）から作り、成功後は取り直す。
+// 部署・役職・メール・内線・本名は表示だけ。フォームは開いたときの値で作り、開いている間は自動で変えない（#448）。
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useState } from "react";
 import { Controller, useForm } from "react-hook-form";
@@ -23,6 +23,8 @@ import {
 import { applyServerError } from "./server-errors";
 import { StatusKindRadios } from "./StatusKindRadios";
 import { describeError } from "./describe-error";
+import { isTemporaryRefreshError } from "./status-refresh";
+import { StatusRefreshNotice } from "./StatusRefreshNotice";
 
 function DisplayNameForm({ profile }: { profile: MyProfile }) {
   const update = useUpdateMyProfile();
@@ -33,8 +35,7 @@ function DisplayNameForm({ profile }: { profile: MyProfile }) {
     formState: { errors, isSubmitting },
   } = useForm<DisplayNameFormInput, unknown, DisplayNameFormValues>({
     resolver: zodResolver(displayNameFormSchema),
-    values: { displayName: profile.displayName },
-    resetOptions: { keepDirtyValues: true },
+    defaultValues: { displayName: profile.displayName },
   });
 
   const onSubmit = async (values: DisplayNameFormValues) => {
@@ -79,12 +80,11 @@ function StatusForm({ profile }: { profile: MyProfile }) {
     formState: { errors, isSubmitting },
   } = useForm<StatusFormInput, unknown, StatusFormValues>({
     resolver: zodResolver(statusFormSchema),
-    values: {
+    defaultValues: {
       status: profile.status.kind,
       returnAt: isoToLocal(profile.status.returnAt),
       statusMessage: profile.status.message ?? "",
     },
-    resetOptions: { keepDirtyValues: true },
   });
 
   const onSubmit = async (values: StatusFormValues) => {
@@ -174,8 +174,14 @@ function ReadOnlyItems({ profile }: { profile: MyProfile }) {
 
 export function ProfileForm() {
   const profile = useMyProfile();
-  if (profile.isPending) return <p role="status">読み込み中です</p>;
-  if (profile.isError)
+  // 開いた後の取得を待って、フォームの初期値を決める。
+  if (
+    profile.isPending ||
+    (profile.data !== undefined && !profile.isFetchedAfterMount)
+  )
+    return <p role="status">読み込み中です</p>;
+  const refreshFailed = isTemporaryRefreshError(profile.error);
+  if (profile.data === undefined || (profile.isError && !refreshFailed))
     return (
       <Alert tone="error" role="alert">
         {describeError(profile.error)}
@@ -183,6 +189,7 @@ export function ProfileForm() {
     );
   return (
     <>
+      {refreshFailed && <StatusRefreshNotice />}
       <DisplayNameForm profile={profile.data} />
       <StatusForm profile={profile.data} />
       <ReadOnlyItems profile={profile.data} />

@@ -15,7 +15,12 @@ import { Button } from "../../components/Button";
 import { Link, useLocation } from "react-router";
 import { LogoutButton } from "../auth/components/LogoutButton";
 import { useSession } from "../auth/hooks/useSession";
-import { StatusPicker, UserAvatar, useMyProfile } from "../profile";
+import {
+  isTemporaryRefreshError,
+  StatusPicker,
+  UserAvatar,
+  useMyProfile,
+} from "../profile";
 import { DESKTOP_QUERY, focusMainContent } from "./main-content";
 
 const AVATAR_MENU_ID = "avatar-menu";
@@ -116,14 +121,16 @@ export function AvatarMenuTrigger({ variant }: { variant: "avatar" | "self" }) {
   } as const;
   if (variant === "self") return <Button {...common}>自分</Button>;
   const name = data.user.displayName;
+  const avatarVersion =
+    profile.isError && !isTemporaryRefreshError(profile.error)
+      ? null
+      : (profile.data?.avatarVersion ?? null);
   return (
     <Button {...common} aria-label={`アカウントメニュー（${name}）`}>
       <UserAvatar
         userId={data.user.id}
         displayName={name}
-        avatarVersion={
-          profile.isError ? null : (profile.data?.avatarVersion ?? null)
-        }
+        avatarVersion={avatarVersion}
         size="sm"
         decorative
       />

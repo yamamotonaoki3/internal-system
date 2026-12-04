@@ -11,7 +11,13 @@
 //    読み込み中は「読み込み中」、0 件は「申請はまだありません」、失敗は role=alert
 //  - 承認待ちの行にだけ、名前に「取り下げ」を含むボタン。押すとダイアログ「申請の取り下げ」→「取り下げる」で POST /api/channel-requests/:id/withdraw、「キャンセル」で送らない
 //    送信中は「取り下げる」を押せない。409 は「すでに処理されています」を出して一覧を取り直す。成功したら再読込なしで一覧が変わる
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { http, HttpResponse, delay } from "msw";
 import { describe, expect, it } from "vitest";
 import {
@@ -40,6 +46,39 @@ const visibilitySelect = () =>
 const nameInput = () => screen.getByRole("textbox", { name: "チャンネル名" });
 const descriptionInput = () => screen.getByRole("textbox", { name: "説明" });
 const submitButton = () => screen.getByRole("button", { name: "申請する" });
+
+it("#440 AC-3 S-10 はプロフィール取得が 500 になっても入力と申請操作を保ち、回復で知らせを消す", async () => {
+  const notice = "最新の状態を取得できませんでした。自動で取り直します";
+  respondProfileDepartment(DEPT_SALES);
+  respondMyRequests();
+  const { client } = renderPage();
+  const name = await screen.findByRole("textbox", { name: "チャンネル名" });
+  const description = descriptionInput();
+  fireEvent.change(name, { target: { value: "UNIT_TEST_編集中" } });
+  fireEvent.change(description, { target: { value: "テストの未送信の説明" } });
+  const expectInput = () => {
+    expect(nameInput()).toBe(name);
+    expect(nameInput()).toHaveProperty("value", "UNIT_TEST_編集中");
+    expect(descriptionInput()).toBe(description);
+    expect(descriptionInput()).toHaveProperty("value", "テストの未送信の説明");
+    expect(submitButton()).toHaveProperty("disabled", false);
+  };
+  const refetch = () =>
+    act(async () => {
+      await client.refetchQueries({ queryKey: ["profile", "me"], exact: true });
+    });
+  server.use(
+    http.get("/api/me/profile", () => new HttpResponse(null, { status: 500 })),
+  );
+  await refetch();
+  expect((await screen.findByText(notice)).getAttribute("role")).toBe("status");
+  expectInput();
+
+  respondProfileDepartment(DEPT_SALES);
+  await refetch();
+  await waitFor(() => expect(screen.queryByText(notice)).toBeNull());
+  expectInput();
+});
 
 async function findRow(name: string) {
   const items = await screen.findAllByRole("listitem");
