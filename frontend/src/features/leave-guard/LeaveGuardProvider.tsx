@@ -18,6 +18,7 @@ import {
 import { LeaveConfirmDialog } from "./components/LeaveConfirmDialog";
 import {
   LeaveGuardContext,
+  type ConfirmLeaveOptions,
   type Guard,
   type LeaveGuardContextValue,
 } from "./leave-guard-context";
@@ -30,7 +31,11 @@ function isFocusable(target: Element | null): target is HTMLElement {
   return "checkVisibility" in target ? target.checkVisibility() : true;
 }
 
-type LogoutWait = { resolve: (leave: boolean) => void; locationKey: string };
+type ConfirmationWait = {
+  resolve: (leave: boolean) => void;
+  locationKey: string;
+  focus?: () => void;
+};
 
 // ログアウトの 401（自動）と、確認を済ませた手動ログアウトの移動先。ここへの移動では止めない（下書きは残す）
 const LOGIN_PATH = "/login";
@@ -47,8 +52,10 @@ function currentHistoryKey(): string | undefined {
 export function LeaveGuardProvider({ children }: { children: ReactNode }) {
   const guards = useRef(new Set<Guard>());
   const [guardCount, setGuardCount] = useState(0);
+  const blockedGuards = useRef(new Set<Guard>());
+  const [blockedGuardCount, setBlockedGuardCount] = useState(0);
   const location = useLocation();
-  const logoutWait = useRef<LogoutWait | null>(null);
+  const logoutWait = useRef<ConfirmationWait | null>(null);
   const [logoutWaiting, setLogoutWaiting] = useState(false);
   // 遷移を止めたときにフォーカスのあった要素。確認を閉じたら、そこへ戻す
   const opener = useRef<Element | null>(null);
@@ -59,12 +66,24 @@ export function LeaveGuardProvider({ children }: { children: ReactNode }) {
 
   const shouldBlock = useCallback<BlockerFunction>(
     ({ currentLocation, nextLocation }) => {
-      const block =
-        guards.current.size > 0 &&
-        currentLocation.pathname !== nextLocation.pathname &&
-        nextLocation.pathname !== LOGIN_PATH;
-      if (block) opener.current = document.activeElement;
-      return block;
+      if (nextLocation.pathname === LOGIN_PATH || guards.current.size === 0)
+        return false;
+      const from = new URLSearchParams(currentLocation.search);
+      const to = new URLSearchParams(nextLocation.search);
+      const targets = new Set(
+        currentLocation.pathname !== nextLocation.pathname
+          ? guards.current
+          : [...guards.current].filter(
+              ({ searchParam }) =>
+                searchParam !== undefined &&
+                from.get(searchParam) !== to.get(searchParam),
+            ),
+      );
+      if (targets.size === 0) return false;
+      blockedGuards.current = targets;
+      setBlockedGuardCount(targets.size);
+      opener.current = document.activeElement;
+      return true;
     },
     [],
   );
@@ -115,6 +134,8 @@ export function LeaveGuardProvider({ children }: { children: ReactNode }) {
     return () => {
       guards.current.delete(guard);
       setGuardCount(guards.current.size);
+      if (blockedGuards.current.delete(guard))
+        setBlockedGuardCount(blockedGuards.current.size);
     };
   }, []);
 
@@ -128,13 +149,17 @@ export function LeaveGuardProvider({ children }: { children: ReactNode }) {
     wait.resolve(leave);
   }, []);
 
-  const confirmLeave = useCallback(() => {
+  const confirmLeave = useCallback((options?: ConfirmLeaveOptions) => {
     if (guards.current.size === 0) return Promise.resolve(true);
     // 確認は1つだけ。待ち中の連打・離脱の確認の表示中は、確認を重ねずに留まる
     if (logoutWait.current !== null || blockerRef.current.state === "blocked")
       return Promise.resolve(false);
     return new Promise<boolean>((resolve) => {
-      logoutWait.current = { resolve, locationKey: locationKeyRef.current };
+      logoutWait.current = {
+        resolve,
+        locationKey: locationKeyRef.current,
+        focus: options?.focus,
+      };
       setLogoutWaiting(true);
     });
   }, []);
@@ -168,7 +193,7 @@ export function LeaveGuardProvider({ children }: { children: ReactNode }) {
   // 描画の後に別の遷移（401 の /login）が済んで unblocked に戻っていることがあるため、次のタスクまで待ち、
   // その間に再描画されたら取り消し（effect の後始末）、実行の直前にも最新の状態を確かめる
   useEffect(() => {
-    const keepBlockedOnly = guardCount === 0 || logoutWaiting;
+    const keepBlockedOnly = blockedGuardCount === 0 || logoutWaiting;
     if (!keepBlockedOnly || blocker.state !== "blocked") return;
     const timer = setTimeout(() => {
       if (logoutWait.current !== null) {
@@ -180,7 +205,13 @@ export function LeaveGuardProvider({ children }: { children: ReactNode }) {
       if (settleBlocker("proceed")) restoreFocusToOpener();
     }, 0);
     return () => clearTimeout(timer);
-  }, [guardCount, logoutWaiting, blocker, restoreFocusToOpener, settleBlocker]);
+  }, [
+    blockedGuardCount,
+    logoutWaiting,
+    blocker,
+    restoreFocusToOpener,
+    settleBlocker,
+  ]);
 
   const open = logoutWaiting || blocker.state === "blocked";
   useEffect(() => {
@@ -192,7 +223,7 @@ export function LeaveGuardProvider({ children }: { children: ReactNode }) {
 
   const continueEditing = () => {
     if (logoutWait.current !== null) {
-      afterClose.current = focusFirstGuard;
+      afterClose.current = logoutWait.current.focus ?? focusFirstGuard;
       settleLogout(false);
       return;
     }
@@ -207,7 +238,7 @@ export function LeaveGuardProvider({ children }: { children: ReactNode }) {
     }
     // 判定が通らないときは、下書きも消さない
     if (canSettleBlocker() === null) return;
-    for (const guard of [...guards.current]) guard.discard();
+    for (const guard of [...blockedGuards.current]) guard.discard();
     settleBlocker("proceed");
   };
 

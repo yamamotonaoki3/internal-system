@@ -7,7 +7,11 @@ export type Guard = {
   discard: () => void;
   /** 確認を閉じて留まるとき、入力欄へフォーカスを戻す */
   focus: () => void;
+  /** パスが同じでも、このクエリの値が変われば止める */
+  searchParam?: string;
 };
+
+export type ConfirmLeaveOptions = { focus?: () => void };
 
 export type LeaveGuardContextValue = {
   /** 見張りを登録する。返す関数で外す */
@@ -15,7 +19,7 @@ export type LeaveGuardContextValue = {
   /** 変更のある入力欄があるか */
   hasChanges: () => boolean;
   /** 確認を出し、離れてよいか（破棄して離れる）を返す。確認の待ち中・離脱の確認の表示中は、すぐ false */
-  confirmLeave: () => Promise<boolean>;
+  confirmLeave: (options?: ConfirmLeaveOptions) => Promise<boolean>;
 };
 
 // 提供元がないとき（ルーターなしのテストなど）は null。離脱の確認だけが働かない

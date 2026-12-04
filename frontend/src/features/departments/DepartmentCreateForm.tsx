@@ -11,6 +11,7 @@ import {
 } from "../../../../shared/department-rules";
 import { Alert } from "../../components/Alert";
 import { Button } from "../../components/Button";
+import { useLeaveGuard } from "../leave-guard";
 import { TextField } from "../../components/TextField";
 import { fetchOwnerCandidates } from "./department-api";
 import { needsSuccessor } from "./owner-selection";
@@ -40,10 +41,17 @@ export function DepartmentCreateForm() {
   const {
     register,
     handleSubmit,
-    formState: { errors, isSubmitting },
+    reset,
+    setFocus,
+    formState: { errors, isDirty, isSubmitting },
   } = useForm<FormValues>({
     resolver: zodResolver(formSchema),
     defaultValues: { name: "", description: "" },
+  });
+  const { release } = useLeaveGuard({
+    isDirty: isDirty || ownerUserId !== "" || successorUserId !== "",
+    onDiscard: reset,
+    focus: () => setFocus("name"),
   });
 
   const submit = async (values: FormValues) => {
@@ -69,6 +77,7 @@ export function DepartmentCreateForm() {
       setServerError(message);
       return;
     }
+    release();
     await navigate("/departments");
   };
 

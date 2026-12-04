@@ -21,6 +21,7 @@ import { SelectField } from "../../../components/SelectField";
 import { TextAreaField } from "../../../components/TextAreaField";
 import { TextField } from "../../../components/TextField";
 import type { useDraft } from "../../drafts";
+import { useLeaveGuard } from "../../leave-guard";
 import type {
   CandidateUser,
   CaseRequestItem,
@@ -101,6 +102,16 @@ const candidatesOf = (item: CaseRequestItem | null): CandidateUser[] =>
     displayName,
   }));
 
+function candidatesDiffer(
+  candidates: readonly CandidateUser[],
+  baseline: ReadonlySet<string>,
+): boolean {
+  return (
+    candidates.length !== baseline.size ||
+    candidates.some(({ id }) => !baseline.has(id))
+  );
+}
+
 /** 送る本文。納期が空なら送らない（納期なし）。再申請のときだけ元の申請の ID を付ける */
 const inputOf = (
   values: CaseRequestFormValues,
@@ -165,6 +176,9 @@ export function CaseRequestForm({
 }: Props) {
   const create = useCreateCaseRequest();
   const [candidates, setCandidates] = useState(() => candidatesOf(resubmit));
+  const [baselineCandidateIds, setBaselineCandidateIds] = useState(
+    () => new Set(candidates.map(({ id }) => id)),
+  );
   const [resubmitOf, setResubmitOf] = useState(resubmit?.id ?? null);
   const droppedNotices = resubmitOf === null ? [] : droppedNoticesOf(resubmit);
   const [candidateError, setCandidateError] = useState<string>();
@@ -177,11 +191,20 @@ export function CaseRequestForm({
     handleSubmit,
     reset,
     setError,
-    formState: { errors, isSubmitting },
+    setFocus,
+    formState: { errors, isDirty, isSubmitting },
   } = useForm<CaseRequestFormValues>({
     resolver: zodResolver(caseRequestFormSchema),
     defaultValues:
       resubmit === null ? blankValues(draft.initialBody) : valuesOf(resubmit),
+  });
+  useLeaveGuard({
+    isDirty: isDirty || candidatesDiffer(candidates, baselineCandidateIds),
+    onDiscard: () => {
+      draft.discard();
+      reset();
+    },
+    focus: () => setFocus("title"),
   });
   const [clientId, title, dueDate] = useWatch({
     control,
@@ -211,6 +234,7 @@ export function CaseRequestForm({
     draft.discard();
     reset(blankValues(""));
     setCandidates([]);
+    setBaselineCandidateIds(new Set());
     setResubmitOf(null);
     setResult({ titleFormatted: created.titleFormatted });
   };

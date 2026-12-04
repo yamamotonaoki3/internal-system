@@ -10,6 +10,7 @@ import {
 import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
 import { TextField } from "../../../components/TextField";
+import { useGuardedClose } from "../../leave-guard";
 import type { ChannelFolder } from "../api/channel-folder-api";
 import { describeError, isApiError } from "../describe-error";
 
@@ -36,8 +37,15 @@ export function FolderNameDialog({
     resolver: zodResolver(schema),
     defaultValues: { name: folder?.name ?? "" },
   });
-  const { errors, isSubmitting } = form.formState;
+  const { errors, isDirty, isSubmitting } = form.formState;
   const busy = loading || isSubmitting;
+  const { requestClose } = useGuardedClose({
+    isDirty,
+    onDiscard: form.reset,
+    focus: () => form.setFocus("name"),
+    onClose,
+    busy,
+  });
   const title =
     folder === null
       ? "フォルダを作成"
@@ -95,7 +103,7 @@ export function FolderNameDialog({
       aria-label={title}
       onCancel={(event) => {
         event.preventDefault();
-        if (!busy) onClose();
+        void requestClose();
       }}
       className="w-full max-w-md rounded-lg bg-surface p-6 text-text shadow-float backdrop:bg-overlay"
     >
@@ -127,7 +135,11 @@ export function FolderNameDialog({
           <Button type="submit" disabled={busy || stale}>
             {folder === null ? "作成" : "保存"}
           </Button>
-          <Button variant="secondary" disabled={busy} onClick={onClose}>
+          <Button
+            variant="secondary"
+            disabled={busy}
+            onClick={() => void requestClose()}
+          >
             キャンセル
           </Button>
         </div>

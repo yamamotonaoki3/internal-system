@@ -2,6 +2,7 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useState } from "react";
 import { useForm } from "react-hook-form";
+import { useLeaveGuard } from "../leave-guard";
 import { z } from "zod";
 import { departmentNameSchema } from "../../../../shared/department-rules";
 import { Alert } from "../../components/Alert";
@@ -24,11 +25,14 @@ export function DepartmentRenameForm({ department, onSave, onCancel }: Props) {
   const {
     register,
     handleSubmit,
-    formState: { errors, isSubmitting },
+    reset,
+    setFocus,
+    formState: { errors, isDirty, isSubmitting },
   } = useForm<FormValues>({
     resolver: zodResolver(formSchema),
     defaultValues: { name: department.name },
   });
+  useLeaveGuard({ isDirty, onDiscard: reset, focus: () => setFocus("name") });
 
   const submit = async (values: FormValues) => {
     setServerError(undefined);

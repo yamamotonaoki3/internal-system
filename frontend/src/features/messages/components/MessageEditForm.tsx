@@ -1,11 +1,12 @@
 // メッセージのその場の編集欄。Enter は改行、Ctrl+Enter（Mac は Cmd+Enter）か「保存」で保存、Esc か「キャンセル」でやめる。
-// 本文が元と同じとき・保存中は「保存」を押せない。投稿の入力欄と違い、端末の下書きと離脱の確認の対象にしない（C-170(5)）。
+// 画面を離れる前に確認を出し、編集中の本文は端末に保存しない（#245）。
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useState, type KeyboardEvent } from "react";
 import type { Mention } from "../../../../../shared/message-rules";
 import { Controller, useForm, useWatch } from "react-hook-form";
 import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
+import { useLeaveGuard } from "../../leave-guard";
 import { describeError, isApiError } from "../describe-error";
 import { MentionTextArea } from "./MentionTextArea";
 import { useEditMessage } from "../hooks/useEditMessage";
@@ -40,7 +41,9 @@ export function MessageEditForm({
   const [mentions, setMentions] = useState<Mention[]>([...originalMentions]);
   const {
     handleSubmit,
+    reset,
     setError,
+    setFocus,
     control,
     formState: { errors, isSubmitting },
   } = useForm<MessageFormValues>({
@@ -51,6 +54,14 @@ export function MessageEditForm({
   const unchanged =
     useWatch({ control, name: "body" }) === originalBody &&
     JSON.stringify(mentions) === JSON.stringify(originalMentions);
+  useLeaveGuard({
+    isDirty: !unchanged,
+    onDiscard: () => {
+      reset();
+      setMentions([...originalMentions]);
+    },
+    focus: () => setFocus("body"),
+  });
 
   const onSubmit = async (values: MessageFormValues) => {
     try {

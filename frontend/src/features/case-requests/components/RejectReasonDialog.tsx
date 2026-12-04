@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { rejectReasonSchema } from "../../../../../shared/channel-name-rules";
 import { Button } from "../../../components/Button";
 import { TextAreaField } from "../../../components/TextAreaField";
+import { useGuardedClose } from "../../leave-guard";
 
 type Props = {
   pending: boolean;
@@ -19,8 +20,17 @@ export function RejectReasonDialog({
   onClose,
 }: Props) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const reasonRef = useRef<HTMLTextAreaElement>(null);
   const [reason, setReason] = useState("");
   const [error, setError] = useState<string>();
+
+  const { requestClose } = useGuardedClose({
+    isDirty: reason !== "",
+    onDiscard: () => setReason(""),
+    focus: () => reasonRef.current?.focus(),
+    onClose,
+    busy: pending,
+  });
 
   useEffect(() => {
     dialogRef.current?.showModal();
@@ -44,7 +54,7 @@ export function RejectReasonDialog({
       aria-label="却下の理由"
       onCancel={(event) => {
         event.preventDefault();
-        if (!pending) onClose();
+        void requestClose();
       }}
       className="w-full max-w-md rounded-lg bg-surface p-6 text-text shadow-float backdrop:bg-overlay"
     >
@@ -52,6 +62,7 @@ export function RejectReasonDialog({
         <h2 className="mb-4 text-xl font-bold">却下の理由</h2>
         <form onSubmit={submit} noValidate>
           <TextAreaField
+            ref={reasonRef}
             label="理由"
             hint="1〜200文字。申請した人に表示されます"
             value={reason}
@@ -62,7 +73,11 @@ export function RejectReasonDialog({
             <Button type="submit" variant="danger" disabled={pending}>
               却下する
             </Button>
-            <Button variant="secondary" disabled={pending} onClick={onClose}>
+            <Button
+              variant="secondary"
+              disabled={pending}
+              onClick={() => void requestClose()}
+            >
               キャンセル
             </Button>
           </div>

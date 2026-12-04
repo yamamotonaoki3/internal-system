@@ -9,6 +9,7 @@ import { Alert } from "../../components/Alert";
 import { Button } from "../../components/Button";
 import { TextField } from "../../components/TextField";
 import { isConflictError, type ApiError } from "../../services/api-client";
+import { useLeaveGuard } from "../leave-guard";
 import type { Client } from "./client-api";
 
 const formSchema = z.object({
@@ -62,8 +63,10 @@ export function ClientForm(props: ClientFormProps) {
   const {
     register,
     handleSubmit,
+    reset,
     setError,
-    formState: { errors, isSubmitting },
+    setFocus,
+    formState: { errors, isDirty, isSubmitting },
   } = useForm<FormValues>({
     resolver: zodResolver(schema),
     defaultValues:
@@ -72,6 +75,11 @@ export function ClientForm(props: ClientFormProps) {
         : props.mode === "rename"
           ? { name: props.client.name }
           : { code: props.client.code },
+  });
+  useLeaveGuard({
+    isDirty,
+    onDiscard: reset,
+    focus: () => setFocus(mode === "rename" ? "name" : "code"),
   });
   const fields = FORM_FIELDS[mode];
 
