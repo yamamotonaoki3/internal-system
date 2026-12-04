@@ -18,6 +18,7 @@ import { sourceBucketKey } from "../lib/source-key";
 import { traceIdOf } from "../lib/trace-id";
 import { validate } from "../lib/validation";
 import { createAuthDeps } from "../services/auth.service";
+import { withAvatarService } from "../services/avatar.service";
 import { withProfileService } from "../services/profile.service";
 import {
   changePassword,
@@ -43,6 +44,26 @@ const profilePatchSchema = z
 
 export function meRoutes(withCredentials: WithCredentials) {
   return new Hono<{ Bindings: Env }>()
+    .put("/avatar", noStore, async (c) => {
+      const actor = actorOf(c);
+      const updated = await withAvatarService(c.env, actor, (service) =>
+        service.upload(actor, {
+          contentLength: c.req.header("Content-Length"),
+          body: c.req.raw.body,
+        }),
+      );
+      return c.json(updated);
+    })
+    .delete("/avatar", noStore, async (c) => {
+      const actor = actorOf(c);
+      await withAvatarService(c.env, actor, (service) =>
+        service.remove({
+          ...actor,
+          reauthenticatedAt: c.get("principal")?.reauthenticatedAt ?? null,
+        }),
+      );
+      return c.body(null, 204);
+    })
     .get("/profile", noStore, async (c) => {
       const actor = actorOf(c);
       const profile = await withProfileService(c.env, (service) =>

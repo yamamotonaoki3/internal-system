@@ -5527,6 +5527,118 @@
         }
       }
     },
+    "/api/me/avatar": {
+      "put": {
+        "operationId": "uploadMyAvatar",
+        "summary": "自分のアバター画像を設定する",
+        "description": "perm.profile.edit.own（会社）が必要。画像のバイト列をそのまま送る。JPEG・PNG・WebP を中身で判定し、位置情報を含みうるメタデータを除く。最大 2,000,000 バイト。監査ログ profile.avatar_change の detail は空。",
+        "parameters": [
+          {
+            "name": "Content-Length",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2000000
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "設定した画像の版。Cache-Control: no-store",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "avatarVersion"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "avatarVersion": {
+                      "type": "string",
+                      "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "権限不足（FORBIDDEN）または許可外の Origin（FORBIDDEN_ORIGIN）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "同時に別の操作が確定した（CONFLICT）、または要求の利用者とセッションの利用者が異なる（SESSION_USER_MISMATCH）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError",
+            "description": "Content-Length の不備・実際の長さとの差、または画像の形式・構造の誤り（VALIDATION_ERROR。fields は Content-Length または file）"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteMyAvatar",
+        "summary": "自分のアバター画像を削除する",
+        "description": "perm.profile.edit.own（会社）と最近の再認証が必要。画像が設定済みの場合、参照を外して保存物を削除する。保存物の削除に失敗した場合は定期処理で再試行する。監査ログ profile.avatar_delete の detail は空。",
+        "responses": {
+          "204": {
+            "description": "削除した、または画像が未設定。Cache-Control: no-store"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "権限不足（FORBIDDEN）、許可外の Origin（FORBIDDEN_ORIGIN）、または再認証が必要（REAUTH_REQUIRED）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "同時に別の操作が確定した（CONFLICT）、または要求の利用者とセッションの利用者が異なる（SESSION_USER_MISMATCH）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/me/password": {
       "put": {
         "operationId": "changeMyPassword",
@@ -5587,7 +5699,7 @@
       "get": {
         "operationId": "getMyProfile",
         "summary": "自分のプロフィールを取得する",
-        "description": "本人のみ。表示名・本名（復号）・部署・役職・メール・内線・ステータス。Cache-Control: no-store",
+        "description": "本人のみ。表示名・本名（復号）・部署・役職・メール・内線・ステータス・アバター画像の版。Cache-Control: no-store",
         "responses": {
           "200": {
             "description": "自分のプロフィール。Cache-Control: no-store",
@@ -5811,6 +5923,79 @@
           },
           "409": {
             "$ref": "#/components/responses/SessionUserMismatch"
+          }
+        }
+      }
+    },
+    "/api/users/{userId}/avatar": {
+      "get": {
+        "operationId": "getUserAvatar",
+        "summary": "有効な社員のアバター画像を取得する",
+        "description": "perm.employee.view（会社）が必要。保存時に判定した形式で画像を返す。Range を指定しても画像全体を返す。",
+        "parameters": [
+          {
+            "name": "userId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+            }
+          },
+          {
+            "name": "v",
+            "in": "query",
+            "description": "画面で画像を取り直すための版。サーバーの画像選択には使わない。",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "アバター画像",
+            "headers": {
+              "Content-Length": { "schema": { "type": "integer" } },
+              "Content-Disposition": { "schema": { "const": "inline" } },
+              "X-Content-Type-Options": { "schema": { "const": "nosniff" } },
+              "Content-Security-Policy": { "schema": { "const": "default-src 'none'; sandbox" } },
+              "Cross-Origin-Resource-Policy": { "schema": { "const": "same-origin" } },
+              "Cache-Control": { "schema": { "const": "private, no-store" } }
+            },
+            "content": {
+              "image/jpeg": { "schema": { "type": "string", "format": "binary" } },
+              "image/png": { "schema": { "type": "string", "format": "binary" } },
+              "image/webp": { "schema": { "type": "string", "format": "binary" } }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "権限不足（FORBIDDEN）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "利用者が存在しない、無効化済み、または配信できる画像が見つからない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "$ref": "#/components/responses/SessionUserMismatch"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
           }
         }
       }
@@ -13733,6 +13918,7 @@
           "loginId",
           "displayName",
           "legalName",
+          "avatarVersion",
           "department",
           "jobTitle",
           "email",
@@ -13754,6 +13940,9 @@
           },
           "legalName": {
             "type": "string"
+          },
+          "avatarVersion": {
+            "$ref": "#/components/schemas/AvatarVersion"
           },
           "department": {
             "oneOf": [
@@ -13784,6 +13973,14 @@
             "$ref": "#/components/schemas/UserStatus"
           }
         }
+      },
+      "AvatarVersion": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+        "description": "配信されるアバター画像の版。未設定なら null。"
       },
       "MyProfileUpdate": {
         "type": "object",
@@ -13938,6 +14135,7 @@
           "userId",
           "displayName",
           "legalName",
+          "avatarVersion",
           "department",
           "status"
         ],
@@ -13953,6 +14151,9 @@
           "legalName": {
             "type": "string",
             "description": "復号した本名"
+          },
+          "avatarVersion": {
+            "$ref": "#/components/schemas/AvatarVersion"
           },
           "department": {
             "oneOf": [
@@ -15275,6 +15476,8 @@
               "channel.restore",
               "status.proxy_set",
               "profile.display_name_change",
+              "profile.avatar_change",
+              "profile.avatar_delete",
               "channel_request.create",
               "channel_request.approve",
               "channel_request.reject",
@@ -15400,6 +15603,8 @@
               "channel.restore",
               "status.proxy_set",
               "profile.display_name_change",
+              "profile.avatar_change",
+              "profile.avatar_delete",
               "channel_request.create",
               "channel_request.approve",
               "channel_request.reject",

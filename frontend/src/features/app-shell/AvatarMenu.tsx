@@ -15,7 +15,7 @@ import { Button } from "../../components/Button";
 import { Link, useLocation } from "react-router";
 import { LogoutButton } from "../auth/components/LogoutButton";
 import { useSession } from "../auth/hooks/useSession";
-import { StatusPicker } from "../profile";
+import { StatusPicker, UserAvatar, useMyProfile } from "../profile";
 import { DESKTOP_QUERY, focusMainContent } from "./main-content";
 
 const AVATAR_MENU_ID = "avatar-menu";
@@ -103,6 +103,7 @@ export function AvatarMenuProvider({ children }: { children: ReactNode }) {
 export function AvatarMenuTrigger({ variant }: { variant: "avatar" | "self" }) {
   const context = useContext(AvatarMenuContext);
   const { data } = useSession();
+  const profile = useMyProfile();
   if (context === null) {
     throw new Error("AvatarMenuTrigger は AvatarMenuProvider の中で使う");
   }
@@ -117,7 +118,15 @@ export function AvatarMenuTrigger({ variant }: { variant: "avatar" | "self" }) {
   const name = data.user.displayName;
   return (
     <Button {...common} aria-label={`アカウントメニュー（${name}）`}>
-      {Array.from(name)[0]}
+      <UserAvatar
+        userId={data.user.id}
+        displayName={name}
+        avatarVersion={
+          profile.isError ? null : (profile.data?.avatarVersion ?? null)
+        }
+        size="sm"
+        decorative
+      />
     </Button>
   );
 }

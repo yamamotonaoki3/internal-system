@@ -9,10 +9,11 @@ import {
 import { searchKeywordSchema } from "../../../shared/search-rules";
 import { actorOf } from "../lib/actor";
 import { cursorQuerySchema, PAGE_LIMIT } from "../lib/cursor";
-import { noStore } from "../lib/security";
+import { DOWNLOAD_CONTENT_SECURITY_POLICY, noStore } from "../lib/security";
 import { isUlid } from "../lib/ulid";
 import { validate } from "../lib/validation";
 import { withProfileService } from "../services/profile.service";
+import { withAvatarService } from "../services/avatar.service";
 
 const idSchema = z.string().refine(isUlid);
 const userIdParamSchema = z.object({ userId: idSchema });
@@ -46,6 +47,23 @@ export function userRoutes() {
         service.listDepartments(actor),
       );
       return c.json(departments);
+    })
+    .get("/:userId/avatar", validate("param", userIdParamSchema), async (c) => {
+      const actor = actorOf(c);
+      const file = await withAvatarService(c.env, actor, (service) =>
+        service.download(actor, c.req.valid("param").userId),
+      );
+      return new Response(file.body, {
+        headers: {
+          "Content-Type": file.contentType,
+          "Content-Length": String(file.size),
+          "Content-Disposition": "inline",
+          "X-Content-Type-Options": "nosniff",
+          "Content-Security-Policy": DOWNLOAD_CONTENT_SECURITY_POLICY,
+          "Cross-Origin-Resource-Policy": "same-origin",
+          "Cache-Control": "private, no-store",
+        },
+      });
     })
     .get(
       "/:userId/profile-card",

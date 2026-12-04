@@ -37,6 +37,8 @@ export const ACTION_LABELS: ReadonlyMap<string, string> = new Map([
   ["channel_folder.move", "共通フォルダの並べ替え"],
   ["status.proxy_set", "ステータスの代理設定"],
   ["profile.display_name_change", "表示名の変更"],
+  ["profile.avatar_change", "アバター画像の変更"],
+  ["profile.avatar_delete", "アバター画像の削除"],
   ["channel_request.create", "チャンネル作成の申請"],
   ["channel_request.approve", "チャンネル作成の承認"],
   ["channel_request.reject", "チャンネル作成の却下"],

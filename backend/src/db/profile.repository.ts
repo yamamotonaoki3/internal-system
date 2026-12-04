@@ -28,6 +28,7 @@ export type OwnProfile = {
   loginId: string;
   displayName: string;
   legalNameEncrypted: string;
+  avatarKey: string | null;
   department: DepartmentRef | null;
   jobTitle: string | null;
   email: string;
@@ -39,6 +40,7 @@ export type ProfileCardRow = {
   id: string;
   displayName: string;
   legalNameEncrypted: string;
+  avatarKey: string | null;
   isActive: boolean;
   department: DepartmentRef | null;
   status: UserStatus;
@@ -94,6 +96,7 @@ export function createProfileRepository(db: Database) {
           loginId: users.loginId,
           displayName: users.displayName,
           legalNameEncrypted: users.legalName,
+          avatarKey: users.avatarKey,
           departmentId: departments.id,
           departmentName: departments.name,
           jobTitle: users.jobTitle,
@@ -111,6 +114,7 @@ export function createProfileRepository(db: Database) {
         loginId: row.loginId,
         displayName: row.displayName,
         legalNameEncrypted: row.legalNameEncrypted,
+        avatarKey: row.avatarKey,
         department:
           row.departmentId === null || row.departmentName === null
             ? null
@@ -205,6 +209,7 @@ export function createProfileRepository(db: Database) {
           id: users.id,
           displayName: users.displayName,
           legalNameEncrypted: users.legalName,
+          avatarKey: users.avatarKey,
           isActive: users.isActive,
           departmentId: departments.id,
           departmentName: departments.name,
@@ -219,6 +224,7 @@ export function createProfileRepository(db: Database) {
         id: row.id,
         displayName: row.displayName,
         legalNameEncrypted: row.legalNameEncrypted,
+        avatarKey: row.avatarKey,
         isActive: row.isActive,
         department:
           row.departmentId === null || row.departmentName === null

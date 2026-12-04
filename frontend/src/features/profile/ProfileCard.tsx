@@ -14,6 +14,7 @@ import { getProfileCard } from "./api/profile-api";
 import { profileKeys } from "./api/query-keys";
 import { describeError } from "./describe-error";
 import { StatusBadge } from "./StatusBadge";
+import { UserAvatar } from "./UserAvatar";
 
 function ProfileCardBody({ userId }: { userId: string }) {
   const card = useQuery({
@@ -30,24 +31,34 @@ function ProfileCardBody({ userId }: { userId: string }) {
     );
   const { data } = card;
   return (
-    <dl className="mb-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
-      <dt className="text-text-muted">表示名</dt>
-      <dd>{data.displayName}</dd>
-      <dt className="text-text-muted">本名</dt>
-      <dd>{data.legalName}</dd>
-      <dt className="text-text-muted">部署</dt>
-      <dd>{data.department?.name ?? "所属なし"}</dd>
-      <dt className="text-text-muted">ステータス</dt>
-      <dd>
-        <StatusBadge status={data.status} />
-      </dd>
-      {data.status.message !== null && (
-        <>
-          <dt className="text-text-muted">一言</dt>
-          <dd>{data.status.message}</dd>
-        </>
-      )}
-    </dl>
+    <>
+      <div className="mb-2">
+        <UserAvatar
+          userId={data.userId}
+          displayName={data.displayName}
+          avatarVersion={data.avatarVersion}
+          size="sm"
+        />
+      </div>
+      <dl className="mb-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
+        <dt className="text-text-muted">表示名</dt>
+        <dd>{data.displayName}</dd>
+        <dt className="text-text-muted">本名</dt>
+        <dd>{data.legalName}</dd>
+        <dt className="text-text-muted">部署</dt>
+        <dd>{data.department?.name ?? "所属なし"}</dd>
+        <dt className="text-text-muted">ステータス</dt>
+        <dd>
+          <StatusBadge status={data.status} />
+        </dd>
+        {data.status.message !== null && (
+          <>
+            <dt className="text-text-muted">一言</dt>
+            <dd>{data.status.message}</dd>
+          </>
+        )}
+      </dl>
+    </>
   );
 }
 
