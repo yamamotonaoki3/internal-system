@@ -6,10 +6,11 @@ import { withAvatars, type AvatarRepository } from "../db/avatar.repository";
 import { withRoleAssignments } from "../db/role-assignment.repository";
 import { AppError } from "../lib/app-error";
 import { detectImageContentType } from "../lib/attachment-inspection";
-import { newAvatarKey } from "../lib/avatar-key";
+import { AVATAR_KEY_PREFIX, newAvatarKey } from "../lib/avatar-key";
 import { stripExif } from "../lib/exif-strip";
 import { createLogger, type Logger } from "../lib/logger/logger";
 import { readExactBody } from "../lib/read-exact-body";
+import { ulidTimePrefix } from "../lib/ulid";
 import type { CronJob } from "../scheduled";
 import { createAppAuthorizer } from "./authorizer";
 import { assertRecentReauth } from "./credentials.service";
@@ -26,6 +27,8 @@ type AvatarStorage = Pick<R2Bucket, "delete"> & {
 
 type Authorize = ReturnType<typeof createAppAuthorizer>["authorize"];
 const CLEANUP_LIMIT = 100;
+const SWEEP_CURSOR_KEY = "maintenance/avatar-cleanup-cursor";
+type SweepCursor = { cursor: string; beforeKey: string };
 const UPLOAD_RESERVATION_MS = 24 * 60 * 60 * 1000;
 const NOT_FOUND = "アバター画像が見つかりません";
 const CONFLICT =
@@ -71,7 +74,7 @@ function stripMetadata(
 
 async function removeStored(
   storage: Pick<R2Bucket, "delete">,
-  key: string,
+  key: string | string[],
   logger: Logger,
 ): Promise<boolean> {
   try {
@@ -82,6 +85,41 @@ async function removeStored(
     logger.error("アバター画像の保存物を削除できませんでした");
     return false;
   }
+}
+
+async function sweepUntrackedAvatars(
+  storage: R2Bucket,
+  repository: Pick<AvatarRepository, "listUntrackedAvatarKeys">,
+  logger: Logger,
+) {
+  const saved = await storage.get(SWEEP_CURSOR_KEY);
+  const checkpoint = await saved?.json<SweepCursor>();
+  const cursor = checkpoint?.cursor;
+  // 一巡の範囲を固定し、新しい画像が増え続けても先頭に戻れるようにする。
+  const beforeKey =
+    checkpoint?.beforeKey ?? AVATAR_KEY_PREFIX + ulidTimePrefix(Date.now());
+  const page = await storage.list({
+    prefix: AVATAR_KEY_PREFIX,
+    limit: CLEANUP_LIMIT,
+    ...(cursor === undefined ? {} : { cursor }),
+  });
+  const candidates = page.objects
+    .map(({ key }) => key)
+    .filter((key) => key < beforeKey);
+  const keys = await repository.listUntrackedAvatarKeys(candidates);
+  // 書き込み前に予約を作るため、この時点で参照も行もない既存のキーは確定できない。
+  const deleted =
+    keys.length === 0 || (await removeStored(storage, keys, logger));
+  if (page.truncated && candidates.length === page.objects.length) {
+    await storage.put(
+      SWEEP_CURSOR_KEY,
+      JSON.stringify({ cursor: page.cursor, beforeKey }),
+    );
+  } else if (saved !== null) await storage.delete(SWEEP_CURSOR_KEY);
+  return {
+    swept: candidates.length,
+    untrackedDeleted: deleted ? keys.length : 0,
+  };
 }
 
 export function createAvatarService(
@@ -226,7 +264,7 @@ export function withAvatarService<T>(
   );
 }
 
-/** 添付と同じ毎日の Cron で、前回までに失敗した行を古い順に処理する。 */
+/** 毎日の Cron で期限を迎えた削除予定を処理し、R2 の実体も1ページ照合する。 */
 export function avatarCleanupJob(): CronJob {
   return {
     cron: "17 18 * * *",
@@ -251,9 +289,15 @@ export function avatarCleanupJob(): CronJob {
             failed += 1;
           }
         }
+        const swept = await sweepUntrackedAvatars(
+          env.ATTACHMENTS,
+          repository,
+          logger,
+        );
         logger.info("アバター画像の定期削除を終了しました", {
           processed: pending.length,
           failed,
+          ...swept,
         });
       }),
   };

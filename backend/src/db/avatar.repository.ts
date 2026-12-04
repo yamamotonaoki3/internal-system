@@ -1,4 +1,14 @@
-import { and, asc, eq, exists, gt, lt, notExists, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  eq,
+  exists,
+  gt,
+  inArray,
+  lt,
+  notExists,
+  sql,
+} from "drizzle-orm";
 import { avatarCleanupQueue, users } from "../../db/schema";
 import { auditLogInsert } from "./audit-log.repository";
 import { withDatabase, type Database } from "./database";
@@ -143,6 +153,25 @@ function createAvatarRepository(db: Database) {
           asc(avatarCleanupQueue.storageKey),
         )
         .limit(limit);
+    },
+
+    async listUntrackedAvatarKeys(keys: string[]): Promise<string[]> {
+      if (keys.length === 0) return [];
+      // 予約と参照の切り替えをまたいで、同じキーを両方から見落とさない。
+      const [references, reservations] = await db.batch([
+        db
+          .select({ key: users.avatarKey })
+          .from(users)
+          .where(inArray(users.avatarKey, keys)),
+        db
+          .select({ key: avatarCleanupQueue.storageKey })
+          .from(avatarCleanupQueue)
+          .where(inArray(avatarCleanupQueue.storageKey, keys)),
+      ]);
+      const tracked = new Set(
+        [...references, ...reservations].map(({ key }) => key),
+      );
+      return keys.filter((key) => !tracked.has(key));
     },
 
     async clearCleanupTarget(storageKey: string): Promise<void> {

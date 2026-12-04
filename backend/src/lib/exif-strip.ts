@@ -34,6 +34,30 @@ function concatParts(parts: readonly Uint8Array[]): Uint8Array {
   return out;
 }
 
+// #140 の添付は最初の SOS 以降をそのまま保存する。
+function stripAttachmentJpeg(bytes: Uint8Array): Uint8Array {
+  if (bytes[0] !== 0xff || bytes[1] !== 0xd8)
+    throw new BrokenImageError("JPEG");
+  const parts: Uint8Array[] = [bytes.subarray(0, 2)];
+  let offset = 2;
+  for (;;) {
+    if (offset + 4 > bytes.length || bytes[offset] !== 0xff)
+      throw new BrokenImageError("JPEG");
+    const marker = bytes[offset + 1] as number;
+    const length =
+      ((bytes[offset + 2] as number) << 8) | (bytes[offset + 3] as number);
+    const end = offset + 2 + length;
+    if (length < 2 || end > bytes.length) throw new BrokenImageError("JPEG");
+    if (marker === 0xda) {
+      parts.push(bytes.subarray(offset));
+      return concatParts(parts);
+    }
+    if (!JPEG_METADATA_MARKERS.has(marker))
+      parts.push(bytes.subarray(offset, end));
+    offset = end;
+  }
+}
+
 function jpegMarkerCodeOffset(bytes: Uint8Array, markerStart: number): number {
   let offset = markerStart + 1;
   while (bytes[offset] === 0xff) offset += 1;
@@ -110,7 +134,7 @@ function checkJpegScan(
 }
 
 // JPEG：スキャンの間にも現れる APP1・APP13 を落とし、最初の EOI で終える。
-function stripJpeg(bytes: Uint8Array, requireStructure: boolean): Uint8Array {
+function stripAvatarJpeg(bytes: Uint8Array): Uint8Array {
   if (bytes[0] !== 0xff || bytes[1] !== 0xd8)
     throw new BrokenImageError("JPEG");
   const parts: Uint8Array[] = [bytes.subarray(0, 2)];
@@ -128,13 +152,13 @@ function stripJpeg(bytes: Uint8Array, requireStructure: boolean): Uint8Array {
       return concatParts(parts);
     }
     const end = jpegSegmentEnd(view, code, marker);
-    if (requireStructure && isJpegFrame(marker)) {
+    if (isJpegFrame(marker)) {
       checkJpegFrame(bytes, code, end);
       sawFrame = true;
     }
     if (marker === 0xda) {
       const next = nextJpegMarker(bytes, end);
-      if (requireStructure) checkJpegScan(bytes, code, end, next, sawFrame);
+      checkJpegScan(bytes, code, end, next, sawFrame);
       sawScan = true;
       parts.push(bytes.subarray(offset, next));
       offset = next;
@@ -144,8 +168,6 @@ function stripJpeg(bytes: Uint8Array, requireStructure: boolean): Uint8Array {
       offset = end;
     }
   }
-  // 添付はスキャン途中で終わる JPEG も受け付けてきた。
-  if (!requireStructure && sawScan) return concatParts(parts);
   throw new BrokenImageError("JPEG");
 }
 
@@ -317,7 +339,9 @@ export function stripExif(
 ): Uint8Array {
   switch (contentType) {
     case "image/jpeg":
-      return stripJpeg(bytes, requireStructure);
+      return requireStructure
+        ? stripAvatarJpeg(bytes)
+        : stripAttachmentJpeg(bytes);
     case "image/png":
       return stripPng(bytes, requireStructure);
     case "image/webp":

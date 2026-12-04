@@ -348,7 +348,7 @@ SQLのテンプレートの中の条件は、Strykerが変異を作らない（[
 | ブラウザでの実行 | SVG・HTMLを受け付けない／テキストは`text/plain; charset=utf-8`／`nosniff`／配信の`Content-Security-Policy: default-src 'none'; sandbox`と`Cross-Origin-Resource-Policy: same-origin` |
 | `Content-Disposition`の注入 | 改行・「"」・制御文字を含む名前は保存時に422。配信でも`filename`はASCIIに置き換え、`filename*`はパーセントエンコード |
 | キャッシュ | `Cache-Control: private, no-store`（共通のミドルウェアが`no-store`を含む値を残す） |
-| 位置情報 | JPEG（スキャン間を含む APP1・APP13）・PNG（`eXIf`・`tEXt`・`zTXt`・`iTXt`）・WebP（`EXIF`・`XMP `）のメタデータを保存前に除く。JPEG は最初の EOI で終える。壊れた構造を検出した画像は422 |
+| 位置情報 | JPEG（最初の SOS より前の APP1・APP13）・PNG（`eXIf`・`tEXt`・`zTXt`・`iTXt`）・WebP（`EXIF`・`XMP `）のメタデータを保存前に除く。添付の JPEG は SOS から入力の末尾までを保存する。壊れた構造を検出した画像は422 |
 | zipによる資源の消費 | エントリ数・展開後のサイズを展開しながら数えて上限を守る |
 | ログ | ファイル名・保存先のキーを出さない |
 
