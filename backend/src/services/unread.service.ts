@@ -10,10 +10,12 @@
 //   lastReadMessageId がそのスレッドの返信でなければ 404、すでに同じかより新しい位置なら成功、どれでもなければ 409。
 // 案件専用チャンネル（#148）：markRead・markThreadRead は、部屋の判定の後に perm.case.view（R-62。拒否は 403）。
 //   未読の一覧は、perm.case.view がなければ SQL の条件で案件専用チャンネルを除く（表示の判定なので can。2秒ごとの取り直しで拒否を監査に溜めない）。
+// markAllRead も、本人の通知の権限 → 案件を含める権限 → SQL による部屋単位の判定と書き込みの順。
 // 既読は本人の閲覧の記録で、監査ログに残さない（既定の方針 4）。
 import { withMessages, type MessageRepository } from "../db/message.repository";
 import {
   withReadPositions,
+  type ReadAllRoom,
   type ReadPositionRepository,
 } from "../db/read-position.repository";
 import { withRoleAssignments } from "../db/role-assignment.repository";
@@ -63,6 +65,8 @@ export function createUnreadService(
   readPositions: Pick<
     ReadPositionRepository,
     | "listUnread"
+    | "listUnreadRooms"
+    | "advanceUpTo"
     | "advance"
     | "messageExistsInRoom"
     | "advanceThread"
@@ -81,6 +85,13 @@ export function createUnreadService(
       "perm.notification.own",
       { type: "company" },
     );
+  }
+
+  async function canIncludeCases(actor: UnreadActor) {
+    await authorizeOwn(actor);
+    return authorizer.can({ userId: actor.userId }, "perm.case.view", {
+      type: "company",
+    });
   }
 
   // 案件専用チャンネルなら perm.case.view（参加者の判定の後に呼ぶ。非参加者は 404 で、案件の存在を明かさない）
@@ -139,15 +150,35 @@ export function createUnreadService(
       actor: UnreadActor,
       options: { limit: number; cursor?: CursorPayload },
     ) {
-      await authorizeOwn(actor);
-      const includeCase = await authorizer.can(
-        { userId: actor.userId },
-        "perm.case.view",
-        { type: "company" },
-      );
+      const includeCase = await canIncludeCases(actor);
       return readPositions.listUnread(actor.userId, {
         ...options,
         includeCase,
+      });
+    },
+
+    async listRoomSummaries(
+      actor: UnreadActor,
+      options: { limit: number; cursor?: CursorPayload },
+    ) {
+      const includeCase = await canIncludeCases(actor);
+      return readPositions.listUnreadRooms(actor.userId, {
+        ...options,
+        includeCase,
+      });
+    },
+
+    async markAllRead(
+      actor: UnreadActor,
+      rooms: readonly ReadAllRoom[],
+    ): Promise<void> {
+      const includeCase = await canIncludeCases(actor);
+      // 対象外・資格の喪失・より新しい既読位置なら書かない。行ごとの理由を返さず、部屋の存在を明かさない。
+      await readPositions.advanceUpTo({
+        userId: actor.userId,
+        includeCase,
+        rooms,
+        now: now().toISOString(),
       });
     },
 

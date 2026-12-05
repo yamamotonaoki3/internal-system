@@ -24,7 +24,7 @@ import {
 import { messageKeys } from "../../messages";
 import { searchKeys } from "../../search/keys";
 import { threadKeys } from "../../threads";
-import { unreadKeys } from "../../unread";
+import { forgetUnreadRoomRow, unreadKeys } from "../../unread";
 import {
   addCaseParticipant,
   changeAttachmentVisibility,
@@ -130,7 +130,7 @@ function forgetSettledMutations(queryClient: QueryClient, caseId: string) {
  * 閲覧の資格を失った（または確かめられない）案件の中身のキャッシュを取り除く（進行中の取得も取り消す）：
  * 詳細・TODO・添付の一覧（外された人にファイル名を残さない）・TODO の履歴・削除済みの TODO と、この案件の完了した操作（MutationCache）。
  * 部屋が分かっていれば、その部屋のメッセージ・スレッド（threads の説明を参照）・
- * メンションの候補とチャンネルの詳細（どちらも部屋の参加者の名前）も取り除き、自分のスレッドの一覧（親の本文）と未読の件数からは、その部屋の分だけを除く。
+ * メンションの候補とチャンネルの詳細（どちらも部屋の参加者の名前）も取り除き、自分のスレッドの一覧（親の本文）・未読の件数・通知一覧の未読の行から、その部屋の分だけを除く。
  * 開き直したとき、再取得の応答を待つ間に前の説明・参加者・やり取りを出さないため（コードレビュー1回目の重大1・#308 AC-2・#323）
  */
 export function forgetCaseContent(
@@ -182,6 +182,7 @@ export function forgetCaseContent(
   forgetSettledMutations(queryClient, caseId);
   if (roomId === null) return Promise.all(cancelled).then(() => undefined);
   stripUnreadCount(queryClient, roomId);
+  cancelled.push(forgetUnreadRoomRow(queryClient, roomId));
   // スレッドの一覧は、ほかの部屋の行を残すため取り除かない。取得の途中なら取り消す（後から届いた応答で、この部屋の行を書き戻させない）
   const threadsCancelled = queryClient
     .cancelQueries({ queryKey: threadKeys.list, exact: true })

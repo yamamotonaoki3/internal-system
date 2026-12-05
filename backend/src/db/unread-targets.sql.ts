@@ -15,6 +15,27 @@ const rowSchema = z.object({
 
 export type UnreadTargetRow = z.infer<typeof rowSchema>;
 
+/** 本人が有効で、参加中の未アーカイブのチャンネルと当事者の DM だけを未読の対象にする */
+export function unreadTargetRoomsSql(
+  userId: string,
+  includeCase: boolean,
+): SQL {
+  return sql`
+    SELECT eligible.room_id, eligible.joined_at
+    FROM (
+      SELECT cm.channel_id AS room_id, cm.joined_at AS joined_at
+      FROM channel_members cm
+      JOIN channels c ON c.room_id = cm.channel_id
+      WHERE cm.user_id = ${userId} AND c.deleted_at IS NULL
+        AND ${caseRoomListable(sql`c.room_id`, includeCase)}
+      UNION ALL
+      SELECT conv.conversation_id AS room_id, NULL AS joined_at
+      FROM conversation_members conv
+      WHERE conv.user_id = ${userId}
+    ) eligible
+    WHERE EXISTS (SELECT 1 FROM users su WHERE su.id = ${userId} AND su.is_active = 1)`;
+}
+
 /** 「カーソルの部屋より後」の条件（カーソルがなければ全件） */
 function afterRoom(cursorRoomId: string | undefined): SQL {
   if (cursorRoomId === undefined) return sql`1 = 1`;
@@ -34,17 +55,7 @@ export async function listUnreadTargetRows(
 ): Promise<UnreadTargetRow[]> {
   const rows = await db.all(sql`
     SELECT t.room_id AS room_id, t.joined_at AS joined_at, rp.last_read_message_id AS last_read_message_id
-    FROM (
-      SELECT cm.channel_id AS room_id, cm.joined_at AS joined_at
-      FROM channel_members cm
-      JOIN channels c ON c.room_id = cm.channel_id
-      JOIN users u ON u.id = cm.user_id AND u.is_active = 1
-      WHERE cm.user_id = ${userId} AND c.deleted_at IS NULL
-        AND ${caseRoomListable(sql`c.room_id`, options.includeCase)}
-      UNION ALL
-      SELECT conv.conversation_id AS room_id, NULL AS joined_at
-      FROM conversation_members conv
-      WHERE conv.user_id = ${userId}) t
+    FROM (${unreadTargetRoomsSql(userId, options.includeCase)}) t
     LEFT JOIN read_positions rp ON rp.user_id = ${userId} AND rp.room_id = t.room_id
     WHERE ${afterRoom(options.cursorRoomId)}
     ORDER BY t.room_id

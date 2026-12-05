@@ -46,7 +46,7 @@ import { setupRoutes } from "./routes/setup";
 import { threadReadPositionRoutes } from "./routes/thread-read-positions";
 import { searchRoutes } from "./routes/search";
 import { threadRoutes } from "./routes/threads";
-import { unreadRoutes } from "./routes/unread";
+import { readAllRoutes, unreadRoutes } from "./routes/unread";
 import { userRoutes } from "./routes/users";
 import {
   attachmentCleanupJob,
@@ -64,6 +64,7 @@ export const app = createApp({
     { path: "/api/auth", app: authRoutes(withAuth, withCredentials) },
     { path: "/api/me/notifications", app: notificationRoutes() },
     { path: "/api/me/unread", app: unreadRoutes() },
+    { path: "/api/me/read-all", app: readAllRoutes() },
     { path: "/api/me/threads", app: threadRoutes() },
     { path: "/api/me/personal-items", app: personalItemRoutes() },
     { path: "/api/me/personal-folders", app: personalFolderRoutes() },

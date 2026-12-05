@@ -7,6 +7,9 @@ export const UNREAD_COUNT_DISPLAY_MAX = 99;
 /** サーバーが1つの部屋で数える上限。表示の最大より1つ大きければ「99+」を出せる（それ以上は数えない） */
 export const UNREAD_COUNT_LIMIT = UNREAD_COUNT_DISPLAY_MAX + 1;
 
+/** 一括既読に指定できる部屋の上限。未読一覧が調べる部屋の上限にも使う */
+export const READ_ALL_MAX_ROOMS = 2000;
+
 /** 件数の表示。99件以下は数字、超えたら「99+」 */
 export function formatUnreadCount(count: number): string {
   return count > UNREAD_COUNT_DISPLAY_MAX

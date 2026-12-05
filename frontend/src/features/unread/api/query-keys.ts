@@ -2,4 +2,5 @@
 export const unreadKeys = {
   all: ["unread"] as const,
   counts: ["unread", "counts"] as const,
+  rooms: ["unread", "rooms"] as const,
 };
