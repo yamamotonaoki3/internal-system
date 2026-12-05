@@ -7,6 +7,7 @@ import { Button } from "../../../components/Button";
 import { SelectField } from "../../../components/SelectField";
 import { TextAreaField } from "../../../components/TextAreaField";
 import { TextField } from "../../../components/TextField";
+import { useLeaveGuard } from "../../leave-guard";
 import {
   isTemporaryRefreshError,
   StatusRefreshNotice,
@@ -49,7 +50,8 @@ function RequestFields({ hasDepartment }: { hasDepartment: boolean }) {
     handleSubmit,
     reset,
     setError,
-    formState: { errors, isSubmitting },
+    setFocus,
+    formState: { errors, isDirty, isSubmitting },
   } = useForm<ChannelRequestFormInput, unknown, ChannelRequestFormValues>({
     resolver: zodResolver(channelRequestFormSchema),
     defaultValues: {
@@ -59,6 +61,7 @@ function RequestFields({ hasDepartment }: { hasDepartment: boolean }) {
       description: "",
     },
   });
+  useLeaveGuard({ isDirty, onDiscard: reset, focus: () => setFocus("name") });
 
   const onSubmit = async (values: ChannelRequestFormValues) => {
     try {

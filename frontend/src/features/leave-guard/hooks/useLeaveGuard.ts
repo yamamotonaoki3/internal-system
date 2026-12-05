@@ -9,19 +9,31 @@ type Options = {
   isDirty: boolean;
   onDiscard: () => void;
   focus: () => void;
+  searchParam?: string;
 };
 
-export function useLeaveGuard({ isDirty, onDiscard, focus }: Options) {
+export function useLeaveGuard({
+  isDirty,
+  onDiscard,
+  focus,
+  searchParam,
+}: Options): { release: () => void } {
   const context = useContext(LeaveGuardContext);
   const register = context?.register;
   // 登録は変更ありの間だけにして、最新の関数を呼べるようにする
   const latest = useRef({ onDiscard, focus });
+  const deactivate = useRef<(() => void) | null>(null);
+  const released = useRef(false);
   useEffect(() => {
     latest.current = { onDiscard, focus };
   });
 
   useEffect(() => {
-    if (!isDirty) return;
+    if (!isDirty) {
+      released.current = false;
+      return;
+    }
+    if (released.current) return;
     const handler = (event: BeforeUnloadEvent) => {
       // 資格を失って読み込み直す間は止めない（#338）
       if (isBeforeUnloadSuppressed()) return;
@@ -30,14 +42,27 @@ export function useLeaveGuard({ isDirty, onDiscard, focus }: Options) {
       event.returnValue = "";
     };
     window.addEventListener("beforeunload", handler);
-    return () => window.removeEventListener("beforeunload", handler);
-  }, [isDirty]);
-
-  useEffect(() => {
-    if (!isDirty || register === undefined) return;
-    return register({
+    const unregister = register?.({
       discard: () => latest.current.onDiscard(),
       focus: () => latest.current.focus(),
+      searchParam,
     });
-  }, [isDirty, register]);
+    function cleanup() {
+      if (deactivate.current !== cleanup) return;
+      deactivate.current = null;
+      window.removeEventListener("beforeunload", handler);
+      unregister?.();
+    }
+    deactivate.current = cleanup;
+    return cleanup;
+  }, [isDirty, register, searchParam]);
+
+  function release() {
+    if (deactivate.current === null) return;
+    // 保存に続く同期の遷移でも、この入力欄の確認を出さない。
+    released.current = true;
+    deactivate.current();
+  }
+
+  return { release };
 }

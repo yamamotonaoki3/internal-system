@@ -35,6 +35,8 @@ EP-2-25 のクエリは必須の `folder`。ULID または `none` を取り、`I
 
 ## 画面
 
+#245（C-228）で、`PersonalFolderNameDialog.tsx` の作成・改名の入力に変更があれば、閉じる前に確認する。 [離脱の確認の設計書](drafts.md)
+
 `App.tsx` の `/personal-space` はセッションの利用者 ID を `key` にしてページを作る。`navigation.ts` が案件の次に全員向けの入口を置く。狭い幅ではドロワーに入口があり、登録カードの操作は共通の `components/RowActionsMenu.tsx` にまとめる。画面幅の判定は `hooks/useFolderDesktop.ts` を共通フォルダと共有する。
 
 `PersonalSpaceView` はフォルダを応答順に並べ、最後にフォルダなしを置く。各区画は開いた時に登録を取得し、0 件の区画では取得を省く。`usePersonalItems` は区画を離れたら取得を中止してキャッシュを除き、ページを足すときは `utils/fetch-pages.ts` の `fetchPages` で先頭から取り直す。取得に失敗した場合は前の内容を描かない。同じ画面の取り直し中は直前の成功結果を表示する。フォルダの一覧は利用者ごとのキャッシュを使う。操作の後は `invalidateQueries` で取り直す。手動のキャッシュ書き込みは使わない。

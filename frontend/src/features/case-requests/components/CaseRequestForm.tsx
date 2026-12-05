@@ -9,6 +9,7 @@ import {
   useForm,
   useWatch,
   type FieldError,
+  type FormState,
   type UseFormSetError,
 } from "react-hook-form";
 import {
@@ -21,6 +22,7 @@ import { SelectField } from "../../../components/SelectField";
 import { TextAreaField } from "../../../components/TextAreaField";
 import { TextField } from "../../../components/TextField";
 import type { useDraft } from "../../drafts";
+import { useLeaveGuard } from "../../leave-guard";
 import type {
   CandidateUser,
   CaseRequestItem,
@@ -101,6 +103,30 @@ const candidatesOf = (item: CaseRequestItem | null): CandidateUser[] =>
     displayName,
   }));
 
+function selectionDiffers(
+  ids: readonly string[],
+  baseline: ReadonlySet<string>,
+): boolean {
+  return ids.length !== baseline.size || ids.some((id) => !baseline.has(id));
+}
+
+function formFieldsDiffer(
+  departmentIds: readonly string[],
+  {
+    defaultValues,
+    dirtyFields,
+  }: Pick<FormState<CaseRequestFormValues>, "defaultValues" | "dirtyFields">,
+): boolean {
+  const otherFieldsChanged = Object.entries(dirtyFields).some(
+    ([field, changed]) => field !== "departmentIds" && changed === true,
+  );
+  // 部署は選び直すと並び順が変わる。離脱の判定は、選択された ID の集合で行う。
+  const baseline = new Set(
+    defaultValues?.departmentIds?.filter((id) => id !== undefined),
+  );
+  return otherFieldsChanged || selectionDiffers(departmentIds, baseline);
+}
+
 /** 送る本文。納期が空なら送らない（納期なし）。再申請のときだけ元の申請の ID を付ける */
 const inputOf = (
   values: CaseRequestFormValues,
@@ -165,6 +191,9 @@ export function CaseRequestForm({
 }: Props) {
   const create = useCreateCaseRequest();
   const [candidates, setCandidates] = useState(() => candidatesOf(resubmit));
+  const [baselineCandidateIds, setBaselineCandidateIds] = useState(
+    () => new Set(candidates.map(({ id }) => id)),
+  );
   const [resubmitOf, setResubmitOf] = useState(resubmit?.id ?? null);
   const droppedNotices = resubmitOf === null ? [] : droppedNoticesOf(resubmit);
   const [candidateError, setCandidateError] = useState<string>();
@@ -177,15 +206,29 @@ export function CaseRequestForm({
     handleSubmit,
     reset,
     setError,
-    formState: { errors, isSubmitting },
+    setFocus,
+    formState: { defaultValues, dirtyFields, errors, isSubmitting },
   } = useForm<CaseRequestFormValues>({
     resolver: zodResolver(caseRequestFormSchema),
     defaultValues:
       resubmit === null ? blankValues(draft.initialBody) : valuesOf(resubmit),
   });
-  const [clientId, title, dueDate] = useWatch({
+  const [clientId, title, dueDate, departmentIds] = useWatch({
     control,
-    name: ["clientId", "title", "dueDate"],
+    name: ["clientId", "title", "dueDate", "departmentIds"],
+  });
+  useLeaveGuard({
+    isDirty:
+      formFieldsDiffer(departmentIds, { defaultValues, dirtyFields }) ||
+      selectionDiffers(
+        candidates.map(({ id }) => id),
+        baselineCandidateIds,
+      ),
+    onDiscard: () => {
+      draft.discard();
+      reset();
+    },
+    focus: () => setFocus("title"),
   });
   const similar = useSimilarTitle(
     useSettledValue(clientId, SIMILAR_DELAY_MS),
@@ -211,6 +254,7 @@ export function CaseRequestForm({
     draft.discard();
     reset(blankValues(""));
     setCandidates([]);
+    setBaselineCandidateIds(new Set());
     setResubmitOf(null);
     setResult({ titleFormatted: created.titleFormatted });
   };

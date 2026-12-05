@@ -90,6 +90,7 @@ export function MessageComposer({
     isDirty: !isBlankDraft(body) && body !== draft.initialBody,
     onDiscard: draft.discard,
     focus: () => setFocus("body"),
+    searchParam: parentMessageId == null ? undefined : "thread",
   });
 
   const onSubmit = async (values: MessageFormValues) => {

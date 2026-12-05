@@ -7,6 +7,7 @@ import { useForm } from "react-hook-form";
 import { Alert } from "../../components/Alert";
 import { Button } from "../../components/Button";
 import { TextField } from "../../components/TextField";
+import { useLeaveGuard } from "../leave-guard";
 import { isConflictError, type ApiError } from "../../services/api-client";
 import {
   submitAccount,
@@ -52,9 +53,11 @@ export function AccountForm({ departments, onRegistered }: AccountFormProps) {
   const {
     register,
     handleSubmit,
+    reset,
     setError,
+    setFocus,
     setValue,
-    formState: { errors, isSubmitting },
+    formState: { errors, isDirty, isSubmitting },
   } = useForm<AccountFormInput, unknown, AccountFormValues>({
     resolver: zodResolver(accountFormSchema),
     defaultValues: {
@@ -67,6 +70,11 @@ export function AccountForm({ departments, onRegistered }: AccountFormProps) {
       jobTitle: "",
       emailConfirmed: false,
     },
+  });
+  useLeaveGuard({
+    isDirty,
+    onDiscard: reset,
+    focus: () => setFocus("loginId"),
   });
   const confirmErrorId = useId();
   // 表示名を利用者が書き換えたら、本名に合わせた初期値の入れ替えをやめる
@@ -135,7 +143,9 @@ export function AccountForm({ departments, onRegistered }: AccountFormProps) {
         onChange={(event) => {
           void legalName.onChange(event);
           if (!displayNameEdited.current)
-            setValue("displayName", initialDisplayName(event.target.value));
+            setValue("displayName", initialDisplayName(event.target.value), {
+              shouldDirty: true,
+            });
         }}
       />
       <TextField

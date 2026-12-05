@@ -5,6 +5,7 @@ import { rejectReasonSchema } from "../../../../../shared/channel-name-rules";
 import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
 import { TextAreaField } from "../../../components/TextAreaField";
+import { useGuardedClose } from "../../leave-guard";
 import type { RetirementRequestReviewItem } from "../api/retirement-request-api";
 import { useRejectRetirementRequest } from "../hooks/useRetirementRequests";
 import { useMutationError } from "./useMutationError";
@@ -17,9 +18,18 @@ type Props = {
 
 export function RejectDialog({ request, onClose, onDone }: Props) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const reasonRef = useRef<HTMLTextAreaElement>(null);
   const reject = useRejectRetirementRequest();
   const [reason, setReason] = useState("");
   const { error, fieldError, setFieldError, run } = useMutationError();
+
+  const { requestClose } = useGuardedClose({
+    isDirty: reason !== "",
+    onDiscard: () => setReason(""),
+    focus: () => reasonRef.current?.focus(),
+    onClose,
+    busy: reject.isPending,
+  });
 
   useEffect(() => {
     dialogRef.current?.showModal();
@@ -46,7 +56,7 @@ export function RejectDialog({ request, onClose, onDone }: Props) {
       aria-label="退職処理の申請の却下"
       onCancel={(event) => {
         event.preventDefault();
-        if (!reject.isPending) onClose();
+        void requestClose();
       }}
       className="w-full max-w-md rounded-lg bg-surface p-6 text-text shadow-float backdrop:bg-overlay"
     >
@@ -57,6 +67,7 @@ export function RejectDialog({ request, onClose, onDone }: Props) {
         </p>
         <form onSubmit={(event) => void submit(event)} noValidate>
           <TextAreaField
+            ref={reasonRef}
             label="却下の理由"
             hint="1〜200文字。申請した人に表示されます"
             value={reason}
@@ -75,7 +86,7 @@ export function RejectDialog({ request, onClose, onDone }: Props) {
             <Button
               variant="secondary"
               disabled={reject.isPending}
-              onClick={onClose}
+              onClick={() => void requestClose()}
             >
               キャンセル
             </Button>

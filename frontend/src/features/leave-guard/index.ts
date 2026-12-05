@@ -2,6 +2,8 @@
 export { LeaveGuardProvider } from "./LeaveGuardProvider";
 export { useLeaveConfirmation } from "./hooks/useLeaveConfirmation";
 export { useLeaveGuard } from "./hooks/useLeaveGuard";
+export { useGuardedClose } from "./hooks/useGuardedClose";
+export { useQueryNavigationOpener } from "./hooks/useQueryNavigationOpener";
 export {
   isBeforeUnloadSuppressed,
   restoreBeforeUnload,

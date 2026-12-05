@@ -81,6 +81,8 @@
 
 ## 処理の流れ
 
+#245（C-228）で、`ChannelRequestForm.tsx` と、却下理由の `RejectReasonDialog.tsx` に離脱の確認を追加した。 [離脱の確認の設計書](drafts.md)
+
 ### 部署の決め方
 
 クライアントは部署のIDを送らない。`scope`（`department`または`company`）だけを送り、Serviceが認証済みの利用者の所属（`findUserDepartmentId`）から部署を決める。他部署を指定する手段が構造上ない（2-2 AC-1「他部署は不可」を満たす）。api-draftの入力の`departmentId`の【案】とは形が違う。所属がない利用者の`department`は422（`fields`は`scope`）。

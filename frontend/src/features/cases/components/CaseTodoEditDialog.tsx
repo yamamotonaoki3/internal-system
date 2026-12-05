@@ -20,6 +20,7 @@ import { Button } from "../../../components/Button";
 import { SelectField } from "../../../components/SelectField";
 import { TextField } from "../../../components/TextField";
 import { useSignedInUserId } from "../../auth";
+import { useGuardedClose } from "../../leave-guard";
 import { caseKeys } from "../api/query-keys";
 import type { CaseParticipant } from "../api/case-api";
 import type { CaseTodo, CaseTodoEdit } from "../api/case-todo-api";
@@ -120,8 +121,10 @@ export function CaseTodoEditDialog({
   onClose,
 }: Props) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const titleRef = useRef<HTMLInputElement>(null);
+  const initialAssigneeId = todo.assignee?.userId ?? "";
   const [title, setTitle] = useState(todo.title);
-  const [assigneeId, setAssigneeId] = useState(todo.assignee?.userId ?? "");
+  const [assigneeId, setAssigneeId] = useState(initialAssigneeId);
   const [titleError, setTitleError] = useState<string>();
   const [assigneeError, setAssigneeError] = useState<string>();
   const [error, setError] = useState<string>();
@@ -153,6 +156,16 @@ export function CaseTodoEditDialog({
   const blocked =
     deleted || (latest.kind !== "none" && latest.kind !== "found");
   const pending = busy || edit.isPending;
+  const { requestClose } = useGuardedClose({
+    isDirty: title !== todo.title || assigneeId !== initialAssigneeId,
+    onDiscard: () => {
+      setTitle(todo.title);
+      setAssigneeId(initialAssigneeId);
+    },
+    focus: () => titleRef.current?.focus(),
+    onClose,
+    busy: edit.isPending,
+  });
 
   function submit(event: FormEvent) {
     event.preventDefault();
@@ -196,7 +209,7 @@ export function CaseTodoEditDialog({
       aria-label={CASE_TODO_EDIT_TEXTS.editTitle}
       onCancel={(event) => {
         event.preventDefault();
-        if (!edit.isPending) onClose();
+        void requestClose();
       }}
       className="w-full max-w-md rounded-lg bg-surface p-6 text-text shadow-float backdrop:bg-overlay"
     >
@@ -232,6 +245,7 @@ export function CaseTodoEditDialog({
       )}
       <form onSubmit={submit} noValidate>
         <TextField
+          ref={titleRef}
           label="題名"
           value={title}
           error={titleError}
@@ -257,7 +271,7 @@ export function CaseTodoEditDialog({
           <Button
             variant="secondary"
             disabled={edit.isPending}
-            onClick={onClose}
+            onClick={() => void requestClose()}
           >
             {CASE_TODO_EDIT_TEXTS.cancel}
           </Button>

@@ -3,6 +3,7 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useId } from "react";
 import { useForm } from "react-hook-form";
+import { useLeaveGuard } from "../../leave-guard";
 import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
 import { SecretField } from "../../../components/SecretField";
@@ -47,8 +48,10 @@ export function SetupForm({ onRegistered, onConflict }: SetupFormProps) {
   const {
     register,
     handleSubmit,
+    reset,
     setError,
-    formState: { errors, isSubmitting },
+    setFocus,
+    formState: { errors, isDirty, isSubmitting },
   } = useForm<SetupFormInput, unknown, SetupFormValues>({
     resolver: zodResolver(setupFormSchema),
     defaultValues: {
@@ -62,6 +65,11 @@ export function SetupForm({ onRegistered, onConflict }: SetupFormProps) {
       jobTitle: "",
       emailConfirmed: false,
     },
+  });
+  useLeaveGuard({
+    isDirty,
+    onDiscard: reset,
+    focus: () => setFocus("setupToken"),
   });
   const confirmErrorId = useId();
 

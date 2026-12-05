@@ -8,6 +8,7 @@ import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
 import { SecretField } from "../../../components/SecretField";
 import { isConflictError, type ApiError } from "../../../services/api-client";
+import { useLeaveGuard } from "../../leave-guard";
 import { usePasswordChange } from "../hooks/usePasswordChange";
 import { useSession } from "../hooks/useSession";
 import {
@@ -60,11 +61,18 @@ function PasswordChangeFields({
   const {
     register,
     handleSubmit,
+    reset,
     setError,
-    formState: { errors, isSubmitting },
+    setFocus,
+    formState: { errors, isDirty, isSubmitting },
   } = useForm<PasswordChangeFormValues>({
     resolver: zodResolver(schema),
     defaultValues: { currentPassword: "", newPassword: "", confirmation: "" },
+  });
+  const { release } = useLeaveGuard({
+    isDirty,
+    onDiscard: reset,
+    focus: () => setFocus("currentPassword"),
   });
 
   const onSubmit = async (values: PasswordChangeFormValues) => {
@@ -73,7 +81,10 @@ function PasswordChangeFields({
         currentPassword: values.currentPassword,
         newPassword: values.newPassword,
       });
-      if (changed) onSuccess();
+      if (changed) {
+        release();
+        onSuccess();
+      }
     } catch (error) {
       if (!isApiError(error)) throw error;
       if (error.status === 422 && error.fields?.length) {

@@ -4,6 +4,7 @@ import { useForm, useWatch } from "react-hook-form";
 import { Alert } from "../../components/Alert";
 import { Button } from "../../components/Button";
 import { TextField } from "../../components/TextField";
+import { useGuardedClose } from "../leave-guard";
 import type { AccountListItem } from "./account-api";
 import {
   accountInfoErrorFields,
@@ -36,10 +37,12 @@ export function AccountInfoDialog({ account, onClose, onDone }: Props) {
   const {
     register,
     handleSubmit,
+    reset,
     setError,
+    setFocus,
     setValue,
     control,
-    formState: { errors, isSubmitting },
+    formState: { errors, isDirty, isSubmitting },
   } = useForm<AccountInfoFormValues>({
     resolver: zodResolver(accountInfoFormSchema(account.email)),
     defaultValues: {
@@ -48,6 +51,13 @@ export function AccountInfoDialog({ account, onClose, onDone }: Props) {
       jobTitle: account.jobTitle ?? "",
       emailConfirmed: false,
     },
+  });
+  const { requestClose } = useGuardedClose({
+    isDirty,
+    onDiscard: reset,
+    focus: () => setFocus("jobTitle"),
+    onClose,
+    busy: isSubmitting,
   });
   const emailChanged =
     useWatch({ control, name: "email" }).trim() !== account.email;
@@ -84,7 +94,7 @@ export function AccountInfoDialog({ account, onClose, onDone }: Props) {
       aria-label={ACCOUNT_INFO_TITLE}
       onCancel={(event) => {
         event.preventDefault();
-        if (!isSubmitting) onClose();
+        void requestClose();
       }}
       className="w-full max-w-md rounded-lg bg-surface p-6 text-text shadow-float backdrop:bg-overlay"
     >
@@ -103,7 +113,8 @@ export function AccountInfoDialog({ account, onClose, onDone }: Props) {
           label="メールアドレス"
           error={errors.email?.message}
           {...register("email", {
-            onChange: () => setValue("emailConfirmed", false),
+            onChange: () =>
+              setValue("emailConfirmed", false, { shouldDirty: true }),
           })}
         />
         {emailChanged && (
@@ -144,7 +155,11 @@ export function AccountInfoDialog({ account, onClose, onDone }: Props) {
           <Button type="submit" disabled={isSubmitting}>
             保存する
           </Button>
-          <Button variant="secondary" disabled={isSubmitting} onClick={onClose}>
+          <Button
+            variant="secondary"
+            disabled={isSubmitting}
+            onClick={() => void requestClose()}
+          >
             キャンセル
           </Button>
         </div>

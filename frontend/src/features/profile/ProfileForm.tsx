@@ -6,6 +6,7 @@ import { Controller, useForm } from "react-hook-form";
 import { Alert } from "../../components/Alert";
 import { Button } from "../../components/Button";
 import { TextField } from "../../components/TextField";
+import { useLeaveGuard } from "../leave-guard";
 import type { MyProfile } from "./api/profile-api";
 import { useMyProfile } from "./hooks/useMyProfile";
 import { useUpdateMyProfile } from "./hooks/useUpdateMyProfile";
@@ -31,19 +32,30 @@ function DisplayNameForm({ profile }: { profile: MyProfile }) {
   const {
     register,
     handleSubmit,
+    getValues,
+    reset,
     setError,
-    formState: { errors, isSubmitting },
+    setFocus,
+    formState: { errors, isDirty, isSubmitting },
   } = useForm<DisplayNameFormInput, unknown, DisplayNameFormValues>({
     resolver: zodResolver(displayNameFormSchema),
     defaultValues: { displayName: profile.displayName },
   });
+  useLeaveGuard({
+    isDirty,
+    onDiscard: reset,
+    focus: () => setFocus("displayName"),
+  });
 
   const onSubmit = async (values: DisplayNameFormValues) => {
+    const submitted = getValues();
     try {
       await update.mutateAsync({ displayName: values.displayName });
     } catch (error) {
       applyServerError(error, setError, displayNameFieldNames);
+      return;
     }
+    reset(submitted, { keepValues: true });
   };
 
   return (
@@ -75,9 +87,12 @@ function StatusForm({ profile }: { profile: MyProfile }) {
     register,
     control,
     handleSubmit,
+    getValues,
+    reset,
     setError,
+    setFocus,
     setValue,
-    formState: { errors, isSubmitting },
+    formState: { errors, isDirty, isSubmitting },
   } = useForm<StatusFormInput, unknown, StatusFormValues>({
     resolver: zodResolver(statusFormSchema),
     defaultValues: {
@@ -86,8 +101,14 @@ function StatusForm({ profile }: { profile: MyProfile }) {
       statusMessage: profile.status.message ?? "",
     },
   });
+  useLeaveGuard({
+    isDirty,
+    onDiscard: reset,
+    focus: () => setFocus("returnAt"),
+  });
 
   const onSubmit = async (values: StatusFormValues) => {
+    const submitted = getValues();
     try {
       await update.mutateAsync({
         status: values.status,
@@ -98,7 +119,9 @@ function StatusForm({ profile }: { profile: MyProfile }) {
       });
     } catch (error) {
       applyServerError(error, setError, statusFieldNames);
+      return;
     }
+    reset(submitted, { keepValues: true });
   };
 
   return (
@@ -112,7 +135,8 @@ function StatusForm({ profile }: { profile: MyProfile }) {
             value={field.value}
             onChange={(kind) => {
               field.onChange(kind);
-              if (kind === "available") setValue("returnAt", "");
+              if (kind === "available")
+                setValue("returnAt", "", { shouldDirty: true });
             }}
           />
         )}

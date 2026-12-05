@@ -50,6 +50,8 @@
 
 ## 処理の流れ
 
+#245（C-228）で、`AccountForm.tsx` と `AccountInfoDialog.tsx`、退職処理の申請の `RejectDialog.tsx` に離脱の確認を追加した。社員情報の入力は端末に保存しない。 [離脱の確認の設計書](drafts.md)
+
 発行（`POST /api/admin/accounts`）：
 
 1. 認証・送信元の確認（共通ミドルウェア）の後、`requireAccountAdmin`が`perm.account.create`（会社scope）を確かめる。入力検証より先に行い、管理者以外に入力の規則や設定の不備を教えない。Serviceの`create`も毎回認可する（route・serviceの二重の確認。ADR-0012）

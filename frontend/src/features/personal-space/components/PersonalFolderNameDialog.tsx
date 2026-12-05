@@ -10,6 +10,7 @@ import {
 import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
 import { TextField } from "../../../components/TextField";
+import { useGuardedClose } from "../../leave-guard";
 import type { PersonalFolder } from "../api/personal-space-api";
 import { describeError, isApiError } from "../describe-error";
 
@@ -61,7 +62,14 @@ export function PersonalFolderNameDialog({
     resolver: zodResolver(schema),
     defaultValues: { name: folder?.name ?? "" },
   });
-  const { errors, isSubmitting } = form.formState;
+  const { errors, isDirty, isSubmitting } = form.formState;
+  const { requestClose } = useGuardedClose({
+    isDirty,
+    onDiscard: form.reset,
+    focus: () => form.setFocus("name"),
+    onClose,
+    busy: isSubmitting,
+  });
   const title =
     folder === null
       ? "フォルダを作成"
@@ -87,7 +95,11 @@ export function PersonalFolderNameDialog({
   }
 
   return (
-    <PersonalSpaceDialog title={title} busy={isSubmitting} onClose={onClose}>
+    <PersonalSpaceDialog
+      title={title}
+      busy={isSubmitting}
+      onClose={() => void requestClose()}
+    >
       <form onSubmit={form.handleSubmit(submit)} noValidate>
         <TextField
           label="名前"
@@ -106,7 +118,11 @@ export function PersonalFolderNameDialog({
           <Button type="submit" disabled={isSubmitting}>
             {folder === null ? "作成する" : "保存する"}
           </Button>
-          <Button variant="secondary" disabled={isSubmitting} onClick={onClose}>
+          <Button
+            variant="secondary"
+            disabled={isSubmitting}
+            onClick={() => void requestClose()}
+          >
             キャンセル
           </Button>
         </div>

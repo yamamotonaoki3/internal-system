@@ -1,10 +1,12 @@
 // スレッドの領域 S-07。見出し・閉じる・返信（messages の ThreadReplies）・既読の失敗の表示を持つ。パソコンでは横に並べ、スマートフォンでは全画面にする。
-// 見出し「スレッド」は、読み込み中・失敗でも出し、開いたときにフォーカスする。閉じたら、開いた要素（「返信 n 件」のボタン・一覧の行）へフォーカスを戻す。
+// 見出し「スレッド」は、読み込み中・失敗でも出し、開いたときにフォーカスする。離脱の確認で留まると閉じるボタンへ戻し、閉じると開いた要素へ戻す。
 // 参加者として最新の返信が表示されたら、スレッドの既読を送る（参加していない公開チャンネルでは ThreadReplies が知らせない）。
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type RefObject } from "react";
+import { useLocation } from "react-router";
 import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
+import { useQueryNavigationOpener } from "../../leave-guard";
 import {
   ThreadReplies,
   type AttachmentPublicationConfig,
@@ -35,29 +37,30 @@ function OpenThreadPane({
   onReplied,
   onDeleted,
   publication,
-}: ThreadPaneProps) {
+  openerRef,
+}: ThreadPaneProps & { openerRef: RefObject<HTMLElement | null> }) {
   const { close } = useThreadParam();
+  const location = useLocation();
+  const takeOpener = useQueryNavigationOpener();
   const queryClient = useQueryClient();
   const read = useMarkThreadRead(parentMessageId);
   const headingRef = useRef<HTMLHeadingElement>(null);
-  const openerRef = useRef<HTMLElement | null>(null);
+  const opened = useRef(false);
 
   // 開いた要素を覚えて、見出しへフォーカスを移す（外部の DOM のフォーカスとの同期）
   useEffect(() => {
-    const active = document.activeElement;
-    if (
-      openerRef.current === null &&
-      active instanceof HTMLElement &&
-      active !== document.body &&
-      active !== headingRef.current
-    )
-      openerRef.current = active;
+    if (opened.current) return;
+    opened.current = true;
+    const active = takeOpener?.(location) ?? document.activeElement;
+    openerRef.current =
+      active instanceof HTMLElement && active !== document.body ? active : null;
     headingRef.current?.focus();
-  }, []);
+  }, [location, openerRef, takeOpener]);
 
   function handleClose() {
-    openerRef.current?.focus();
+    // ルーターは同期で離脱を判定する。止めた場合は閉じるボタンを覚える。
     close();
+    openerRef.current?.focus();
   }
 
   return (
@@ -100,6 +103,29 @@ function OpenThreadPane({
 }
 
 export function ThreadPane(props: ThreadPaneProps) {
+  const openerRef = useRef<HTMLElement | null>(null);
+  useEffect(
+    () => () => {
+      // 破棄を選んだあとに確認とスレッドが閉じると、フォーカスが失われる。
+      const active = document.activeElement;
+      const opener = openerRef.current;
+      if (
+        (active === document.body || active === null) &&
+        opener?.isConnected &&
+        (typeof opener.checkVisibility !== "function" ||
+          opener.checkVisibility())
+      ) {
+        opener.focus();
+      }
+    },
+    [],
+  );
   // 別のスレッドへ替わったら作り直す（開いた要素・フォーカス・既読の状態を持ち越さない）
-  return <OpenThreadPane key={props.parentMessageId} {...props} />;
+  return (
+    <OpenThreadPane
+      key={props.parentMessageId}
+      {...props}
+      openerRef={openerRef}
+    />
+  );
 }

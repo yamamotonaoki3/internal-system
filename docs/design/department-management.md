@@ -54,6 +54,8 @@
 
 ## 処理の流れ
 
+#245（C-228）で、`DepartmentCreateForm.tsx` はオーナー・後任の選択も含めて離脱を確認し、作成成功から一覧へ移る前に自分の見張りを解除する。`DepartmentRenameForm.tsx` は画面を離れるときに確認し、欄のキャンセルはすぐに閉じる。 [離脱の確認の設計書](drafts.md)
+
 ### 共通の順序（Service）
 
 1. 認可（`createAppAuthorizer`。会社範囲）。拒否は403で、存在を漏らさない
