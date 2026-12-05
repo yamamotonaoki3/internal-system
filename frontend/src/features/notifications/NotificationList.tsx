@@ -55,7 +55,7 @@ export function NotificationList({
     : [];
 
   function markAll() {
-    markAllRead.mutate();
+    if (notifications.isSuccess) markAllRead.mutate();
     if (rooms.length > 0)
       markAllRooms.mutate(
         rooms.map(({ roomId, latestMessageId }) => ({

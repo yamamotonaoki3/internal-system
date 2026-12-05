@@ -2,7 +2,7 @@ import type { QueryClient } from "@tanstack/react-query";
 import type { UnreadRoomSummary } from "./api/unread-api";
 
 export type UnreadRoomRows = {
-  rooms: UnreadRoomSummary[];
+  rooms: readonly UnreadRoomSummary[];
   fetchSeq: number;
 };
 
@@ -56,6 +56,10 @@ export function hideRoomRows(queryClient: QueryClient, roomId: string) {
   return roomRowsVisibility(queryClient).hide(roomId);
 }
 
+export function caseVisibilityKey(caseId: string): string {
+  return `case:${caseId}`;
+}
+
 /** 取り消しが間に合わず書き戻された応答も、取得開始の番号で描画から除く */
 export function visibleRoomRows(
   rooms: readonly UnreadRoomSummary[],
@@ -63,8 +67,10 @@ export function visibleRoomRows(
   hidden: ReadonlyMap<string, number>,
 ): readonly UnreadRoomSummary[] {
   if (hidden.size === 0) return rooms;
-  return rooms.filter(({ roomId }) => {
-    const hiddenAt = hidden.get(roomId);
-    return hiddenAt === undefined || fetchSeq > hiddenAt;
+  return rooms.filter(({ roomId, caseId }) => {
+    const roomHiddenAt = hidden.get(roomId) ?? -1;
+    const caseHiddenAt =
+      caseId === null ? -1 : (hidden.get(caseVisibilityKey(caseId)) ?? -1);
+    return fetchSeq > Math.max(roomHiddenAt, caseHiddenAt);
   });
 }

@@ -1,13 +1,19 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { setQueryDataUnlessBlocked } from "../../lib/query-write-guard";
 import { unreadKeys } from "./api/query-keys";
-import { hideRoomRows, type UnreadRoomRows } from "./room-row-visibility";
+import {
+  caseVisibilityKey,
+  hideRoomRows,
+  visibleRoomRows,
+  type UnreadRoomRows,
+} from "./room-row-visibility";
 
-export function removeHiddenRoom(roomId: string, hiddenAt: number) {
+export function removeHiddenRoom(key: string, hiddenAt: number) {
+  const hidden = new Map([[key, hiddenAt]]);
   return (previous: UnreadRoomRows | undefined): UnreadRoomRows | undefined => {
     if (previous === undefined || previous.fetchSeq > hiddenAt)
       return undefined;
-    const rooms = previous.rooms.filter((room) => room.roomId !== roomId);
+    const rooms = visibleRoomRows(previous.rooms, previous.fetchSeq, hidden);
     if (rooms.length === previous.rooms.length) return undefined;
     return { rooms, fetchSeq: previous.fetchSeq };
   };
@@ -17,7 +23,18 @@ export function forgetUnreadRoomRow(
   queryClient: QueryClient,
   roomId: string,
 ): Promise<void> {
-  const hiddenAt = hideRoomRows(queryClient, roomId);
+  return forgetRow(queryClient, roomId);
+}
+
+export function forgetUnreadCaseRows(
+  queryClient: QueryClient,
+  caseId: string,
+): Promise<void> {
+  return forgetRow(queryClient, caseVisibilityKey(caseId));
+}
+
+function forgetRow(queryClient: QueryClient, key: string): Promise<void> {
+  const hiddenAt = hideRoomRows(queryClient, key);
   const cancelled = queryClient.cancelQueries({
     queryKey: unreadKeys.rooms,
     exact: true,
@@ -26,7 +43,7 @@ export function forgetUnreadRoomRow(
     setQueryDataUnlessBlocked(
       queryClient,
       unreadKeys.rooms,
-      removeHiddenRoom(roomId, hiddenAt),
+      removeHiddenRoom(key, hiddenAt),
       {
         blockWhileFetching: false,
       },

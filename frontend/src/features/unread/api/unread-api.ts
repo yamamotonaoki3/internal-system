@@ -4,6 +4,7 @@ import {
   READ_ALL_MAX_ROOMS,
   UNREAD_COUNT_LIMIT,
 } from "../../../../../shared/unread-rules";
+import { ULID_PATTERN } from "../../../../../shared/ulid-rules";
 import { apiClient } from "../../../services/api-client";
 
 const unreadPageSchema = z.object({
@@ -16,11 +17,12 @@ const unreadPageSchema = z.object({
   nextCursor: z.string().nullable(),
 });
 
+const summaryIdSchema = z.string().regex(ULID_PATTERN);
 const roomSummaryFields = {
-  roomId: z.string().min(1),
+  roomId: summaryIdSchema,
   name: z.string().min(1),
   count: z.number().int().min(1).max(UNREAD_COUNT_LIMIT),
-  latestMessageId: z.string().min(1),
+  latestMessageId: summaryIdSchema,
   latestMessageAt: z.iso.datetime(),
 };
 
@@ -38,7 +40,7 @@ const roomSummarySchema = z.discriminatedUnion("kind", [
   z.object({
     ...roomSummaryFields,
     kind: z.literal("case"),
-    caseId: z.string().min(1),
+    caseId: summaryIdSchema,
   }),
 ]);
 

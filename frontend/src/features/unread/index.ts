@@ -10,4 +10,7 @@ export { useUnreadRoomSummaries } from "./hooks/useUnreadRoomSummaries";
 export { useReadPositionSender } from "./hooks/useReadPositionSender";
 export { pollIntervalUnlessDenied } from "./polling";
 export { unreadKeys } from "./api/query-keys";
-export { forgetUnreadRoomRow } from "./forget-unread-room";
+export {
+  forgetUnreadCaseRows,
+  forgetUnreadRoomRow,
+} from "./forget-unread-room";

@@ -6,7 +6,7 @@ import { useReauth } from "../../auth";
 import { channelFolderKeys } from "../../channel-folders/keys";
 import { notificationKeys } from "../../notifications";
 import { threadKeys } from "../../threads";
-import { unreadKeys } from "../../unread";
+import { forgetUnreadRoomRow, unreadKeys } from "../../unread";
 import {
   archiveChannel,
   fetchChannel,
@@ -81,8 +81,9 @@ export function useArchiveChannel(channelId: string) {
         archiveChannel(channelId, input),
       ),
     // アーカイブしたチャンネルの詳細は取り直さない（もう見られず 404 になる。画面は一覧へ移る）
-    onSuccess: () =>
-      Promise.all([
+    onSuccess: async () => {
+      await forgetUnreadRoomRow(queryClient, channelId);
+      return Promise.all([
         queryClient.invalidateQueries({
           queryKey: channelKeys.all,
           predicate: (query) => !isDetailOf(query.queryKey, channelId),
@@ -91,7 +92,8 @@ export function useArchiveChannel(channelId: string) {
         ...ROOM_EFFECT_KEYS.map((queryKey) =>
           queryClient.invalidateQueries({ queryKey }),
         ),
-      ]),
+      ]);
+    },
   });
 }
 

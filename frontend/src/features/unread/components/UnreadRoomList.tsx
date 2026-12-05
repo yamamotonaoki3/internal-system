@@ -4,7 +4,11 @@ import { useUnreadRoomSummaries } from "../hooks/useUnreadRoomSummaries";
 import { RoomLinkLabel } from "./RoomLinkLabel";
 
 const TITLE = "未読のチャンネル・DM";
-const KIND_MARK = { channel: "#", direct: "@", case: "案件" };
+const ROOM_KIND = {
+  channel: { mark: "#", label: "チャンネル" },
+  direct: { mark: "@", label: "DM" },
+  case: { mark: "案件", label: "案件" },
+};
 
 function roomPath(room: UnreadRoomSummary): string {
   switch (room.kind) {
@@ -40,8 +44,9 @@ export function UnreadRoomList() {
               >
                 <span>
                   <span aria-hidden="true" className="mr-2 text-text-muted">
-                    {KIND_MARK[room.kind]}
+                    {ROOM_KIND[room.kind].mark}
                   </span>
+                  <span className="sr-only">{ROOM_KIND[room.kind].label}</span>
                   <RoomLinkLabel name={room.name} count={room.count} />
                 </span>
                 <time
