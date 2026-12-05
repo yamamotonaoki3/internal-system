@@ -23,6 +23,7 @@ import {
   readPositionRows,
   removeMember,
   setArchived,
+  ulidAtMs,
 } from "../../test/read-position-fixtures";
 import { TEST_TAG, insertDepartment } from "../../test/role-fixtures";
 
@@ -31,6 +32,7 @@ type Page = { items: Unread[]; nextCursor: string | null };
 type User = { userId: string; token: string };
 
 const BASE = "/api/me/unread";
+const ROOMS = `${BASE}/rooms`;
 const AFTER_JOIN_MS = Date.parse(DEPT_NOW) + 60_000;
 
 let deptId: string;
@@ -81,6 +83,100 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.restoreAllMocks();
   await cleanupDmScenario();
+});
+
+describe("#240 AC-1-b T-22/23 部屋の名前つきの未読一覧", () => {
+  it("#240 AC-1-b: 200・no-store で項目を返し、既読位置と監査ログを変えない", async () => {
+    const roomId = await joinedChannel("部屋の行", alice);
+    const [latestMessageId] = await insertMessagesAt(
+      roomId,
+      bob.userId,
+      AFTER_JOIN_MS,
+      1,
+    );
+    const before = await readPositionRows();
+    for (const path of [ROOMS, `${ROOMS}?limit=100`]) {
+      const response = await get(path);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("Cache-Control")).toBe("no-store");
+      expect(await response.json()).toEqual({
+        items: [
+          {
+            roomId,
+            kind: "channel",
+            name: `${TEST_TAG}未読API部屋の行`,
+            caseId: null,
+            count: 1,
+            latestMessageId,
+            latestMessageAt: new Date(AFTER_JOIN_MS).toISOString(),
+          },
+        ],
+        nextCursor: null,
+      });
+    }
+    expect(await readPositionRows()).toEqual(before);
+    expect(
+      await env.DB.prepare(
+        "SELECT COUNT(*) AS n FROM audit_logs WHERE actor_id = ?",
+      )
+        .bind(alice.userId)
+        .first(),
+    ).toEqual({ n: 0 });
+  });
+
+  it.each([
+    "limit=0",
+    "limit=101",
+    "cursor=broken",
+    "userId=other",
+    "roomId=other",
+  ])("#240 AC-1-b: 不正なクエリは 422（%s）", async (query) => {
+    const response = await get(`${ROOMS}?${query}`);
+    expect(response.status).toBe(422);
+    expect(await response.json()).toMatchObject({ code: "VALIDATION_ERROR" });
+  });
+
+  it("#240 AC-1-b T-22: 名前つきの一覧は cursor で次の部屋へ進む", async () => {
+    const firstRoom = await joinedChannel(
+      "240次ページ前",
+      alice,
+      ulidAtMs(AFTER_JOIN_MS - 2),
+    );
+    const secondRoom = await joinedChannel(
+      "240次ページ後",
+      alice,
+      ulidAtMs(AFTER_JOIN_MS - 1),
+    );
+    await insertMessagesAt(firstRoom, bob.userId, AFTER_JOIN_MS, 1);
+    await insertMessagesAt(secondRoom, bob.userId, AFTER_JOIN_MS + 1, 2);
+
+    const first = await get(`${ROOMS}?limit=1`);
+    expect(first.status).toBe(200);
+    const page = (await first.json()) as Page;
+    expect(page.items).toMatchObject([{ roomId: firstRoom, count: 1 }]);
+    if (page.nextCursor === null)
+      throw new Error("次ページのカーソルがありません");
+
+    const query = new URLSearchParams({ limit: "1", cursor: page.nextCursor });
+    const second = await get(`${ROOMS}?${query}`);
+    expect(second.status).toBe(200);
+    expect(await second.json()).toMatchObject({
+      items: [
+        {
+          roomId: secondRoom,
+          count: 2,
+          name: `${TEST_TAG}未読API240次ページ後`,
+        },
+      ],
+      nextCursor: null,
+    });
+  });
+
+  it("#240 AC-1-b: 未認証なら 401", async () => {
+    const response = await get(ROOMS, null);
+    expect(response.status).toBe(401);
+    expect(await response.json()).toMatchObject({ code: "UNAUTHENTICATED" });
+  });
 });
 
 describe("#237 AC-1 共通：認証・応答の形", () => {

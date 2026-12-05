@@ -21,7 +21,11 @@ import {
   insertChannel,
   insertMember,
 } from "../../test/department-fixtures";
-import { cleanupDmScenario, insertDm } from "../../test/dm-fixtures";
+import {
+  cleanupDmScenario,
+  deactivateUser,
+  insertDm,
+} from "../../test/dm-fixtures";
 import {
   insertMessagesAt,
   insertReadPosition,
@@ -42,6 +46,7 @@ import {
 import { decodeCursor } from "../lib/cursor";
 import { withDatabase } from "./database";
 import { listUnreadCountRows } from "./unread-counts.sql";
+import { listUnreadTargetRows } from "./unread-targets.sql";
 import {
   createReadPositionRepository,
   withReadPositions,
@@ -406,7 +411,9 @@ describe("#237 AC-1 ページ送り（対象の部屋の room_id でカーソル
 });
 
 /** 実行した SQL（prepare）と、その値（bind）を記録する D1 で Repository を作る */
-function recordingRepository() {
+function recordingRepository(
+  afterRead?: (position: number, rows: unknown[]) => Promise<void>,
+) {
   const statements: { sql: string; params: unknown[] }[] = [];
   const client = new Proxy(env.DB, {
     get(target, prop) {
@@ -414,13 +421,33 @@ function recordingRepository() {
         return (query: string) => {
           const entry = { sql: query, params: [] as unknown[] };
           statements.push(entry);
+          const position = statements.length;
           const prepared = target.prepare(query);
           return new Proxy(prepared, {
             get(stmt, key) {
               if (key === "bind")
                 return (...values: unknown[]) => {
                   entry.params = values;
-                  return stmt.bind(...values);
+                  const bound = stmt.bind(...values);
+                  if (afterRead === undefined) return bound;
+                  return new Proxy(bound, {
+                    get(statement, method) {
+                      if (method === "all")
+                        return async () => {
+                          const result = await statement.all();
+                          await afterRead(position, result.results);
+                          return result;
+                        };
+                      const value: unknown = Reflect.get(
+                        statement,
+                        method,
+                        statement,
+                      );
+                      return typeof value === "function"
+                        ? value.bind(statement)
+                        : value;
+                    },
+                  });
                 };
               const value: unknown = Reflect.get(stmt, key, stmt);
               return typeof value === "function" ? value.bind(stmt) : value;
@@ -524,6 +551,119 @@ describe("#237 AC-4 SQL の数と索引（N+1 にしない。EXPLAIN QUERY PLAN�
     ).toBe(true);
     for (const details of plans)
       expect(fullScans(details), details.join("\n")).toEqual([]);
+  });
+});
+
+describe("#240 AC-1-b・AC-2-a 未読の対象と SQL の数", () => {
+  it("#240 AC-1-b T-12/13: 件数を取得してから公開チャンネルを退出すると名前も件数も応答に出さない", async () => {
+    const left = await joinedChannel("240名前の取得前に退出");
+    const kept = await joinedChannel("240参加を継続");
+    await insertMessagesAt(left, other, AFTER_JOIN_MS, 2);
+    const [latestMessageId] = await insertMessagesAt(
+      kept,
+      other,
+      AFTER_JOIN_MS,
+      1,
+    );
+    let leftAfterCounting = false;
+    const { repository, statements } = recordingRepository(
+      async (position, rows) => {
+        if (position !== 2) return;
+        expect(rows).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ room_id: left, unread_count: 2 }),
+          ]),
+        );
+        await removeMember(left, viewer);
+        leftAfterCounting = true;
+      },
+    );
+
+    const page = await repository.listUnreadRooms(viewer, {
+      limit: 20,
+      includeCase: false,
+    });
+
+    expect(leftAfterCounting).toBe(true);
+    expect(statements).toHaveLength(3);
+    expect(page).toEqual({
+      items: [
+        {
+          roomId: kept,
+          kind: "channel",
+          name: `${TEST_TAG}未読240参加を継続`,
+          caseId: null,
+          count: 1,
+          latestMessageId,
+          latestMessageAt: new Date(AFTER_JOIN_MS).toISOString(),
+        },
+      ],
+      nextCursor: null,
+    });
+  });
+
+  it("#240 AC-1-b T-14: 無効な本人は DM の対象からも外れる", async () => {
+    const roomId = await insertDm(viewer, other);
+    await insertMessagesAt(roomId, other, AFTER_JOIN_MS, 1);
+    expect((await allUnread(viewer)).items).toEqual([{ roomId, count: 1 }]);
+    await deactivateUser(viewer);
+    const targets = await withDatabase(env, (db) =>
+      listUnreadTargetRows(db, viewer, { limit: 20, includeCase: true }),
+    );
+    expect(targets).toEqual([]);
+    expect((await allUnread(viewer)).items).toEqual([]);
+  });
+
+  it("#240 AC-2-a T-9・AC-1-a T-15: 部屋が 1・10・30 件でも一覧は SQL 3 本、一括既読は SQL 1 本", async () => {
+    const rooms: { roomId: string; lastReadMessageId: string }[] = [];
+    const excluded = await newChannel("240計測対象外");
+    await insertMessagesAt(excluded, other, AFTER_JOIN_MS, 1);
+    for (const n of [1, 10, 30]) {
+      while (rooms.length < n) {
+        const roomId = await joinedChannel(`240 SQL計測${rooms.length}`);
+        const [lastReadMessageId] = await insertMessagesAt(
+          roomId,
+          other,
+          AFTER_JOIN_MS,
+          1,
+        );
+        if (lastReadMessageId === undefined)
+          throw new Error("計測用の投稿がありません");
+        rooms.push({ roomId, lastReadMessageId });
+      }
+
+      const listing = recordingRepository();
+      const page = await listing.repository.listUnreadRooms(viewer, {
+        limit: 100,
+        includeCase: false,
+      });
+      expect(page.items.map((room) => room.roomId).sort()).toEqual(
+        rooms.map((room) => room.roomId).sort(),
+      );
+      expect(listing.statements).toHaveLength(3);
+
+      const reading = recordingRepository();
+      await reading.repository.advanceUpTo({
+        userId: viewer,
+        includeCase: false,
+        now: DEPT_NOW,
+        rooms,
+      });
+      expect(reading.statements).toHaveLength(1);
+      const [statement] = reading.statements;
+      if (statement === undefined)
+        throw new Error("一括既読の SQL が記録されていません");
+      const plan = await planOf(statement);
+      expect(fullScans(plan), plan.join("\n")).toEqual([]);
+      expect(plan, plan.join("\n")).toEqual(
+        expect.arrayContaining([
+          expect.stringMatching(/SEARCH m USING .*INDEX .*messages/),
+        ]),
+      );
+      await env.DB.prepare("DELETE FROM read_positions WHERE user_id = ?")
+        .bind(viewer)
+        .run();
+    }
   });
 });
 

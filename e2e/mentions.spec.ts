@@ -78,7 +78,12 @@ test("#139 1-8 AC-1・3-2 AC-1・1-5 AC-7: AがBを指名するとBだけにア�
       b.page.getByRole("banner").getByRole("link", { name: /^通知/ }),
     ).toContainText("1");
     await b.page.goto("/notifications");
-    await expect(b.page.getByRole("main").getByRole("listitem")).toHaveCount(1);
+    await expect(
+      b.page
+        .getByRole("main")
+        .getByRole("list", { name: "通知の一覧" })
+        .getByRole("listitem"),
+    ).toHaveCount(1);
     const ownList = await a.page.request.get("/api/me/notifications?limit=100");
     expect(ownList.status()).toBe(200);
     expect(((await ownList.json()) as { items: unknown[] }).items).toHaveLength(

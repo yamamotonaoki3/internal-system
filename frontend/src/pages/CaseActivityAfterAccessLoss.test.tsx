@@ -26,8 +26,15 @@ import {
   type CaseSummary,
 } from "../test/case-handlers";
 import { message } from "../test/message-handlers";
+import { respondNotifications } from "../test/notification-handlers";
+import { createRenderWatch } from "../test/render-watch";
 import { server } from "../test/server";
-import { respondUnread } from "../test/unread-handlers";
+import {
+  respondUnread,
+  respondUnreadRooms,
+  roomSummary,
+} from "../test/unread-handlers";
+import { unreadKeys } from "../features/unread";
 
 const N = 31;
 const TITLE = caseTitle(N);
@@ -396,4 +403,73 @@ describe("#148 148-C コードレビュー2回目（重大）: 最初の取得�
     await expectSidebarReloaded(w, before);
     await releaseStale(w);
   });
+});
+
+it("#240 AC-1-d T-37g: S-14 で見ていた案件を退出すると、次の取り直しを待たず部屋の行が消える", async () => {
+  const world = respondWorld();
+  respondNotifications();
+  const other = roomSummary(2);
+  const privateRoom = {
+    ...roomSummary(1, { roomId: ROOM, name: TITLE, count: 45 }),
+    kind: "case",
+    caseId: caseId(N),
+  } as const;
+  const unread = respondUnreadRooms([privateRoom, other]);
+  const { client, user } = renderApp("/notifications");
+  const rooms = () =>
+    within(screen.getByRole("list", { name: "未読のチャンネル・DM" }));
+  const link = await screen.findByRole("link", { name: /未読 45件/ });
+  await user.click(link);
+  await user.click(await screen.findByRole("button", { name: "参加者を管理" }));
+  const manager = screen.getByRole("dialog", { name: "参加者を管理" });
+  const selfRow = within(manager)
+    .getAllByRole("listitem")
+    .find((row) => row.textContent?.includes(SELF.displayName));
+  if (selfRow === undefined) throw new Error("本人の行がありません");
+  const next = deferred();
+  unread.holdList = next.promise;
+  const watch = createRenderWatch(["未読 45件"]);
+  const navigation = document.body;
+  const seen: string[] = [];
+  const observer = new MutationObserver(() => {
+    for (const list of navigation.querySelectorAll(
+      'ul[aria-label="未読のチャンネル・DM"]',
+    ))
+      if (list.textContent?.includes(TITLE)) seen.push(TITLE);
+    watch.inspectNow();
+  });
+  try {
+    await user.click(within(selfRow).getByRole("button", { name: "退出する" }));
+    const confirm = await screen.findByRole("dialog", {
+      name: "案件からの退出",
+    });
+    await user.click(within(confirm).getByRole("button", { name: "退出する" }));
+    await screen.findByRole("heading", { level: 1, name: "案件一覧" });
+    expect(world.participant).toBe(false);
+    unread.items = [other];
+    observer.observe(navigation, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    });
+    watch.arm();
+    await user.click(
+      within(screen.getByRole("banner")).getByRole("link", { name: "通知" }),
+    );
+    await screen.findByRole("list", { name: "未読のチャンネル・DM" });
+    expect(rooms().getByText(other.name)).toBeTruthy();
+    expect(rooms().queryByText(TITLE)).toBeNull();
+    expect(client.getQueryState(unreadKeys.rooms)?.fetchStatus).toBe(
+      "fetching",
+    );
+    next.release();
+    await waitFor(() =>
+      expect(client.getQueryState(unreadKeys.rooms)?.fetchStatus).toBe("idle"),
+    );
+    expect(seen).toEqual([]);
+    expect(watch.hits).toEqual([]);
+  } finally {
+    observer.disconnect();
+    next.release();
+  }
 });
