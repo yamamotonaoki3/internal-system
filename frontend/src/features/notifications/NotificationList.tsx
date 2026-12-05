@@ -5,6 +5,11 @@ import { useState } from "react";
 import { useNavigate } from "react-router";
 import { Alert } from "../../components/Alert";
 import { Button } from "../../components/Button";
+import {
+  UnreadRoomList,
+  useMarkAllRoomsRead,
+  useUnreadRoomSummaries,
+} from "../unread";
 import type { NotificationItem } from "./api/notification-api";
 import { describeError } from "./describe-error";
 import { useMarkAllNotificationsRead } from "./hooks/useMarkAllNotificationsRead";
@@ -39,20 +44,26 @@ export function NotificationList({
   const notifications = useNotifications();
   const markRead = useMarkNotificationRead();
   const markAllRead = useMarkAllNotificationsRead();
+  const markAllRooms = useMarkAllRoomsRead();
+  const { rooms } = useUnreadRoomSummaries();
   const navigate = useNavigate();
   // 「このチャンネルはアーカイブされました」を出している通知の ID
   const [archivedShownId, setArchivedShownId] = useState<string | null>(null);
 
-  if (notifications.isPending) return <p role="status">読み込み中です</p>;
-  if (notifications.isError)
-    return (
-      <Alert tone="error" role="alert">
-        {describeError(notifications.error)}
-      </Alert>
-    );
+  const items = notifications.isSuccess
+    ? notifications.data.pages.flatMap((page) => page.items)
+    : [];
 
-  const items = notifications.data.pages.flatMap((page) => page.items);
-  if (items.length === 0) return <p>新しい通知はありません</p>;
+  function markAll() {
+    if (notifications.isSuccess) markAllRead.mutate();
+    if (rooms.length > 0)
+      markAllRooms.mutate(
+        rooms.map(({ roomId, latestMessageId }) => ({
+          roomId,
+          lastReadMessageId: latestMessageId,
+        })),
+      );
+  }
 
   // 押した時点の状態を、既読の API の応答（未読・既読のどちらでも送る）で確かめてから、移動するか・アーカイブされたと知らせるかを決める（#143）。
   // 一覧を取った後にアーカイブされても移らない。既読に失敗したら移動せず、markRead.error を下のアラートに出す
@@ -69,92 +80,116 @@ export function NotificationList({
     });
   }
 
-  const error = markRead.error ?? markAllRead.error;
-  return (
-    <>
-      <div className="mb-4">
-        <Button
-          variant="secondary"
-          disabled={markAllRead.isPending}
-          onClick={() => markAllRead.mutate()}
-        >
-          すべて既読にする
-        </Button>
-      </div>
-      {error !== null && (
+  function renderNotifications() {
+    if (notifications.isPending) return <p role="status">読み込み中です</p>;
+    if (notifications.isError)
+      return (
         <Alert tone="error" role="alert">
-          {describeError(error)}
+          {describeError(notifications.error)}
         </Alert>
-      )}
-      <ul className="mb-4">
-        {items.map((item) => {
-          const { label, to } = describeNotification(item, views);
-          const unread = item.readAt === null;
-          const archived = isArchived(item);
-          const summary = (
-            <>
-              <span className="font-bold">{label}</span>{" "}
-              <time dateTime={item.createdAt} className="text-text-muted">
-                {formatTime(item.createdAt)}
-              </time>
-              {unread && <span className="text-danger"> 未読</span>}
-            </>
-          );
-          return (
-            <li key={item.id} className="border-b border-border py-2">
-              {archived ? (
-                <>
+      );
+    if (items.length === 0) return <p>新しい通知はありません</p>;
+    return (
+      <>
+        <ul className="mb-4" aria-label="通知の一覧">
+          {items.map((item) => {
+            const { label, to } = describeNotification(item, views);
+            const unread = item.readAt === null;
+            const archived = isArchived(item);
+            const summary = (
+              <>
+                <span className="font-bold">{label}</span>{" "}
+                <time dateTime={item.createdAt} className="text-text-muted">
+                  {formatTime(item.createdAt)}
+                </time>
+                {unread && <span className="text-danger"> 未読</span>}
+              </>
+            );
+            return (
+              <li key={item.id} className="border-b border-border py-2">
+                {archived ? (
+                  <>
+                    <Button
+                      variant="ghost"
+                      disabled={markRead.isPending}
+                      onClick={() => open(item)}
+                    >
+                      {summary}
+                      <span className="text-text-muted">
+                        （アーカイブされました）
+                      </span>
+                    </Button>
+                    {archivedShownId === item.id && (
+                      <p role="status" className="mt-1">
+                        このチャンネルはアーカイブされました
+                      </p>
+                    )}
+                  </>
+                ) : to === null ? (
+                  <div className="flex items-center justify-between gap-3">
+                    <p>{summary}</p>
+                    {unread && (
+                      <Button
+                        variant="ghost"
+                        disabled={markRead.isPending}
+                        onClick={() => markRead.mutate(item.id)}
+                      >
+                        既読にする
+                      </Button>
+                    )}
+                  </div>
+                ) : (
                   <Button
                     variant="ghost"
                     disabled={markRead.isPending}
                     onClick={() => open(item)}
                   >
                     {summary}
-                    <span className="text-text-muted">
-                      （アーカイブされました）
-                    </span>
                   </Button>
-                  {archivedShownId === item.id && (
-                    <p role="status" className="mt-1">
-                      このチャンネルはアーカイブされました
-                    </p>
-                  )}
-                </>
-              ) : to === null ? (
-                <div className="flex items-center justify-between gap-3">
-                  <p>{summary}</p>
-                  {unread && (
-                    <Button
-                      variant="ghost"
-                      disabled={markRead.isPending}
-                      onClick={() => markRead.mutate(item.id)}
-                    >
-                      既読にする
-                    </Button>
-                  )}
-                </div>
-              ) : (
-                <Button
-                  variant="ghost"
-                  disabled={markRead.isPending}
-                  onClick={() => open(item)}
-                >
-                  {summary}
-                </Button>
-              )}
-            </li>
-          );
-        })}
-      </ul>
-      {notifications.hasNextPage && (
-        <Button
-          variant="secondary"
-          disabled={notifications.isFetchingNextPage}
-          onClick={() => void notifications.fetchNextPage()}
-        >
-          さらに表示
-        </Button>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+        {notifications.hasNextPage && (
+          <Button
+            variant="secondary"
+            disabled={notifications.isFetchingNextPage}
+            onClick={() => void notifications.fetchNextPage()}
+          >
+            さらに表示
+          </Button>
+        )}
+      </>
+    );
+  }
+
+  const notificationWriteError = markRead.error ?? markAllRead.error;
+  return (
+    <>
+      {(items.length > 0 || rooms.length > 0) && (
+        <div className="mb-4">
+          <Button
+            variant="secondary"
+            disabled={markAllRead.isPending || markAllRooms.isPending}
+            onClick={markAll}
+          >
+            すべて既読にする
+          </Button>
+        </div>
       )}
+      {notificationWriteError !== null && (
+        <Alert tone="error" role="alert">
+          {describeError(notificationWriteError)}
+        </Alert>
+      )}
+      {markAllRooms.error !== null && (
+        <Alert tone="error" role="alert">
+          {describeError(markAllRooms.error)}
+        </Alert>
+      )}
+      <UnreadRoomList />
+      {renderNotifications()}
     </>
   );
 }

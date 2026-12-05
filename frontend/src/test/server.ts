@@ -65,6 +65,10 @@ export const server = setupServer(
   http.get("/api/me/unread", () =>
     HttpResponse.json({ items: [], nextCursor: null }),
   ),
+  http.get("/api/me/unread/rooms", () =>
+    HttpResponse.json({ items: [], nextCursor: null }),
+  ),
+  http.post("/api/me/read-all", () => new HttpResponse(null, { status: 204 })),
   http.put(
     "/api/rooms/:roomId/read-position",
     () => new HttpResponse(null, { status: 204 }),

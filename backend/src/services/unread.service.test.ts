@@ -91,6 +91,27 @@ function setup(
       log.push("listUnread");
       return { items: [{ roomId: ROOM_ID, count: 3 }], nextCursor: null };
     }),
+    listUnreadRooms: vi.fn(async () => {
+      log.push("listUnreadRooms");
+      return {
+        items: [
+          {
+            roomId: ROOM_ID,
+            count: 3,
+            kind: "channel",
+            name: "[UNIT_TEST]240",
+            caseId: null,
+            latestMessageId: MESSAGE_ID,
+            latestMessageAt: NOW.toISOString(),
+          },
+        ],
+        nextCursor: null,
+      };
+    }),
+    advanceUpTo: vi.fn(async () => {
+      log.push("advanceUpTo");
+      return 0;
+    }),
     advance: vi.fn(
       async (input: {
         userId: string;
@@ -154,6 +175,67 @@ const failure = (promise: Promise<unknown>) =>
     () => null,
     (error: unknown) => error,
   );
+
+describe("#240 AC-1-b・AC-2-b/c サービスの認可", () => {
+  const rooms = [{ roomId: ROOM_ID, lastReadMessageId: MESSAGE_ID }];
+
+  it("#240 AC-2-c T-16・AC-1-b T-18: 本人の通知の権限を拒否したら一覧も更新も DB を呼ばない", async () => {
+    const { service, log, readPositions, authorizeCalls } = setup({
+      denied: ["perm.notification.own"],
+    });
+    expect(
+      codeOf(await failure(service.listRoomSummaries(actor, { limit: 20 }))),
+    ).toBe("FORBIDDEN");
+    expect(codeOf(await failure(service.markAllRead(actor, rooms)))).toBe(
+      "FORBIDDEN",
+    );
+    expect(log).toEqual([
+      "authorize:perm.notification.own",
+      "authorize:perm.notification.own",
+    ]);
+    expect(authorizeCalls).toEqual(
+      Array.from({ length: 2 }, () => ({
+        userId: USER_ID,
+        permission: "perm.notification.own",
+        scope: { type: "company" },
+      })),
+    );
+    expect(readPositions.listUnreadRooms).not.toHaveBeenCalled();
+    expect(readPositions.advanceUpTo).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])(
+    "#240 AC-1-b T-18・AC-2-b T-17: 案件の判定は can を使い、結果を DB に渡す（許可 %s）",
+    async (includeCase) => {
+      const { service, log, readPositions } = setup({
+        denied: includeCase ? [] : ["perm.case.view"],
+      });
+      const cursor = { id: ROOM_ID, v: ROOM_ID };
+      const page = await service.listRoomSummaries(actor, { limit: 3, cursor });
+      expect(page.items).toMatchObject([{ roomId: ROOM_ID, count: 3 }]);
+      expect(readPositions.listUnreadRooms).toHaveBeenCalledWith(USER_ID, {
+        limit: 3,
+        cursor,
+        includeCase,
+      });
+      await service.markAllRead(actor, rooms);
+      expect(readPositions.advanceUpTo).toHaveBeenCalledWith({
+        userId: USER_ID,
+        includeCase,
+        now: NOW.toISOString(),
+        rooms,
+      });
+      expect(log).toEqual([
+        "authorize:perm.notification.own",
+        "can:perm.case.view",
+        "listUnreadRooms",
+        "authorize:perm.notification.own",
+        "can:perm.case.view",
+        "advanceUpTo",
+      ]);
+    },
+  );
+});
 
 describe("#237 AC-1 list：本人の未読の一覧", () => {
   it("#237 AC-1: perm.notification.own（範囲 company）を認可してから、本人の ID で listUnread を呼び、結果をそのまま返す", async () => {

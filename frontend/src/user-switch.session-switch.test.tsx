@@ -17,6 +17,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { requestUserSwitchReload } from "./features/access-loss/reload-after-access-loss";
 import { authKeys } from "./features/auth";
 import { fetchSession } from "./features/auth/api/auth-api";
+import { forgetUnreadRoomRow, unreadKeys } from "./features/unread";
 import { installDomStubs, type DomStubs } from "./test/app-shell-harness";
 import { TEST_PASSWORD, respondPublicStatus } from "./test/auth-handlers";
 import {
@@ -50,6 +51,7 @@ import {
 } from "./test/channel-folder-display-harness";
 import { channelItem } from "./test/channel-handlers";
 import { threadItem } from "./test/thread-handlers";
+import { roomSummary } from "./test/unread-handlers";
 import {
   disposeUserSwitchApps,
   renderUserSwitchApp,
@@ -1435,5 +1437,46 @@ it("#430 AC-1: T-21 利用者切り替え後、参加中の一覧が出た確定
     firstJoined.release();
     switchGate.release();
     await app.client.cancelQueries();
+  }
+});
+
+it("#240 AC-1-b T-38: 利用者が替わると前の非公開チャンネルと DM は残らず、新しい利用者の同じ部屋は表示する", async () => {
+  const world = respondWorld(USER_A);
+  const a = roomSummary(1, { name: "[UNIT_TEST]240前のチャンネル", count: 51 });
+  const aDm = {
+    ...roomSummary(2, { name: "[UNIT_TEST]240前の DM", count: 52 }),
+    kind: "direct",
+  } as const;
+  const b = { ...a, name: "[UNIT_TEST]240次の利用者の同じ部屋", count: 1 };
+  const gate = deferred();
+  server.use(
+    http.get("/api/me/unread/rooms", async () => {
+      const user = world.user;
+      if (user === USER_B) await gate.promise;
+      return HttpResponse.json({
+        items: user === USER_A ? [a, aDm] : [b],
+        nextCursor: null,
+      });
+    }),
+  );
+  const app = renderUserSwitchApp("/notifications", {
+    needles: [a.name, aDm.name, "未読 51件", "未読 52件"],
+  });
+  try {
+    await screen.findByText(a.name);
+    await screen.findByText(aDm.name);
+    await act(async () => forgetUnreadRoomRow(app.client, a.roomId));
+    await waitFor(() => expect(screen.queryByText(a.name)).toBeNull());
+
+    app.watch.arm();
+    await switchToB(app, world, "direct", gate);
+    await waitFor(() => expect(screen.queryByText(aDm.name)).toBeNull());
+    expect(app.client.getQueryData(unreadKeys.rooms)).toBeUndefined();
+    gate.release();
+    await screen.findByText(b.name);
+    expect(app.watch.commits()).toBeGreaterThan(0);
+    expect(app.watch.hits).toEqual([]);
+  } finally {
+    gate.release();
   }
 });

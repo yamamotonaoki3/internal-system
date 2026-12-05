@@ -3,56 +3,141 @@
 // 1回の取得は SQL 2本（対象の部屋 → 部屋ごとの数）で、部屋の数に比例しない。
 import { and, eq } from "drizzle-orm";
 import { messages, threadReadPositions } from "../../db/schema";
-import { toPage, type CursorPayload } from "../lib/cursor";
+import { encodeCursor, toPage, type CursorPayload } from "../lib/cursor";
 import { isUlid } from "../lib/ulid";
 import { unreadLowerBound } from "../lib/unread-bound";
 import { withDatabase, type Database } from "./database";
+import {
+  advanceReadPositionsUpTo,
+  type ReadAllRoom,
+} from "./read-all-advance.sql";
 import { advanceReadPosition } from "./read-position-advance.sql";
 import { listUnreadCountRows } from "./unread-counts.sql";
 import { advanceThreadReadPosition } from "./thread-read-advance.sql";
-import { listUnreadTargetRows } from "./unread-targets.sql";
+import {
+  listUnreadTargetRows,
+  type UnreadTargetRow,
+} from "./unread-targets.sql";
+import {
+  listUnreadRoomLabelRows,
+  type UnreadRoomLabel,
+} from "./unread-room-labels.sql";
 
 export type UnreadRoom = { roomId: string; count: number };
+export type { ReadAllRoom };
+type UnreadRoomSummary = UnreadRoomLabel & { count: number };
+type UnreadOptions = {
+  limit: number;
+  cursor?: CursorPayload;
+  /** perm.case.view を持つか。偽なら案件専用チャンネルを対象にしない */
+  includeCase: boolean;
+};
+
+function roomCursor(roomId: string): CursorPayload {
+  if (!isUlid(roomId)) throw new Error("部屋IDが不正です");
+  return { v: roomId, id: roomId };
+}
+
+function unreadTarget(row: UnreadTargetRow) {
+  return {
+    roomId: row.room_id,
+    lower: unreadLowerBound({
+      lastReadMessageId: row.last_read_message_id,
+      joinedAt: row.joined_at,
+    }),
+  };
+}
 
 export function createReadPositionRepository(db: Database) {
+  function readTargets(
+    userId: string,
+    { limit, includeCase }: UnreadOptions,
+    cursorRoomId: string | undefined,
+  ) {
+    return listUnreadTargetRows(db, userId, {
+      limit: limit + 1,
+      includeCase,
+      ...(cursorRoomId === undefined ? {} : { cursorRoomId }),
+    });
+  }
+
+  /**
+   * 対象の部屋を room_id の昇順で limit 件調べ、未読のある部屋だけを返す。
+   * カーソルは調べた部屋の最後の room_id。items が空でも次のページがありうる。
+   * 対象を選んだ後に閲覧資格を失った部屋は、数える SQL でも除く（#297）。
+   */
+  async function listUnread(
+    userId: string,
+    options: UnreadOptions,
+  ): Promise<{ items: UnreadRoom[]; nextCursor: string | null }> {
+    const rows = await readTargets(userId, options, options.cursor?.id);
+    const targets = toPage(rows, options.limit, (row) =>
+      roomCursor(row.room_id),
+    );
+    const items = await listUnreadCountRows(
+      db,
+      userId,
+      targets.items.map(unreadTarget),
+    );
+    return { items, nextCursor: targets.nextCursor };
+  }
+
   return {
-    /**
-     * 自分の対象の部屋（参加中・未アーカイブのチャンネルと当事者の DM）を room_id の昇順で limit 件調べ、未読のある部屋だけを返す。
-     * カーソルは「調べた対象の部屋」の最後の room_id。items は limit より少なく、空でも nextCursor がありうる。
-     * 2本の SQL の間に参加した部屋は、その1回だけ対象に入らない（次の取得で直る）。2本の間に資格を失った部屋は、数える SQL の条件で 0 になり、返らない（#297）。
-     */
-    async listUnread(
+    listUnread,
+
+    async listUnreadRooms(
       userId: string,
-      options: {
-        limit: number;
-        cursor?: CursorPayload;
-        /** perm.case.view を持つか。偽なら案件専用チャンネルを対象にしない（#148） */
-        includeCase: boolean;
-      },
-    ): Promise<{ items: UnreadRoom[]; nextCursor: string | null }> {
-      const rows = await listUnreadTargetRows(db, userId, {
-        limit: options.limit + 1,
-        includeCase: options.includeCase,
-        ...(options.cursor === undefined
-          ? {}
-          : { cursorRoomId: options.cursor.id }),
-      });
-      const targets = toPage(rows, options.limit, (row) => {
-        if (!isUlid(row.room_id)) throw new Error("部屋IDが不正です");
-        return { v: row.room_id, id: row.room_id };
-      });
-      const items = await listUnreadCountRows(
-        db,
-        userId,
-        targets.items.map((row) => ({
-          roomId: row.room_id,
-          lower: unreadLowerBound({
-            lastReadMessageId: row.last_read_message_id,
-            joinedAt: row.joined_at,
-          }),
-        })),
-      );
-      return { items, nextCursor: targets.nextCursor };
+      options: UnreadOptions,
+    ): Promise<{ items: UnreadRoomSummary[]; nextCursor: string | null }> {
+      let cursorRoomId = options.cursor?.id;
+      for (;;) {
+        const rows = await readTargets(userId, options, cursorRoomId);
+        const hasMore = rows.length > options.limit;
+        const candidates = rows.slice(0, options.limit).map(unreadTarget);
+        const counts = await listUnreadCountRows(db, userId, candidates);
+        const byRoom = new Map(
+          counts.map(({ roomId, count }) => [roomId, count]),
+        );
+        const authorized = await listUnreadRoomLabelRows(
+          db,
+          userId,
+          candidates.map((room) => ({
+            ...room,
+            hasUnread: byRoom.has(room.roomId),
+          })),
+          options.includeCase,
+        );
+        const items = authorized.flatMap(({ label }) => {
+          if (label === null) return [];
+          const count = byRoom.get(label.roomId);
+          if (count === undefined) throw new Error("部屋の未読数がありません");
+          return [{ ...label, count }];
+        });
+        if (!hasMore) return { items, nextCursor: null };
+
+        // 名前と同じ読み取りで資格を確かめた部屋だけをページ境界に使う。
+        const lastAuthorized = authorized.at(-1);
+        if (lastAuthorized !== undefined)
+          return {
+            items,
+            nextCursor: encodeCursor(roomCursor(lastAuthorized.roomId)),
+          };
+
+        // ページ内の全件が対象外になった場合は、内部だけで境界を越えて続ける。
+        const lastCandidate = candidates.at(-1);
+        if (lastCandidate === undefined)
+          throw new Error("ページ境界がありません");
+        cursorRoomId = lastCandidate.roomId;
+      }
+    },
+
+    advanceUpTo(input: {
+      userId: string;
+      includeCase: boolean;
+      rooms: readonly ReadAllRoom[];
+      now: string;
+    }): Promise<number> {
+      return advanceReadPositionsUpTo(db, input);
     },
 
     /** 既読位置を前に進めた行数（1 か 0）。0 の理由の読み分けは Service */

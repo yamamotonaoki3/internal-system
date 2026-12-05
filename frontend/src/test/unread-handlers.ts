@@ -124,3 +124,99 @@ export function respondUnreadPages(pages: number): { requests: URL[] } {
   );
   return { requests };
 }
+
+type TestUnreadRoomBase = {
+  roomId: string;
+  name: string;
+  count: number;
+  latestMessageId: string;
+  latestMessageAt: string;
+};
+
+export type TestUnreadRoom = TestUnreadRoomBase &
+  (
+    | { kind: "channel" | "direct"; caseId: null }
+    | { kind: "case"; caseId: string }
+  );
+
+export function roomSummary(
+  n: number,
+  overrides: Partial<TestUnreadRoomBase> = {},
+): TestUnreadRoomBase & { kind: "channel"; caseId: null } {
+  const suffix = String(n).padStart(13, "0");
+  return {
+    roomId: `01JTEST240RM0${suffix}`,
+    kind: "channel",
+    name: `[UNIT_TEST]240部屋${n}`,
+    caseId: null,
+    count: 1,
+    latestMessageId: `01JTEST240MS0${suffix}`,
+    latestMessageAt: new Date(Date.UTC(2026, 11, 1, 0, n)).toISOString(),
+    ...overrides,
+  };
+}
+
+type RoomsWorld = {
+  items: TestUnreadRoom[];
+  listRequests: URL[];
+  readBodies: unknown[];
+  listStatus: number | null;
+  readStatus: number | null;
+  holdList: Promise<void> | null;
+  holdRead: Promise<void> | null;
+};
+
+export function deferUnreadResponse<T = void>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+export function respondUnreadRooms(
+  items: TestUnreadRoom[] = [],
+  counts?: Map<string, number>,
+): RoomsWorld {
+  const world: RoomsWorld = {
+    items,
+    listRequests: [],
+    readBodies: [],
+    listStatus: null,
+    readStatus: null,
+    holdList: null,
+    holdRead: null,
+  };
+  server.use(
+    http.get("/api/me/unread/rooms", async ({ request }) => {
+      world.listRequests.push(new URL(request.url));
+      if (world.holdList !== null) await world.holdList;
+      if (world.listStatus !== null)
+        return HttpResponse.json(
+          { code: "TEST_ERROR", message: "テスト用の一覧エラーです" },
+          { status: world.listStatus },
+        );
+      return HttpResponse.json({ items: world.items, nextCursor: null });
+    }),
+    http.post("/api/me/read-all", async ({ request }) => {
+      const body = (await request.json()) as { rooms: ReadPut[] };
+      world.readBodies.push(body);
+      if (world.holdRead !== null) await world.holdRead;
+      if (world.readStatus !== null)
+        return HttpResponse.json(
+          { code: "TEST_ERROR", message: "テスト用の一括既読エラーです" },
+          { status: world.readStatus },
+        );
+      const byRoom = new Map(
+        body.rooms.map((row) => [row.roomId, row.lastReadMessageId]),
+      );
+      world.items = world.items.filter((row) => {
+        if (byRoom.get(row.roomId) !== row.latestMessageId) return true;
+        counts?.delete(row.roomId);
+        return false;
+      });
+      return new HttpResponse(null, { status: 204 });
+    }),
+  );
+  return world;
+}

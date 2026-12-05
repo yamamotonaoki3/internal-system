@@ -55,7 +55,7 @@ import { searchRoutes } from "./routes/search";
 import { setupRoutes } from "./routes/setup";
 import { threadReadPositionRoutes } from "./routes/thread-read-positions";
 import { threadRoutes } from "./routes/threads";
-import { unreadRoutes } from "./routes/unread";
+import { readAllRoutes, unreadRoutes } from "./routes/unread";
 import { userRoutes } from "./routes/users";
 
 // DB につなぐ処理は使わない代役（このテストは、ルートの組み立てだけを確かめる）
@@ -70,6 +70,7 @@ const app = createApp({
     { path: "/api/auth", app: authRoutes(unusedDb) },
     // #237：未読の一覧。index.ts と同じく /api/me より前に組み込む
     { path: "/api/me/unread", app: unreadRoutes() },
+    { path: "/api/me/read-all", app: readAllRoutes() },
     // #137：スレッド一覧（EP-3-08）。index.ts と同じく /api/me より前に組み込む
     { path: "/api/me/threads", app: threadRoutes() },
     { path: "/api/me/personal-items", app: personalItemRoutes() },
@@ -911,6 +912,8 @@ describe("API の仕様書（docs/api/openapi.json）", () => {
     const expected: Record<string, string[]> = {
       // 未読の一覧：perm.notification.own の拒否で 403（改訂2 C）
       "GET /api/me/unread": ["200", "401", "403", "422"],
+      "GET /api/me/unread/rooms": ["200", "401", "403", "409", "422"],
+      "POST /api/me/read-all": ["204", "401", "403", "409", "422"],
       // 既読：未参加の公開チャンネルと送信元の不正で 403、見えない部屋・別の部屋のメッセージで 404
       "PUT /api/rooms/{roomId}/read-position": [
         "204",
@@ -1798,8 +1801,8 @@ describe("#298 AC-9 API の仕様書：利用者の食い違い（SESSION_USER_M
     ).toContain("X-Expected-User-Id");
   });
 
-  it("#298 AC-9・#418 2-7 AC-1・#420 2-8 AC-4・#221 AC-1・#141 AC-6: 全130操作に 409 があり、SESSION_USER_MISMATCH を説明している", () => {
-    expect(operations).toHaveLength(130);
+  it("#298 AC-9・#418 2-7 AC-1・#420 2-8 AC-4・#221 AC-1・#141 AC-6: 全132操作に 409 があり、SESSION_USER_MISMATCH を説明している", () => {
+    expect(operations).toHaveLength(132);
     const missing = operations
       .filter(({ name }) => !text409(name).includes("SESSION_USER_MISMATCH"))
       .map(({ name }) => name);
