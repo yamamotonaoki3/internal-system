@@ -254,17 +254,19 @@ SQLは1回の取得で2本で、部屋の数に比例しない（N+1にしない
 | 未参加・退出・アーカイブしたチャンネル、他人の DM、参加や閲覧資格を失った案件 | 表示しない | 変更しない |
 | 本人が無効 | 表示しない | 変更しない |
 
-`read-position.repository.ts` の `listUnreadRooms` は既存の件数取得とページ送りを使い、`unread-room-labels.sql.ts` が部屋ごとの名前と最新の未読の投稿を取得する。件数を読んでから退出などが起きた部屋は、最後の SQL で対象を再確認し、応答から除く。SQL は未読があるページで3本。`items` が空でも `nextCursor` があれば続きがある。S-14 用の `GET /api/me/unread/rooms` を `routes/unread.ts` の `unreadRoutes`、Service の `listRoomSummaries` が扱う。
+`read-position.repository.ts` の `listUnreadRooms` は、対象、件数、名前と資格確認を通常3本の SQL で読む。最後の SQL で対象を確かめ直し、その読み取りで確認した最後の部屋だけをページ境界に使う。ページ内の部屋がすべて対象外になり続きがあるときは、対象外の境界を返さず内部で続きを読む。`items` が空でも `nextCursor` があれば続きがある。S-14 用の `GET /api/me/unread/rooms` を `routes/unread.ts` の `unreadRoutes`、Service の `listRoomSummaries` が扱う。
+
+`unread-room-labels.sql.ts` は、件数を数えたときと同じ既読位置と参加時刻の下限を使って最新の未読を探す。名前を取得する前に未読の投稿がすべて削除された部屋は一覧から除く。名前の結合と最新の未読の検索に索引を使うことを、DB 結合テストの実行計画で確認する。
 
 `POST /api/me/read-all` は `readAllRoutes` と `markAllRead` を通り、`read-all-advance.sql.ts` が、部屋の組を JSON 1値で受けて1文で `read_positions` を更新する。書き込み時に未読の対象とその部屋の投稿かを確認する。S-14 が表示していた投稿 ID までを上限とするため、表示後の投稿は未読として残る。値は後戻りせず、同じ要求を再送しても位置は変わらない。対象外や既に同じ位置だった場合も 204 を返し、部屋ごとの理由を返すことによる存在の漏えいを避ける。本人の閲覧の記録なので、成功は監査ログに記録しない。スレッドの既読位置は維持する。
 
 ### 画面と資格を失った部屋
 
-`features/unread/components/UnreadRoomList.tsx` が通知の上に種類・名前・件数・時刻を表示し、部屋へのリンクを出す。`useUnreadRoomSummaries` は2秒ごとに取り直す（401・403 は停止）。取得エラーの間は以前の行も隠す。`useMarkAllRoomsRead` は書き込みに成功すると `unreadKeys.all` を取り直す。
+`features/unread/components/UnreadRoomList.tsx` が通知の上に種類・名前・件数・時刻を表示し、部屋へのリンクを出す。リンクの読み上げ名にも部屋の種類を含める。`useUnreadRoomSummaries` は2秒ごとに取り直す（401・403 は停止）。取得エラーの間は以前の行も隠す。`useMarkAllRoomsRead` は書き込みに成功すると `unreadKeys.all` を取り直す。通知の一括既読は、通知の一覧の取得が成功しているときに送る。
 
-`forgetCaseContent` から `forgetUnreadRoomRow` が呼ばれると、最初に `room-row-visibility.ts` が対象の部屋と最後に開始した取得番号を登録する。`useUnreadRoomSummaries` は表示のたびに、登録と同じか古い番号の行を除く。一括既読の本文にも表示から除いた部屋は含めない。TanStack Query では成功が確定してからキャッシュに反映されるまでの間、取り消しが間に合わず古い応答が書き戻されうる。取得開始の番号を使うため、その応答から部屋の行を表示せずに済む。また、参加し直した後で開始した新しい取得は、サーバーが返した行を表示できる。
+チャンネルのアーカイブが成功すると `useArchiveChannel` は部屋 ID で行を除いてから取り直す。案件の資格を失うと `forgetCaseContent` は案件 ID で行を除く。どちらも `room-row-visibility.ts` に対象の ID と最後に開始した取得番号を先に登録する。`useUnreadRoomSummaries` は表示のたびに、登録と同じか古い番号の行を除く。一括既読の本文にも表示から除いた部屋は含めない。TanStack Query では成功が確定してからキャッシュに反映されるまでの間、取り消しが間に合わず古い応答が書き戻されうる。取得開始の番号を使うため、その応答から部屋の行を表示せずに済む。また、復元や再参加の後で開始した新しい取得は、サーバーが返した行を表示できる。
 
-`forgetUnreadRoomRow` は取り消しの直後と、その完了後に `setQueryDataUnlessBlocked` を通してキャッシュからも対象の行を除く。登録後に始まった取得には手を加えない。登録は `QueryClient` の存続中は残り、保持する件数は資格を失った異なる部屋の数に比例する。利用者を切り替えると既存のセッションの仕組みでキャッシュを破棄し、新しい取得には以前の登録より新しい番号が付く。
+`forgetUnreadRoomRow` と `forgetUnreadCaseRows` は取り消しの直後と、その完了後に `setQueryDataUnlessBlocked` を通してキャッシュからも対象の行を除く。登録後に始まった取得には手を加えない。登録は `QueryClient` の存続中は残り、保持する件数は登録した異なる部屋・案件の数に比例する。利用者を切り替えると既存のセッションの仕組みでキャッシュを破棄し、新しい取得には以前の登録より新しい番号が付く。
 
 ### #240 のテストの場所
 
