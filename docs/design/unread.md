@@ -12,6 +12,7 @@
 | --- | --- |
 | このIssueで作ったもの | 表`read_positions`（migration 0018）／EP-3-01（`GET /api/me/unread`）・EP-3-02（`PUT /api/rooms/:roomId/read-position`）／サイドバーのチャンネル欄・DM欄と`/dms`の一覧の件数／部屋を開いたときの既読の送信／`visibleToRecipient`への部屋の閲覧条件／既存データの初期合わせのSQL |
 | #240に分けたもの | S-14（通知一覧）の未読の部屋の行、EP-3-03（すべての部屋を既読）、下部メニューなどの合計の件数 |
+| #240 で実装（C-229） | S-14 の未読の部屋の行（EP-3-10）と一括既読（EP-3-03）。下部メニューと S-09 の合計は表示しない |
 | 作らないもの | 未参加の公開チャンネルの未読（対象外。1-1 AC-2・C-94）、S-09（チャンネルを探す）の件数、レート制限（上限がX-8で未決定。channels・messages・notificationsと同じ扱い）、スレッドの未読 |
 
 ## ファイルと役割
@@ -195,7 +196,7 @@ SQLは1回の取得で2本で、部屋の数に比例しない（N+1にしない
 - **見られる範囲が別の規則の部屋を足すIssue**（例：案件の参加者で決まる案件専用チャンネル）：`visibleToRecipient`の閲覧の条件（`viewableRoom`）と、未読の対象の部屋（`unread-targets.sql.ts`）の**両方**を広げる
 - **公開チャンネルの扱いの違い**：公開チャンネルは抜けても閲覧できるため、部屋の内容を含む通知は残る。未読の対象は参加者だけ（C-94）、通知を消すのは閲覧権限を失ったとき（3-1 AC-3）、という違い
 - **DMの前提が崩れる変更**（グループDM・当事者の追加）：`conversation_members`に参加の日時を足し、チャンネルと同じ下限の式にする（今のDMの下限は既読位置だけ）
-- **S-14の未読の部屋の行・EP-3-03・下部メニューの合計**：#240で扱う
+- **S-14の未読の部屋の行・EP-3-03・下部メニューの合計**：#240で扱う【C-229】未読の部屋の表示と一括既読を実装した。下部メニューと S-09 に合計は表示しない。
 
 ## 既知の制限
 
@@ -239,11 +240,43 @@ SQLは1回の取得で2本で、部屋の数に比例しない（N+1にしない
 - 既存の後始末の変更（既定の方針9）：外部キーのため、`backend/test/`の`message-fixtures.ts`・`dm-fixtures.ts`・`channel-request-fixtures.ts`・`company-general-fixtures.ts`・`department-fixtures.ts`・`role-fixtures.ts`と、`e2e/seeds/`の既存の`*-cleanup.sql`（利用者・部屋を消すもの）の先頭に、`read_positions`の削除を足した。確かめる性質は変えていない
 - E2E：`e2e/unread.spec.ts`（[e2e.md](../testing/e2e.md)）。シードは`e2e/seeds/unread.sql`・`unread-cleanup.sql`。サイドバーのリンクを名前で探す既存のE2Eは、`e2e/room-link.ts`の`roomLinkName`で、未読の読み上げ名だけを許して名前の完全一致を保つ（`e2e/channels.spec.ts`・`e2e/dms.spec.ts`）。`e2e-prod/csp-style.spec.ts`は`GET /api/me/unread`を空の応答でモックする
 
+## #240 で足したもの（C-229）
+
+### 未読の対象と API
+
+`backend/src/db/unread-targets.sql.ts` の `unreadTargetRoomsSql` が、件数と名前の取得、一括既読に共通する対象を決める。部屋の種類を問わず本人が有効であることを条件にする。案件の権限は Service が `can` で確認し、部屋ごとの参加情報は SQL で確認する。
+
+| 部屋または本人の状態 | S-14 の行（未読がある場合） | 一括既読（指定の投稿がある場合） |
+| --- | --- | --- |
+| 参加中の未アーカイブのチャンネル（公開・非公開） | 表示する | 進める |
+| 参加中で案件の閲覧権限がある案件専用チャンネル（終了した案件も含む） | 表示する | 進める |
+| 当事者の DM（相手が無効の場合も含む） | 相手の表示名を表示する | 進める |
+| 未参加・退出・アーカイブしたチャンネル、他人の DM、参加や閲覧資格を失った案件 | 表示しない | 変更しない |
+| 本人が無効 | 表示しない | 変更しない |
+
+`read-position.repository.ts` の `listUnreadRooms` は既存の件数取得とページ送りを使い、`unread-room-labels.sql.ts` が部屋ごとの名前と最新の未読の投稿を取得する。件数を読んでから退出などが起きた部屋は、最後の SQL で対象を再確認し、応答から除く。SQL は未読があるページで3本。`items` が空でも `nextCursor` があれば続きがある。S-14 用の `GET /api/me/unread/rooms` を `routes/unread.ts` の `unreadRoutes`、Service の `listRoomSummaries` が扱う。
+
+`POST /api/me/read-all` は `readAllRoutes` と `markAllRead` を通り、`read-all-advance.sql.ts` が、部屋の組を JSON 1値で受けて1文で `read_positions` を更新する。書き込み時に未読の対象とその部屋の投稿かを確認する。S-14 が表示していた投稿 ID までを上限とするため、表示後の投稿は未読として残る。値は後戻りせず、同じ要求を再送しても位置は変わらない。対象外や既に同じ位置だった場合も 204 を返し、部屋ごとの理由を返すことによる存在の漏えいを避ける。本人の閲覧の記録なので、成功は監査ログに記録しない。スレッドの既読位置は維持する。
+
+### 画面と資格を失った部屋
+
+`features/unread/components/UnreadRoomList.tsx` が通知の上に種類・名前・件数・時刻を表示し、部屋へのリンクを出す。`useUnreadRoomSummaries` は2秒ごとに取り直す（401・403 は停止）。取得エラーの間は以前の行も隠す。`useMarkAllRoomsRead` は書き込みに成功すると `unreadKeys.all` を取り直す。
+
+`forgetCaseContent` から `forgetUnreadRoomRow` が呼ばれると、最初に `room-row-visibility.ts` が対象の部屋と最後に開始した取得番号を登録する。`useUnreadRoomSummaries` は表示のたびに、登録と同じか古い番号の行を除く。一括既読の本文にも表示から除いた部屋は含めない。TanStack Query では成功が確定してからキャッシュに反映されるまでの間、取り消しが間に合わず古い応答が書き戻されうる。取得開始の番号を使うため、その応答から部屋の行を表示せずに済む。また、参加し直した後で開始した新しい取得は、サーバーが返した行を表示できる。
+
+`forgetUnreadRoomRow` は取り消しの直後と、その完了後に `setQueryDataUnlessBlocked` を通してキャッシュからも対象の行を除く。登録後に始まった取得には手を加えない。登録は `QueryClient` の存続中は残り、保持する件数は資格を失った異なる部屋の数に比例する。利用者を切り替えると既存のセッションの仕組みでキャッシュを破棄し、新しい取得には以前の登録より新しい番号が付く。
+
+### #240 のテストの場所
+
+- DB。`read-all-advance.db.test.ts`・`unread-room-labels.db.test.ts`・`read-position.repository.db.test.ts` で、対象の範囲、取得中の退出、一括既読の条件、同時実行、SQL の本数を確認する。
+- Service・API。`unread.service.test.ts`・`unread.test.ts`・`read-all.test.ts`・`openapi.test.ts` で、認可・入力・ページ送り・応答を確認する。
+- 画面。`frontend/src/features/unread/` と `notifications.unread-rooms.test.tsx`、`CaseActivityAfterAccessLoss.test.tsx`、`user-switch.session-switch.test.tsx` で、未読表示と取得の境目を確認する。`e2e/unread-summary.spec.ts` では実ブラウザから部屋を開き、残りを一括既読にする。
+
 ## 未実施・未決定
 
 | 項目 | 状態 |
 | --- | --- |
-| S-14の未読の部屋の行・EP-3-03・下部メニューの合計 | #240で扱う |
+| S-14の未読の部屋の行・EP-3-03・下部メニューの合計 | C-229 で決定済み。未読の部屋の表示・一括既読は実装済み。下部メニューと S-09 に合計は表示しない |
 | 本番のD1へのmigration 0018の適用と、初期合わせのSQLの実行 | 未実施（利用者の承認が別途必要。上の手順） |
 | 未読の取得の負荷の実測 | #160 |
 | リアルタイム化 | #117 |

@@ -4781,6 +4781,123 @@
         }
       }
     },
+    "/api/me/unread/rooms": {
+      "get": {
+        "operationId": "listUnreadRoomSummaries",
+        "summary": "通知一覧に表示する自分の未読の部屋を取得する",
+        "description": "本人が有効で、参加中の未アーカイブのチャンネルと当事者の DM のうち、未読のある部屋だけを返す。案件専用チャンネルは perm.case.view がある場合に含める。名前はチャンネル名・DM の相手の表示名・案件の件名。最新の未読は本人以外の未削除の親投稿で、返信は含めない。対象の部屋を roomId の昇順に limit 件ずつ調べる。items が空でも nextCursor があれば続きがある。",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 1024
+            },
+            "description": "前のページの nextCursor"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            },
+            "description": "調べる部屋の件数"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "通知一覧の未読の部屋（Cache-Control: no-store）",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnreadRoomSummaryPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "本人の通知の権限がない（FORBIDDEN）か、初回パスワードの変更が必要（PASSWORD_CHANGE_REQUIRED）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "$ref": "#/components/responses/SessionUserMismatch"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          }
+        }
+      }
+    },
+    "/api/me/read-all": {
+      "post": {
+        "operationId": "markAllRoomsRead",
+        "summary": "通知一覧で表示していた投稿まで部屋の既読位置を進める",
+        "description": "本人の未読対象の部屋だけを、各部屋の指定の投稿まで進める。案件専用チャンネルには perm.case.view が必要。対象外、その部屋の投稿ではない指定、すでに同じか新しい位置の場合に書き込む行はない。変わる行がなくても 204。表示後の新着とスレッドの既読位置は維持し、成功の監査ログは残さない。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MarkAllRoomsReadInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "一括既読の処理が完了した（Cache-Control: no-store）",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "送信元が許可されていない（FORBIDDEN_ORIGIN）、本人の通知の権限がない（FORBIDDEN）、または初回パスワードの変更が必要（PASSWORD_CHANGE_REQUIRED）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "$ref": "#/components/responses/SessionUserMismatch"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          }
+        }
+      }
+    },
     "/api/rooms/{roomId}/read-position": {
       "put": {
         "operationId": "markRoomRead",
@@ -11777,6 +11894,133 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "UnreadRoomSummary": {
+        "type": "object",
+        "required": [
+          "roomId",
+          "kind",
+          "name",
+          "caseId",
+          "count",
+          "latestMessageId",
+          "latestMessageAt"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "roomId": {
+            "type": "string",
+            "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "channel",
+              "direct",
+              "case"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "caseId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "latestMessageId": {
+            "type": "string",
+            "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+          },
+          "latestMessageAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "if": {
+          "properties": {
+            "kind": {
+              "const": "case"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "caseId": {
+              "type": "string",
+              "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+            }
+          }
+        },
+        "else": {
+          "properties": {
+            "caseId": {
+              "type": "null"
+            }
+          }
+        }
+      },
+      "UnreadRoomSummaryPage": {
+        "type": "object",
+        "required": [
+          "items",
+          "nextCursor"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnreadRoomSummary"
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "MarkAllRoomsReadInput": {
+        "type": "object",
+        "required": [
+          "rooms"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "rooms": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 2000,
+            "description": "roomId は配列内で重複不可。lastReadMessageId は S-14 の行に表示していた最新の未読の投稿 ID。",
+            "items": {
+              "type": "object",
+              "required": [
+                "roomId",
+                "lastReadMessageId"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "roomId": {
+                  "type": "string",
+                  "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                },
+                "lastReadMessageId": {
+                  "type": "string",
+                  "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                }
+              }
+            }
           }
         }
       },

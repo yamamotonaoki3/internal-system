@@ -814,13 +814,14 @@
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | EP-3-01 | `GET /api/me/unread` | 自分の未読の状況（未読のあるチャンネル・DM と、未読の数）を取得する | UC-3-01 | 3-1 AC-1 | R-55 | 可 | 可 | 可 | 不要（取得だけ） | X-3・X-6・X-11。本人が参加している部屋だけを返す（未読・通知は参加者のみ。参加していない公開チャンネルの未読は出さない。C-94）。閲覧権限を失った部屋の未読状態は解除する（C-65）。取得のたびに状態を変えない。未読の数の内部表現は実装設計（設計-9）、UIでは99件超を「99+」表示（3-1 AC-1）。ページングは2.4の案【#237で実装（C-169。operationId `listUnreadRooms`）：自分の未読のある部屋だけを返す。対象は参加中・未アーカイブのチャンネルと当事者のDM。未読の数は部屋ごとに100件で打ち切る。自分の投稿は数えず、既読位置がない部屋は参加した後のメッセージだけを数える（DMは全件）。名前・種類は返さず（サイドバーが持っている）、`roomId`と`count`だけ。`room_id`の昇順。`items`は`limit`より少なく、空でも`nextCursor`がありうるため、`nextCursor`がnullになるまで続けて取る。権限は`perm.notification.own`（拒否は403）。[設計書 unread.md](../design/unread.md)】 |
 | EP-3-02 | `PUT /api/rooms/:roomId/read-position` | 部屋を開いたときに、既読の位置を更新する（その部屋のそこまでを既読にする） | UC-3-01 | 3-1 AC-2 | R-55 | 可 | 可 | 可 | 不要（対象に挙がっていない） | X-3・X-4・X-6・X-7。自分の既読だけを変える。見られない部屋は `404：NOT_FOUND`（2.5.2）。参加していない公開チャンネルは読めるが、既読位置は更新できない（`403：FORBIDDEN`。未読は参加者のみ。C-94）。既読の位置の指定の形（最後に見たメッセージの ID）は案【#237で実装（C-169。operationId `markRoomRead`）：本文は`lastReadMessageId`（ULID）だけで、余分な項目は422。既読位置は後戻りさせない（古い・同じIDは何も変えず204）。別の部屋のメッセージIDは404。判定の順は、形（422）→ 部屋（見えない・他人のDMは404、未参加の公開は403）→ `perm.notification.own`（403）→ 書き込み。[設計書 unread.md](../design/unread.md)】 |
-| EP-3-03 | `POST /api/me/read-all` | すべての未読を既読にする（通知一覧 S-14 の操作） | UC-3-01 | 3-1 AC-2 | R-55 | 可 | 可 | 可 | 不要（対象に挙がっていない） | X-3・X-4・X-6。画面一覧 S-14 の操作で、要件の受け入れ条件には明記がない【案】。本人の既読だけを更新する【#237では実装していない。S-14の未読の部屋の行とあわせて #240 で扱う】 |
+| EP-3-03 | `POST /api/me/read-all` | すべての未読を既読にする（通知一覧 S-14 の操作） | UC-3-01 | 3-1 AC-2 | R-55 | 可 | 可 | 可 | 不要（対象に挙がっていない） | X-3・X-4・X-6。画面一覧 S-14 の操作で、要件の受け入れ条件には明記がない【案】。本人の既読だけを更新する【#237では実装していない。S-14の未読の部屋の行とあわせて #240 で扱う】【C-229 により追記（#240）】S-14 で表示していた投稿まで本人の部屋の既読位置を進める。通知の EP-3-07 と同じ操作から呼ぶ。スレッドは対象外。 |
 | EP-3-04 | `GET /api/me/notifications` | 自分宛ての通知を一覧する | UC-3-02ほか | 3-2 AC-1・AC-2、3-4 AC-1〜AC-5 | R-56・R-57 | R-56：可／R-57：不可 | R-56：可／R-57：不可 | R-56：可／R-57：不可 | 不要（取得だけ） | X-3・X-6・X-11。メンションは指名された本人のうち、その部屋の参加者だけ（未参加の公開チャンネルで指名されても通知しない。C-94）、申請通知は対応する承認権限者、審査結果は申請者だけに届く（C-65）。通知から元のメッセージ・申請・案件へ進む。見られない部屋の内容を含む通知は一覧から除く（C-65）。見られない部屋への指名は内容を届けない（1-8 AC-3）。メール通知は行わない（C-39）。お知らせ専用チャンネルの依頼・緊急削除の通知を加える（C-114。全体管理者が他人の投稿を直接削除したときの、投稿者への通知も加える。種類・項目は【未決定】。C-120。種類は `change_request`＝投稿者宛ての編集・削除の依頼、`emergency_deletion_requested`＝全体管理者宛ての緊急削除の申請、`emergency_deletion_decided`＝申請者宛ての承認・却下の結果、`emergency_deletion_cancelled`＝全体管理者宛ての申請の取消。「無効」は通知しない。C-115。種類の名前と文言は【案】）。チャンネル・案件のアーカイブと復元の通知も加える（C-124。参加者宛て。理由があれば伝える。種類は `archived`＝アーカイブ、`restored`＝復元【案】。物理削除と編集は通知しない。アーカイブ後に通知を開くと「アーカイブされました」と表示する。対象のID の持ち方と文言は【未決定】。EP番号は追加しない）。ページングは2.4の案。判定ごとの条件：メンバー＝可（本人宛てのみ（R-56））。他人宛ての通知の取得は不可（R-57）。【C-166 により追記（2026-11-11）：Issue #124 で、種類0件の土台として実装した。種類・宛先の選定は後続のIssue（3-4 の各 AC の分担は決定記録 C-166）。一覧は新しい順で、見られない部屋の内容を含む通知を除く条件は、定義元の種類ごとの属性 `containsRoomContent` が真のものにだけ当てる。応答の項目は `id`・`kind`・`roomId`・`messageId`・`targetId`・`createdAt`・`readAt`】 |
 | EP-3-05 | `GET /api/me/notifications/unread-count` | 自分宛ての通知の未読数を取得する（ヘッダーの印。2秒ごとに取り直す）【案。#124で実装】 | UC-3-01・UC-3-02 | 3-4 AC-1〜AC-5（土台） | R-56 | 可 | 可 | 可 | 不要（取得だけ） | X-3・X-6・X-11。本人宛てだけを数える。100件で打ち切る（画面は99を超えたら「99+」）。一覧（EP-3-04）と同じ条件で数える |
 | EP-3-06 | `POST /api/me/notifications/:notificationId/read` | 通知を1件既読にする【案。#124で実装】 | UC-3-02 | 3-4 AC-1〜AC-5（土台） | R-56 | 可 | 可 | 可 | 不要（対象に挙がっていない） | X-3・X-4・X-6。本人宛てだけ。既読済みも204で、既読の日時は最初のまま。他人宛て・存在しない・IDの形が不正は、区別せず404（存在を漏らさない）。通知の行は消さない |
 | EP-3-07 | `POST /api/me/notifications/read-all` | 自分宛ての未読の通知をすべて既読にする（S-14の操作）【案。#124で実装】 | UC-3-02 | 3-4 AC-1〜AC-5（土台） | R-56 | 可 | 可 | 可 | 不要（対象に挙がっていない） | X-3・X-4・X-6。本人の未読だけを更新する。EP-3-03（部屋の未読。`POST /api/me/read-all`）とは別 |
 | EP-3-08 | `GET /api/me/threads` | 自分が関わるスレッドを一覧する（S-35）【Issue #137で実装（C-172。operationId `listMyThreads`）】 | UC-3-01 | 1-4 AC-4 | R-55 | 可 | 可 | 可 | 不要（取得だけ） | X-3・X-6・X-11。返信が1件以上あり、自分が親の投稿者か、自分が返信したスレッドを、最後の返信（削除済みを含む）が新しい順に返す。部屋は、参加中の未アーカイブのチャンネルと当事者のDM（相手が無効でも含める）だけ。親が削除済みでも含める（`body`は`null`）。`unreadCount`は0〜100（自分の返信と削除済みは数えない）。`perm.notification.own`が必要（拒否は403）。`perm.dm.message.view`を持たない利用者にはDMのスレッドを含めない（一覧自体は200）。`no-store`。「自分がメンションされたスレッド」は#139で足す。[設計書 threads.md](../design/threads.md) |
 | EP-3-09 | `PUT /api/messages/:messageId/thread-read-position` | スレッドを開いたときに、自分の既読の位置を進める（`messageId`は親の投稿）【Issue #137で実装（C-172。operationId `markThreadRead`）】 | UC-3-01 | 1-4 AC-4 | R-55 | 可 | 可 | 可 | 不要（対象に挙がっていない） | X-3・X-4・X-6・X-7。自分の既読だけを変える。既読位置は後戻りさせない（古い・同じIDは何も変えず204）。判定の順：親が見えるか（404）→ 親が返信でないか（404）→ チャンネルの参加者か（未参加は403）→ `perm.notification.own`（403）→ 条件付きの書き込み。0行のときは読み直して404・403、そのスレッドの返信でないIDは404、すでに同じかより新しいなら204、どれでもなければ409。削除済みの返信のID・部署が無効のチャンネルでも既読にできる。監査に残さない。`no-store`。[設計書 threads.md](../design/threads.md) |
+| EP-3-10 | `GET /api/me/unread/rooms` | S-14 の未読の部屋を名前・種類・件数・最新の未読の投稿とともに一覧する【C-229、#240】 | UC-3-01 | 3-1 AC-1・AC-3 | R-55 | 可 | 可 | 可 | 不要（取得だけ） | 本人が有効であることを前提に、参加中の未アーカイブのチャンネルと当事者の DM を取得する。案件の部屋には `perm.case.view` が必要。 |
 
 ### 7.3 表B（リクエスト・レスポンス・エラー）
 
@@ -828,13 +829,14 @@
 | --- | --- | --- | --- |
 | EP-3-01 | クエリ：`limit`・`cursor`（2.4の案） | `200`：`items`（`roomId`、種類（チャンネル／DM／案件専用チャンネル）、名前、未読の有無、未読の数（持ち方は【未決定】））、`nextCursor`【#237で実装（C-169）：`items`は`roomId`と`count`（1〜100）だけ。未読のある部屋だけを`room_id`の昇順で返す。`limit`は既定20・最大100。`items`は`limit`より少なく、空でも`nextCursor`がありうる】 | `401：UNAUTHENTICATED`<br>`403：FORBIDDEN`【#237で追加】<br>`422：VALIDATION_ERROR`（`fields`）<br>`429：RATE_LIMITED`（#237では入れていない。X-8が未決定） |
 | EP-3-02 | パス：`roomId`（文字列）。本文：`lastReadMessageId`（文字列・必須。そこまでを既読にする） | `204`：本文なし | `401：UNAUTHENTICATED`<br>`403：FORBIDDEN`（参加していない公開チャンネル。C-94）<br>`403：FORBIDDEN_ORIGIN`<br>`404：NOT_FOUND`（存在しない・見られない部屋・メッセージ）<br>`422：VALIDATION_ERROR`（`fields`）<br>`429：RATE_LIMITED` |
-| EP-3-03 | なし | `204`：本文なし | `401：UNAUTHENTICATED`<br>`403：FORBIDDEN_ORIGIN`<br>`429：RATE_LIMITED` |
+| EP-3-03 | なし【C-229 により追記】本文 `{ rooms: [{ roomId, lastReadMessageId }] }`。1〜2,000件・各 ID は ULID・同じ部屋は1回・余分な項目は不可 | `204`：本文なし、`no-store` | `401：UNAUTHENTICATED`<br>`403：FORBIDDEN_ORIGIN`<br>`429：RATE_LIMITED`（未実装。X-8）<br>【C-229 により追記】`403：FORBIDDEN`・`409：SESSION_USER_MISMATCH`・`422：VALIDATION_ERROR` |
 | EP-3-04 | クエリ：`limit`・`cursor`（2.4の案） | `200`：`items`（`id`、種類（mention／申請／審査結果／change_request／emergency_deletion_requested／emergency_deletion_decided／emergency_deletion_cancelled 等）、対象の `roomId`・`messageId`・`caseId`・申請ID（依頼・緊急削除の申請の ID を含む）等、通知日時）、`nextCursor`。通知対象本人のものだけを返し、権限を失った部屋の内容を含む通知は除く【Issue #143（C-181）の実装：`items`の各行に、必須の`reason`（`channel.archived`の行だけ、その回のアーカイブの理由。なければ`null`）と`roomArchived`（真偽。部屋の内容を含まない種類の行だけ、チャンネルが今アーカイブ中か）を足した】 | `401：UNAUTHENTICATED`<br>`422：VALIDATION_ERROR`（`fields`）<br>`429：RATE_LIMITED` |
 | EP-3-05 | なし | `200`：`count`（0〜100。100で打ち切る） | `401：UNAUTHENTICATED` |
 | EP-3-06 | パス：`notificationId`（文字列）。本文なし | `204`：本文なし（既読済みも204）【Issue #143（C-181 (12)）の実装：`200`で、その通知の最新の項目（EP-3-04の`items`の1行と同じ形。`reason`・`roomArchived`を含む）を返す形に変えた。既読済みも200。EP-3-07（すべて既読）の204は変えない。元の記述は残す】 | `401：UNAUTHENTICATED`<br>`403：FORBIDDEN_ORIGIN`<br>`404：NOT_FOUND`（存在しない・他人宛て・IDの形が不正）<br>`429：RATE_LIMITED` |
 | EP-3-07 | なし | `204`：本文なし | `401：UNAUTHENTICATED`<br>`403：FORBIDDEN_ORIGIN`<br>`429：RATE_LIMITED` |
 | EP-3-08 | クエリ：`limit`・`cursor`（2.4。既定20・最大100。余分なクエリは422） | `200`：`items`（`parent`（EP-1-01の項目と同じ形。`replyCount`を含む）、`room`（チャンネルは`kind`・`id`・`name`、DMは`kind`・`id`・`partner`（`id`・`displayName`・`isActive`））、`lastReplyAt`、`unreadCount`（0〜100））、`nextCursor`【Issue #137】【Issue #339（C-210）：`items`の各項目に、必須の`caseId`（案件専用チャンネルのスレッドなら案件の ID、通常のチャンネル・DM は`null`）を足した。画面が、資格を失ったかを確かめる対象を特定するための情報で、認可には使わない。件数・並び・`nextCursor`は変わらない。元の記述は残す】 | `401：UNAUTHENTICATED`<br>`403：FORBIDDEN`（`perm.notification.own`がない）<br>`422：VALIDATION_ERROR`（`fields`。`limit`が範囲外・壊れた`cursor`）<br>`429：RATE_LIMITED`（入れていない。X-8が未決定） |
 | EP-3-09 | パス：`messageId`（親の投稿のID）。本文：`lastReadMessageId`（そのスレッドの返信のID・必須。余分な項目は422） | `204`：本文なし | `401：UNAUTHENTICATED`<br>`403：FORBIDDEN`（参加していない公開チャンネル。権限がない）<br>`403：FORBIDDEN_ORIGIN`<br>`404：NOT_FOUND`（見えない・存在しない・返信のID・そのスレッドの返信でないID）<br>`409：CONFLICT`（0行で原因が分からない）<br>`422：VALIDATION_ERROR`（`fields`）<br>`429：RATE_LIMITED`（入れていない。X-8が未決定）【Issue #137】 |
+| EP-3-10 | EP-3-01 と同じ `limit`・`cursor`。余分なクエリは不可 | `200`。`items` の各行は `roomId`・`kind`・`name`・`caseId`・`count`・`latestMessageId`・`latestMessageAt`。`caseId` は案件だけ。`nextCursor` は調べた部屋の続きで、`items` が空でもありうる。`no-store` | `401：UNAUTHENTICATED`<br>`403：FORBIDDEN`<br>`409：SESSION_USER_MISMATCH`<br>`422：VALIDATION_ERROR` |
 
 ### 7.4 注意・未決定
 
@@ -1103,7 +1105,7 @@
 | UC-2-07 | チャンネルを共通フォルダで整理する | EP-2-20・EP-2-21・EP-2-22・EP-2-34・EP-2-24・EP-2-31 |
 | UC-2-08 | 自分専用の整理スペースへ登録して元の場所へ移る | EP-2-25・EP-2-26・EP-2-27・EP-2-28・EP-2-29・EP-2-30・EP-2-32・EP-2-33 |
 | UC-2-09 | チャンネルを管理する（名前・説明の変更、アーカイブ・復元・物理削除） | EP-2-36・EP-2-37・EP-2-38・EP-2-39・EP-2-40・EP-2-42・EP-2-43 |
-| UC-3-01 | 未読を確認して既読にする | EP-3-01・EP-3-02・EP-3-03 |
+| UC-3-01 | 未読を確認して既読にする | EP-3-01・EP-3-02・EP-3-03・EP-3-10 |
 | UC-3-02 | 自分宛てのメンション通知から投稿を開く | EP-3-04 |
 | UC-4-01 | メッセージを検索して元のやり取りを開く | EP-4-01 |
 | UC-4-02 | 案件の概要と、参加案件のやり取りを検索する | EP-4-02・EP-5-06・EP-5-07 |
@@ -1153,7 +1155,7 @@
 | 2-6 | AC-1：EP-2-18・退職申請API（未設計）／AC-2・AC-3：APIなし／AC-4：未設計（EP未割当）／AC-5：EP-2-36・EP-2-42・EP-2-43（#143の143-bで追加）／AC-6：EP-2-37・EP-2-38・EP-2-40／AC-7：EP-2-39／AC-8：未決定事項の記述（API対応なし。13.1） |
 | 2-7 | AC-1：EP-2-21・EP-2-22・EP-2-34・EP-2-24・EP-2-31／AC-2〜AC-6：EP-2-20／AC-7：EP-2-24・EP-2-31／AC-8：EP-2-21・EP-2-22・EP-2-34・EP-2-24・EP-2-31／AC-9：EP-2-21・EP-2-22 |
 | 2-8 | AC-1：EP-2-26／AC-2：EP-2-25・EP-2-27・EP-2-28・EP-2-29・EP-2-30・EP-2-32／AC-3：EP-2-25／AC-4：EP-2-25・EP-2-26・EP-2-27・EP-2-28・EP-2-29・EP-2-30・EP-2-32・EP-2-33／AC-5：EP-2-26／AC-6：EP-2-25・EP-2-33／AC-7：EP-2-26 |
-| 3-1 | AC-1：EP-3-01／AC-2：EP-3-02・EP-3-03／AC-3：EP-3-01・EP-3-04（閲覧権限を失った部屋の未読状態の解除と、その部屋の内容を含む通知の除外。C-65） |
+| 3-1 | AC-1：EP-3-01・EP-3-10／AC-2：EP-3-02・EP-3-03／AC-3：EP-3-01・EP-3-04・EP-3-10（閲覧権限を失った部屋の未読状態の解除と、その部屋の内容を含む通知の除外。C-65） |
 | 3-2 | AC-1：EP-3-04／AC-2：EP-3-04／AC-3：EP-3-04（メールで送らない。メール送信のAPIは作らない。C-39） |
 | 3-4 | AC-1〜AC-5：EP-3-04（土台は EP-3-04〜EP-3-07。#124。種類は後続）（AC-4は依頼・緊急削除の通知。C-114。AC-5はチャンネル・案件のアーカイブ・復元の通知【案】。C-124） |
 | 4-1 | AC-1：EP-4-01／AC-2：EP-4-01／AC-3：EP-4-01 |
@@ -1314,6 +1316,7 @@
 | `GET /api/admin/channels` | EP-2-42 |
 | `GET /api/admin/channels/:channelId` | EP-2-43 |
 | `GET /api/me/unread` | EP-3-01 |
+| `GET /api/me/unread/rooms` | EP-3-10 |
 | `PUT /api/rooms/:roomId/read-position` | EP-3-02 |
 | `POST /api/me/read-all` | EP-3-03 |
 | `GET /api/me/notifications` | EP-3-04 |
@@ -1601,7 +1604,8 @@
 | --- | --- | --- | --- |
 | 未読の状況を取得する | UC-3-01、S-01・S-14 | APIあり | EP-3-01 |
 | 部屋を開いて既読にする | UC-3-01、S-05・S-06 | APIあり | EP-3-02 |
-| すべて既読にする | S-14 | APIあり | EP-3-03（案。#240で扱う）。通知の一覧の「すべて既読」は EP-3-07（案。#124） |
+| すべて既読にする | S-14 | APIあり | EP-3-03（案。#240で扱う）。通知の一覧の「すべて既読」は EP-3-07（案。#124）【C-229】1つの操作で EP-3-03 と EP-3-07 を呼ぶ。 |
+| 未読の部屋を表示する | S-14 | APIあり | EP-3-10（C-229）。行を選ぶと部屋へ移動し、個別の既読は EP-3-02 |
 | 通知の未読数・1件既読 | S-14・ヘッダー | APIあり | EP-3-05・EP-3-06（案。#124） |
 | メンション通知を一覧する | UC-3-02、S-14 | APIあり | EP-3-04 |
 | 通知・検索結果・整理スペースから、過去の特定のメッセージ・返信の位置へ移る | UC-3-02、UC-4-01、UC-2-08、S-14・S-15・S-33 | 共通API | EP-1-01（`around`）・EP-1-07（返信）。案件は EP-5-08 |
