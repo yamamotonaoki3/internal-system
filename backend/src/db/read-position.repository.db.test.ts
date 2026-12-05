@@ -555,6 +555,120 @@ describe("#237 AC-4 SQL の数と索引（N+1 にしない。EXPLAIN QUERY PLAN�
 });
 
 describe("#240 AC-1-b・AC-2-a 未読の対象と SQL の数", () => {
+  it.each([1, 2])(
+    "#240 AC-1-b: limit %i の境界で退出した部屋の ID を返さず、残りを取得できる",
+    async (limit) => {
+      const roomIds = await Promise.all(
+        [1, 2, 3].map((n) =>
+          joinedChannel(`240境界${n}`, ulidAtMs(BEFORE_JOIN_MS + n)),
+        ),
+      );
+      for (const roomId of roomIds)
+        await insertMessagesAt(roomId, other, AFTER_JOIN_MS, 1);
+      const departed = roomIds[limit - 1];
+      if (departed === undefined) throw new Error("境界の部屋がありません");
+      let left = false;
+      const { repository } = recordingRepository(async (position) => {
+        if (position === 2) {
+          await removeMember(departed, viewer);
+          left = true;
+        }
+      });
+
+      const visible: string[] = [];
+      let cursor: ReturnType<typeof decodeCursor> | undefined;
+      for (let pageNumber = 0; pageNumber < roomIds.length; pageNumber += 1) {
+        const page = await repository.listUnreadRooms(viewer, {
+          limit,
+          includeCase: false,
+          ...(cursor === undefined ? {} : { cursor }),
+        });
+        visible.push(...page.items.map(({ roomId }) => roomId));
+        if (page.nextCursor === null) {
+          expect(left).toBe(true);
+          expect(visible).toEqual(roomIds.filter((id) => id !== departed));
+          return;
+        }
+        cursor = decodeCursor(page.nextCursor);
+        expect(cursor.id).not.toBe(departed);
+        expect(cursor.v).not.toBe(departed);
+      }
+      throw new Error("ページ送りが終わりませんでした");
+    },
+  );
+
+  it.each(["投稿なし", "既読のみ", "参加前のみ"])(
+    "#240 AC-1-a: 最後の未読が消えて %s になった部屋を省く",
+    async (remaining) => {
+      const roomId = await joinedChannel("240最後の未読");
+      const kept = await joinedChannel("240残る未読");
+      if (remaining === "参加前のみ")
+        await insertMessagesAt(roomId, other, BEFORE_JOIN_MS, 1);
+      if (remaining === "既読のみ") {
+        const [readId] = await insertMessagesAt(
+          roomId,
+          other,
+          AFTER_JOIN_MS,
+          1,
+        );
+        if (readId === undefined) throw new Error("既読の投稿がありません");
+        await insertReadPosition(viewer, roomId, readId);
+      }
+      const [removed] = await insertMessagesAt(
+        roomId,
+        other,
+        AFTER_JOIN_MS + 1,
+        1,
+      );
+      await insertMessagesAt(kept, other, AFTER_JOIN_MS, 1);
+      let removedAfterCounting = false;
+      const { repository } = recordingRepository(async (position, rows) => {
+        if (position !== 2) return;
+        expect(rows).toContainEqual({ room_id: roomId, unread_count: 1 });
+        await env.DB.prepare(
+          "UPDATE messages SET deleted_at = ?, deleted_by = ? WHERE id = ?",
+        )
+          .bind(DEPT_NOW, other, removed)
+          .run();
+        removedAfterCounting = true;
+      });
+
+      const result = await repository.listUnreadRooms(viewer, {
+        limit: 20,
+        includeCase: false,
+      });
+      expect(removedAfterCounting).toBe(true);
+      expect(
+        result.items.map(({ roomId, count }) => ({ roomId, count })),
+      ).toEqual([{ roomId: kept, count: 1 }]);
+    },
+  );
+
+  it("#240 AC-1-a: 名前と最新の未読は部屋と下限の索引を使って探す", async () => {
+    const roomId = await joinedChannel("240名前と最新の実行計画");
+    await insertMessagesAt(roomId, other, BEFORE_JOIN_MS, 30);
+    await insertMessagesAt(roomId, other, AFTER_JOIN_MS, 1);
+    const recording = recordingRepository();
+    await recording.repository.listUnreadRooms(viewer, {
+      limit: 20,
+      includeCase: false,
+    });
+    const statement = recording.statements.at(-1);
+    if (statement === undefined)
+      throw new Error("名前の取得の SQL がありません");
+    const plan = await planOf(statement);
+
+    expect(fullScans(plan), plan.join("\n")).toEqual([]);
+    expect(plan, plan.join("\n")).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/SEARCH c USING .*INDEX .*\(room_id=\?\)/),
+        expect.stringMatching(
+          /SEARCH m USING .*INDEX messages_room_id_id_idx \(room_id=\? AND id>\?\)/,
+        ),
+      ]),
+    );
+  });
+
   it("#240 AC-1-b T-12/13: 件数を取得してから公開チャンネルを退出すると名前も件数も応答に出さない", async () => {
     const left = await joinedChannel("240名前の取得前に退出");
     const kept = await joinedChannel("240参加を継続");

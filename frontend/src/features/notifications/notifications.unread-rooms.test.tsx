@@ -31,8 +31,13 @@ import { NotificationBell, NotificationList } from "./index";
 const TITLE = "未読のチャンネル・DM";
 const notifyList = () => screen.getByRole("list", { name: "通知の一覧" });
 const readAll = () => screen.getByRole("button", { name: "すべて既読にする" });
-const channels = channelItem("240", { name: "[UNIT_TEST]240参加中" });
-const dm = dmItem(240);
+const channelRoomId = roomSummary(1).roomId;
+const channels = channelItem("240", {
+  id: channelRoomId,
+  roomId: channelRoomId,
+  name: "[UNIT_TEST]240参加中",
+});
+const dm = dmItem(240, { roomId: roomSummary(2).roomId });
 const channel = roomSummary(1, {
   roomId: channels.roomId,
   name: channels.name,
@@ -144,6 +149,25 @@ describe("#240 AC-1 通知と部屋の一覧", () => {
 });
 
 describe("#240 AC-2-e 通知と部屋をまとめて既読", () => {
+  it("#240 AC-2-e: 通知の取得が失敗している間は部屋の分だけを既読にする", async () => {
+    const notifications = respondNotifications({ items: [notification(1)] });
+    server.use(
+      http.get(
+        "/api/me/notifications",
+        () => new HttpResponse(null, { status: 500 }),
+      ),
+    );
+    const world = respondUnreadRooms([channel]);
+    show();
+    await screen.findByRole("alert");
+    await screen.findByText(channel.name);
+
+    fireEvent.click(readAll());
+    await waitFor(() => expect(world.readBodies).toHaveLength(1));
+    await waitFor(() => expect(screen.queryByText(channel.name)).toBeNull());
+    expect(notifications.readAllPosts).toBe(0);
+  });
+
   it("#240 AC-2-e T-31: 通知が 0 件でも部屋の行があれば操作できる", async () => {
     respondNotifications();
     respondUnreadRooms([channel]);

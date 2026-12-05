@@ -73,6 +73,9 @@ describe("#240 AC-1-c T-29 未読の部屋のページ送りと検証", () => {
     { name: null },
     { count: 0 },
     { latestMessageAt: "bad" },
+    { roomId: "91JTEST240RM00000000000001" },
+    { latestMessageId: "01JTEST240MS0000000000000I" },
+    { kind: "case", caseId: "bad" },
   ])("#240 AC-1-c: 応答の形が不正なら失敗する（%j）", async (invalid) => {
     server.use(
       http.get(PATH, () =>

@@ -78,11 +78,32 @@ async function caseRoom() {
 }
 
 const labels = (ids: string[], includeCase = true) =>
-  withDatabase(env, (db) =>
-    listUnreadRoomLabelRows(db, viewer, ids, includeCase),
-  );
+  withDatabase(env, async (db) => {
+    const candidates = ids.map((roomId) => ({
+      roomId,
+      lower: "",
+      hasUnread: true,
+    }));
+    const rows = await listUnreadRoomLabelRows(
+      db,
+      viewer,
+      candidates,
+      includeCase,
+    );
+    return rows.flatMap(({ label }) => (label === null ? [] : [label]));
+  });
 
 describe("#240 AC-1 部屋の名前と表示対象", () => {
+  it("#240 AC-1-c: 返す最新投稿の ID が ULID の条件を満たさないと失敗する", async () => {
+    const roomId = await channel(CHANNEL);
+    const [messageId] = await insertMessagesAt(roomId, other, AT, 1);
+    await env.DB.prepare("UPDATE messages SET id = ? WHERE id = ?")
+      .bind("91JTEST240MS00000000000001", messageId)
+      .run();
+
+    await expect(labels([roomId])).rejects.toThrow();
+  });
+
   it("#240 AC-1-a T-11: チャンネル名、DM の相手の表示名、案件の件名と ID を返す。本人の投稿・削除・返信を除く", async () => {
     const joined = await channel(CHANNEL);
     const dm = await insertDm(viewer, other);

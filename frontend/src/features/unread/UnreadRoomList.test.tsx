@@ -82,6 +82,31 @@ describe("#240 AC-1 未読の部屋の欄", () => {
     expect(screen.queryByRole("list", { name: LABEL })).toBeNull();
   });
 
+  it("#240 AC-1-a: リンクの読み上げにチャンネル・DM・案件の種類を含める", async () => {
+    const channel = roomSummary(1, { name: "週次連絡" });
+    const direct = {
+      ...roomSummary(2, { name: "テスト利用者" }),
+      kind: "direct",
+    } as const;
+    const caseRoom = {
+      ...roomSummary(3, { name: "動作確認" }),
+      kind: "case",
+      caseId: roomSummary(4).roomId,
+    } as const;
+    respondUnreadRooms([channel, direct, caseRoom]);
+    show();
+
+    const list = within(await screen.findByRole("list", { name: LABEL }));
+    expect(
+      list.getByRole("link", { name: /チャンネル.*週次連絡/ }),
+    ).toBeTruthy();
+    expect(list.getByRole("link", { name: /DM.*テスト利用者/ })).toBeTruthy();
+    const caseLink = list.getByRole("link", { name: /案件.*動作確認/ });
+    expect(caseLink.querySelector('[aria-hidden="true"]')?.textContent).toBe(
+      "案件",
+    );
+  });
+
   it.each([401, 403])(
     "#240 AC-1-c T-28: %s が続いてもポーリングで取り直さない",
     async (status) => {
