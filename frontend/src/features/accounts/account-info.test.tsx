@@ -48,6 +48,11 @@ function renderList(
     http.get(BASE, () =>
       HttpResponse.json({ items: accounts, nextCursor: null }),
     ),
+    http.get(`${BASE}/department-options`, () =>
+      HttpResponse.json({
+        items: [{ id: "01JTEST221XDEPT00000000001", name: "テスト部署" }],
+      }),
+    ),
     http.patch(`${BASE}/:id`, async ({ params, request }) => {
       calls.push({ id: String(params.id), body: await request.json() });
       return options.save?.() ?? new HttpResponse(null, { status: 204 });
@@ -80,8 +85,10 @@ function renderList(
 
 const rowFor = (suffix: string) =>
   screen.findByRole("row", { name: new RegExp(`testuser_info_${suffix}`) });
-const edit = (row: HTMLElement) =>
-  within(row).getByRole("button", { name: "情報を変更" });
+const edit = (row: HTMLElement, suffix: string) =>
+  within(row).getByRole("button", {
+    name: `testuser_info_${suffix}の情報を変更`,
+  });
 const getDialog = () => screen.findByRole("dialog", { name: NAME });
 const dialog = () => screen.queryByRole("dialog", { name: NAME });
 
@@ -93,7 +100,7 @@ function fieldMessages(field: HTMLElement) {
 }
 
 async function open(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(edit(await rowFor("active")));
+  await user.click(edit(await rowFor("active"), "active"));
   const element = await getDialog();
   const ui = within(element);
   return {
@@ -111,11 +118,11 @@ async function open(user: ReturnType<typeof userEvent.setup>) {
 
 it("#221 AC-1a・AC-1e T-23: 有効な社員と自分の行にだけ操作を表示する", async () => {
   renderList();
-  expect(edit(await rowFor("active"))).toBeTruthy();
-  expect(edit(await rowFor("admin"))).toBeTruthy();
+  expect(edit(await rowFor("active"), "active")).toBeTruthy();
+  expect(edit(await rowFor("admin"), "admin")).toBeTruthy();
   expect(
     within(await rowFor("inactive")).queryByRole("button", {
-      name: "情報を変更",
+      name: /情報を変更/,
     }),
   ).toBeNull();
 });

@@ -27,6 +27,11 @@ function account(n: string, overrides: Record<string, unknown> = {}) {
 }
 
 function renderPage() {
+  server.use(
+    http.get(`${BASE}/department-options`, () =>
+      HttpResponse.json({ items: [DEPT] }),
+    ),
+  );
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });

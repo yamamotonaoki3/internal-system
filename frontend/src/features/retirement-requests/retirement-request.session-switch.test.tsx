@@ -154,6 +154,9 @@ describe("#128（128-c）レビュー1回目（重大）：利用者の切り替
       http.get("/api/admin/accounts", () =>
         HttpResponse.json({ items: [], nextCursor: null }),
       ),
+      http.get("/api/admin/accounts/department-options", () =>
+        HttpResponse.json({ items: [] }),
+      ),
       http.get("/api/admin/retirement-requests", async () => {
         calls += 1;
         if (calls === 1)

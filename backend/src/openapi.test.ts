@@ -483,6 +483,49 @@ describe("API の仕様書（docs/api/openapi.json）", () => {
         ).toContain(code);
     }
   });
+  it("#463 AC-1・AC-2・AC-5: アカウントの一覧に検索と絞り込みの契約がある", () => {
+    const get = spec.paths["/api/admin/accounts"].get;
+    const parameters = get.parameters as {
+      name: string;
+      in: string;
+      description?: string;
+      schema?: unknown;
+    }[];
+    const q = parameters.find((entry) => entry.name === "q");
+    expect(q).toMatchObject({
+      in: "query",
+      schema: { type: "string", minLength: 1 },
+    });
+    expect(q?.schema).not.toHaveProperty("maxLength");
+    expect(q?.description).toMatch(/前後の空白.*UTF-16.*100/);
+    expect(q?.description).toContain("メール・本名");
+    expect(parameters).toContainEqual(
+      expect.objectContaining({
+        name: "department",
+        in: "query",
+        schema: {
+          oneOf: [
+            { type: "string", pattern: ULID_PATTERN.source },
+            { type: "string", const: "none" },
+          ],
+        },
+      }),
+    );
+    expect(parameters).toContainEqual(
+      expect.objectContaining({
+        name: "state",
+        in: "query",
+        schema: {
+          type: "string",
+          enum: ["all", "active", "inactive"],
+          default: "all",
+        },
+      }),
+    );
+    expect(Object.keys(get.responses)).toEqual(
+      expect.arrayContaining(["200", "401", "403", "422"]),
+    );
+  });
   it("#128 AC-9・AC-14: アカウントの無効化・再有効化・部署異動の契約が書かれている", () => {
     const expected: Record<string, string[]> = {
       "POST /api/admin/accounts/{id}/deactivate": [

@@ -100,6 +100,9 @@ function respondAdmin(
     http.get("/api/admin/accounts", () =>
       HttpResponse.json({ items: [], nextCursor: null }),
     ),
+    http.get("/api/admin/accounts/department-options", () =>
+      HttpResponse.json({ items: [] }),
+    ),
     http.get("/api/admin/retirement-requests", ({ request }) => {
       calls.lists.push(new URL(request.url));
       return HttpResponse.json({ items, nextCursor: null });

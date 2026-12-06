@@ -127,7 +127,9 @@ const invalidatedKeys = (invalidate: {
 /** 有効な行の「異動」を押し、異動先に部署Bを選ぶ。送信はしない */
 async function openAndChoose(user: ReturnType<typeof userEvent.setup>) {
   const row = await rowOf("testuser_128_x_active");
-  await user.click(within(row).getByRole("button", { name: "異動" }));
+  await user.click(
+    within(row).getByRole("button", { name: "testuser_128_x_activeを異動" }),
+  );
   const dialog = await screen.findByRole("dialog", { name: /異動/ });
   const select = await within(dialog).findByRole("combobox", {
     name: /異動先の部署/,
@@ -142,9 +144,13 @@ describe("#128 AC-16: 行の操作の出し分け", () => {
     respond();
     renderList();
     const active = await rowOf("testuser_128_x_active");
-    expect(within(active).getByRole("button", { name: "異動" })).toBeTruthy();
+    expect(
+      within(active).getByRole("button", {
+        name: "testuser_128_x_activeを異動",
+      }),
+    ).toBeTruthy();
     const gone = await rowOf("testuser_128_x_gone");
-    expect(within(gone).queryByRole("button", { name: "異動" })).toBeNull();
+    expect(within(gone).queryByRole("button", { name: /異動/ })).toBeNull();
   });
 });
 
@@ -176,7 +182,9 @@ describe("#128 AC-16: 部署異動", () => {
     const calls = respond();
     const { user } = renderList();
     const row = await rowOf("testuser_128_x_active");
-    await user.click(within(row).getByRole("button", { name: "異動" }));
+    await user.click(
+      within(row).getByRole("button", { name: "testuser_128_x_activeを異動" }),
+    );
     const dialog = await screen.findByRole("dialog", { name: /異動/ });
     await within(dialog).findByRole("combobox", { name: /異動先の部署/ });
     await user.click(within(dialog).getByRole("button", { name: "異動する" }));
@@ -250,7 +258,9 @@ describe("#128 AC-16: 本人の行", () => {
     respond();
     renderList();
     const me = await rowOf("testuser_128_x_admin");
-    expect(within(me).getByRole("button", { name: "異動" })).toBeTruthy();
+    expect(
+      within(me).getByRole("button", { name: "testuser_128_x_adminを異動" }),
+    ).toBeTruthy();
     expect(within(me).queryByRole("button", { name: /無効化/ })).toBeNull();
   });
 });
