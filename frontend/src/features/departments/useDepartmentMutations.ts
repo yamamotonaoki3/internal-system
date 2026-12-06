@@ -41,7 +41,7 @@ export function useDepartmentMutations() {
         (queryKey) => queryClient.invalidateQueries({ queryKey }),
       ),
     );
-  // 作成・交代では、全体管理者のオーナーが専用チャンネルへ自動参加するため、参加中のチャンネルも取り直す
+  // 作成・交代で専用チャンネルへ自動参加し、改名でそのチャンネル名が変わる。
   const onSuccessWithChannels = async () => {
     await Promise.all([
       onSuccess(),
@@ -67,17 +67,27 @@ export function useDepartmentMutations() {
             version: input.department.version,
           }),
         ),
-      onSuccess,
+      onSuccess: onSuccessWithChannels,
     }),
     changeOwner: useMutation({
       mutationFn: (input: {
-        department: Department;
+        department: Pick<Department, "id" | "version">;
         assignment: OwnerAssignment;
+        expected?: {
+          ownerDepartmentId: string | null;
+          ownerIsGlobalAdmin: boolean;
+        };
       }) =>
         sendWithReauth(withReauth, "オーナーの変更", () =>
           changeDepartmentOwner(input.department.id, {
             ...input.assignment,
             version: input.department.version,
+            ...(input.expected === undefined
+              ? {}
+              : {
+                  expectedOwnerDepartmentId: input.expected.ownerDepartmentId,
+                  expectedOwnerIsGlobalAdmin: input.expected.ownerIsGlobalAdmin,
+                }),
           }),
         ),
       onSuccess: onSuccessWithChannels,

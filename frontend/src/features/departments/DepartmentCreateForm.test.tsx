@@ -88,7 +88,9 @@ describe("#196 AC-1・AC-4 部署の作成（S-08）", () => {
       "[[UNIT_TEST]指名",
     );
     const owner = screen.getByRole("combobox", { name: "オーナー" });
-    await screen.findByRole("option", { name: MEMBER_DEV.displayName });
+    await screen.findByRole("option", {
+      name: `${MEMBER_DEV.displayName}（${MEMBER_DEV.loginId}）`,
+    });
     await user.selectOptions(owner, MEMBER_DEV.id);
     expect(screen.queryByRole("combobox", { name: "元部署の後任" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "作成" }));
@@ -104,17 +106,19 @@ describe("#196 AC-1・AC-4 部署の作成（S-08）", () => {
       "[[UNIT_TEST]後任つき",
     );
     const owner = screen.getByRole("combobox", { name: "オーナー" });
-    await screen.findByRole("option", { name: OWNER_SALES.displayName });
+    await screen.findByRole("option", {
+      name: `${OWNER_SALES.displayName}（${OWNER_SALES.loginId}）`,
+    });
     await user.selectOptions(owner, OWNER_SALES.id);
     const successor = await screen.findByRole("combobox", {
       name: "元部署の後任",
     });
     const options = within(successor)
       .getAllByRole("option")
-      .map((o) => o.textContent ?? "");
-    expect(options).toContain(MEMBER_SALES.displayName);
-    expect(options).not.toContain(ADMIN.displayName);
-    expect(options).not.toContain(MEMBER_DEV.displayName);
+      .map((o) => (o as HTMLOptionElement).value);
+    expect(options).toContain(MEMBER_SALES.id);
+    expect(options).not.toContain(ADMIN.id);
+    expect(options).not.toContain(MEMBER_DEV.id);
     await user.selectOptions(successor, MEMBER_SALES.id);
     await user.click(screen.getByRole("button", { name: "作成" }));
     await waitFor(() => expect(sent).toHaveLength(1));
@@ -132,7 +136,9 @@ describe("#196 AC-1・AC-4 部署の作成（S-08）", () => {
       "[[UNIT_TEST]後任なし",
     );
     const owner = screen.getByRole("combobox", { name: "オーナー" });
-    await screen.findByRole("option", { name: OWNER_SALES.displayName });
+    await screen.findByRole("option", {
+      name: `${OWNER_SALES.displayName}（${OWNER_SALES.loginId}）`,
+    });
     await user.selectOptions(owner, OWNER_SALES.id);
     await screen.findByRole("combobox", { name: "元部署の後任" });
     await user.click(screen.getByRole("button", { name: "作成" }));

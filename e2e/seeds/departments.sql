@@ -78,3 +78,24 @@ INSERT INTO channel_members (channel_id, user_id, joined_at) VALUES
   ('01JTE2E0000000000000004196', '01JTE2E0000000000000005196', '2026-11-09T00:00:00.000Z'),
   ('01JTE2E0000000000000003196', '01JTE2E0000000000000006196', '2026-11-09T00:00:00.000Z'),
   ('01JTE2E0000000000000004196', '01JTE2E0000000000000006196', '2026-11-09T00:00:00.000Z');
+
+-- #462 AC-3・AC-6：長い名前の部署カードと、専用チャンネルがない表示を確かめる。
+INSERT INTO departments (id, name, name_normalized, is_active, created_at, description, version, updated_at)
+VALUES (
+  '01JTE2E0000000000000009462', '[E2E_TEST]部署196WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW',
+  '[e2e_test]部署196wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww', 1, '2026-11-09T00:00:00.000Z', '', 1, '2026-11-09T00:00:00.000Z'
+);
+
+INSERT INTO users (
+  id, login_id, login_id_normalized, display_name, legal_name,
+  email, email_normalized, department_id, password_hash, must_change_password, is_active
+)
+SELECT
+  '01JTE2E0000000000000010462', 'e2euser_dept_longname', 'e2euser_dept_longname',
+  'WWWWWWWWWWWWWWWWWWWWWWWWWWWWWW', 'テスト本名部署長名',
+  'e2euser_dept_longname@example.com', 'e2euser_dept_longname@example.com',
+  '01JTE2E0000000000000009462', password_hash, 0, 1
+FROM users WHERE login_id = 'e2euser_login_001';
+
+INSERT INTO user_role_assignments (id, user_id, role_id, scope_type, department_id, assigned_at)
+VALUES ('01JTE2E0000000000000011462', '01JTE2E0000000000000010462', 'role_owner', 'department', '01JTE2E0000000000000009462', '2026-11-09T00:00:00.000Z');

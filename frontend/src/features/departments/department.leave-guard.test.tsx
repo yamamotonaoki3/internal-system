@@ -23,7 +23,9 @@ it("#245 AC-1・AC-2 T-11: 部署の作成ではオーナーだけを変えて�
     </ReauthProvider>,
   );
   const select = screen.getByRole("combobox", { name: "オーナー" });
-  await screen.findByRole("option", { name: MEMBER_DEV.displayName });
+  await screen.findByRole("option", {
+    name: `${MEMBER_DEV.displayName}（${MEMBER_DEV.loginId}）`,
+  });
   await user.selectOptions(select, MEMBER_DEV.id);
   await user.click(leaveLink());
   await user.click(await continueEditing());

@@ -41,10 +41,11 @@
 | --- | --- |
 | `frontend/src/features/departments/department-api.ts` | `fetchDepartments`・`fetchOwnerCandidates`・`createDepartment`・`renameDepartment`・`changeDepartmentOwner` |
 | `frontend/src/features/departments/query-keys.ts` | `departmentKeys`（キャッシュのキー） |
-| `frontend/src/features/departments/useDepartmentMutations.ts` | 作成・改名・交代の各操作を、再認証（`withReauth`）で包んで送り、成功したら一覧とセッションのキャッシュに加え、参加中チャンネルのキャッシュ（`channelKeys.all`。`features/channels`から公開）も無効にする（サイドバーに、再読込なしで新しい参加が出る）。再認証が完了しなかったときは、要求を送らず`NotSentError`にする |
-| `frontend/src/features/departments/DepartmentsManager.tsx` | S-24の一覧。改名（`DepartmentRenameForm`）とオーナー交代（`OwnerChangeDialog`）の入口。削除・無効化の操作は出さない |
-| `frontend/src/features/departments/DepartmentCreateForm.tsx` | S-08の入力。成功するとS-24（`/departments`）に移る |
-| `frontend/src/features/departments/OwnerChangeDialog.tsx`、`OwnerSelectFields.tsx`、`owner-selection.ts` | オーナーの選択。別部署の現オーナーを選んだときだけ元部署の後任を選ばせる（`needsSuccessor`・`successorCandidates`）。画面の補助であり、最終の確認はサーバー |
+| `frontend/src/features/departments/useDepartmentMutations.ts` | 作成・改名・交代を、再認証（`withReauth`）で包む。成功すると部署・チャンネルフォルダー・プロフィール・チャンネルのクエリを無効化する。作成・交代による自動参加と、改名によるチャンネル名の変更を再読み込みせずに反映する。交代では確認した版と照合値を渡す。再認証が完了しなかった場合は`NotSentError`にする |
+| `frontend/src/features/departments/DepartmentsManager.tsx` | S-24の一覧とスマートフォン用のカード。表・行・見出し・セルのロールを明示する。専用チャンネルへのリンク、再取得、成功と対象の消失の案内を出す。作成の印を確かめて案内を表示し、履歴から印を取り除く。交代の対象をIDで保持し、`reloadTarget`は一覧の再取得の結果からその行を返す |
+| `frontend/src/features/departments/DepartmentCreateForm.tsx` | S-08の入力。成功すると作成の印を添え、S-24（`/departments`）に移る |
+| `frontend/src/features/departments/OwnerSelectFields.tsx`、`owner-selection.ts` | 作成と交代で使う選択欄。`filterOwnerCandidates`で社員ID・表示名を検索し、取得が成功した候補に対して該当なしを出す。元部署の後任の適格性は`successorCandidates`、交代時の確認は`reviewOwnerChange`で判定する |
+| `frontend/src/features/departments/OwnerChangeDialog.tsx`、`owner-change-summary.ts` | 交代の選択から確認・送信・競合時の再取得までを扱う。`describeOwnerChange`はサーバーの`transferStatements`と`caseJoinStatements`に対応する説明を返す |
 | `frontend/src/features/departments/write-errors.ts` | 書き込みの失敗を利用者向けの文にする（`describeWriteError`） |
 | `frontend/src/pages/DepartmentsPage.tsx`、`DepartmentCreatePage.tsx` | 画面の構成 |
 | `frontend/src/components/SelectField.tsx` | 共通の選択欄。ラベル・ヒント・エラーを結ぶ（`FieldMessages`を共用）。#199にも同名の部品があり、統合時に1つにそろえる。[style-foundation.md](style-foundation.md)の部品の一覧には、統合時にまとめて足す |
@@ -106,6 +107,16 @@ ownerUserIdを省略すると、作成した全体管理者がオーナーにな
 - 前のオーナーが全体管理者なら、兼任が外れるだけで所属は動かない。それ以外の前オーナーは一般メンバーに戻り、所属は変えない
 - 無効な社員の任命は422。すでにその部署のオーナーなら409。別部署の現オーナーを指名したときは、元部署の有効な一般社員を後任に指定する必要があり、指定がない（422）・不要なのに指定した（422）・後任が不適格（無効・全体管理者・他部署・オーナー・指名された本人）（422）は拒否する。何も変わらない
 
+### 画面での交代の確認（C-231）
+
+`OwnerChangeDialog` は、選択（`select`）、確認（`confirm`）、再取得（`refreshing`）、再取得失敗（`refreshFailed`）を表示し分ける。
+
+- 「内容を確認」と競合後の再取得からは、どちらも `buildConfirmation` を通す。渡された対象・候補・選択から、対象の有効性、新オーナーの選択、元部署の後任の必要性と適格性を判定する。不要になった後任はフォームと確認の両方から外す。
+- 一覧と候補の正本はクエリで持つ。`confirmed` は利用者が見た対象部署の版・チャンネルIDと選んだ社員を一組として保持する。別の取得で画面のデータが更新されても、確認の表示と送信する版・照合値を一致させるためである。
+- 送信時に、サーバーは `planOwnerTransfer` で確認時の所属・全体管理者かどうかを照合する。照合値がある場合は無効の判定より先に比較し、無効化に伴う所属の変更を含め、不一致は書き込み前に409で返す。読み取りから書き込みまでの事実の変化は `factAssertions` で検出する。
+- 競合と、確認後に新オーナー・元部署の後任の欄を指す422では、一覧と候補を両方取り直して、取得結果を `buildConfirmation` に渡す。対象が消えたか無効なら一覧に案内を出して閉じる。競合で候補が有効なら新しい内容を確認する。選択を直す場合は該当欄の理由を表示し、その欄にフォーカスする。後任が不要になった場合はその選択を外し、理由を表示してオーナー欄にフォーカスする。新たな確認を作ると前の送信エラーを消す。
+- 再取得に失敗した場合は「もう一度読み込む」か「キャンセル」を選べる。再認証を含む送信中と再取得中は、実行・戻る・閉じる操作を無効にする。
+
 ### 所属とオーナーの付け替え（作成と交代で共通）
 
 `transferStatements`が、現オーナーの削除、元部署の後任の割り当て、新オーナーの割り当て、所属の更新、自動チャンネルの参加の付け替えを並べる。
@@ -131,10 +142,10 @@ ownerUserIdを省略すると、作成した全体管理者がオーナーにな
 | 操作 | 契約 |
 | --- | --- |
 | 作成 | `POST /api/departments`。入力`name`・`description?`・`ownerUserId?`・`previousDepartmentSuccessorUserId?`。201で`id`・`name`・`description`・`version`・`createdAt`・`ownerUserId`・`dedicatedChannelId`・`announcementChannelId`。401／403（`FORBIDDEN`・`REAUTH_REQUIRED`）／404（指名した社員がいない）／409（名前の重複・状態の競合）／422（形式・無効な社員・後任の不足・過剰・不適格） |
-| 一覧 | `GET /api/admin/departments`。`limit`・`cursor`。`items`（`id`・`name`・`isActive`・`ownerUserId`・`ownerDisplayName`・`memberCount`・`version`）と`nextCursor`。名前の比較キー・IDの順 |
+| 一覧 | `GET /api/admin/departments`。`limit`・`cursor`。`items`（`id`・`name`・`isActive`・`ownerUserId`・`ownerDisplayName`・`memberCount`・`version`・`dedicatedChannelId`・`announcementChannelId`）と`nextCursor`。チャンネルが無い場合、そのIDは`null`。名前の比較キー・IDの順 |
 | 改名 | `PATCH /api/admin/departments/{id}`。入力`name`・`version`。200で`id`・`name`・`version`・`updatedAt`。409（名前の重複・版の不一致・無効な部署） |
-| オーナー交代 | `PUT /api/departments/{id}/owner`。入力`ownerUserId`・`previousDepartmentSuccessorUserId?`・`version`。200で`departmentId`・`ownerUserId`・`version`・`updatedAt`。409（すでにオーナー・版の不一致・無効な部署）／422（上の通り） |
-| オーナー候補 | `GET /api/admin/departments/owner-candidates`。`q?`（100文字まで）・`limit`（最大50）・`cursor`。有効な社員の`id`・`displayName`・`departmentId`・`ownedDepartmentId`・`isGlobalAdmin`。本名・メール・社員IDは返さない |
+| オーナー交代 | `PUT /api/departments/{id}/owner`。入力`ownerUserId`・`previousDepartmentSuccessorUserId?`・`version`。確認した`expectedOwnerDepartmentId`（所属なしは`null`）・`expectedOwnerIsGlobalAdmin`を両方指定するか、両方省く。200で`departmentId`・`ownerUserId`・`version`・`updatedAt`。409（状態・版・照合値の競合）／422（形式、片方だけの指定、任命や後任の条件違反） |
+| オーナー候補 | `GET /api/admin/departments/owner-candidates`。`q?`（100文字まで、`instr`で表示名の部分一致）・`limit`（最大50）・`cursor`。有効な社員の`id`・`displayName`・`loginId`・`departmentId`・`ownedDepartmentId`・`isGlobalAdmin`を全体管理者に返す。本名とメールは返さない |
 
 入力は`strict`で、余剰項目は422。部署名・説明の規則は`shared/department-rules.ts`。部署名は前後の空白を除いて1〜50文字（UTF-16の長さで数える）、使える文字は制限せず制御文字だけを拒否する。説明は500文字まで。比較は前後の空白を除いて小文字にしたキーで行う。応答の最終の形はOpenAPI（`docs/api/openapi.json`）に従う。
 
@@ -214,7 +225,8 @@ ownerUserIdを省略すると、作成した全体管理者がオーナーにな
 - Service・route：`backend/src/services/department.service.test.ts`、`backend/src/routes/departments.test.ts`
 - 既存テストの変更：`backend/src/routes/auth.test.ts`（セッションの`permissions`）、`backend/src/routes/setup.test.ts`（初代部署のチャンネル）、`backend/src/openapi.test.ts`
 - テスト部品：`backend/test/department-fixtures.ts`、`frontend/src/test/department-harness.tsx`
-- フロントエンド：`frontend/src/features/departments/DepartmentsManager.test.tsx`・`DepartmentCreateForm.test.tsx`・`departments-branches.test.tsx`、`frontend/src/departments-route.test.tsx`（ルートの権限）、`frontend/src/features/app-shell/navigation.test.ts`、`frontend/src/features/departments/departments-joined-channels.test.tsx`（作成・交代の成功で参加中チャンネルを再取得する）
+- フロントエンド：`frontend/src/features/departments/DepartmentsManager.test.tsx`・`DepartmentCreateForm.test.tsx`・`departments-branches.test.tsx`、`frontend/src/departments-route.test.tsx`（ルートの権限）、`frontend/src/features/app-shell/navigation.test.ts`、`frontend/src/features/departments/departments-joined-channels.test.tsx`（作成・交代で自動参加し、改名で同じリンクの名前が更新される）
+- C-231：`owner-selection.test.ts`（絞り込みと選び直し）、`owner-change-summary.test.ts`（交代の影響）、`departments-finish.test.tsx`（一覧・選択・確認・再取得と書き込み本文）。Repository・route・Serviceの部署テストで、照合値の不一致時の取り消し、一覧のチャンネルIDと候補の出し分けを確かめる。
 - E2E：`e2e/departments.spec.ts`（[e2e.md](../testing/e2e.md)）。seedは`e2e/seeds/departments.sql`と`departments-cleanup.sql`
 
 ## 関係するIssue・ADR

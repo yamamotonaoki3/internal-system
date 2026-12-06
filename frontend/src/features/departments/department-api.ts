@@ -9,6 +9,8 @@ const departmentSchema = z.object({
   ownerDisplayName: z.string().nullable(),
   memberCount: z.number().int(),
   version: z.number().int(),
+  dedicatedChannelId: z.string().min(1).nullable(),
+  announcementChannelId: z.string().min(1).nullable(),
 });
 const departmentPageSchema = z.object({
   items: z.array(departmentSchema),
@@ -17,6 +19,7 @@ const departmentPageSchema = z.object({
 const candidateSchema = z.object({
   id: z.string().min(1),
   displayName: z.string(),
+  loginId: z.string().min(1),
   departmentId: z.string().nullable(),
   ownedDepartmentId: z.string().nullable(),
   isGlobalAdmin: z.boolean(),
@@ -107,7 +110,11 @@ export async function renameDepartment(
 
 export async function changeDepartmentOwner(
   id: string,
-  input: OwnerAssignment & { version: number },
+  input: OwnerAssignment & {
+    version: number;
+    expectedOwnerDepartmentId?: string | null;
+    expectedOwnerIsGlobalAdmin?: boolean;
+  },
 ) {
   const response = await apiClient.put(
     `/departments/${encodeURIComponent(id)}/owner`,

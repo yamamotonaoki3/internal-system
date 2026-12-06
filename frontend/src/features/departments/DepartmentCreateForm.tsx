@@ -26,6 +26,8 @@ const formSchema = z.object({
 });
 type FormValues = z.infer<typeof formSchema>;
 
+export const DEPARTMENT_CREATED_STATE = { departmentCreated: true } as const;
+
 export function DepartmentCreateForm() {
   const navigate = useNavigate();
   const { create } = useDepartmentMutations();
@@ -78,7 +80,7 @@ export function DepartmentCreateForm() {
       return;
     }
     release();
-    await navigate("/departments");
+    await navigate("/departments", { state: DEPARTMENT_CREATED_STATE });
   };
 
   return (
@@ -106,6 +108,7 @@ export function DepartmentCreateForm() {
         ownerLabel="オーナー"
         noneLabel="指名しない（作成した自分がオーナー）"
         candidates={candidates.data ?? []}
+        candidatesReady={candidates.isSuccess && !candidates.isFetching}
         ownerUserId={ownerUserId}
         successorUserId={successorUserId}
         successorError={successorError}
