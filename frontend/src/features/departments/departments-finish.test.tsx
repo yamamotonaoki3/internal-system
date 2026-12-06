@@ -1,5 +1,6 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse } from "msw";
+import { useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   installDomStubs,
@@ -16,6 +17,7 @@ import {
   SALES,
   failWrite,
   renderDepartmentPages,
+  renderDepartments,
   respondDepartments,
 } from "../../test/department-harness";
 import {
@@ -26,6 +28,7 @@ import {
 } from "../../test/leave-guard-harness";
 import { ReauthProvider } from "../auth/ReauthProvider";
 import { DepartmentCreateForm } from "./DepartmentCreateForm";
+import { DepartmentsManager } from "./DepartmentsManager";
 import { departmentKeys } from "./query-keys";
 
 const row = (name: string) =>
@@ -91,6 +94,43 @@ async function selectOwnerWithSuccessor(
 }
 
 describe("#462 オーナーの検索と確認", () => {
+  it.each(["作成", "交代"])(
+    "#462 AC-1: %sで候補の取得中や失敗時は該当なしを表示しない",
+    async (screenType) => {
+      const gate = holdResponse();
+      respondDepartments([DEV], ALL_CANDIDATES, {
+        async candidates() {
+          await gate.promise;
+          return loadError();
+        },
+      });
+      const { user } = renderAt(
+        screenType === "作成" ? "/departments/new" : "/departments",
+      );
+      if (screenType === "交代") {
+        await user.click(
+          within(await row(DEV.name)).getByRole("button", {
+            name: "[UNIT_TEST]開発のオーナーを変更",
+          }),
+        );
+      }
+      let shownWhileLoading: HTMLElement | null;
+      try {
+        await user.type(await screen.findByRole("searchbox"), "該当者なし");
+        shownWhileLoading = screen.queryByText("該当する社員がいません");
+      } finally {
+        gate.resolve();
+      }
+      expect(
+        await screen.findByText(/オーナーの候補を取得できませんでした/),
+      ).toBeTruthy();
+      expect([
+        shownWhileLoading,
+        screen.queryByText("該当する社員がいません"),
+      ]).toEqual([null, null]);
+    },
+  );
+
   it("#462 AC-1: 社員IDと表示名で絞り、検索欄のEnterでは送らない", async () => {
     const { sent, candidateCalls } = respondDepartments();
     const form = await openOwner();
@@ -524,6 +564,48 @@ describe("#462 AC-2（D-4）: 確認中の更新と再確認", () => {
 });
 
 describe("#462 部署一覧の操作", () => {
+  it("#462 AC-5: 部署管理の機能が作成の印を一度使い、履歴から取り除く", async () => {
+    function HistoryState() {
+      const location = useLocation();
+      return <p>{location.state === null ? "履歴の印なし" : "履歴の印あり"}</p>;
+    }
+    respondDepartments();
+    renderDepartments(
+      [
+        {
+          path: "/departments",
+          element: (
+            <>
+              <DepartmentsManager />
+              <HistoryState />
+            </>
+          ),
+        },
+      ],
+      { at: "/departments", initialState: { departmentCreated: true } },
+    );
+    expect(await screen.findByText("部署を作成しました")).toBeTruthy();
+    expect(await screen.findByText("履歴の印なし")).toBeTruthy();
+  });
+
+  it("#462 AC-3: カード表示でも列名と値を表として読み上げるためのロールを明示する", async () => {
+    respondDepartments([SALES]);
+    renderAt();
+    const table = await screen.findByRole("table");
+    const bodyRow = await row(SALES.name);
+    expect(table.getAttribute("role")).toBe("table");
+    expect(bodyRow.parentElement?.getAttribute("role")).toBe("rowgroup");
+    expect(bodyRow.getAttribute("role")).toBe("row");
+    expect(
+      within(bodyRow).getByRole("cell", { name: "2" }).getAttribute("role"),
+    ).toBe("cell");
+    const heading = within(table).getByRole("columnheader", {
+      name: "所属人数",
+    });
+    expect(heading.getAttribute("role")).toBe("columnheader");
+    expect(heading.getAttribute("scope")).toBe("col");
+  });
+
   it("#462 AC-3・AC-4・AC-6: 見出し・部署名つきの操作・専用チャンネルへのリンクを出す", async () => {
     respondDepartments([SALES, { ...DEV, isActive: false }]);
     const { user } = renderAt();
@@ -598,5 +680,168 @@ describe("#462 部署一覧の操作", () => {
     await user.click(screen.getByRole("button", { name: "保存" }));
     expect(await screen.findByText("名前を保存できませんでした")).toBeTruthy();
     expect(screen.queryByText("部署名を変更しました")).toBeNull();
+  });
+});
+
+describe("#462 AC-2: 確認後に拒否された選択の修正", () => {
+  it.each([
+    [
+      "ownerUserId",
+      OWNER_SALES.id,
+      "新しいオーナー",
+      "無効な社員はオーナーに指名できません",
+    ],
+    [
+      "previousDepartmentSuccessorUserId",
+      MEMBER_SALES.id,
+      "元部署の後任",
+      "元部署の後任は、元部署の有効な一般社員から選んでください",
+    ],
+  ])(
+    "#462 AC-2: 確認後に %s が422なら候補を取り直して該当する欄で選び直せる",
+    async (field, candidateId, label, message) => {
+      const { candidateCalls } = respondDepartments(
+        [HQ, SALES, DEV],
+        ALL_CANDIDATES,
+        {
+          candidates: (items, call) =>
+            pageOf(
+              call === 2
+                ? items.filter((candidate) => candidate.id !== candidateId)
+                : items,
+            ),
+        },
+      );
+      const sent = failWrite("put", "/api/departments/:id/owner", 422, {
+        code: "VALIDATION_ERROR",
+        message,
+        fields: [field],
+      });
+      const form = await openOwner();
+      await selectOwnerWithSuccessor(form);
+      await form.click("内容を確認");
+      await form.click("変更する");
+
+      const select = await form.view.findByRole("combobox", { name: label });
+      const reason = form.view.getByText(message);
+      expect(select.getAttribute("aria-describedby")).toBe(reason.id);
+      expect(document.activeElement).toBe(select);
+      expect(select).toHaveProperty("value", "");
+      expect(optionIds(select)).not.toContain(candidateId);
+      expect(candidateCalls()).toBe(2);
+      expect(sent).toHaveLength(1);
+      expect(form.view.queryByRole("button", { name: "変更する" })).toBeNull();
+    },
+  );
+
+  it("#462 AC-2: 後任が不要という422の再取得に失敗しても、再試行で後任なしの選択に戻る", async () => {
+    const { candidateCalls } = respondDepartments(
+      [HQ, SALES, DEV],
+      ALL_CANDIDATES,
+      {
+        candidates: (items, call) => {
+          if (call === 2) return loadError();
+          return pageOf(
+            call === 3
+              ? items.map((candidate) =>
+                  candidate.id === OWNER_SALES.id
+                    ? { ...candidate, ownedDepartmentId: null }
+                    : candidate,
+                )
+              : items,
+          );
+        },
+      },
+    );
+    const message = "この指名では元部署の後任は要りません";
+    const sent = failWrite("put", "/api/departments/:id/owner", 422, {
+      code: "VALIDATION_ERROR",
+      message,
+      fields: ["previousDepartmentSuccessorUserId"],
+    });
+    const form = await openOwner();
+    await selectOwnerWithSuccessor(form);
+    await form.click("内容を確認");
+    await form.click("変更する");
+
+    expect(
+      await form.view.findByText("最新の内容を読み込めませんでした"),
+    ).toBeTruthy();
+    expect(form.view.queryByRole("button", { name: "変更する" })).toBeNull();
+    await form.click("もう一度読み込む");
+    expect(await form.view.findByRole("alert")).toHaveProperty(
+      "textContent",
+      message,
+    );
+    expect(form.owner()).toHaveProperty("value", OWNER_SALES.id);
+    expect(document.activeElement).toBe(form.owner());
+    expect(
+      form.view.queryByRole("combobox", { name: "元部署の後任" }),
+    ).toBeNull();
+    expect(candidateCalls()).toBe(3);
+    await form.click("内容を確認");
+    expect(form.view.getByRole("heading", { name: "内容の確認" })).toBeTruthy();
+    expect(form.view.queryByText(message)).toBeNull();
+    expect(sent).toHaveLength(1);
+  });
+
+  it("#462 AC-2: 無効化された社員の409を受けたら候補から外し、オーナーの選択に戻る", async () => {
+    const { sent, candidateCalls } = respondDepartments(
+      [HQ, SALES, DEV],
+      ALL_CANDIDATES,
+      {
+        conflictAt: 1,
+        candidates: (items, call) =>
+          pageOf(
+            call === 1
+              ? items
+              : items.filter((candidate) => candidate.id !== MEMBER_DEV.id),
+          ),
+      },
+    );
+    const form = await openOwner();
+    await form.user.selectOptions(form.owner(), MEMBER_DEV.id);
+    await form.click("内容を確認");
+    await form.click("変更する");
+    expect(
+      await form.view.findByText(
+        "選んだ社員は選べなくなりました。選び直してください",
+      ),
+    ).toBeTruthy();
+    expect(form.owner()).toHaveProperty("value", "");
+    expect(optionIds(form.owner())).not.toContain(MEMBER_DEV.id);
+    expect(candidateCalls()).toBe(2);
+    expect(sent.map((entry) => entry.body)).toEqual([
+      {
+        ownerUserId: MEMBER_DEV.id,
+        version: DEV.version,
+        expectedOwnerDepartmentId: DEV.id,
+        expectedOwnerIsGlobalAdmin: false,
+      },
+    ]);
+  });
+
+  it("#462 AC-2: 送信に失敗してから戻って選び直すと、新しい確認に前の文を残さない", async () => {
+    respondDepartments();
+    const message = "選択に関係しない入力を確かめてください";
+    const sent = failWrite("put", "/api/departments/:id/owner", 422, {
+      code: "VALIDATION_ERROR",
+      message,
+      fields: ["version"],
+    });
+    const form = await openOwner();
+    await form.user.selectOptions(form.owner(), MEMBER_DEV.id);
+    await form.click("内容を確認");
+    await form.click("変更する");
+    expect(await form.view.findByRole("alert")).toHaveProperty(
+      "textContent",
+      message,
+    );
+    await form.click("戻る");
+    await form.user.selectOptions(form.owner(), MEMBER_SALES.id);
+    await form.click("内容を確認");
+    expect(form.view.getByRole("heading", { name: "内容の確認" })).toBeTruthy();
+    expect(form.view.queryByText(message)).toBeNull();
+    expect(sent).toHaveLength(1);
   });
 });

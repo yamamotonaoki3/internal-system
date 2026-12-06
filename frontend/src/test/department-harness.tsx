@@ -288,7 +288,11 @@ export function respondReauth() {
  */
 export function renderDepartments(
   routes: { path: string; element: ReactNode }[],
-  options: { at: string; reauthenticatedAt?: string | null },
+  options: {
+    at: string;
+    reauthenticatedAt?: string | null;
+    initialState?: unknown;
+  },
 ) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -304,7 +308,13 @@ export function renderDepartments(
   const user = userEvent.setup();
   const rendered = render(
     <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={[options.at]}>
+      <MemoryRouter
+        initialEntries={[
+          options.initialState === undefined
+            ? options.at
+            : { pathname: options.at, state: options.initialState },
+        ]}
+      >
         <ReauthProvider>
           <Routes>
             {routes.map((route) => (

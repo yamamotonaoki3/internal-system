@@ -361,7 +361,7 @@ describe("#196 AC-2・AC-4 オーナーの交代（OwnerChangeDialog）", () => 
     ).toBeNull();
   });
 
-  it("#196 AC-2: 422・409 の応答はダイアログの中に表示し、一覧のオーナーは変わらない", async () => {
+  it("#196 AC-2: 409 の応答はダイアログの中に表示し、一覧のオーナーは変わらない", async () => {
     respondDepartments();
     failWrite("put", "/api/departments/:id/owner", 409, {
       code: "CONFLICT",

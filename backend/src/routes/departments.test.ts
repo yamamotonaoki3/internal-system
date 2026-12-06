@@ -711,6 +711,53 @@ describe("#196 PATCH /api/admin/departments/:id（EP-2-23）", () => {
 describe("#196 PUT /api/departments/:id/owner（EP-0-21）", () => {
   const path = (id = deptB.id) => `/api/departments/${id}/owner`;
 
+  it("#462 AC-2（D-4）: 確認した社員が無効化されて所属を失った場合は409で書き込まない", async () => {
+    await env.DB.batch([
+      env.DB.prepare(
+        "UPDATE users SET is_active = 0, department_id = NULL WHERE id = ?",
+      ).bind(memberB1),
+      env.DB.prepare("DELETE FROM channel_members WHERE user_id = ?").bind(
+        memberB1,
+      ),
+    ]);
+    const before = await departmentSnapshot();
+    const response = await request("PUT", path(), {
+      token: adminToken,
+      body: {
+        ownerUserId: memberB1,
+        version: 1,
+        expectedOwnerDepartmentId: deptB.id,
+        expectedOwnerIsGlobalAdmin: false,
+      },
+    });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      code: "CONFLICT",
+      message:
+        "確認した後に、選んだ社員の所属または役割が変わりました。内容を確かめ直してください",
+    });
+    expect(await departmentSnapshot()).toEqual(before);
+  });
+
+  it("#462 AC-2（D-4）: 照合値が一致しても無効な社員は任命せず422を返す", async () => {
+    const before = await departmentSnapshot();
+    const response = await request("PUT", path(), {
+      token: adminToken,
+      body: {
+        ownerUserId: inactiveB,
+        version: 1,
+        expectedOwnerDepartmentId: deptB.id,
+        expectedOwnerIsGlobalAdmin: false,
+      },
+    });
+    expect(response.status).toBe(422);
+    expect(await response.json()).toMatchObject({
+      code: "VALIDATION_ERROR",
+      fields: ["ownerUserId"],
+    });
+    expect(await departmentSnapshot()).toEqual(before);
+  });
+
   it.each([
     ["所属が違う", () => deptC.id, false],
     ["全体管理者かどうかが違う", () => deptB.id, true],
