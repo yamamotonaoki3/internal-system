@@ -1285,6 +1285,29 @@
         "description": "全体管理者（perm.account.create）だけ。ユーザーIDの正規化順のカーソル方式。本名は含めない。",
         "parameters": [
           {
+            "name": "q",
+            "in": "query",
+            "description": "ユーザーIDまたは表示名の部分一致。前後の空白（全角を含む）を除いてから、UTF-16の単位で1〜100文字。除いた後が空なら422。メール・本名は検索の対象外。",
+            "schema": { "type": "string", "minLength": 1 }
+          },
+          {
+            "name": "department",
+            "in": "query",
+            "description": "部署のULID。noneは所属なし。存在しない部署を指定すると0件。",
+            "schema": {
+              "oneOf": [
+                { "type": "string", "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$" },
+                { "type": "string", "const": "none" }
+              ]
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "description": "状態の絞り込み。allはすべて、activeは有効、inactiveは無効。",
+            "schema": { "type": "string", "enum": ["all", "active", "inactive"], "default": "all" }
+          },
+          {
             "name": "cursor",
             "in": "query",
             "schema": {

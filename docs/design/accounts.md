@@ -1,4 +1,4 @@
-# アカウントの個別発行・一覧・無効化・再有効化・部署異動・退職処理の申請（Issue #199・#128）
+# アカウントの個別発行・一覧・無効化・再有効化・部署異動・退職処理の申請（Issue #199・#128・#463）
 
 ## 目的
 
@@ -9,8 +9,9 @@
 | 区分 | 内容 |
 | --- | --- |
 | このIssueで作ったもの | 個別発行API・管理者用の一覧API・所属部署の候補API（`/api/admin/accounts`）、S-22（一覧）、S-23（登録）、共通部品`SelectField`、セッション応答の権限`perm.account.create`、監査操作`account.create` |
-| 親#126に残すもの | CSV一括登録、パスワードの再発行（#127）、社員情報の変更、一覧の検索・絞り込み、ロール付与。0-1 AC-15の「発行と同時に全社連絡へ参加させる」は、Issue #200で足した（下の「全社連絡と部署の専用チャンネルへの参加」）。無効化・再有効化は、Issue #128の最初の子（128-a）で足した（下の「無効化と再有効化」）。部署異動（即時）は、2つ目の子（128-b）で足した（下の「部署異動」）。退職処理の申請と通知は、3つ目の子（128-c）で足した（下の「退職処理の申請と通知」） |
+| 親#126に残すもの | CSV一括登録、パスワードの再発行（#127）、社員情報の変更、ロール付与。0-1 AC-15の「発行と同時に全社連絡へ参加させる」は、Issue #200で足した（下の「全社連絡と部署の専用チャンネルへの参加」）。無効化・再有効化は、Issue #128の最初の子（128-a）で足した（下の「無効化と再有効化」）。部署異動（即時）は、2つ目の子（128-b）で足した（下の「部署異動」）。退職処理の申請と通知は、3つ目の子（128-c）で足した（下の「退職処理の申請と通知」） |
 | #128の128-cで足したもの | 退職処理の申請の表`retirement_requests`（migration 0025）、申請の作成・自分の申請の一覧・取り下げ・全体管理者の一覧・却下のAPI（`/api/retirement-requests`・`/api/admin/retirement-requests`）、無効化のbatchへの「申請を完了にする」文の追加、通知3種類、社員一覧（S-20）の申請のボタンと自分の申請の一覧、S-22のタブ、セッション応答の`permissions`への`perm.workspace.manage`（いずれも128-a・128-bでは作っていない） |
+| #463 で足したもの | 管理者用一覧のユーザーID・表示名の部分一致、部署・所属なし・状態による絞り込み、スマートフォンのカードと操作メニュー |
 | 後に回したもの | 部署異動の異動日の指定（予約）は #274（決定記録 C-177） |
 | 未決定として記録するもの | A-5 レート制限（X-8の上限が未決定のため、このIssueでは入れない）。A-8 離脱確認ダイアログ（0-1 AC-21。既存の仕組みがないため作らない） |
 
@@ -40,9 +41,12 @@
 | `frontend/src/features/accounts/lifecycle-errors.ts` | `sendWithReauth`（再認証を挟んで送る。再認証が完了しなかったときは要求を送らず`NotSentError`にする）、`describeLifecycleError`（想定できる失敗を画面の文にし、想定外はnullを返して呼び出し側に再送出させる）。#128 |
 | `docs/api/openapi.json`、`backend/src/openapi.test.ts` | 発行・無効化・再有効化・異動のAPI仕様と実routeとの契約確認 |
 | `frontend/src/features/accounts/account-api.ts` | `fetchDepartmentOptions`・`fetchAdminAccounts`・`submitAccount`。応答はzodで検証する。#128で`deactivateAccount`・`reactivateAccount`・`transferAccount`を足した |
-| `frontend/src/features/accounts/query-keys.ts` | `accountKeys`（一覧・部署の候補） |
+| `frontend/src/features/accounts/query-keys.ts` | `accountKeys`（一覧・部署の候補）。`listOf` で条件ごとの一覧を識別する |
 | `frontend/src/features/accounts/AccountForm.tsx`、`schemas/account-form.ts` | 入力フォーム（react-hook-form）と入力チェック。`initialDisplayName`が本名から表示名の初期値を作る。422の`fields`を該当欄へ、409・403・503をフォーム全体の案内にする |
-| `frontend/src/features/accounts/AccountsList.tsx` | 一覧表。`useInfiniteQuery`でカーソル順に続きを取得する。#128で「操作」列（有効な行に「異動」と「無効化」、無効な行に「再有効化」）を足した |
+| `frontend/src/features/accounts/AccountsList.tsx` | 確定した検索条件と一覧の読み込み・空・失敗・表示の状態、行の操作と完了の案内を管理する |
+| `frontend/src/features/accounts/useAdminAccounts.ts` | 条件ごとの一覧をカーソル順に取得し、使い終えた条件の取得とキャッシュを片付ける |
+| `frontend/src/features/accounts/AccountsFilterForm.tsx` | 検索語・部署・状態の入力を管理し、送信した時点の条件を一覧に渡す |
+| `frontend/src/features/accounts/AccountsTable.tsx`・`frontend/src/components/RowActionsMenu.tsx` | 一覧を表とカードに切り替え、行の操作を表示する。共通のメニューには項目ごとの省略可能な `ariaLabel` を渡せる |
 | `frontend/src/pages/AccountsPage.tsx`、`AccountCreatePage.tsx` | S-22・S-23の画面構成 |
 | `frontend/src/components/SelectField.tsx` | 共通の選択欄（[style-foundation.md](style-foundation.md)） |
 | `frontend/src/features/setup/components/InitialPasswordNotice.tsx` | 初回セットアップと共用の初期パスワード表示。`proceedLabel`で進むボタンの文言を変えられる（S-23は「一覧へ戻る」） |
@@ -70,7 +74,7 @@
 | 操作 | 契約 |
 | --- | --- |
 | 発行 | `POST /api/admin/accounts`。本文は`loginId`・`legalName`・`displayName`・`email`・`emailConfirmed`（`true`のみ）・`departmentId`・任意の`extension`・`jobTitle`。余剰項目は422。成功時201で`id`・`loginId`・`displayName`・`departmentId`・`mustChangePassword`（`true`）・`createdAt`・`initialPassword`を返す。本名・メールは返さない。`Cache-Control: no-store` |
-| 一覧 | `GET /api/admin/accounts`。`items`（`id`・`loginId`・`displayName`・`department`（`{id, name}`またはnull）・`email`・`extension`・`jobTitle`・`active`・`mustChangePassword`・`createdAt`）と`nextCursor`。メールを含み、本名は含めない。検索・絞り込みはない |
+| 一覧 | `GET /api/admin/accounts`。`items`（`id`・`loginId`・`displayName`・`department`（`{id, name}`またはnull）・`email`・`extension`・`jobTitle`・`active`・`mustChangePassword`・`createdAt`）と`nextCursor`。メールを含み、本名は含めない。検索・絞り込みには省略可能な `q`・`department`・`state` を使う（下の「一覧の検索と絞り込み」） |
 | 部署の候補 | `GET /api/admin/accounts/department-options`。`items`（`{id, name}`）を返す |
 | エラー | 401、403（全体管理者以外）、422`VALIDATION_ERROR`（`fields`）、409`CONFLICT`（社員ID・メールの重複）、503`SERVICE_UNAVAILABLE`（本名の暗号化鍵が未設定、または全社連絡のチャンネルがない）。レート制限の429は入れていない（未決定） |
 
@@ -378,8 +382,7 @@ batchの中身は、先頭の前提の確認の後に、申請の更新（作成
 
 | 後続 | 足す位置 |
 | --- | --- |
-| #127・#128・#129（再発行・部署異動・退職処理の申請・社員情報の変更など。無効化・再有効化は#128の128-a、部署異動（即時）は128-b、退職処理の申請は128-cで実装済み） | 操作ごとにrouteを`adminAccountRoutes`へ足し、Serviceに認可つきの操作を足す。128-bの異動は、128-aと同じ`assertStatement`の方式でbatchを足した。異動日の指定（#274）は、予約の仕組みを別に足す。128-cは、無効化のbatchに申請を完了にする文を足し、申請そのものは別のroute（`retirement-requests.ts`）・Service・Repositoryに置いた。一覧の行の操作は`AccountsList`の列に足す。`AccountListItem`は`active`・`mustChangePassword`を既に持つ。再認証が必要な操作は、既存の再認証の仕組み（[auth-session.md](auth-session.md)）を呼ぶ |
-| 一覧の検索・絞り込み | `listAdmin`の入力に条件を足す。要件のEP-0-09は`status`・`departmentId`を想定している |
+| #127・#128・#129（再発行・部署異動・退職処理の申請・社員情報の変更など。無効化・再有効化は#128の128-a、部署異動（即時）は128-b、退職処理の申請は128-cで実装済み） | 操作ごとにrouteを`adminAccountRoutes`へ足し、Serviceに認可つきの操作を足す。128-bの異動は、128-aと同じ`assertStatement`の方式でbatchを足した。異動日の指定（#274）は、予約の仕組みを別に足す。128-cは、無効化のbatchに申請を完了にする文を足し、申請そのものは別のroute（`retirement-requests.ts`）・Service・Repositoryに置いた。一覧の行の操作は`AccountsTable`の操作欄に追加し、ダイアログは`AccountsList`で開く。`AccountListItem`は`active`・`mustChangePassword`を既に持つ。再認証が必要な操作は、既存の再認証の仕組み（[auth-session.md](auth-session.md)）を呼ぶ |
 | 部署の候補の統合 | `listActiveDepartments`は部署の管理（#196）のRepositoryができたら、そちらへ統合する |
 
 ## テストの場所
@@ -392,6 +395,7 @@ batchの中身は、先頭の前提の確認の後に、申請の更新（作成
 - バックエンド（#146 案件の作成申請の自動取消）：`backend/src/db/account.repository.case-request.db.test.ts`（無効化）、`account.repository.transfer.case-request.db.test.ts`（異動）。監査の`cancelledCaseRequestCount`と前提の崩れを確かめる（[case-requests.md](case-requests.md)）
 - フロントエンド：`frontend/src/pages/AccountsPage.test.tsx`、`AccountCreatePage.test.tsx`、`frontend/src/accounts-route.test.tsx`、`frontend/src/components/SelectField.test.tsx`、`frontend/src/features/accounts/account-lifecycle.test.tsx`（#128。ボタンの出し分け・一時パスワードの表示と消去）、`account-transfer.test.tsx`（#128。異動のダイアログ・再認証・エラー・完了のメッセージ）
 - E2E：`e2e/accounts.spec.ts`（シードは`e2e/seeds/accounts.sql`・`accounts-cleanup.sql`）、`e2e/accounts-lifecycle.spec.ts`（#128。無効化・再有効化と異動の2本。シードは`e2e/seeds/accounts-lifecycle.sql`・`accounts-lifecycle-cleanup.sql`。[e2e.md](../testing/e2e.md)）
+- 一覧の検索と絞り込み（#463）：`accounts.search.test.ts`、`account.repository.search.db.test.ts`、`account.repository.explain.db.test.ts`、`account-search.test.tsx`、`account-row-actions.test.tsx`、`e2e/accounts-search.spec.ts`（幅 1280・375）
 - バックエンド（#128 退職処理の申請）：`backend/src/db/retirement-request.repository.db.test.ts`（作成・却下・取り下げのbatch・前提の崩れ・一意索引・一覧・通知の宛先）、`backend/src/db/account.repository.retirement.db.test.ts`（無効化との連動・異動では残る・監査の`retirementRequestId`）、`backend/src/services/retirement-request.service.test.ts`（判定の順・読み直し）、`backend/src/routes/retirement-requests.test.ts`（認可・再認証・応答・存在の非開示）、`backend/src/lib/notification-kinds.retirement-request.test.ts`（通知の種類）、`backend/src/routes/auth.test.ts`（セッション応答の`perm.workspace.manage`）、`backend/src/routes/users.test.ts`（`canRequestRetirement`）。共通のデータは`backend/test/retirement-request-fixtures.ts`。契約は`backend/src/openapi.test.ts`
 - フロントエンド（#128 退職処理の申請）：`frontend/src/features/retirement-requests/retirement-request.members.test.tsx`（S-20のボタンの出し分け・申請・リンク）、`retirement-request.pages.test.tsx`（S-22のタブ・却下・無効化・自分の申請の一覧と取り下げ）、`frontend/src/features/notifications/notification-views.retirement-request.test.ts`（通知の文言と移動先）
 - E2E（#128 退職処理の申請）：`e2e/retirement-requests.spec.ts`（1本。オーナーがS-20で申請 → 全体管理者が通知からS-22のタブを開いて無効化 → オーナーに完了の通知。シードは`e2e/seeds/retirement-requests.sql`・`retirement-requests-cleanup.sql`。[e2e.md](../testing/e2e.md)）
@@ -414,11 +418,40 @@ batchの中身は、先頭の前提の確認の後に、申請の更新（作成
 
 ### 画面と取得データ
 
-S-22 の `AccountsList.tsx` は有効な行に「情報を変更」を表示する。`AccountInfoDialog.tsx` と `schemas/account-info-form.ts` が現在の値を表示・検証し、差分だけを構成する。メールを編集したときは会社発行の確認を求め、保存時に再認証する。成功するとダイアログを閉じ、一覧の上に「社員情報を変更しました」と表示する。
+S-22 の `AccountsTable.tsx` は有効な行に「情報を変更」を表示し、`AccountsList.tsx` がダイアログを開く。`AccountInfoDialog.tsx` と `schemas/account-info-form.ts` が現在の値を表示・検証し、差分だけを構成する。メールを編集したときは会社発行の確認を求め、保存時に再認証する。成功するとダイアログを閉じ、一覧の上に「社員情報を変更しました」と表示する。
 
 `useAccountInfo.ts` は成功時に `accountKeys.all` と `profileKeys.all` を取り直す。メールは同じブラウザの一覧でも取得する情報であるため、`useMutation` の入力に一時的に置く。別のブラウザのプロフィールには次の取得で反映する。ログインは社員 ID を使い、セッションは維持する。通知はアプリ内で、パスワードの再発行もメールに依存しない。変更前のメールは、新たに登録できるようになる。
 
 確認箇所は `accounts.info.test.ts`、`account.repository.info.db.test.ts`、`account.service.info.test.ts`、`openapi.account-info.test.ts`、`account-info.test.tsx`、`account-info-form.test.ts`、`action-labels.account-info.test.ts`、`e2e/accounts-info.spec.ts`。
+
+## 一覧の検索と絞り込み（Issue #463）
+
+S-22 で検索条件を確定すると、`GET /api/admin/accounts` を次の条件で取得する。認可は `requireAccountAdmin` と `listAdmin` が行う。入力の検証はルートの認可後に行う。
+
+| クエリ | 条件 |
+| --- | --- |
+| `q` | ユーザーIDまたは表示名の部分一致。前後の空白を除いた UTF-16 の長さは 1〜100。メールと本名は検索の対象外 |
+| `department` | 部署の ULID、または所属なしを表す `none`。存在しない部署を指定すると 0 件 |
+| `state` | `all`（すべて、既定）、`active`（有効）、`inactive`（無効） |
+
+`account.repository.ts` の `listAdmin` は、検索語・部署・状態・カーソルを AND で組む。ID の正規化列と表示名に `instr` を使い、検索語はパラメータに渡す。ASCII の大小文字を区別せず、`%`・`_`・バックスラッシュは文字として照合する。`instr` を使うと、D1 の `LIKE` のパターン長に制限されず、日本語の検索語を扱える。
+
+カーソルはユーザーIDの正規化値と内部 ID で位置を表す。続きは同じ条件とカーソルで取得する。異なる条件で渡すと、その位置より後の行から指定された条件に合うものを返す。一覧の閲覧は既存どおり監査の対象外で、検索語はアプリのログと応答に出さない。GET のクエリは基盤の URL 記録に残る場合がある。
+
+部分一致の絞り込みには通常の索引が効きにくく、想定する登録規模は数百人以内（C-88）。ID と表示名は短いため、既存の索引と `instr` で検索する。ローカル D1 に架空の社員 3 人と部署 2 件を登録し、1 ページにつき SELECT 1 回、部署と語のバインド、結果とカーソルを確認した。実行計画は次のとおり。部署の結合は全条件で部署の主キー索引を使った。
+
+| 条件 | users に使った索引 | 並び替え用の一時 B-tree |
+| --- | --- | --- |
+| 条件なし | `users_login_id_normalized_unique` を走査 | なし |
+| 検索語だけ | `users_login_id_normalized_unique` を走査 | なし |
+| 部署だけ | `users_directory_idx` で部署を検索 | あり |
+| 部署・状態・検索語 | `users_directory_idx` で部署を検索 | あり |
+
+画面では、入力中の値と確定した条件を分ける。前後の空白を除いた検索語が空なら `q` を省略し、文字数超過や `q` の 422 は検索欄に示す。部署候補の取得失敗は部署欄で知らせ、「すべて」と「所属なし」は選べる。条件は画面内だけに持つ。
+
+`useAdminAccounts` は `accountKeys.listOf` を用い、`gcTime: 0` と完全一致のキーの取り消し・除去で使い終えた結果を破棄する。通信の取り消しには TanStack Query のシグナルを Axios に渡す。別の条件へ切り替えると 1 ページ目の到着まで読み込みを表示する。自動での再試行は `retry: false` とし、取得エラーでは「再読み込み」を出す。操作後は `accountKeys.all` の前方一致で取り直し、取得中は既存の行を出したまま `aria-busy` を付ける。「次のページ」は取得中に押せず、`cancelRefetch: false` で進行中の取り直しを維持する。キャッシュへ手で書き込む処理がないため `query-write-guard` の適用箇所はない。
+
+狭い幅では各行をカードにし、長いメールアドレスも折り返す。行の操作はカード右端の「…」にまとめ、無効な行には直接の再有効化ボタンも置く。メニューは起点から左へ開く。操作の起点を覚え、ダイアログを閉じたら表示中の起点へフォーカスを戻す。行やボタンが消えたときは、一覧へ戻す。完了の案内は、絞り込みで行が消えた後も残る。
 
 ## 要件定義書との食い違い（記録）
 
@@ -426,7 +459,7 @@ S-22 の `AccountsList.tsx` は有効な行に「情報を変更」を表示す�
 
 - パスは`/api/admin/accounts`（下書きは`POST /api/users`・`GET /api/admin/users`）
 - 発行の入力に`displayName`（1〜30文字）と`emailConfirmed`を持つ。メールの重複も409にする
-- 一覧はメールを含み本名を含まない。項目は`department`・`active`・`mustChangePassword`・`createdAt`で、下書きの`status`・`deactivatedAt`・絞り込みは持たない
+- 一覧はメールを含み本名を含まない。項目は`department`・`active`・`mustChangePassword`・`createdAt`。#199 の実装では検索・絞り込みを持たず、#463 で `q`・`department`・`state` を追加した
 - 部署の候補APIは下書きにない
 
 - 社員情報変更の実装（#221）は草案の `PATCH /api/users/:userId`・`200` を、`PATCH /api/admin/accounts/:id`・`204` にした。C-224 を参照。
@@ -434,6 +467,7 @@ S-22 の `AccountsList.tsx` は有効な行に「情報を変更」を表示す�
 ## 関係するIssue・ADR
 
 - Issue #199：アカウントの個別発行とアカウント一覧
+- Issue #463：アカウント一覧の検索・絞り込みとスマートフォンでの操作。C-230 と [ADR-0045](../adr/0045-hold-rate-limit-for-account-list-api.md) を参照。
 - Issue #221：全体管理者による社員情報の変更。C-224 と [ADR-0043](../adr/0043-hold-rate-limit-for-account-info-api.md) を参照。
 - Issue #126：アカウント管理（親）。#127・#128・#129
 - Issue #128：無効化・再有効化・部署異動・退職処理の申請。128-a（無効化・再有効化）・128-b（部署異動。即時）・128-c（退職処理の申請と通知）を実装した。決定は決定記録 C-177

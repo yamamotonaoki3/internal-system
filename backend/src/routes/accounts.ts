@@ -5,6 +5,8 @@ import { Hono, type Context } from "hono";
 import { createMiddleware } from "hono/factory";
 import { z } from "zod";
 import {
+  ACCOUNT_LIST_NO_DEPARTMENT,
+  ACCOUNT_LIST_STATES,
   accountDisplayNameSchema,
   accountEmailSchema,
   accountExtensionSchema,
@@ -12,6 +14,7 @@ import {
   accountLegalNameSchema,
   accountLoginIdSchema,
 } from "../../../shared/account-rules";
+import { searchKeywordSchema } from "../../../shared/search-rules";
 import { loadConfig } from "../config";
 import { AppError } from "../lib/app-error";
 import { cursorQuerySchema, PAGE_LIMIT } from "../lib/cursor";
@@ -26,7 +29,15 @@ import {
 
 const listSchema = cursorQuerySchema({
   defaultLimit: PAGE_LIMIT.default,
-}).strict();
+})
+  .extend({
+    q: searchKeywordSchema.optional(),
+    department: z
+      .union([z.string().refine(isUlid), z.literal(ACCOUNT_LIST_NO_DEPARTMENT)])
+      .optional(),
+    state: z.enum(ACCOUNT_LIST_STATES).default("all"),
+  })
+  .strict();
 
 const createSchema = z
   .object({
@@ -106,8 +117,13 @@ export function adminAccountRoutes() {
       .use("*", requireAccountAdmin)
       .get("/", validate("query", listSchema), async (c) => {
         const actor = actorOf(c);
+        const { department, ...filter } = c.req.valid("query");
         const page = await withAccountService(c.env, (service) =>
-          service.listAdmin(actor, c.req.valid("query")),
+          service.listAdmin(actor, {
+            ...filter,
+            departmentId:
+              department === ACCOUNT_LIST_NO_DEPARTMENT ? null : department,
+          }),
         );
         return c.json(page);
       })

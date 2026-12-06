@@ -179,7 +179,9 @@ test("#128 AC-16・AC-17: 管理者が社員を別の部署へ異動 → 完了�
   await expect(row()).toContainText(OLD_DEPT_NAME);
 
   // 異動：異動先を選ぶ → 実行 → 再認証（前のテストとは別のセッションのため、ここで求められる）
-  await row().getByRole("button", { name: "異動", exact: true }).click();
+  await row()
+    .getByRole("button", { name: `${MOVER}を異動`, exact: true })
+    .click();
   const dialog = page.getByRole("dialog", { name: /異動/ });
   await expect(dialog).toContainText(MOVER_DISPLAY);
   await dialog

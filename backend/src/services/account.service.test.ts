@@ -61,6 +61,27 @@ function stub(overrides: Partial<AccountRepository> = {}) {
   return { repository, created };
 }
 
+it("#463 AC-2: 認可を完了してから、一覧の絞り込み条件を変えずにRepositoryに渡す", async () => {
+  const permission = roles(ROLE_IDS.globalAdmin);
+  const checked = vi.spyOn(permission, "findByUserId");
+  const { repository } = stub();
+  const list = vi.spyOn(repository, "listAdmin");
+  const service = createAccountService(repository, permission);
+  const options = {
+    limit: 2,
+    q: "463",
+    departmentId: null,
+    state: "inactive",
+  } as const;
+  expect(await service.listAdmin(actor, options)).toEqual({
+    items: [],
+    nextCursor: null,
+  });
+  expect(checked).toHaveBeenCalledExactlyOnceWith(actor.userId);
+  expect(list).toHaveBeenCalledExactlyOnceWith(options);
+  expect(checked).toHaveBeenCalledBefore(list);
+});
+
 describe(
   "#199 アカウントの Service",
   { timeout: SCRYPT_TEST_TIMEOUT_MS },

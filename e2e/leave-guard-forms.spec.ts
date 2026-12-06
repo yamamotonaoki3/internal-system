@@ -103,7 +103,10 @@ testWithSeed(
     await page.goto("/accounts");
     await page
       .getByRole("row", { name: /e2euser_info_target/ })
-      .getByRole("button", { name: "情報を変更", exact: true })
+      .getByRole("button", {
+        name: "e2euser_info_targetの情報を変更",
+        exact: true,
+      })
       .click();
     const info = page.getByRole("dialog", { name: "社員情報の変更" });
     const extension = info.getByLabel(/内線番号/);

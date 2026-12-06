@@ -54,7 +54,9 @@ test("#221 AC-1・AC-2 T-36: 管理者が再認証して変更し、一覧と監
   await login(page, ADMIN);
   await page.goto("/accounts");
   const row = page.getByRole("row", { name: new RegExp(TARGET) });
-  await row.getByRole("button", { name: "情報を変更", exact: true }).click();
+  await row
+    .getByRole("button", { name: `${TARGET}の情報を変更`, exact: true })
+    .click();
   const dialog = page.getByRole("dialog", { name: "社員情報の変更" });
   const email = "e2euser_info_new@example.com";
   await dialog.getByLabel(/役職/).fill("変更後の役職");
@@ -101,9 +103,7 @@ test("#221 AC-1e T-37: 無効化した社員の行に変更操作がない", asy
   await page.goto("/accounts");
   const row = page.getByRole("row", { name: new RegExp(INACTIVE) });
   await expect(row).toBeVisible();
-  await expect(
-    row.getByRole("button", { name: "情報を変更", exact: true }),
-  ).toHaveCount(0);
+  await expect(row.getByRole("button", { name: /情報を変更/ })).toHaveCount(0);
 });
 
 test("#221 AC-1a T-7: 部署オーナーはアカウント管理を開けない", async ({

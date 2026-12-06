@@ -3,6 +3,7 @@ import { Button } from "./Button";
 
 type MenuAction = {
   label: string;
+  ariaLabel?: string;
   disabled?: boolean;
   onSelect: () => void;
 };
@@ -99,6 +100,7 @@ export function RowActionsMenu({ label, actions, busy, buttonRef }: Props) {
               <Button
                 variant="ghost"
                 role="menuitem"
+                aria-label={action.ariaLabel}
                 aria-disabled={busy || action.disabled || undefined}
                 onClick={() => {
                   if (busy || action.disabled) return;
