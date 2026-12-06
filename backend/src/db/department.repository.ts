@@ -54,6 +54,7 @@ export type ConflictReason =
   | "successor_required"
   | "successor_unneeded"
   | "successor_invalid"
+  | "owner_facts_changed"
   | "state_changed";
 
 /** 読んだ時から状態が変わった、または前提（版・指名できる社員・後任）を満たさない。batch 全体が取り消されている */
@@ -77,9 +78,12 @@ export type DepartmentListItem = DepartmentSummary & {
   ownerUserId: string | null;
   ownerDisplayName: string | null;
   memberCount: number;
+  dedicatedChannelId: string | null;
+  announcementChannelId: string | null;
 };
 export type OwnerCandidate = {
   id: string;
+  loginId: string;
   displayName: string;
   departmentId: string | null;
   ownedDepartmentId: string | null;
@@ -103,6 +107,7 @@ export type RenameDepartmentInput = {
 export type ChangeOwnerInput = OwnershipInput & {
   departmentId: string;
   version: number;
+  expectedOwner?: { departmentId: string | null; isGlobalAdmin: boolean };
 };
 
 const AUTO_PURPOSES = sql`('department', 'announcement')`;
@@ -201,10 +206,6 @@ function translateError(error: unknown): unknown {
   if (isPreconditionFailure || isExpectedUnique)
     return new DepartmentConflictError("state_changed", { cause: error });
   return error;
-}
-
-function escapeLike(text: string): string {
-  return text.replace(/[\\%_]/g, "\\$&");
 }
 
 const userFactColumns = {
@@ -330,10 +331,18 @@ export function createDepartmentRepository(db: Database) {
   async function planOwnerTransfer(
     departmentId: string,
     input: OwnershipInput,
+    expectedOwner?: ChangeOwnerInput["expectedOwner"],
   ): Promise<OwnerPlan> {
     const newOwner = await readUserFacts(input.ownerUserId);
     if (newOwner === null) throw new DepartmentConflictError("owner_not_found");
     if (!newOwner.isActive) throw new DepartmentConflictError("owner_inactive");
+    if (
+      expectedOwner !== undefined &&
+      (expectedOwner.departmentId !== newOwner.departmentId ||
+        expectedOwner.isGlobalAdmin !== newOwner.isAdmin)
+    ) {
+      throw new DepartmentConflictError("owner_facts_changed");
+    }
     const currentOwnerId = await readOwnerId(departmentId);
     if (currentOwnerId === input.ownerUserId)
       throw new DepartmentConflictError("already_owner");
@@ -541,6 +550,12 @@ export function createDepartmentRepository(db: Database) {
           ownerUserId: userRoleAssignments.userId,
           ownerDisplayName: users.displayName,
           memberCount: sql<number>`(SELECT COUNT(*) FROM users m WHERE m.department_id = departments.id AND m.is_active = 1)`,
+          dedicatedChannelId: sql<
+            string | null
+          >`(SELECT c.room_id FROM channels c WHERE c.department_id = ${sql`${departments.id}`} AND c.purpose IN ${AUTO_PURPOSES} AND c.purpose = 'department')`,
+          announcementChannelId: sql<
+            string | null
+          >`(SELECT c.room_id FROM channels c WHERE c.department_id = ${sql`${departments.id}`} AND c.purpose IN ${AUTO_PURPOSES} AND c.purpose = 'announcement')`,
         })
         .from(departments)
         .leftJoin(
@@ -575,6 +590,8 @@ export function createDepartmentRepository(db: Database) {
           ownerUserId: row.ownerUserId,
           ownerDisplayName: row.ownerDisplayName,
           memberCount: row.memberCount,
+          dedicatedChannelId: row.dedicatedChannelId,
+          announcementChannelId: row.announcementChannelId,
         })),
         nextCursor: page.nextCursor,
       };
@@ -588,9 +605,10 @@ export function createDepartmentRepository(db: Database) {
       cursor?: CursorPayload;
     }) {
       const conditions: SQL[] = [eq(users.isActive, true)];
+      // D1 の LIKE のパターン上限を超える検索語も、表示名の部分一致で扱う。
       if (options.q !== "")
         conditions.push(
-          sql`${users.displayName} LIKE ${`%${escapeLike(options.q)}%`} ESCAPE '\\'`,
+          sql`instr(lower(${users.displayName}), lower(${options.q})) > 0`,
         );
       if (options.cursor !== undefined)
         conditions.push(
@@ -599,6 +617,7 @@ export function createDepartmentRepository(db: Database) {
       const rows = await db
         .select({
           id: users.id,
+          loginId: users.loginId,
           displayName: users.displayName,
           departmentId: users.departmentId,
           ownedDepartmentId: userFactColumns.ownedDepartmentId,
@@ -798,7 +817,11 @@ export function createDepartmentRepository(db: Database) {
         throw new DepartmentConflictError("inactive_department");
       if (current.version !== input.version)
         throw new DepartmentConflictError("version");
-      const plan = await planOwnerTransfer(input.departmentId, input);
+      const plan = await planOwnerTransfer(
+        input.departmentId,
+        input,
+        input.expectedOwner,
+      );
       const now = new Date().toISOString();
       const [bumped] = await runBatch(() =>
         db.batch([

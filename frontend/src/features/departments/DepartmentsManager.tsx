@@ -10,16 +10,40 @@ import { OwnerChangeDialog } from "./OwnerChangeDialog";
 import { departmentKeys } from "./query-keys";
 import { useDepartmentMutations } from "./useDepartmentMutations";
 
-export function DepartmentsManager() {
+function CellLabel({ children }: { children: string }) {
+  return (
+    <span aria-hidden="true" className="mr-1 font-bold md:hidden">
+      {children}：
+    </span>
+  );
+}
+
+export function DepartmentsManager({
+  createdNotice = false,
+}: {
+  createdNotice?: boolean;
+}) {
   const [cursor, setCursor] = useState<string>();
   const [renaming, setRenaming] = useState<Department | null>(null);
-  const [changingOwner, setChangingOwner] = useState<Department | null>(null);
+  const [changingOwnerId, setChangingOwnerId] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | undefined>(
+    createdNotice ? "部署を作成しました" : undefined,
+  );
   const { rename } = useDepartmentMutations();
   const departments = useQuery({
     queryKey: departmentKeys.list(cursor),
     queryFn: () => fetchDepartments(cursor),
     retry: false,
   });
+  const ownerTarget =
+    departments.data?.items.find((item) => item.id === changingOwnerId) ?? null;
+
+  async function reloadTarget(): Promise<Department | null> {
+    const result = await departments.refetch({ throwOnError: true });
+    return (
+      result.data?.items.find((item) => item.id === changingOwnerId) ?? null
+    );
+  }
 
   return (
     <section className="rounded-lg bg-surface p-4 md:p-6">
@@ -31,6 +55,11 @@ export function DepartmentsManager() {
           部署を作成
         </Link>
       </div>
+      {notice !== undefined && (
+        <Alert tone="info" role="status">
+          {notice}
+        </Alert>
+      )}
       {renaming && (
         <section
           className="mb-6 rounded-md border border-border-strong p-4"
@@ -43,6 +72,7 @@ export function DepartmentsManager() {
             onSave={async (name) => {
               await rename.mutateAsync({ department: renaming, name });
               setRenaming(null);
+              setNotice("部署名を変更しました");
             }}
             onCancel={() => setRenaming(null)}
           />
@@ -51,15 +81,27 @@ export function DepartmentsManager() {
       {departments.isPending ? (
         <p role="status">読み込み中です</p>
       ) : departments.isError ? (
-        <Alert tone="error" role="alert">
-          部署を取得できませんでした。再試行してください。
-        </Alert>
+        <div className="space-y-2">
+          <Alert tone="error" role="alert">
+            部署を取得できませんでした。再試行してください。
+          </Alert>
+          <Button
+            variant="secondary"
+            disabled={departments.isFetching}
+            onClick={() => {
+              setNotice(undefined);
+              void departments.refetch();
+            }}
+          >
+            再試行
+          </Button>
+        </div>
       ) : departments.data.items.length === 0 ? (
         <p>部署がありません</p>
       ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-left">
-            <thead>
+        <div className="md:overflow-x-auto">
+          <table className="w-full border-collapse text-left max-md:block">
+            <thead className="max-md:sr-only">
               <tr>
                 <th scope="col" className="p-2">
                   部署名
@@ -74,38 +116,75 @@ export function DepartmentsManager() {
                   状態
                 </th>
                 <th scope="col" className="p-2">
+                  専用チャンネル
+                </th>
+                <th scope="col" className="p-2">
                   操作
                 </th>
               </tr>
             </thead>
-            <tbody>
+            <tbody className="max-md:block">
               {departments.data.items.map((department) => (
                 <tr
                   key={department.id}
-                  className="border-t border-border-strong"
+                  className="border-t border-border-strong max-md:mb-3 max-md:block max-md:rounded-md max-md:border"
                 >
-                  <td className="p-2">{department.name}</td>
-                  <td className="p-2">{department.ownerDisplayName}</td>
-                  <td className="p-2">{department.memberCount}</td>
-                  <td className="p-2">
+                  <td className="p-2 align-top max-md:block">
+                    <CellLabel>部署名</CellLabel>
+                    <span className="break-all">{department.name}</span>
+                  </td>
+                  <td className="p-2 align-top max-md:block">
+                    <CellLabel>オーナー</CellLabel>
+                    <span className="break-all">
+                      {department.ownerDisplayName}
+                    </span>
+                  </td>
+                  <td className="p-2 align-top max-md:block">
+                    <CellLabel>所属人数</CellLabel>
+                    {department.memberCount}
+                  </td>
+                  <td className="p-2 align-top max-md:block">
+                    <CellLabel>状態</CellLabel>
                     {department.isActive ? "有効" : "無効"}
                   </td>
-                  <td className="p-2">
+                  <td className="p-2 align-top max-md:block">
+                    <CellLabel>専用チャンネル</CellLabel>
+                    {department.dedicatedChannelId === null ? (
+                      "なし"
+                    ) : (
+                      <Link
+                        to={`/channels/${encodeURIComponent(department.dedicatedChannelId)}`}
+                        aria-label={`${department.name}の専用チャンネルを開く`}
+                        className="text-primary underline"
+                      >
+                        専用チャンネルを開く
+                      </Link>
+                    )}
+                  </td>
+                  <td className="p-2 align-top max-md:block">
                     {department.isActive && (
-                      <>
+                      <div className="flex flex-wrap gap-2">
                         <Button
                           variant="ghost"
-                          onClick={() => setRenaming(department)}
+                          aria-label={`${department.name}の名前を変更`}
+                          onClick={() => {
+                            setNotice(undefined);
+                            setRenaming(department);
+                          }}
                         >
                           名前を変更
                         </Button>
                         <Button
                           variant="ghost"
-                          onClick={() => setChangingOwner(department)}
+                          aria-label={`${department.name}のオーナーを変更`}
+                          onClick={() => {
+                            setNotice(undefined);
+                            setChangingOwnerId(department.id);
+                          }}
                         >
                           オーナーを変更
                         </Button>
-                      </>
+                      </div>
                     )}
                   </td>
                 </tr>
@@ -117,16 +196,30 @@ export function DepartmentsManager() {
       {departments.data?.nextCursor && (
         <Button
           variant="secondary"
-          onClick={() => setCursor(departments.data.nextCursor ?? undefined)}
+          onClick={() => {
+            setNotice(undefined);
+            setCursor(departments.data.nextCursor ?? undefined);
+          }}
         >
           次のページ
         </Button>
       )}
-      {changingOwner && (
+      {changingOwnerId !== null && (
         <OwnerChangeDialog
-          key={changingOwner.id}
-          department={changingOwner}
-          onClose={() => setChangingOwner(null)}
+          key={changingOwnerId}
+          department={ownerTarget}
+          reloadTarget={reloadTarget}
+          onClose={() => setChangingOwnerId(null)}
+          onDone={() => {
+            setChangingOwnerId(null);
+            setNotice("任命しました");
+          }}
+          onGone={() => {
+            setChangingOwnerId(null);
+            setNotice(
+              "対象の部署が見つからないか、無効になりました。一覧を確かめてください",
+            );
+          }}
         />
       )}
     </section>

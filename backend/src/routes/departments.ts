@@ -55,8 +55,27 @@ const changeOwnerSchema = z
     ownerUserId: idSchema,
     previousDepartmentSuccessorUserId: idSchema.optional(),
     version: versionSchema,
+    expectedOwnerDepartmentId: idSchema.nullable().optional(),
+    expectedOwnerIsGlobalAdmin: z.boolean().optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((input, context) => {
+    if (
+      (input.expectedOwnerDepartmentId === undefined) !==
+      (input.expectedOwnerIsGlobalAdmin === undefined)
+    ) {
+      for (const field of [
+        "expectedOwnerDepartmentId",
+        "expectedOwnerIsGlobalAdmin",
+      ]) {
+        context.addIssue({
+          code: "custom",
+          path: [field],
+          message: "確認時の所属と全体管理者かどうかを一緒に指定してください",
+        });
+      }
+    }
+  });
 
 function actorOf(c: Context<{ Bindings: Env }>): DepartmentActor {
   const principal = c.get("principal");
