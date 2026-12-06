@@ -10,6 +10,10 @@ import {
   SETUP_LOGIN_ID_PATTERN,
 } from "./setup-rules";
 
+export const ACCOUNT_LIST_STATES = ["all", "active", "inactive"] as const;
+export type AccountListState = (typeof ACCOUNT_LIST_STATES)[number];
+export const ACCOUNT_LIST_NO_DEPARTMENT = "none";
+
 // 本名は50文字まで（V-05）。初回セットアップの本名（SETUP_LEGAL_NAME_MAX_LENGTH：30文字）は、
 // 表示名にも使う別の規則（D-7）なので、同じ値として扱わない。
 export const ACCOUNT_LEGAL_NAME_MAX_LENGTH = 50;

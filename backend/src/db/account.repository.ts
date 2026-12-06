@@ -2,6 +2,7 @@
 // 利用者の追加と監査ログは、同じ db.batch で確定する（片方が失敗したら、どちらも残さない）。
 // 無効化・再有効化・部署異動（#128）は、batch の先頭の assertStatement で前提を確かめ、崩れていれば NOT NULL 違反で batch 全体を取り消す（#196 の方式）。
 import { and, asc, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
+import type { AccountListState } from "../../../shared/account-rules";
 import {
   caseCreationRequests,
   channelMembers,
@@ -65,7 +66,13 @@ export type AccountListItem = {
   createdAt: string;
 };
 
-export type AccountListOptions = { limit: number; cursor?: CursorPayload };
+export type AccountListOptions = {
+  limit: number;
+  cursor?: CursorPayload;
+  q?: string;
+  departmentId?: string | null;
+  state?: AccountListState;
+};
 
 export type AccountConflictReason = "login_id" | "email";
 
@@ -784,7 +791,37 @@ export function createAccountRepository(db: Database) {
       }
     },
     // 本名は読まない（一覧に含めない）
-    async listAdmin(options: AccountListOptions) {
+    async listAdmin({
+      limit,
+      cursor,
+      q,
+      departmentId,
+      state,
+    }: AccountListOptions) {
+      const conditions: SQL[] = [];
+      if (state === "active" || state === "inactive") {
+        conditions.push(eq(users.isActive, state === "active"));
+      }
+      if (departmentId === null) {
+        conditions.push(isNull(users.departmentId));
+      } else if (departmentId !== undefined) {
+        conditions.push(eq(users.departmentId, departmentId));
+      }
+      if (q !== undefined) {
+        // instr は D1 の LIKE のパターン長制限を受けず、%・_・\ を文字として照合する。
+        conditions.push(
+          sql`(instr(${users.loginIdNormalized}, lower(${q})) > 0 or instr(lower(${users.displayName}), lower(${q})) > 0)`,
+        );
+      }
+      if (cursor !== undefined) {
+        conditions.push(
+          afterCursor(
+            { sort: users.loginIdNormalized, id: users.id },
+            cursor,
+            "asc",
+          ),
+        );
+      }
       const rows = await db
         .select({
           id: users.id,
@@ -802,18 +839,10 @@ export function createAccountRepository(db: Database) {
         })
         .from(users)
         .leftJoin(departments, eq(users.departmentId, departments.id))
-        .where(
-          options.cursor === undefined
-            ? undefined
-            : afterCursor(
-                { sort: users.loginIdNormalized, id: users.id },
-                options.cursor,
-                "asc",
-              ),
-        )
+        .where(and(...conditions))
         .orderBy(asc(users.loginIdNormalized), asc(users.id))
-        .limit(options.limit + 1);
-      const page = toPage(rows, options.limit, cursorFor);
+        .limit(limit + 1);
+      const page = toPage(rows, limit, cursorFor);
       const items: AccountListItem[] = page.items.map((row) => ({
         id: row.id,
         loginId: row.loginId,

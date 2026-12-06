@@ -1,5 +1,6 @@
 // API 層：アカウントの発行・一覧・部署の候補・無効化・再有効化の通信はここに書く。共通の apiClient（services/）を使う（C-46）。
 import { z } from "zod";
+import type { AccountListState } from "../../../../shared/account-rules";
 import { apiClient } from "../../services/api-client";
 
 const departmentOptionSchema = z.object({
@@ -40,6 +41,12 @@ export type AccountListItem = z.infer<typeof accountSchema>;
 export type AccountPage = z.infer<typeof accountPageSchema>;
 export type AccountCreated = z.infer<typeof createdSchema>;
 
+export type AccountListFilter = {
+  q?: string;
+  department?: string;
+  state: AccountListState;
+};
+
 export type AccountCreateRequest = {
   loginId: string;
   legalName: string;
@@ -71,10 +78,13 @@ export async function fetchDepartmentOptions(): Promise<DepartmentOption[]> {
 }
 
 export async function fetchAdminAccounts(
+  filter: AccountListFilter,
   cursor?: string,
+  signal?: AbortSignal,
 ): Promise<AccountPage> {
   const response = await apiClient.get("/admin/accounts", {
-    params: { cursor },
+    params: { ...filter, cursor },
+    signal,
   });
   return accountPageSchema.parse(response.data);
 }
