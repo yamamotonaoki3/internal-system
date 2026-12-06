@@ -42,12 +42,12 @@
 | `frontend/src/features/departments/department-api.ts` | `fetchDepartments`・`fetchOwnerCandidates`・`createDepartment`・`renameDepartment`・`changeDepartmentOwner` |
 | `frontend/src/features/departments/query-keys.ts` | `departmentKeys`（キャッシュのキー） |
 | `frontend/src/features/departments/useDepartmentMutations.ts` | 作成・改名・交代を、再認証（`withReauth`）で包む。成功すると部署・チャンネルフォルダー・プロフィール・チャンネルのクエリを無効化する。作成・交代による自動参加と、改名によるチャンネル名の変更を再読み込みせずに反映する。交代では確認した版と照合値を渡す。再認証が完了しなかった場合は`NotSentError`にする |
-| `frontend/src/features/departments/DepartmentsManager.tsx` | S-24の一覧とスマートフォン用のカード。専用チャンネルへのリンク、再取得、成功と対象の消失の案内を出す。交代の対象をIDで保持し、`reloadTarget`は一覧の再取得の結果からその行を返す |
+| `frontend/src/features/departments/DepartmentsManager.tsx` | S-24の一覧とスマートフォン用のカード。表・行・見出し・セルのロールを明示する。専用チャンネルへのリンク、再取得、成功と対象の消失の案内を出す。作成の印を確かめて案内を表示し、履歴から印を取り除く。交代の対象をIDで保持し、`reloadTarget`は一覧の再取得の結果からその行を返す |
 | `frontend/src/features/departments/DepartmentCreateForm.tsx` | S-08の入力。成功すると作成の印を添え、S-24（`/departments`）に移る |
-| `frontend/src/features/departments/OwnerSelectFields.tsx`、`owner-selection.ts` | 作成と交代で使う選択欄。`filterOwnerCandidates`で社員ID・表示名を検索し、元部署の後任の適格性は`successorCandidates`で判定する。交代時の確認は`reviewOwnerChange`で判定する |
+| `frontend/src/features/departments/OwnerSelectFields.tsx`、`owner-selection.ts` | 作成と交代で使う選択欄。`filterOwnerCandidates`で社員ID・表示名を検索し、取得が成功した候補に対して該当なしを出す。元部署の後任の適格性は`successorCandidates`、交代時の確認は`reviewOwnerChange`で判定する |
 | `frontend/src/features/departments/OwnerChangeDialog.tsx`、`owner-change-summary.ts` | 交代の選択から確認・送信・競合時の再取得までを扱う。`describeOwnerChange`はサーバーの`transferStatements`と`caseJoinStatements`に対応する説明を返す |
 | `frontend/src/features/departments/write-errors.ts` | 書き込みの失敗を利用者向けの文にする（`describeWriteError`） |
-| `frontend/src/pages/DepartmentsPage.tsx`、`DepartmentCreatePage.tsx` | 画面の構成。一覧に戻ったときは作成の印を確かめ、案内を表示して履歴から印を取り除く |
+| `frontend/src/pages/DepartmentsPage.tsx`、`DepartmentCreatePage.tsx` | 画面の構成 |
 | `frontend/src/components/SelectField.tsx` | 共通の選択欄。ラベル・ヒント・エラーを結ぶ（`FieldMessages`を共用）。#199にも同名の部品があり、統合時に1つにそろえる。[style-foundation.md](style-foundation.md)の部品の一覧には、統合時にまとめて足す |
 | `frontend/src/App.tsx` | `DepartmentManageRoute`が`/departments`と`/departments/new`を、`perm.workspace.create`がないときは`NotFoundPage`にする（表示の制御であり、認可はサーバー） |
 | `frontend/src/features/app-shell/navigation.ts` | 管理メニューの「部署」のまとまりに「部署管理」を足した（[app-shell.md](app-shell.md)） |
@@ -113,8 +113,9 @@ ownerUserIdを省略すると、作成した全体管理者がオーナーにな
 
 - 「内容を確認」と競合後の再取得からは、どちらも `buildConfirmation` を通す。渡された対象・候補・選択から、対象の有効性、新オーナーの選択、元部署の後任の必要性と適格性を判定する。不要になった後任はフォームと確認の両方から外す。
 - 一覧と候補の正本はクエリで持つ。`confirmed` は利用者が見た対象部署の版・チャンネルIDと選んだ社員を一組として保持する。別の取得で画面のデータが更新されても、確認の表示と送信する版・照合値を一致させるためである。
-- 送信時に、サーバーは `planOwnerTransfer` で確認時の所属・全体管理者かどうかを照合する。不一致は書き込み前に409とし、読み取りから書き込みまでに事実が変わる場合は既存の `factAssertions` で検出する。
-- 競合後は、一覧と候補を両方取り直し、それぞれの取得結果で再確認する。対象が消えたか無効なら一覧に案内を出して閉じる。候補が不適格なら選択に戻り、選び直す欄にフォーカスする。再取得に失敗した場合は「もう一度読み込む」か「キャンセル」を選べる。再認証を含む送信中と再取得中は、実行・戻る・閉じる操作を無効にする。
+- 送信時に、サーバーは `planOwnerTransfer` で確認時の所属・全体管理者かどうかを照合する。照合値がある場合は無効の判定より先に比較し、無効化に伴う所属の変更を含め、不一致は書き込み前に409で返す。読み取りから書き込みまでの事実の変化は `factAssertions` で検出する。
+- 競合と、確認後に新オーナー・元部署の後任の欄を指す422では、一覧と候補を両方取り直して、取得結果を `buildConfirmation` に渡す。対象が消えたか無効なら一覧に案内を出して閉じる。競合で候補が有効なら新しい内容を確認する。選択を直す場合は該当欄の理由を表示し、その欄にフォーカスする。後任が不要になった場合はその選択を外し、理由を表示してオーナー欄にフォーカスする。新たな確認を作ると前の送信エラーを消す。
+- 再取得に失敗した場合は「もう一度読み込む」か「キャンセル」を選べる。再認証を含む送信中と再取得中は、実行・戻る・閉じる操作を無効にする。
 
 ### 所属とオーナーの付け替え（作成と交代で共通）
 
