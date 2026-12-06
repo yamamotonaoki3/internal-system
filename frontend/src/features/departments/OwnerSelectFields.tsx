@@ -14,6 +14,7 @@ type Props = {
   /** 先頭に出す「指名しない」の選択肢の文。省略すると、必ず誰かを選ぶ */
   noneLabel?: string;
   candidates: readonly OwnerCandidate[];
+  candidatesReady: boolean;
   ownerUserId: string;
   successorUserId: string;
   ownerError?: string;
@@ -28,6 +29,7 @@ type CandidateSelectProps = {
   label: string;
   noneLabel?: string;
   candidates: readonly OwnerCandidate[];
+  candidatesReady: boolean;
   selectedId: string;
   error?: string;
   selectRef?: Ref<HTMLSelectElement>;
@@ -38,6 +40,7 @@ function CandidateSelect({
   label,
   noneLabel = "選択してください",
   candidates,
+  candidatesReady,
   selectedId,
   error,
   selectRef,
@@ -57,7 +60,7 @@ function CandidateSelect({
             event.preventDefault();
         }}
       />
-      {matches.length === 0 && keyword.trim() !== "" && (
+      {candidatesReady && matches.length === 0 && keyword.trim() !== "" && (
         <p className="mb-2 text-sm" role="status">
           該当する社員がいません
         </p>
@@ -84,6 +87,7 @@ export function OwnerSelectFields({
   ownerLabel,
   noneLabel,
   candidates,
+  candidatesReady,
   ownerUserId,
   successorUserId,
   ownerError,
@@ -100,6 +104,7 @@ export function OwnerSelectFields({
       <CandidateSelect
         label={ownerLabel}
         candidates={candidates}
+        candidatesReady={candidatesReady}
         noneLabel={noneLabel}
         selectedId={ownerUserId}
         error={ownerError}
@@ -114,6 +119,7 @@ export function OwnerSelectFields({
           key={ownerUserId}
           label="元部署の後任"
           candidates={successors}
+          candidatesReady={candidatesReady}
           selectedId={successorUserId}
           error={successorError}
           selectRef={successorRef}

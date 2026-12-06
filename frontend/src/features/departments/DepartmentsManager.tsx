@@ -1,10 +1,11 @@
 // 部署の一覧・改名・オーナー変更の入口（S-24）。部署の削除・無効化の操作は置かない（2-1 AC-14）。
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
-import { Link } from "react-router";
+import { useEffect, useState } from "react";
+import { Link, useLocation, useNavigate } from "react-router";
 import { Alert } from "../../components/Alert";
 import { Button } from "../../components/Button";
 import { fetchDepartments, type Department } from "./department-api";
+import { DEPARTMENT_CREATED_STATE } from "./DepartmentCreateForm";
 import { DepartmentRenameForm } from "./DepartmentRenameForm";
 import { OwnerChangeDialog } from "./OwnerChangeDialog";
 import { departmentKeys } from "./query-keys";
@@ -18,17 +19,31 @@ function CellLabel({ children }: { children: string }) {
   );
 }
 
-export function DepartmentsManager({
-  createdNotice = false,
-}: {
-  createdNotice?: boolean;
-}) {
+function isDepartmentCreatedState(
+  state: unknown,
+): state is typeof DEPARTMENT_CREATED_STATE {
+  return (
+    typeof state === "object" &&
+    state !== null &&
+    "departmentCreated" in state &&
+    state.departmentCreated === DEPARTMENT_CREATED_STATE.departmentCreated
+  );
+}
+
+export function DepartmentsManager() {
+  const { pathname, search, hash, state } = useLocation();
+  const navigate = useNavigate();
   const [cursor, setCursor] = useState<string>();
   const [renaming, setRenaming] = useState<Department | null>(null);
   const [changingOwnerId, setChangingOwnerId] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | undefined>(
-    createdNotice ? "部署を作成しました" : undefined,
+  const [notice, setNotice] = useState<string | undefined>(() =>
+    isDepartmentCreatedState(state) ? "部署を作成しました" : undefined,
   );
+  useEffect(() => {
+    if (isDepartmentCreatedState(state)) {
+      void navigate({ pathname, search, hash }, { replace: true });
+    }
+  }, [hash, navigate, pathname, search, state]);
   const { rename } = useDepartmentMutations();
   const departments = useQuery({
     queryKey: departmentKeys.list(cursor),
@@ -100,54 +115,58 @@ export function DepartmentsManager({
         <p>部署がありません</p>
       ) : (
         <div className="md:overflow-x-auto">
-          <table className="w-full border-collapse text-left max-md:block">
-            <thead className="max-md:sr-only">
-              <tr>
-                <th scope="col" className="p-2">
+          <table
+            role="table"
+            className="w-full border-collapse text-left max-md:block"
+          >
+            <thead role="rowgroup" className="max-md:sr-only">
+              <tr role="row">
+                <th role="columnheader" scope="col" className="p-2">
                   部署名
                 </th>
-                <th scope="col" className="p-2">
+                <th role="columnheader" scope="col" className="p-2">
                   オーナー
                 </th>
-                <th scope="col" className="p-2">
+                <th role="columnheader" scope="col" className="p-2">
                   所属人数
                 </th>
-                <th scope="col" className="p-2">
+                <th role="columnheader" scope="col" className="p-2">
                   状態
                 </th>
-                <th scope="col" className="p-2">
+                <th role="columnheader" scope="col" className="p-2">
                   専用チャンネル
                 </th>
-                <th scope="col" className="p-2">
+                <th role="columnheader" scope="col" className="p-2">
                   操作
                 </th>
               </tr>
             </thead>
-            <tbody className="max-md:block">
+            <tbody role="rowgroup" className="max-md:block">
               {departments.data.items.map((department) => (
                 <tr
                   key={department.id}
+                  role="row"
                   className="border-t border-border-strong max-md:mb-3 max-md:block max-md:rounded-md max-md:border"
                 >
-                  <td className="p-2 align-top max-md:block">
+                  <td role="cell" className="p-2 align-top max-md:block">
                     <CellLabel>部署名</CellLabel>
                     <span className="break-all">{department.name}</span>
                   </td>
-                  <td className="p-2 align-top max-md:block">
+                  <td role="cell" className="p-2 align-top max-md:block">
                     <CellLabel>オーナー</CellLabel>
                     <span className="break-all">
                       {department.ownerDisplayName}
                     </span>
                   </td>
-                  <td className="p-2 align-top max-md:block">
+                  <td role="cell" className="p-2 align-top max-md:block">
                     <CellLabel>所属人数</CellLabel>
                     {department.memberCount}
                   </td>
-                  <td className="p-2 align-top max-md:block">
+                  <td role="cell" className="p-2 align-top max-md:block">
                     <CellLabel>状態</CellLabel>
                     {department.isActive ? "有効" : "無効"}
                   </td>
-                  <td className="p-2 align-top max-md:block">
+                  <td role="cell" className="p-2 align-top max-md:block">
                     <CellLabel>専用チャンネル</CellLabel>
                     {department.dedicatedChannelId === null ? (
                       "なし"
@@ -161,7 +180,7 @@ export function DepartmentsManager({
                       </Link>
                     )}
                   </td>
-                  <td className="p-2 align-top max-md:block">
+                  <td role="cell" className="p-2 align-top max-md:block">
                     {department.isActive && (
                       <div className="flex flex-wrap gap-2">
                         <Button

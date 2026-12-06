@@ -108,6 +108,7 @@ export function DepartmentCreateForm() {
         ownerLabel="オーナー"
         noneLabel="指名しない（作成した自分がオーナー）"
         candidates={candidates.data ?? []}
+        candidatesReady={candidates.isSuccess && !candidates.isFetching}
         ownerUserId={ownerUserId}
         successorUserId={successorUserId}
         successorError={successorError}

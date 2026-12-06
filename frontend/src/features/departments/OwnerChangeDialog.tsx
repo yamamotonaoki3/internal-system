@@ -8,11 +8,11 @@ import {
   describeOwnerChange,
   type ConfirmedOwnerChange,
 } from "./owner-change-summary";
-import { reviewOwnerChange } from "./owner-selection";
+import { needsSuccessor, reviewOwnerChange } from "./owner-selection";
 import { OwnerSelectFields } from "./OwnerSelectFields";
 import { departmentKeys } from "./query-keys";
 import { useDepartmentMutations } from "./useDepartmentMutations";
-import { describeWriteError } from "./write-errors";
+import { describeWriteError, isApiError } from "./write-errors";
 
 type Props = {
   department: Department | null;
@@ -24,6 +24,40 @@ type Props = {
 
 type Phase = "select" | "confirm" | "refreshing" | "refreshFailed";
 type SelectionError = { field: "owner" | "successor"; message: string };
+type RefreshReason =
+  | { kind: "conflict"; message: string }
+  | { kind: "validation"; selectionError: SelectionError };
+
+function refreshReasonFor(
+  error: unknown,
+  message: string,
+): RefreshReason | undefined {
+  if (isConflictError(error)) return { kind: "conflict", message };
+  if (!isApiError(error) || error.status !== 422) return;
+  if (error.fields?.includes("ownerUserId")) {
+    return { kind: "validation", selectionError: { field: "owner", message } };
+  }
+  if (error.fields?.includes("previousDepartmentSuccessorUserId")) {
+    return {
+      kind: "validation",
+      selectionError: { field: "successor", message },
+    };
+  }
+}
+
+function selectionPrompt(
+  field: SelectionError["field"],
+  refreshed: boolean,
+): string {
+  if (field === "owner") {
+    return refreshed
+      ? "選んだ社員は選べなくなりました。選び直してください"
+      : "新しいオーナーを選んでください";
+  }
+  return refreshed
+    ? "元部署の後任を選び直してください"
+    : "元部署の後任を選んでください";
+}
 
 function ownerName(department: ConfirmedOwnerChange["department"]): string {
   return department.ownerDisplayName === null
@@ -96,7 +130,7 @@ export function OwnerChangeDialog({
   const [successorUserId, setSuccessorUserId] = useState("");
   const [selectionError, setSelectionError] = useState<SelectionError>();
   const [serverError, setServerError] = useState<string>();
-  const [conflictMessage, setConflictMessage] = useState<string>();
+  const [refreshReason, setRefreshReason] = useState<RefreshReason>();
   const busy = phase === "refreshing" || changeOwner.isPending;
 
   useEffect(() => {
@@ -107,39 +141,35 @@ export function OwnerChangeDialog({
     if (phase === "confirm") headingRef.current?.focus();
     if (phase !== "select" || selectionError === undefined) return;
     const field = selectionError.field === "owner" ? ownerRef : successorRef;
-    field.current?.focus();
+    (field.current ?? ownerRef.current)?.focus();
   }, [phase, confirmed, selectionError]);
 
   function buildConfirmation(
     input: Parameters<typeof reviewOwnerChange>[0],
-    refreshed = false,
+    reason?: RefreshReason,
   ) {
     const result = reviewOwnerChange(input);
     if (input.department === null || result.status === "target_gone") {
       onGone();
       return;
     }
-    if (result.status !== "ok") {
+    const rejected =
+      reason?.kind === "validation" ? reason.selectionError : undefined;
+    if (result.status !== "ok" || rejected !== undefined) {
+      const field =
+        result.status === "owner_unavailable"
+          ? "owner"
+          : (rejected?.field ?? "successor");
+      const message =
+        rejected?.field === field
+          ? rejected.message
+          : selectionPrompt(field, reason !== undefined);
       setConfirmed(null);
       setPhase("select");
-      setConflictMessage(undefined);
-      if (result.status === "owner_unavailable") {
-        setOwnerUserId("");
-        setSelectionError({
-          field: "owner",
-          message: refreshed
-            ? "選んだ社員は選べなくなりました。選び直してください"
-            : "新しいオーナーを選んでください",
-        });
-      } else {
-        setSelectionError({
-          field: "successor",
-          message: refreshed
-            ? "元部署の後任を選び直してください"
-            : "元部署の後任を選んでください",
-        });
-      }
+      setRefreshReason(undefined);
+      if (field === "owner") setOwnerUserId("");
       setSuccessorUserId("");
+      setSelectionError({ field, message });
       return;
     }
 
@@ -153,6 +183,8 @@ export function OwnerChangeDialog({
     } = input.department;
     if (result.successor === null) setSuccessorUserId("");
     setSelectionError(undefined);
+    setServerError(undefined);
+    setRefreshReason(reason);
     setConfirmed({
       department: {
         id,
@@ -168,7 +200,11 @@ export function OwnerChangeDialog({
     setPhase("confirm");
   }
 
-  async function refreshConfirmation(selection: ConfirmedOwnerChange) {
+  async function refreshConfirmation(
+    selection: ConfirmedOwnerChange,
+    reason: RefreshReason,
+  ) {
+    setRefreshReason(reason);
     setPhase("refreshing");
     const refreshed = await Promise.all([
       reloadTarget(),
@@ -190,14 +226,14 @@ export function OwnerChangeDialog({
         ownerUserId: selection.owner.id,
         successorUserId: selection.successor?.id ?? "",
       },
-      true,
+      reason,
     );
   }
 
   async function submit() {
     if (phase !== "confirm" || confirmed === null || busy) return;
     const { department: target, owner, successor } = confirmed;
-    setConflictMessage(undefined);
+    setRefreshReason(undefined);
     setServerError(undefined);
     try {
       await changeOwner.mutateAsync({
@@ -216,9 +252,9 @@ export function OwnerChangeDialog({
     } catch (error) {
       const message = describeWriteError(error);
       if (message === null) throw error;
-      if (isConflictError(error)) {
-        setConflictMessage(message);
-        await refreshConfirmation(confirmed);
+      const reason = refreshReasonFor(error, message);
+      if (reason !== undefined) {
+        await refreshConfirmation(confirmed, reason);
       } else {
         setServerError(message);
       }
@@ -231,6 +267,7 @@ export function OwnerChangeDialog({
     const selectable = (candidates.data ?? []).filter(
       (candidate) => candidate.id !== department?.ownerUserId,
     );
+    const owner = selectable.find((candidate) => candidate.id === ownerUserId);
     return (
       <form
         noValidate
@@ -255,6 +292,7 @@ export function OwnerChangeDialog({
         <OwnerSelectFields
           ownerLabel="新しいオーナー"
           candidates={selectable}
+          candidatesReady={candidates.isSuccess && !candidates.isFetching}
           ownerUserId={ownerUserId}
           successorUserId={successorUserId}
           ownerError={
@@ -272,6 +310,11 @@ export function OwnerChangeDialog({
           onOwnerChange={setOwnerUserId}
           onSuccessorChange={setSuccessorUserId}
         />
+        {selectionError?.field === "successor" && !needsSuccessor(owner) && (
+          <Alert tone="error" role="alert">
+            {selectionError.message}
+          </Alert>
+        )}
         <div className="flex flex-col gap-2 md:flex-row">
           <Button type="submit">内容を確認</Button>
           <Button variant="secondary" onClick={onClose}>
@@ -279,6 +322,27 @@ export function OwnerChangeDialog({
           </Button>
         </div>
       </form>
+    );
+  }
+
+  function renderRefreshFailure() {
+    if (confirmed === null || refreshReason === undefined) return null;
+    return (
+      <>
+        <Alert tone="error" role="alert">
+          最新の内容を読み込めませんでした
+        </Alert>
+        <div className="flex flex-col gap-2 md:flex-row">
+          <Button
+            onClick={() => void refreshConfirmation(confirmed, refreshReason)}
+          >
+            もう一度読み込む
+          </Button>
+          <Button variant="secondary" onClick={onClose}>
+            キャンセル
+          </Button>
+        </div>
+      </>
     );
   }
 
@@ -301,9 +365,9 @@ export function OwnerChangeDialog({
             {phase === "refreshing" && (
               <p role="status">最新の内容を読み込んでいます</p>
             )}
-            {phase === "confirm" && conflictMessage !== undefined && (
+            {phase === "confirm" && refreshReason?.kind === "conflict" && (
               <Alert tone="error" role="alert">
-                <p>{conflictMessage}</p>
+                <p>{refreshReason.message}</p>
                 <p>
                   内容が変わりました。確かめてから、もう一度「変更する」を押してください
                 </p>
@@ -331,21 +395,7 @@ export function OwnerChangeDialog({
             </div>
           </>
         )}
-      {phase === "refreshFailed" && confirmed !== null && (
-        <>
-          <Alert tone="error" role="alert">
-            最新の内容を読み込めませんでした
-          </Alert>
-          <div className="flex flex-col gap-2 md:flex-row">
-            <Button onClick={() => void refreshConfirmation(confirmed)}>
-              もう一度読み込む
-            </Button>
-            <Button variant="secondary" onClick={onClose}>
-              キャンセル
-            </Button>
-          </div>
-        </>
-      )}
+      {phase === "refreshFailed" && renderRefreshFailure()}
     </dialog>
   );
 }

@@ -335,7 +335,7 @@ export function createDepartmentRepository(db: Database) {
   ): Promise<OwnerPlan> {
     const newOwner = await readUserFacts(input.ownerUserId);
     if (newOwner === null) throw new DepartmentConflictError("owner_not_found");
-    if (!newOwner.isActive) throw new DepartmentConflictError("owner_inactive");
+    // 無効化で所属も外れた場合は、確認時との事実の違いを先に返す。
     if (
       expectedOwner !== undefined &&
       (expectedOwner.departmentId !== newOwner.departmentId ||
@@ -343,6 +343,7 @@ export function createDepartmentRepository(db: Database) {
     ) {
       throw new DepartmentConflictError("owner_facts_changed");
     }
+    if (!newOwner.isActive) throw new DepartmentConflictError("owner_inactive");
     const currentOwnerId = await readOwnerId(departmentId);
     if (currentOwnerId === input.ownerUserId)
       throw new DepartmentConflictError("already_owner");
