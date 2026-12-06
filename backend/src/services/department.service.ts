@@ -85,6 +85,13 @@ function toAppError(error: unknown): unknown {
         {},
         options,
       );
+    case "owner_facts_changed":
+      return new AppError(
+        "CONFLICT",
+        "確認した後に、選んだ社員の所属または役割が変わりました。内容を確かめ直してください",
+        {},
+        options,
+      );
     case "version":
     case "state_changed":
       return new AppError("CONFLICT", STALE_MESSAGE, {}, options);
@@ -204,11 +211,22 @@ export function createDepartmentService(
         ownerUserId: string;
         previousDepartmentSuccessorUserId?: string;
         version: number;
+        expectedOwnerDepartmentId?: string | null;
+        expectedOwnerIsGlobalAdmin?: boolean;
       },
     ) {
       await authorize(actor, "perm.role.assign");
       assertRecentReauth(actor.reauthenticatedAt, now());
       await requireDepartment(id);
+      const { expectedOwnerDepartmentId, expectedOwnerIsGlobalAdmin } = input;
+      const expectedOwner =
+        expectedOwnerDepartmentId !== undefined &&
+        expectedOwnerIsGlobalAdmin !== undefined
+          ? {
+              departmentId: expectedOwnerDepartmentId,
+              isGlobalAdmin: expectedOwnerIsGlobalAdmin,
+            }
+          : undefined;
       return attempt(() =>
         repository.changeOwner(
           {
@@ -218,6 +236,7 @@ export function createDepartmentService(
             previousDepartmentSuccessorUserId:
               input.previousDepartmentSuccessorUserId ?? null,
             previousDepartmentVersion: null,
+            ...(expectedOwner === undefined ? {} : { expectedOwner }),
           },
           writeOf(actor),
         ),

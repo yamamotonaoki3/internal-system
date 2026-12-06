@@ -3,7 +3,7 @@
 // Repository は Service の事前確認を通らない入力（無効な後任など）も受け取るため、batch の中の前提確認（S-3）だけで守れることも確かめる。
 // 契約（実装前の前提）：backend/src/db/department.repository.ts の withDepartments(env, run)、DuplicateDepartmentError（reason）、DepartmentConflictError。
 import { env } from "cloudflare:workers";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanupAuthTestData } from "../../test/auth-fixtures";
 import {
   TEST_TAG,
@@ -25,7 +25,7 @@ import {
   ownersOf,
   type SeededDepartment,
 } from "../../test/department-fixtures";
-import { insertUser } from "../../test/role-fixtures";
+import { insertUser, testId } from "../../test/role-fixtures";
 import { decodeCursor } from "../lib/cursor";
 import {
   DepartmentConflictError,
@@ -1078,6 +1078,80 @@ describe("#206 全体管理者のオーナーの専用チャンネルへの自�
   });
 });
 
+describe("#462 部署一覧（Repository・D1）", () => {
+  it("#462 AC-6: 部署に対応する2つのチャンネルIDを返し、存在しなければnullを返す", async () => {
+    const legacyId = testId("DEPTLEGACY");
+    const legacyName = `${TEST_TAG}旧部署`;
+    await env.DB.prepare(
+      `INSERT INTO departments (id, name, name_normalized, is_active, created_at, description, version, updated_at)
+       SELECT ?, ?, ?, is_active, created_at, description, version, updated_at FROM departments WHERE id = ?`,
+    )
+      .bind(legacyId, legacyName, legacyName.toLowerCase(), deptA.id)
+      .run();
+    const prepare = vi.spyOn(env.DB, "prepare");
+    try {
+      const page = await withDepartments(env, (repository) =>
+        repository.list({ limit: 20 }),
+      );
+      for (const { id, dedicatedChannelId, announcementChannelId } of [
+        deptA,
+        deptB,
+        deptC,
+        { id: legacyId, dedicatedChannelId: null, announcementChannelId: null },
+      ]) {
+        expect(page.items.find((item) => item.id === id)).toMatchObject({
+          dedicatedChannelId,
+          announcementChannelId,
+        });
+      }
+      const query = prepare.mock.calls[0]?.[0];
+      expect(
+        query?.match(/c\.department_id = "departments"\."id"/g),
+      ).toHaveLength(2);
+    } finally {
+      prepare.mockRestore();
+    }
+  });
+});
+
+describe("#462 オーナー交代の照合（Repository・D1）", () => {
+  it.each([
+    ["所属", () => deptC.id, false],
+    ["全体管理者かどうか", () => deptB.id, true],
+  ])(
+    "#462 AC-2（D-4）: 確認時と%sが違えば書き込まない",
+    async (_label, department, isGlobalAdmin) => {
+      const before = await departmentSnapshot();
+      const input = {
+        departmentId: deptB.id,
+        version: 1,
+        ownerUserId: memberB1,
+        expectedOwner: { departmentId: department(), isGlobalAdmin },
+      };
+      await expect(changeOwner(input)).rejects.toMatchObject({
+        name: "DepartmentConflictError",
+        reason: "owner_facts_changed",
+      });
+      expect(await departmentSnapshot()).toEqual(before);
+    },
+  );
+
+  it("#462 AC-2（D-4）: 所属と全体管理者かどうかが確認時と同じなら交代する", async () => {
+    const input = {
+      departmentId: deptB.id,
+      version: 1,
+      ownerUserId: admin,
+      expectedOwner: { departmentId: deptA.id, isGlobalAdmin: true },
+    };
+    await expect(changeOwner(input)).resolves.toMatchObject({
+      version: 2,
+      ownerUserId: admin,
+    });
+    expect(await ownersOf(deptB.id)).toEqual([admin]);
+    expect(await departmentOf(admin)).toBe(deptA.id);
+  });
+});
+
 describe("#196 オーナー候補（Repository・D1。計画レビュー 5）", () => {
   async function setDisplayName(userId: string, name: string) {
     await env.DB.prepare("UPDATE users SET display_name = ? WHERE id = ?")
@@ -1102,6 +1176,7 @@ describe("#196 オーナー候補（Repository・D1。計画レビュー 5）", 
         "displayName",
         "id",
         "isGlobalAdmin",
+        "loginId",
         "ownedDepartmentId",
       ]);
     expect(page.items.find((i) => i.id === ownerB)).toMatchObject({
@@ -1113,13 +1188,13 @@ describe("#196 オーナー候補（Repository・D1。計画レビュー 5）", 
       departmentId: deptB.id,
       ownedDepartmentId: null,
       isGlobalAdmin: false,
+      loginId: "testuser_dept_b1",
     });
     expect(page.items.find((i) => i.id === admin)).toMatchObject({
       isGlobalAdmin: true,
     });
     const text = JSON.stringify(page);
     expect(text).not.toContain("@example.com");
-    expect(text).not.toContain("testuser_dept_");
     expect(text).not.toContain("v1:");
   });
 
@@ -1133,6 +1208,15 @@ describe("#196 オーナー候補（Repository・D1。計画レビュー 5）", 
     expect(underscore.items.map((i) => i.id)).toEqual([memberB2]);
     const plain = await candidates("X社員");
     expect(plain.items.map((i) => i.id)).toEqual([memberC1]);
+  });
+
+  it("#462 D-3: 全角18文字の部分一致と不一致を返す", async () => {
+    const keyword = "候".repeat(18);
+    await setDisplayName(memberB1, `前${keyword}後`);
+    expect((await candidates(keyword)).items.map((item) => item.id)).toEqual([
+      memberB1,
+    ]);
+    expect((await candidates("補".repeat(18))).items).toEqual([]);
   });
 
   it("#196 AC-2: limit 件までを返し、続きがあれば nextCursor で次を取れる（重複なし）", async () => {

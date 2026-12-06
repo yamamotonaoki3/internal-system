@@ -92,7 +92,9 @@ describe("#196 AC-1・AC-4 部署の改名", () => {
     const { sent } = respondDepartments();
     const { user } = renderManager();
     const row = await rowOf(SALES.name);
-    await user.click(within(row).getByRole("button", { name: "名前を変更" }));
+    await user.click(
+      within(row).getByRole("button", { name: `${SALES.name}の名前を変更` }),
+    );
     const input = screen.getByRole("textbox", { name: "部署名" });
     await user.clear(input);
     await user.type(input, " [[UNIT_TEST]営業改 ");
@@ -117,7 +119,9 @@ describe("#196 AC-1・AC-4 部署の改名", () => {
       const { sent } = respondDepartments();
       const { user } = renderManager();
       const row = await rowOf(SALES.name);
-      await user.click(within(row).getByRole("button", { name: "名前を変更" }));
+      await user.click(
+        within(row).getByRole("button", { name: `${SALES.name}の名前を変更` }),
+      );
       const input = screen.getByRole("textbox", { name: "部署名" });
       // maxLength の有無によらず値を入れる（入力の制限ではなく、送る前の検証を確かめる）
       fireEvent.change(input, { target: { value: name } });
@@ -141,7 +145,9 @@ describe("#196 AC-1・AC-4 部署の改名", () => {
     });
     const { user } = renderManager();
     const row = await rowOf(SALES.name);
-    await user.click(within(row).getByRole("button", { name: "名前を変更" }));
+    await user.click(
+      within(row).getByRole("button", { name: `${SALES.name}の名前を変更` }),
+    );
     const input = screen.getByRole("textbox", { name: "部署名" });
     await user.clear(input);
     await user.type(input, "[[UNIT_TEST]開発298");
@@ -163,7 +169,9 @@ describe("#196 AC-1・AC-4 部署の改名", () => {
     });
     const { user } = renderManager();
     const row = await rowOf(SALES.name);
-    await user.click(within(row).getByRole("button", { name: "名前を変更" }));
+    await user.click(
+      within(row).getByRole("button", { name: `${SALES.name}の名前を変更` }),
+    );
     const input = screen.getByRole("textbox", { name: "部署名" });
     await user.clear(input);
     await user.type(input, "[[UNIT_TEST]開発");
@@ -177,7 +185,9 @@ describe("#196 AC-1・AC-4 部署の改名", () => {
     const reauth = respondReauth();
     const { user } = renderManager(null);
     const row = await rowOf(SALES.name);
-    await user.click(within(row).getByRole("button", { name: "名前を変更" }));
+    await user.click(
+      within(row).getByRole("button", { name: `${SALES.name}の名前を変更` }),
+    );
     const input = screen.getByRole("textbox", { name: "部署名" });
     await user.clear(input);
     await user.type(input, "[[UNIT_TEST]営業改");
@@ -199,7 +209,9 @@ describe("#196 AC-1・AC-4 部署の改名", () => {
     respondReauth();
     const { user } = renderManager(null);
     const row = await rowOf(SALES.name);
-    await user.click(within(row).getByRole("button", { name: "名前を変更" }));
+    await user.click(
+      within(row).getByRole("button", { name: `${SALES.name}の名前を変更` }),
+    );
     const input = screen.getByRole("textbox", { name: "部署名" });
     await user.clear(input);
     await user.type(input, "[[UNIT_TEST]営業改");
@@ -219,7 +231,9 @@ describe("#196 AC-2・AC-4 オーナーの交代（OwnerChangeDialog）", () => 
   ) {
     const row = await rowOf(departmentName);
     await user.click(
-      within(row).getByRole("button", { name: "オーナーを変更" }),
+      within(row).getByRole("button", {
+        name: `${departmentName}のオーナーを変更`,
+      }),
     );
     return screen.findByRole("dialog", { name: "オーナーの変更" });
   }
@@ -232,12 +246,15 @@ describe("#196 AC-2・AC-4 オーナーの交代（OwnerChangeDialog）", () => 
       name: "新しいオーナー",
     });
     await within(dialog).findByRole("option", {
-      name: MEMBER_SALES.displayName,
+      name: `${MEMBER_SALES.displayName}（${MEMBER_SALES.loginId}）`,
     });
     await user.selectOptions(owner, MEMBER_SALES.id);
     expect(
       within(dialog).queryByRole("combobox", { name: "元部署の後任" }),
     ).toBeNull();
+    await user.click(
+      within(dialog).getByRole("button", { name: "内容を確認" }),
+    );
     await user.click(within(dialog).getByRole("button", { name: "変更する" }));
     await waitFor(() =>
       expect(
@@ -252,7 +269,12 @@ describe("#196 AC-2・AC-4 オーナーの交代（OwnerChangeDialog）", () => 
     expect(sent[0]).toMatchObject({
       method: "PUT",
       path: `/api/departments/${SALES.id}/owner`,
-      body: { ownerUserId: MEMBER_SALES.id, version: SALES.version },
+      body: {
+        ownerUserId: MEMBER_SALES.id,
+        version: SALES.version,
+        expectedOwnerDepartmentId: SALES.id,
+        expectedOwnerIsGlobalAdmin: false,
+      },
     });
     const body = sent[0]?.body as {
       previousDepartmentSuccessorUserId?: unknown;
@@ -268,7 +290,7 @@ describe("#196 AC-2・AC-4 オーナーの交代（OwnerChangeDialog）", () => 
       name: "新しいオーナー",
     });
     await within(dialog).findByRole("option", {
-      name: OWNER_SALES.displayName,
+      name: `${OWNER_SALES.displayName}（${OWNER_SALES.loginId}）`,
     });
     await user.selectOptions(owner, OWNER_SALES.id);
     const successor = await within(dialog).findByRole("combobox", {
@@ -276,19 +298,24 @@ describe("#196 AC-2・AC-4 オーナーの交代（OwnerChangeDialog）", () => 
     });
     const options = within(successor)
       .getAllByRole("option")
-      .map((o) => o.textContent ?? "");
-    expect(options).toContain(MEMBER_SALES.displayName);
+      .map((o) => (o as HTMLOptionElement).value);
+    expect(options).toContain(MEMBER_SALES.id);
     // 全体管理者・本人・他部署の社員は後任に出さない
-    expect(options).not.toContain(ADMIN.displayName);
-    expect(options).not.toContain(OWNER_SALES.displayName);
-    expect(options).not.toContain(MEMBER_DEV.displayName);
+    expect(options).not.toContain(ADMIN.id);
+    expect(options).not.toContain(OWNER_SALES.id);
+    expect(options).not.toContain(MEMBER_DEV.id);
     await user.selectOptions(successor, MEMBER_SALES.id);
+    await user.click(
+      within(dialog).getByRole("button", { name: "内容を確認" }),
+    );
     await user.click(within(dialog).getByRole("button", { name: "変更する" }));
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]?.body).toEqual({
       ownerUserId: OWNER_SALES.id,
       previousDepartmentSuccessorUserId: MEMBER_SALES.id,
       version: DEV.version,
+      expectedOwnerDepartmentId: SALES.id,
+      expectedOwnerIsGlobalAdmin: false,
     });
     // 元部署（営業）の行も、再読込なしで後任に変わる
     const salesRow = await rowOf(SALES.name);
@@ -305,11 +332,13 @@ describe("#196 AC-2・AC-4 オーナーの交代（OwnerChangeDialog）", () => 
       name: "新しいオーナー",
     });
     await within(dialog).findByRole("option", {
-      name: OWNER_SALES.displayName,
+      name: `${OWNER_SALES.displayName}（${OWNER_SALES.loginId}）`,
     });
     await user.selectOptions(owner, OWNER_SALES.id);
     await within(dialog).findByRole("combobox", { name: "元部署の後任" });
-    await user.click(within(dialog).getByRole("button", { name: "変更する" }));
+    await user.click(
+      within(dialog).getByRole("button", { name: "内容を確認" }),
+    );
     expect(
       await within(dialog).findByText(/後任/, { selector: "[role=alert], p" }),
     ).toBeTruthy();
@@ -323,14 +352,16 @@ describe("#196 AC-2・AC-4 オーナーの交代（OwnerChangeDialog）", () => 
     const owner = within(dialog).getByRole("combobox", {
       name: "新しいオーナー",
     });
-    await within(dialog).findByRole("option", { name: ADMIN.displayName });
+    await within(dialog).findByRole("option", {
+      name: `${ADMIN.displayName}（${ADMIN.loginId}）`,
+    });
     await user.selectOptions(owner, ADMIN.id);
     expect(
       within(dialog).queryByRole("combobox", { name: "元部署の後任" }),
     ).toBeNull();
   });
 
-  it("#196 AC-2: 422・409 の応答はダイアログの中に表示し、一覧のオーナーは変わらない", async () => {
+  it("#196 AC-2: 409 の応答はダイアログの中に表示し、一覧のオーナーは変わらない", async () => {
     respondDepartments();
     failWrite("put", "/api/departments/:id/owner", 409, {
       code: "CONFLICT",
@@ -342,9 +373,12 @@ describe("#196 AC-2・AC-4 オーナーの交代（OwnerChangeDialog）", () => 
       name: "新しいオーナー",
     });
     await within(dialog).findByRole("option", {
-      name: MEMBER_SALES.displayName,
+      name: `${MEMBER_SALES.displayName}（${MEMBER_SALES.loginId}）`,
     });
     await user.selectOptions(owner, MEMBER_SALES.id);
+    await user.click(
+      within(dialog).getByRole("button", { name: "内容を確認" }),
+    );
     await user.click(within(dialog).getByRole("button", { name: "変更する" }));
     expect(await within(dialog).findByRole("alert")).toBeTruthy();
     const row = await rowOf(SALES.name);
@@ -359,9 +393,12 @@ describe("#196 AC-2・AC-4 オーナーの交代（OwnerChangeDialog）", () => 
       name: "新しいオーナー",
     });
     await within(dialog).findByRole("option", {
-      name: MEMBER_SALES.displayName,
+      name: `${MEMBER_SALES.displayName}（${MEMBER_SALES.loginId}）`,
     });
     await user.selectOptions(owner, MEMBER_SALES.id);
+    await user.click(
+      within(dialog).getByRole("button", { name: "内容を確認" }),
+    );
     await user.click(within(dialog).getByRole("button", { name: "変更する" }));
     const reauth = await screen.findByRole("dialog", { name: "再認証" });
     await user.click(
@@ -378,10 +415,12 @@ describe("#196 AC-2・AC-4 オーナーの交代（OwnerChangeDialog）", () => 
     const { user } = renderManager();
     const dialog = await openOwnerDialog(user, SALES.name);
     await within(dialog).findByRole("option", {
-      name: MEMBER_SALES.displayName,
+      name: `${MEMBER_SALES.displayName}（${MEMBER_SALES.loginId}）`,
     });
     expect(
-      within(dialog).queryByRole("option", { name: OWNER_SALES.displayName }),
-    ).toBeNull();
+      within(dialog)
+        .getAllByRole("option")
+        .map((option) => (option as HTMLOptionElement).value),
+    ).not.toContain(OWNER_SALES.id);
   });
 });

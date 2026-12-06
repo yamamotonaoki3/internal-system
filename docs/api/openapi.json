@@ -2705,7 +2705,7 @@
             }
           },
           "409": {
-            "description": "すでにオーナー、無効な部署、または版の競合。加えて、画面の想定する利用者と Cookie のセッションの利用者が食い違うとき（要求ヘッダー X-Expected-User-Id。SESSION_USER_MISMATCH。共通の応答 SessionUserMismatch と同じ形で、Cache-Control: no-store）も 409 になる",
+            "description": "すでにオーナー、無効な部署、版の競合、または確認した新オーナーの所属・全体管理者かどうかとの不一致。加えて、画面の想定する利用者と Cookie のセッションの利用者が食い違うとき（要求ヘッダー X-Expected-User-Id。SESSION_USER_MISMATCH。共通の応答 SessionUserMismatch と同じ形で、Cache-Control: no-store）も 409 になる",
             "content": {
               "application/json": {
                 "schema": {
@@ -13530,7 +13530,9 @@
           "ownerUserId",
           "ownerDisplayName",
           "memberCount",
-          "version"
+          "version",
+          "dedicatedChannelId",
+          "announcementChannelId"
         ],
         "properties": {
           "id": {
@@ -13559,6 +13561,16 @@
           "memberCount": {
             "type": "integer",
             "minimum": 0
+          },
+          "dedicatedChannelId": {
+            "description": "部署の専用チャンネルの ID。無ければ null",
+            "type": ["string", "null"],
+            "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+          },
+          "announcementChannelId": {
+            "description": "部署のお知らせチャンネルの ID。無ければ null",
+            "type": ["string", "null"],
+            "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
           },
           "version": {
             "type": "integer",
@@ -13592,6 +13604,7 @@
         "required": [
           "id",
           "displayName",
+          "loginId",
           "departmentId",
           "ownedDepartmentId",
           "isGlobalAdmin"
@@ -13603,6 +13616,11 @@
           },
           "displayName": {
             "type": "string"
+          },
+          "loginId": {
+            "description": "社員ID。全体管理者のオーナー候補の応答に含める",
+            "type": "string",
+            "minLength": 1
           },
           "departmentId": {
             "type": [
@@ -13763,6 +13781,10 @@
           "version"
         ],
         "additionalProperties": false,
+        "dependentRequired": {
+          "expectedOwnerDepartmentId": ["expectedOwnerIsGlobalAdmin"],
+          "expectedOwnerIsGlobalAdmin": ["expectedOwnerDepartmentId"]
+        },
         "properties": {
           "ownerUserId": {
             "type": "string",
@@ -13771,6 +13793,15 @@
           "previousDepartmentSuccessorUserId": {
             "type": "string",
             "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+          },
+          "expectedOwnerDepartmentId": {
+            "description": "確認した新オーナーの所属部署 ID。所属無しなら null",
+            "type": ["string", "null"],
+            "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+          },
+          "expectedOwnerIsGlobalAdmin": {
+            "description": "確認した新オーナーが全体管理者かどうか",
+            "type": "boolean"
           },
           "version": {
             "type": "integer",
