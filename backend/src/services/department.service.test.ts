@@ -223,6 +223,66 @@ describe("#196 Repository の専用エラーの変換（計画レビュー 6）"
   });
 });
 
+describe("#462 オーナー交代の照合（Service）", () => {
+  it("#462 AC-2（D-4）: nullとfalseの照合値を渡し、省略された場合は照合のキーを作らない", async () => {
+    const repository = fakeRepository();
+    const service = createDepartmentService(repository, roles);
+    const actor = admin();
+    const base = { ownerUserId: MEMBER_ID, version: 1 };
+    const input = {
+      ...base,
+      expectedOwnerDepartmentId: null,
+      expectedOwnerIsGlobalAdmin: false,
+    };
+    const repositoryInput = {
+      ...base,
+      departmentId: DEPT_ID,
+      previousDepartmentSuccessorUserId: null,
+      previousDepartmentVersion: null,
+    };
+    const write = { actorId: actor.userId, traceId: actor.traceId };
+
+    await service.changeOwner(actor, DEPT_ID, input);
+    expect(repository.changeOwner).toHaveBeenNthCalledWith(
+      1,
+      {
+        ...repositoryInput,
+        expectedOwner: { departmentId: null, isGlobalAdmin: false },
+      },
+      write,
+    );
+
+    await service.changeOwner(actor, DEPT_ID, base);
+    expect(repository.changeOwner).toHaveBeenNthCalledWith(
+      2,
+      repositoryInput,
+      write,
+    );
+    expect(
+      vi.mocked(repository.changeOwner).mock.calls[1]?.[0],
+    ).not.toHaveProperty("expectedOwner");
+  });
+
+  it("#462 AC-2（D-4）: 確認時との事実の不一致を409用の文言に変換する", async () => {
+    const original = new DepartmentConflictError("owner_facts_changed");
+    const repository = fakeRepository({
+      changeOwner: vi.fn().mockRejectedValue(original),
+    });
+    const service = createDepartmentService(repository, roles);
+    await expect(
+      service.changeOwner(admin(), DEPT_ID, {
+        ownerUserId: MEMBER_ID,
+        version: 1,
+      }),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      userMessage:
+        "確認した後に、選んだ社員の所属または役割が変わりました。内容を確かめ直してください",
+      cause: original,
+    });
+  });
+});
+
 describe("#196 作成の既定値と指名の権限", () => {
   it("#196 AC-1（2-1 AC-2）: 指名しなければ作成者がオーナー、説明は空文字、後任なしで Repository に渡す。権限の確認は1回", async () => {
     const repository = fakeRepository();

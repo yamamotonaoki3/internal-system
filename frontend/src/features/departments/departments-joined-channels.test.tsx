@@ -117,15 +117,22 @@ describe("#206 AC-1・AC-2 部署の作成・オーナー交代の成功後に�
       name: new RegExp(SALES.name.replace(/[[\]]/g, "\\$&")),
     });
     await user.click(
-      within(row).getByRole("button", { name: "オーナーを変更" }),
+      within(row).getByRole("button", {
+        name: `${SALES.name}のオーナーを変更`,
+      }),
     );
     const dialog = await screen.findByRole("dialog", {
       name: "オーナーの変更",
     });
-    await within(dialog).findByRole("option", { name: ADMIN.displayName });
+    await within(dialog).findByRole("option", {
+      name: `${ADMIN.displayName}（${ADMIN.loginId}）`,
+    });
     await user.selectOptions(
       within(dialog).getByRole("combobox", { name: "新しいオーナー" }),
       ADMIN.id,
+    );
+    await user.click(
+      within(dialog).getByRole("button", { name: "内容を確認" }),
     );
     await user.click(within(dialog).getByRole("button", { name: "変更する" }));
     await waitFor(() =>
@@ -138,30 +145,80 @@ describe("#206 AC-1・AC-2 部署の作成・オーナー交代の成功後に�
     ).toBeTruthy();
     expect(channels.joinedRequests().length).toBeGreaterThanOrEqual(2);
   });
+});
 
-  it("#206 AC-1・AC-2: 部署名の変更（改名）では、参加中のチャンネルを取り直さない（範囲外の挙動を変えない）", async () => {
+it.each([200, 409])(
+  "#462 AC-7: 改名の応答が%iのとき、同じチャンネルの名前は成功した場合だけ更新する",
+  async (status) => {
     const departments = respondDepartments();
-    const channels = respondJoinedChannels();
+    const href = "/channels/01JTESTDEPTROOMSAL00000001";
+    const newName = "[UNIT_TEST]営業改";
+    let saved = false;
+    let joinedRequests = 0;
+    server.use(
+      http.get("/api/channels", () => {
+        joinedRequests += 1;
+        return HttpResponse.json({
+          items: [
+            {
+              id: "01JTESTDEPTROOMSAL00000001",
+              roomId: "01JTESTDEPTROOMSAL00000001",
+              name: saved ? newName : SALES.name,
+              visibility: "public",
+              departmentId: SALES.id,
+              departmentName: saved ? newName : SALES.name,
+              joined: true,
+            },
+          ],
+          nextCursor: null,
+        });
+      }),
+      http.patch("/api/admin/departments/:id", () => {
+        if (status === 409)
+          return HttpResponse.json(
+            { code: "CONFLICT", message: "テストの競合です" },
+            { status: 409 },
+          );
+        saved = true;
+        return HttpResponse.json({
+          id: SALES.id,
+          name: newName,
+          version: SALES.version + 1,
+          updatedAt: "2026-11-09T00:00:00.000Z",
+        });
+      }),
+    );
     const { user, client } = renderWithSidebar("/departments");
     expect(
-      await screen.findByText("参加中のチャンネルはありません"),
-    ).toBeTruthy();
-    const row = await screen.findByRole("row", {
-      name: new RegExp(SALES.name.replace(/[[\]]/g, "\\$&")),
-    });
-    await user.click(within(row).getByRole("button", { name: "名前を変更" }));
+      (await screen.findByRole("link", { name: SALES.name })).getAttribute(
+        "href",
+      ),
+    ).toBe(href);
+    const row = await screen.findByRole("row", { name: /\[UNIT_TEST\]営業/ });
+    await user.click(
+      within(row).getByRole("button", { name: "[UNIT_TEST]営業の名前を変更" }),
+    );
     const input = screen.getByRole("textbox", { name: "部署名" });
     await user.clear(input);
     await user.type(input, "[[UNIT_TEST]営業改");
     await user.click(screen.getByRole("button", { name: "保存" }));
-    expect(
-      await screen.findByRole("row", { name: /\[UNIT_TEST\]営業改/ }),
-    ).toBeTruthy();
-    // 成功後の取り直し（一覧の再取得）が終わり、進行中の取得が無くなるまで待ってから、回数が増えていないことを確かめる
-    await waitFor(() => {
+    if (status === 409) {
+      await screen.findByText("テストの競合です");
+      expect(
+        screen.getByRole("link", { name: SALES.name }).getAttribute("href"),
+      ).toBe(href);
+      expect(screen.queryByRole("link", { name: newName })).toBeNull();
+      expect(joinedRequests).toBe(1);
+    } else {
+      expect(
+        (await screen.findByRole("link", { name: newName })).getAttribute(
+          "href",
+        ),
+      ).toBe(href);
+      expect(screen.queryByRole("link", { name: SALES.name })).toBeNull();
+      await waitFor(() => expect(client.isFetching()).toBe(0));
       expect(departments.listCalls()).toBeGreaterThanOrEqual(2);
-      expect(client.isFetching()).toBe(0);
-    });
-    expect(channels.joinedRequests()).toHaveLength(1);
-  });
-});
+      expect(joinedRequests).toBeGreaterThanOrEqual(2);
+    }
+  },
+);

@@ -24,6 +24,8 @@ export const FOLDER_DEPARTMENT = {
   ownerDisplayName: FOLDER_OWNER.displayName,
   memberCount: 2,
   version: 1,
+  dedicatedChannelId: null,
+  announcementChannelId: null,
 };
 export const OTHER_FOLDER_DEPARTMENT = {
   ...FOLDER_DEPARTMENT,

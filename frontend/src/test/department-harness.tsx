@@ -7,8 +7,10 @@ import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, Route, Routes } from "react-router";
+import { DepartmentCreateForm } from "../features/departments/DepartmentCreateForm";
 import { authKeys } from "../features/auth/api/query-keys";
 import { ReauthProvider } from "../features/auth/ReauthProvider";
+import { DepartmentsPage } from "../pages/DepartmentsPage";
 import { TEST_USER } from "./auth-handlers";
 import { server } from "./server";
 
@@ -20,11 +22,14 @@ export type DepartmentItem = {
   ownerDisplayName: string;
   memberCount: number;
   version: number;
+  dedicatedChannelId: string | null;
+  announcementChannelId: string | null;
 };
 
 export type Candidate = {
   id: string;
   displayName: string;
+  loginId: string;
   departmentId: string | null;
   ownedDepartmentId: string | null;
   isGlobalAdmin: boolean;
@@ -33,6 +38,7 @@ export type Candidate = {
 export const ADMIN: Candidate = {
   id: "01JTESTDEPTADMIN0000000001",
   displayName: "テスト管理者",
+  loginId: "testuser_dept_admin",
   departmentId: "01JTESTDEPTHQ0000000000001",
   ownedDepartmentId: "01JTESTDEPTHQ0000000000001",
   isGlobalAdmin: true,
@@ -40,6 +46,7 @@ export const ADMIN: Candidate = {
 export const OWNER_SALES: Candidate = {
   id: "01JTESTDEPTOWNERS000000001",
   displayName: "テスト営業オーナー",
+  loginId: "testuser_dept_owner_sales",
   departmentId: "01JTESTDEPTSALES0000000001",
   ownedDepartmentId: "01JTESTDEPTSALES0000000001",
   isGlobalAdmin: false,
@@ -47,6 +54,7 @@ export const OWNER_SALES: Candidate = {
 export const MEMBER_SALES: Candidate = {
   id: "01JTESTDEPTMEMBERS00000001",
   displayName: "テスト営業メンバー",
+  loginId: "testuser_dept_member_sales",
   departmentId: "01JTESTDEPTSALES0000000001",
   ownedDepartmentId: null,
   isGlobalAdmin: false,
@@ -54,6 +62,7 @@ export const MEMBER_SALES: Candidate = {
 export const MEMBER_DEV: Candidate = {
   id: "01JTESTDEPTMEMBERD00000001",
   displayName: "テスト開発メンバー",
+  loginId: "testuser_dept_member_dev",
   departmentId: "01JTESTDEPTDEV00000000001",
   ownedDepartmentId: null,
   isGlobalAdmin: false,
@@ -68,6 +77,8 @@ export const HQ: DepartmentItem = {
   ownerDisplayName: ADMIN.displayName,
   memberCount: 1,
   version: 1,
+  dedicatedChannelId: "01JTESTDEPTROOMHQ000000001",
+  announcementChannelId: "01JTESTDEPTROOMHQ000000002",
 };
 export const SALES: DepartmentItem = {
   id: "01JTESTDEPTSALES0000000001",
@@ -77,6 +88,8 @@ export const SALES: DepartmentItem = {
   ownerDisplayName: OWNER_SALES.displayName,
   memberCount: 2,
   version: 3,
+  dedicatedChannelId: "01JTESTDEPTROOMSAL00000001",
+  announcementChannelId: "01JTESTDEPTROOMSAL00000002",
 };
 export const DEV: DepartmentItem = {
   id: "01JTESTDEPTDEV00000000001",
@@ -86,6 +99,8 @@ export const DEV: DepartmentItem = {
   ownerDisplayName: ADMIN.displayName,
   memberCount: 1,
   version: 1,
+  dedicatedChannelId: null,
+  announcementChannelId: null,
 };
 
 export const CONFLICT_MESSAGE =
@@ -93,22 +108,44 @@ export const CONFLICT_MESSAGE =
 
 export type Sent = { method: string; path: string; body: unknown };
 
+type Responses = {
+  list?: (
+    items: DepartmentItem[],
+    call: number,
+  ) => Response | Promise<Response>;
+  candidates?: (
+    items: Candidate[],
+    call: number,
+  ) => Response | Promise<Response>;
+  conflictAt?: number;
+};
+
 /** 一覧・候補・書き込みの架空の応答を入れる。sent に送った要求を記録する */
 export function respondDepartments(
   initial: DepartmentItem[] = [HQ, SALES, DEV],
   candidates: Candidate[] = ALL_CANDIDATES,
+  responses: Responses = {},
 ) {
   let items = [...initial];
   const sent: Sent[] = [];
   let listCalls = 0;
+  let candidateCalls = 0;
+  let changeCalls = 0;
   server.use(
     http.get("/api/admin/departments", () => {
       listCalls += 1;
-      return HttpResponse.json({ items, nextCursor: null });
+      return (
+        responses.list?.(items, listCalls) ??
+        HttpResponse.json({ items, nextCursor: null })
+      );
     }),
-    http.get("/api/admin/departments/owner-candidates", () =>
-      HttpResponse.json({ items: candidates, nextCursor: null }),
-    ),
+    http.get("/api/admin/departments/owner-candidates", () => {
+      candidateCalls += 1;
+      return (
+        responses.candidates?.(candidates, candidateCalls) ??
+        HttpResponse.json({ items: candidates, nextCursor: null })
+      );
+    }),
     http.post("/api/departments", async ({ request }) => {
       const body = (await request.json()) as Record<string, unknown>;
       sent.push({ method: "POST", path: "/api/departments", body });
@@ -121,6 +158,8 @@ export function respondDepartments(
         ownerDisplayName: owner.displayName,
         memberCount: owner.isGlobalAdmin ? 0 : 1,
         version: 1,
+        dedicatedChannelId: "01JTESTROOMNEW0000000000A1",
+        announcementChannelId: "01JTESTROOMNEW0000000000A2",
       };
       items = [...items, created];
       return HttpResponse.json(
@@ -129,8 +168,8 @@ export function respondDepartments(
           name: created.name,
           description: String(body.description ?? ""),
           ownerUserId: owner.id,
-          dedicatedChannelId: "01JTESTROOMNEW0000000000A1",
-          announcementChannelId: "01JTESTROOMNEW0000000000A2",
+          dedicatedChannelId: created.dedicatedChannelId,
+          announcementChannelId: created.announcementChannelId,
           version: 1,
           createdAt: "2026-11-09T00:00:00.000Z",
         },
@@ -168,6 +207,15 @@ export function respondDepartments(
         path: `/api/departments/${String(params.id)}/owner`,
         body,
       });
+      changeCalls += 1;
+      if (changeCalls === responses.conflictAt)
+        return HttpResponse.json(
+          {
+            code: "CONFLICT",
+            message: "ほかの人が先に変更しました。最新の内容を確かめてください",
+          },
+          { status: 409 },
+        );
       const owner = candidates.find((c) => c.id === body.ownerUserId);
       const successor = candidates.find(
         (c) => c.id === body.previousDepartmentSuccessorUserId,
@@ -201,6 +249,7 @@ export function respondDepartments(
   return {
     sent,
     listCalls: () => listCalls,
+    candidateCalls: () => candidateCalls,
   };
 }
 
@@ -271,4 +320,17 @@ export function renderDepartments(
     </QueryClientProvider>,
   );
   return { user, client, ...rendered };
+}
+
+export function renderDepartmentPages(
+  options: Parameters<typeof renderDepartments>[1],
+) {
+  return renderDepartments(
+    [
+      { path: "/departments", element: <DepartmentsPage /> },
+      { path: "/departments/new", element: <DepartmentCreateForm /> },
+      { path: "/channels/:id", element: <h1>専用チャンネルの詳細</h1> },
+    ],
+    options,
+  );
 }

@@ -464,6 +464,8 @@ describe("#196 GET /api/admin/departments（EP-2-03）", () => {
     const item = body.items.find((i) => i.id === deptB.id);
     expect(item).toBeDefined();
     expect(Object.keys(item ?? {}).sort()).toEqual([
+      "announcementChannelId",
+      "dedicatedChannelId",
       "id",
       "isActive",
       "memberCount",
@@ -484,6 +486,35 @@ describe("#196 GET /api/admin/departments（EP-2-03）", () => {
     expect(text).not.toContain("@example.com");
     expect(text).not.toContain("testuser_dept_");
     expect(text).not.toContain("v1:");
+  });
+
+  it("#462 AC-6: 部署ごとの専用・お知らせのチャンネルIDと、チャンネルのない部署のnullを返す", async () => {
+    const legacyId = testId("DEPTLEGACY");
+    const legacyName = `${TEST_TAG}旧部署`;
+    await env.DB.prepare(
+      `INSERT INTO departments (id, name, name_normalized, is_active, created_at, description, version, updated_at)
+       SELECT ?, ?, ?, is_active, created_at, description, version, updated_at FROM departments WHERE id = ?`,
+    )
+      .bind(legacyId, legacyName, legacyName.toLowerCase(), deptA.id)
+      .run();
+    const response = await request("GET", "/api/admin/departments", {
+      token: adminToken,
+    });
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      items: Record<string, unknown>[];
+    };
+    for (const { id, dedicatedChannelId, announcementChannelId } of [
+      deptA,
+      deptB,
+      deptC,
+      { id: legacyId, dedicatedChannelId: null, announcementChannelId: null },
+    ]) {
+      expect(body.items.find((item) => item.id === id)).toMatchObject({
+        dedicatedChannelId,
+        announcementChannelId,
+      });
+    }
   });
 
   it("#196 AC-4: limit で区切り、nextCursor で続きを重複なく取れる", async () => {
@@ -679,6 +710,93 @@ describe("#196 PATCH /api/admin/departments/:id（EP-2-23）", () => {
 
 describe("#196 PUT /api/departments/:id/owner（EP-0-21）", () => {
   const path = (id = deptB.id) => `/api/departments/${id}/owner`;
+
+  it.each([
+    ["所属が違う", () => deptC.id, false],
+    ["全体管理者かどうかが違う", () => deptB.id, true],
+  ])(
+    "#462 AC-2（D-4）: %sと409で何も変わらない",
+    async (_label, department, isGlobalAdmin) => {
+      const before = await departmentSnapshot();
+      const response = await request("PUT", path(), {
+        token: adminToken,
+        body: {
+          ownerUserId: memberB1,
+          version: 1,
+          expectedOwnerDepartmentId: department(),
+          expectedOwnerIsGlobalAdmin: isGlobalAdmin,
+        },
+      });
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({
+        code: "CONFLICT",
+        message:
+          "確認した後に、選んだ社員の所属または役割が変わりました。内容を確かめ直してください",
+      });
+      expect(await departmentSnapshot()).toEqual(before);
+    },
+  );
+
+  it.each([
+    ["所属だけ", { expectedOwnerDepartmentId: null }],
+    ["全体管理者かどうかだけ", { expectedOwnerIsGlobalAdmin: false }],
+  ])(
+    "#462 AC-2（D-4）: %sの指定は422で両方の項目を案内する",
+    async (_label, expected) => {
+      const before = await departmentSnapshot();
+      const response = await request("PUT", path(), {
+        token: adminToken,
+        body: { ownerUserId: memberB1, version: 1, ...expected },
+      });
+      expect(response.status).toBe(422);
+      expect(await response.json()).toMatchObject({
+        fields: ["expectedOwnerDepartmentId", "expectedOwnerIsGlobalAdmin"],
+      });
+      expect(await departmentSnapshot()).toEqual(before);
+    },
+  );
+
+  it("#462 AC-2（D-4）: 照合する部署IDがULIDでなければ422を返す", async () => {
+    const response = await request("PUT", path(), {
+      token: adminToken,
+      body: {
+        ownerUserId: memberB1,
+        version: 1,
+        expectedOwnerDepartmentId: "not-an-id",
+        expectedOwnerIsGlobalAdmin: false,
+      },
+    });
+    expect(response.status).toBe(422);
+    expect(await response.json()).toMatchObject({
+      fields: ["expectedOwnerDepartmentId"],
+    });
+  });
+
+  it.each([false, true])(
+    "#462 AC-2（D-4）: 所属なしが%sの社員に一致する照合値で交代できる",
+    async (unaffiliated) => {
+      const affiliation = unaffiliated ? null : deptB.id;
+      if (unaffiliated) {
+        await env.DB.prepare(
+          "UPDATE users SET department_id = NULL WHERE id = ?",
+        )
+          .bind(memberB1)
+          .run();
+      }
+      const response = await request("PUT", path(), {
+        token: adminToken,
+        body: {
+          ownerUserId: memberB1,
+          version: 1,
+          expectedOwnerDepartmentId: affiliation,
+          expectedOwnerIsGlobalAdmin: false,
+        },
+      });
+      expect(response.status).toBe(200);
+      expect(await ownersOf(deptB.id)).toEqual([memberB1]);
+      expect(await departmentOf(memberB1)).toBe(deptB.id);
+    },
+  );
 
   it("#196 AC-2（0-8 AC-4）: 一般社員を任命すると交代し、200 で最小限の項目を返す。前のオーナーは一般メンバー", async () => {
     const response = await request("PUT", path(), {
@@ -933,10 +1051,13 @@ describe("#196 GET /api/admin/departments/owner-candidates（S-5・計画レビ�
         "displayName",
         "id",
         "isGlobalAdmin",
+        "loginId",
         "ownedDepartmentId",
       ]);
+    expect(body.items.find((i) => i.id === memberB1)).toMatchObject({
+      loginId: "testuser_dept_b1",
+    });
     expect(text).not.toContain("@example.com");
-    expect(text).not.toContain("testuser_dept_");
     expect(text).not.toContain("v1:");
   });
 
@@ -952,6 +1073,30 @@ describe("#196 GET /api/admin/departments/owner-candidates（S-5・計画レビ�
     const body = (await response.json()) as { items: { id: string }[] };
     expect(body.items.map((i) => i.id)).toEqual([memberB1]);
   });
+
+  it.each([
+    ["一致する", "候".repeat(18), () => [memberB1]],
+    ["一致しない", "補".repeat(18), () => []],
+  ])(
+    "#462 D-3: 全角18文字の検索語に%s場合も200を返す",
+    async (_label, q, expectedIds) => {
+      await env.DB.prepare("UPDATE users SET display_name = ? WHERE id = ?")
+        .bind(`前${"候".repeat(18)}後`, memberB1)
+        .run();
+
+      const response = await request(
+        "GET",
+        `${base}?q=${encodeURIComponent(q)}`,
+        {
+          token: adminToken,
+        },
+      );
+
+      expect(response.status).toBe(200);
+      const body = (await response.json()) as { items: { id: string }[] };
+      expect(body.items.map((item) => item.id)).toEqual(expectedIds());
+    },
+  );
 
   it.each([
     ["0", 422],
