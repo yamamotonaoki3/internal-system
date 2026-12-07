@@ -197,6 +197,70 @@ async function askLeave() {
   });
 }
 
+it("#464 コードレビュー 重大1: 2回目の移動の描画が遅れても、送信中に止めた移動の確認は開かない", async () => {
+  let busy = true;
+  const deliverSecondBlock: (() => void)[] = [];
+  function BusyField() {
+    useLeaveGuard({
+      isDirty: true,
+      busy: () => busy,
+      onDiscard: () => undefined,
+      focus: () => undefined,
+    });
+    return null;
+  }
+  const router = createMemoryRouter([
+    {
+      path: "/",
+      element: (
+        <LeaveGuardProvider>
+          <BusyField />
+        </LeaveGuardProvider>
+      ),
+    },
+    { path: "/first", element: <p>最初の移動先</p> },
+    { path: "/second", element: <p>次の移動先</p> },
+  ]);
+  const subscribe = router.subscribe;
+  vi.spyOn(router, "subscribe").mockImplementation((listener) =>
+    subscribe((state, options) => {
+      const second = [...state.blockers.values()].some(
+        (blocker) =>
+          blocker.state === "blocked" &&
+          blocker.location.pathname === "/second",
+      );
+      if (second) deliverSecondBlock.push(() => listener(state, options));
+      else listener(state, options);
+    }),
+  );
+  render(<RouterProvider router={router} />);
+  const watched = watchDialogs();
+  try {
+    await act(async () => {
+      await router.navigate("/first");
+    });
+    // 最初の停止が描画されたまま、次の停止の判断だけを同期して進める。
+    act(() => {
+      void router.navigate("/second");
+    });
+    expect(deliverSecondBlock.length).toBeGreaterThan(0);
+    expect(dialog()).toBeNull();
+    busy = false;
+    await act(async () => {
+      for (const deliver of deliverSecondBlock) deliver();
+    });
+    await waitFor(() =>
+      expect(
+        [...router.state.blockers.values()].map(({ state }) => state),
+      ).toEqual(["unblocked"]),
+    );
+    expect(router.state.location.pathname).toBe("/");
+    expect(watched.seen.count).toBe(0);
+  } finally {
+    watched.stop();
+  }
+});
+
 it.each([true, false])(
   "#464 計画レビュー 重大1: busy で止めた移動を確認なしで取り消す（描画前に取り外す: %s）",
   async (unmountGuard) => {
@@ -268,7 +332,9 @@ it.each([true, false])(
         busy = true;
       }
       await act(async () => {
-        await router.navigate("/login");
+        await router.navigate("/login", {
+          state: { authLoginTransition: true },
+        });
       });
       expect(router.state.location.pathname).toBe("/login");
     } finally {

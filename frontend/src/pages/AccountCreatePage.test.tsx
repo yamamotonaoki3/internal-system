@@ -139,6 +139,7 @@ async function fillValidForm(user: ReturnType<typeof userEvent.setup>) {
 }
 
 const submitButton = () => screen.getByRole("button", { name: "登録する" });
+const logoutButton = () => screen.getByRole("button", { name: "ログアウト" });
 
 beforeEach(() => {
   window.localStorage.clear();
@@ -165,7 +166,10 @@ function DirtySibling() {
   return null;
 }
 
-function renderGuardedCreate(anotherDirtyForm = false) {
+function renderGuardedCreate(
+  anotherDirtyForm = false,
+  previousEntry: string | { pathname: string; state: unknown } = "/accounts",
+) {
   const client = createClient();
   const router = createMemoryRouter(
     [
@@ -186,7 +190,7 @@ function renderGuardedCreate(anotherDirtyForm = false) {
         ],
       },
     ],
-    { initialEntries: ["/accounts", CREATE_PATH] },
+    { initialEntries: [previousEntry, CREATE_PATH] },
   );
   const user = userEvent.setup();
   render(
@@ -261,6 +265,85 @@ function watchLogout() {
 }
 
 describe("#464 アカウントの個別発行", () => {
+  it("#464 コードレビュー 軽微7: 未入力で送信していなければ、確認なしでログアウトする", async () => {
+    const { user, router } = renderGuardedCreate();
+    const logout = watchLogout();
+    await screen.findByRole("textbox", { name: "社員ID" });
+    await user.click(logoutButton());
+    await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
+    expect(logout).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it.each(["リンク先", "履歴"])(
+    "#464 コードレビュー 重大2: 送信中は利用者が操作したログイン画面への移動（%s）を待たせる",
+    async (source) => {
+      const { router, user } = renderGuardedCreate(false, {
+        pathname: "/login",
+        state: { authLoginTransition: true },
+      });
+      const request = holdCreation();
+      await fillValidForm(user);
+      await user.click(submitButton());
+      await request.started;
+      try {
+        await act(async () => {
+          await router.navigate(source === "履歴" ? -1 : "/login");
+        });
+        expect(router.state.location.pathname).toBe(CREATE_PATH);
+        expect(screen.queryByRole("dialog")).toBeNull();
+      } finally {
+        request.respond(created());
+      }
+      expect(
+        await screen.findByRole("heading", { name: REGISTERED }),
+      ).toBeTruthy();
+      expect(router.state.location.pathname).toBe(CREATE_PATH);
+    },
+  );
+
+  it("#464 コードレビュー 重大4・軽微7: 成功の応答の形が不正なら結果の確認を案内し、その後は離脱を確認する", async () => {
+    const { router, user } = renderGuardedCreate();
+    const request = holdCreation();
+    const logout = watchLogout();
+    const guidance =
+      "登録できたか確かめられませんでした。一覧で確かめてください";
+    let atReport: boolean | undefined;
+    const report = vi
+      .spyOn(globalThis, "reportError")
+      .mockImplementation(() => {
+        atReport = screen.queryByText(guidance) !== null;
+        fireEvent.click(goElsewhere());
+        fireEvent.click(logoutButton());
+      });
+    try {
+      await fillValidForm(user);
+      await user.click(submitButton());
+      await request.started;
+      request.respond(
+        HttpResponse.json(
+          { loginId: VALID.loginId, initialPassword: TEST_INITIAL_PASSWORD },
+          { status: 201 },
+        ),
+      );
+      expect((await screen.findByRole("alert")).textContent).toBe(guidance);
+      expect(atReport).toBe(false);
+      expect(report).toHaveBeenCalledTimes(1);
+      expect(String(report.mock.calls[0]?.[0])).not.toContain(
+        TEST_INITIAL_PASSWORD,
+      );
+      expect(String(report.mock.calls[0]?.[0])).not.toContain(VALID.loginId);
+      expect(screen.queryByText(TEST_INITIAL_PASSWORD)).toBeNull();
+      expect(router.state.location.pathname).toBe(CREATE_PATH);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(logout).not.toHaveBeenCalled();
+      await user.click(logoutButton());
+      expect(await continueEditing()).toBeTruthy();
+    } finally {
+      report.mockRestore();
+    }
+  });
+
   it.each(["空", "入力後に空へ戻した"])(
     "#464 AC-1: %s フォームは確認なしで一覧へ戻る",
     async (kind) => {
@@ -526,8 +609,6 @@ describe("#464 アカウントの個別発行", () => {
 });
 
 describe("#464 計画レビュー 重大1: 送信中と離脱の境目", () => {
-  const logoutButton = () => screen.getByRole("button", { name: "ログアウト" });
-
   it.each(["空", "入力済み"])(
     "%s フォームの送信イベントの直後から、移動とログアウトを確認なしで止める",
     async (kind) => {
@@ -824,6 +905,40 @@ it("#464 計画レビュー 重大3: 部署を初回に取得できなければ�
   await user.click(screen.getByRole("button", { name: "再試行" }));
   expect(await screen.findByRole("option", { name: DEPT_A.name })).toBeTruthy();
   expect(calls).toBe(2);
+});
+
+it("#464 コードレビュー 重大3: 部署の再取得に失敗するとフォームを保ったまま再試行を案内する", async () => {
+  const { client, user } = renderGuardedCreate();
+  const request = holdCreation();
+  await fillValidForm(user);
+  await user.click(submitButton());
+  await request.started;
+  server.use(
+    http.get(
+      `${BASE}/department-options`,
+      () => new HttpResponse(null, { status: 503 }),
+    ),
+  );
+  try {
+    await act(async () => {
+      await client.refetchQueries({ queryKey: accountKeys.departmentOptions });
+    });
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "所属部署の候補を取得できませんでした",
+    );
+    expect(employeeId()).toHaveProperty("value", VALID.loginId);
+    expect(screen.getByRole("combobox", { name: "所属部署" })).toHaveProperty(
+      "value",
+      DEPT_A.id,
+    );
+    respondOptions();
+    await user.click(screen.getByRole("button", { name: "再試行" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(employeeId()).toHaveProperty("value", VALID.loginId);
+  } finally {
+    request.respond(created());
+  }
+  expect(await screen.findByRole("heading", { name: REGISTERED })).toBeTruthy();
 });
 
 describe("#199 アカウント登録（S-23）", () => {

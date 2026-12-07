@@ -234,4 +234,22 @@ describe("#464 AC-5: 初期パスワードのコピー", () => {
       write.mockRestore();
     }
   });
+
+  it("#464 コードレビュー 軽微5: 文字を選べなかった場合は手動で選ぶよう案内する", async () => {
+    const user = userEvent.setup();
+    const selection = vi.spyOn(window, "getSelection").mockReturnValue(null);
+    const write = vi
+      .spyOn(navigator.clipboard, "writeText")
+      .mockRejectedValue(new Error("書き込みが拒否されました"));
+    try {
+      renderNotice();
+      await user.click(copyButton());
+      expect((await screen.findByRole("alert")).textContent).toContain(
+        "初期パスワードの文字を手動で選んでください",
+      );
+    } finally {
+      selection.mockRestore();
+      write.mockRestore();
+    }
+  });
 });
