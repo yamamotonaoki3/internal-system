@@ -3,9 +3,18 @@
 // （main.tsx の 401 ハンドラが登録されていないテストでも移る）。mustChangePassword なら PasswordChangePending を出す。
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router";
+import {
+  createMemoryRouter,
+  MemoryRouter,
+  Outlet,
+  Route,
+  RouterProvider,
+  Routes,
+  useLocation,
+} from "react-router";
 import { describe, expect, it } from "vitest";
 import { respondLoggedIn, respondLoggedOut } from "../../../test/auth-handlers";
+import { LeaveGuardProvider, useLeaveGuard } from "../../leave-guard";
 import { RequireAuth } from "./RequireAuth";
 
 function CurrentPath() {
@@ -67,4 +76,49 @@ describe("#120 AC-1 RequireAuth", () => {
       expect(screen.getByTestId("path").textContent).toBe("/"),
     );
   });
+});
+
+it("#464 コードレビュー 重大2: セッション確認で失効が分かると、送信中の見張りがあってもログイン画面へ移る", async () => {
+  function PendingForm() {
+    useLeaveGuard({
+      isDirty: false,
+      busy: () => true,
+      onDiscard: () => undefined,
+      focus: () => undefined,
+    });
+    return null;
+  }
+  respondLoggedOut();
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const router = createMemoryRouter([
+    {
+      element: (
+        <LeaveGuardProvider>
+          <PendingForm />
+          <Outlet />
+        </LeaveGuardProvider>
+      ),
+      children: [
+        {
+          path: "/",
+          element: (
+            <RequireAuth>
+              <p>保護された中身</p>
+            </RequireAuth>
+          ),
+        },
+        { path: "/login", element: <p>ログイン画面</p> },
+      ],
+    },
+  ]);
+  render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+  expect(await screen.findByText("ログイン画面")).toBeTruthy();
+  expect(screen.queryByText("保護された中身")).toBeNull();
+  expect(screen.queryByRole("dialog")).toBeNull();
 });
