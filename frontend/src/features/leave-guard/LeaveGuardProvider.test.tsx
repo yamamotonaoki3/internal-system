@@ -197,6 +197,86 @@ async function askLeave() {
   });
 }
 
+it.each([true, false])(
+  "#464 計画レビュー 重大1: busy で止めた移動を確認なしで取り消す（描画前に取り外す: %s）",
+  async (unmountGuard) => {
+    let busy = true;
+    const discard = vi.fn();
+    function BusyField() {
+      useLeaveGuard({
+        isDirty: true,
+        busy: () => busy,
+        onDiscard: discard,
+        focus: () => undefined,
+      });
+      return <input aria-label="発行の入力欄" />;
+    }
+    function BusyPage() {
+      const [show, setShow] = useState(true);
+      return (
+        <>
+          <Link to="/b">テストの移動先</Link>
+          <button type="button" onClick={() => setShow(false)}>
+            入力欄を外す
+          </button>
+          {show && <BusyField />}
+          <Probe />
+        </>
+      );
+    }
+    const router = createMemoryRouter(
+      [
+        {
+          path: "/a",
+          element: (
+            <LeaveGuardProvider>
+              <BusyPage />
+            </LeaveGuardProvider>
+          ),
+        },
+        { path: "/b", element: <p>移動しました</p> },
+        { path: "/login", element: <p>ログイン画面</p> },
+      ],
+      { initialEntries: ["/a"] },
+    );
+    render(<RouterProvider router={router} />);
+    const watched = watchDialogs();
+    try {
+      await askLeave();
+      expect(results()).toBe("false");
+      await act(async () => {
+        fireEvent.click(screen.getByRole("link", { name: "テストの移動先" }));
+        busy = false;
+        if (unmountGuard) fireEvent.click(button("入力欄を外す"));
+      });
+      await waitFor(() =>
+        expect(
+          [...router.state.blockers.values()].every(
+            ({ state }) => state === "unblocked",
+          ),
+        ).toBe(true),
+      );
+      expect(router.state.location.pathname).toBe("/a");
+      expect(watched.seen.count).toBe(0);
+      expect(discard).not.toHaveBeenCalled();
+      if (!unmountGuard) {
+        fireEvent.click(screen.getByRole("link", { name: "テストの移動先" }));
+        expect(
+          await screen.findByRole("dialog", { name: DIALOG_NAME }),
+        ).toBeTruthy();
+        fireEvent.click(button("編集を続ける"));
+        busy = true;
+      }
+      await act(async () => {
+        await router.navigate("/login");
+      });
+      expect(router.state.location.pathname).toBe("/login");
+    } finally {
+      watched.stop();
+    }
+  },
+);
+
 describe("#239 AC-5 confirmLeave と hasChanges（提供元）", () => {
   it("#239 AC-4: 変更のある入力欄がないときは、確認を出さずに、すぐ離れてよい（true）を返す", async () => {
     renderProvider();

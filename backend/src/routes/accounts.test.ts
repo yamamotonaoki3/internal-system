@@ -546,6 +546,41 @@ describe(
       expect(text.toLowerCase()).not.toContain("testuser_acct_101@example.com");
     });
 
+    it.each([
+      [
+        "loginId",
+        {
+          loginId: "TESTUSER_ACCT_101",
+          email: "testuser_464_other@example.com",
+        },
+      ],
+      [
+        "email",
+        {
+          loginId: "testuser_464_other",
+          email: "TestUser_Acct_101@Example.COM",
+        },
+      ],
+    ] as const)(
+      "#464 AC-3: %s の重複は欄を返し、入力値と初期パスワードを含めず、DBを変えない",
+      async (field, overrides) => {
+        await createOk();
+        const before = await snapshot();
+        const res = await post(validBody(overrides));
+        const body = await res.text();
+        expect(res.status).toBe(409);
+        expect(JSON.parse(body)).toMatchObject({
+          code: "CONFLICT",
+          fields: [field],
+        });
+        expect(body.toLowerCase()).not.toContain(
+          overrides[field].toLowerCase(),
+        );
+        expect(body).not.toContain("initialPassword");
+        expect(await snapshot()).toEqual(before);
+      },
+    );
+
     it("#199 AC-2（V-01）: 無効化済みのアカウントのユーザーIDも409", async () => {
       await insertUser("testuser_acct_gone", departmentId, { isActive: false });
       const res = await post(

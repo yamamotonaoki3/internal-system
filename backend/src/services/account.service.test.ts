@@ -233,6 +233,38 @@ describe(
       },
     );
 
+    it.each([
+      ["login_id", "loginId", "そのユーザーIDはすでに使われています"],
+      ["email", "email", "そのメールアドレスはすでに使われています"],
+    ] as const)(
+      "#464 AC-3: %s の競合は欄の名前だけを追加し、文言と原因を保つ",
+      async (reason, field, userMessage) => {
+        const cause = new AccountConflictError(reason);
+        const { repository } = stub({
+          createAccount: vi.fn(async () => {
+            throw cause;
+          }),
+        } as Partial<AccountRepository>);
+        const service = createAccountService(
+          repository,
+          roles(ROLE_IDS.globalAdmin),
+        );
+        const error = await service
+          .create(actor, input, { piiKey: newPiiKey() })
+          .catch((error: unknown) => error);
+        expect(error).toMatchObject({
+          code: "CONFLICT",
+          status: 409,
+          userMessage,
+          details: { fields: [field] },
+          cause,
+        });
+        const serialized = JSON.stringify(error);
+        expect(serialized).not.toContain(input.loginId);
+        expect(serialized).not.toContain(input.email);
+      },
+    );
+
     it("#200 AC-1（Q-5・計画レビュー 応答コードの確定）: 全社連絡がないとき（CompanyGeneralChannelMissingError）は 503 SERVICE_UNAVAILABLE と決めた文言になり、原因を cause に残し、入力値を含めず、logger.error に記録する", async () => {
       const lines: string[] = [];
       const capture = (...args: unknown[]) => {
