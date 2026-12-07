@@ -1,4 +1,4 @@
-# アカウントの個別発行・一覧・無効化・再有効化・部署異動・退職処理の申請（Issue #199・#128・#463）
+# アカウントの個別発行・一覧・無効化・再有効化・部署異動・退職処理の申請（Issue #199・#128・#463・#464）
 
 ## 目的
 
@@ -42,7 +42,8 @@
 | `docs/api/openapi.json`、`backend/src/openapi.test.ts` | 発行・無効化・再有効化・異動のAPI仕様と実routeとの契約確認 |
 | `frontend/src/features/accounts/account-api.ts` | `fetchDepartmentOptions`・`fetchAdminAccounts`・`submitAccount`。応答はzodで検証する。#128で`deactivateAccount`・`reactivateAccount`・`transferAccount`を足した |
 | `frontend/src/features/accounts/query-keys.ts` | `accountKeys`（一覧・部署の候補）。`listOf` で条件ごとの一覧を識別する |
-| `frontend/src/features/accounts/AccountForm.tsx`、`schemas/account-form.ts` | 入力フォーム（react-hook-form）と入力チェック。`initialDisplayName`が本名から表示名の初期値を作る。422の`fields`を該当欄へ、409・403・503をフォーム全体の案内にする |
+| `frontend/src/features/accounts/AccountForm.tsx`、`schemas/account-form.ts` | 入力フォームと入力チェック。`initialDisplayName`が30文字以内の本名から表示名の初期値を作る。422と、社員ID・メールの重複を特定できた409は該当欄へ出す。#464で登録の試行と送信中の離脱を管理する |
+| `frontend/src/features/accounts/useOneTimeSecret.ts` | S-23 の完了を保持し、文書を離れるときに初期パスワードを同期して破棄する |
 | `frontend/src/features/accounts/AccountsList.tsx` | 確定した検索条件と一覧の読み込み・空・失敗・表示の状態、行の操作と完了の案内を管理する |
 | `frontend/src/features/accounts/useAdminAccounts.ts` | 条件ごとの一覧をカーソル順に取得し、使い終えた条件の取得とキャッシュを片付ける |
 | `frontend/src/features/accounts/AccountsFilterForm.tsx` | 検索語・部署・状態の入力を管理し、送信した時点の条件を一覧に渡す |
@@ -64,10 +65,18 @@
 4. `findActiveDepartment`で有効な所属部署を確かめる。無ければ422（`fields`は`departmentId`）
 5. 利用者IDを`newUlid`で先に作り、`generateInitialPassword`で初期パスワードを作る。`hashPassword`でハッシュ、`encryptLegalName`で本名を暗号化する
 6. `createAccount`が、利用者の追加・全社連絡と所属部署の専用チャンネルへの参加・監査ログ（`account.create`）を1つの`db.batch`で確定する。片方が失敗したらどちらも残らない
-7. 全社連絡がなければ503（上の節）。社員ID・メールの一意制約違反は`AccountConflictError`となり、Serviceが409`CONFLICT`にする。応答の文言は、どの項目かだけを伝え、重複した値は書かない
+7. 全社連絡がなければ503（上の節）。社員ID・メールの一意制約違反は`AccountConflictError`となり、Serviceが409`CONFLICT`にする。`fields` に理由に応じた `loginId` または `email` を1つ返す。応答に重複した値を含めない。両方が重なる場合は1つずつ案内される（#464、C-232）
 8. 201で、利用者の概要と`initialPassword`を返す
 
 一覧（`GET /api/admin/accounts`）は認可の後、社員IDの正規化値順のカーソルページング（`cursorQuerySchema`、OFFSETなし）で返す。部署の候補（`GET /api/admin/accounts/department-options`）は、有効な部署を名前順で返す。
+
+### S-23 の試行と完了（#464、C-232）
+
+- `AccountForm` は、検証より前に試行の番号を確定し、`pending` と文書の状態を記録する。`useLeaveGuard` は未入力のフォームでも `busy` の判定を受け付ける。送信の入口と同じ処理でも、アプリ内の移動・ログアウトを確認なしで待たせる。エラーの場合は表示が反映されたところ、成功の場合は完了の表示への切り替えで待ちが終わる。古い試行の終了では今の試行を解除しない
+- 検証の後、試行の番号が一致し、文書が有効な間だけ `submitAccount` を呼ぶ。`pagehide` とフォームの取り外しで文書の状態を同期して記録する。成功時は応答を受けた試行の状態にかかわらず一覧を無効化する。現在の試行は有効な文書で初期パスワードを表示し、文書を離れた場合は社員IDと再発行の案内だけを表示する。古い試行と外れたフォームの応答で表示を更新しない
+- `useOneTimeSecret` は `pagehide` の処理中に `flushSync` で初期パスワードを消す。タブを切り替えても表示は保つ。「続けて登録」は入力を初期化して社員IDにフォーカスし、「一覧へ戻る」は登録の案内を一覧に渡す。どちらも初期パスワードを捨てる
+- 候補を取得済みのときは、部署の再取得に失敗してもフォームを保つ。初回の取得に失敗したときは再試行を案内する。部署の有効性は登録時にもサーバーで確かめる
+- `/login` への移動は既存の除外に従う。送信中にそこでフォームが外れた場合、登録が成功していても初期パスワードを受け取るには再発行が必要になる。強制ログアウトとの区別は #469 で扱う
 
 ## API契約
 
@@ -394,6 +403,7 @@ batchの中身は、先頭の前提の確認の後に、申請の更新（作成
 - バックエンド（#147 147-C-2 案件の参加の記録）：`backend/src/db/account.repository.case-participation.db.test.ts`（無効化・AC-15・再有効化）、`account.repository.transfer.case-participation.db.test.ts`（異動）、`backend/src/services/account.case-handover.test.ts`（409 と判定の順）。詳細は[cases.md](cases.md)
 - バックエンド（#146 案件の作成申請の自動取消）：`backend/src/db/account.repository.case-request.db.test.ts`（無効化）、`account.repository.transfer.case-request.db.test.ts`（異動）。監査の`cancelledCaseRequestCount`と前提の崩れを確かめる（[case-requests.md](case-requests.md)）
 - フロントエンド：`frontend/src/pages/AccountsPage.test.tsx`、`AccountCreatePage.test.tsx`、`frontend/src/accounts-route.test.tsx`、`frontend/src/components/SelectField.test.tsx`、`frontend/src/features/accounts/account-lifecycle.test.tsx`（#128。ボタンの出し分け・一時パスワードの表示と消去）、`account-transfer.test.tsx`（#128。異動のダイアログ・再認証・エラー・完了のメッセージ）
+- #464 は `AccountCreatePage.test.tsx`、`account.leave-guard.test.tsx`、`useOneTimeSecret.test.tsx`、`LeaveGuardProvider.test.tsx`、`InitialPasswordNotice.test.tsx` と `e2e/accounts-create.spec.ts` で確かめる。実際の文書の復元は [M-464](../testing/bfcache.md#m-464-アカウントの個別発行) を参照
 - E2E：`e2e/accounts.spec.ts`（シードは`e2e/seeds/accounts.sql`・`accounts-cleanup.sql`）、`e2e/accounts-lifecycle.spec.ts`（#128。無効化・再有効化と異動の2本。シードは`e2e/seeds/accounts-lifecycle.sql`・`accounts-lifecycle-cleanup.sql`。[e2e.md](../testing/e2e.md)）
 - 一覧の検索と絞り込み（#463）：`accounts.search.test.ts`、`account.repository.search.db.test.ts`、`account.repository.explain.db.test.ts`、`account-search.test.tsx`、`account-row-actions.test.tsx`、`e2e/accounts-search.spec.ts`（幅 1280・375）
 - バックエンド（#128 退職処理の申請）：`backend/src/db/retirement-request.repository.db.test.ts`（作成・却下・取り下げのbatch・前提の崩れ・一意索引・一覧・通知の宛先）、`backend/src/db/account.repository.retirement.db.test.ts`（無効化との連動・異動では残る・監査の`retirementRequestId`）、`backend/src/services/retirement-request.service.test.ts`（判定の順・読み直し）、`backend/src/routes/retirement-requests.test.ts`（認可・再認証・応答・存在の非開示）、`backend/src/lib/notification-kinds.retirement-request.test.ts`（通知の種類）、`backend/src/routes/auth.test.ts`（セッション応答の`perm.workspace.manage`）、`backend/src/routes/users.test.ts`（`canRequestRetirement`）。共通のデータは`backend/test/retirement-request-fixtures.ts`。契約は`backend/src/openapi.test.ts`

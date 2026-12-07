@@ -1406,7 +1406,7 @@
             }
           },
           "409": {
-            "description": "ユーザーIDまたはメールアドレスが重複した（入力値は返さない）。加えて、画面の想定する利用者と Cookie のセッションの利用者が食い違うとき（要求ヘッダー X-Expected-User-Id。SESSION_USER_MISMATCH。共通の応答 SessionUserMismatch と同じ形で、Cache-Control: no-store）も 409 になる",
+            "description": "ユーザーIDまたはメールアドレスが重複した（CONFLICT）。見分けられた場合は fields に loginId または email を1つ返す（C-232）。入力値は返さない。画面の想定する利用者と Cookie のセッションの利用者が食い違うときも 409（要求ヘッダー X-Expected-User-Id。SESSION_USER_MISMATCH。共通の応答 SessionUserMismatch と同じ形で、Cache-Control: no-store）",
             "content": {
               "application/json": {
                 "schema": {
@@ -13893,7 +13893,7 @@
             "items": {
               "type": "string"
             },
-            "description": "入力が正しくない項目の名前（VALIDATION_ERROR のとき）。取引先の登録・名前の変更・コード変更の重複の 409（CONFLICT）では、見分けられた重複の欄の名前（C-217）。コード変更の禁止理由（予約コード・案件の参照・発行履歴）の 409 でもcodeを返す（C-218）"
+            "description": "入力が正しくない項目の名前（VALIDATION_ERROR のとき）。取引先の登録・名前の変更・コード変更（C-217）とアカウントの個別発行（C-232）の重複の 409（CONFLICT）では、見分けられた重複の欄の名前。コード変更の禁止理由（予約コード・案件の参照・発行履歴）の 409 でも code を返す（C-218）"
           }
         }
       },
