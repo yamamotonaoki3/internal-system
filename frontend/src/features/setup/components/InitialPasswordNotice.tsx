@@ -12,6 +12,16 @@ type InitialPasswordNoticeProps = {
   secondaryAction?: { label: string; onClick: () => void };
 };
 
+function selectPassword(element: HTMLElement): boolean {
+  const selection = window.getSelection();
+  if (selection === null) return false;
+  const range = document.createRange();
+  range.selectNodeContents(element);
+  selection.removeAllRanges();
+  selection.addRange(range);
+  return !selection.isCollapsed;
+}
+
 export function InitialPasswordNotice({
   loginId,
   initialPassword,
@@ -22,9 +32,9 @@ export function InitialPasswordNotice({
   const headingRef = useRef<HTMLHeadingElement>(null);
   const passwordRef = useRef<HTMLElement>(null);
   const copyVersion = useRef(0);
-  const [copyStatus, setCopyStatus] = useState<"copied" | "failed" | null>(
-    null,
-  );
+  const [copyStatus, setCopyStatus] = useState<
+    "copied" | "selected" | "manual" | null
+  >(null);
 
   // 表示が切り替わったことを、キーボード・読み上げの利用者に伝える
   useEffect(() => {
@@ -45,25 +55,18 @@ export function InitialPasswordNotice({
     const version = ++copyVersion.current;
     setCopyStatus(null);
 
-    function selectPassword(element: HTMLElement) {
-      const selection = window.getSelection();
-      if (selection !== null) {
-        const range = document.createRange();
-        range.selectNodeContents(element);
-        selection.removeAllRanges();
-        selection.addRange(range);
-      }
-      setCopyStatus("failed");
-    }
+    const showCopyFallback = () => {
+      setCopyStatus(selectPassword(passwordElement) ? "selected" : "manual");
+    };
 
     if (navigator.clipboard === undefined) {
-      selectPassword(passwordElement);
+      showCopyFallback();
       return;
     }
     try {
       await navigator.clipboard.writeText(initialPassword);
     } catch {
-      if (version === copyVersion.current) selectPassword(passwordElement);
+      if (version === copyVersion.current) showCopyFallback();
       return;
     }
     if (version === copyVersion.current) setCopyStatus("copied");
@@ -105,10 +108,12 @@ export function InitialPasswordNotice({
               コピーしました。
             </p>
           )}
-          {copyStatus === "failed" && (
+          {(copyStatus === "selected" || copyStatus === "manual") && (
             <p role="alert" className="mt-2 text-danger">
-              コピーできませんでした。選択した文字を Ctrl+C
-              でコピーしてください。
+              コピーできませんでした。
+              {copyStatus === "selected"
+                ? "選択した文字を Ctrl+C でコピーしてください。"
+                : "初期パスワードの文字を手動で選んでください。選んだ文字は Ctrl+C でコピーできます。"}
             </p>
           )}
           <p className="mt-2 mb-4 text-sm text-text-muted">

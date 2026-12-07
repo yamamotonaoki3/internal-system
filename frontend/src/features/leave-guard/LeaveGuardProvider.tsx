@@ -3,7 +3,9 @@
 // 確認の待ちは「離脱の確認（ブロッカーが止めた遷移）」と「ログアウトの確認」のどちらか1つだけで、ダイアログも1つだけ描く。
 import {
   useCallback,
+  useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -11,12 +13,14 @@ import {
 } from "react";
 import {
   createPath,
+  UNSAFE_DataRouterContext,
   useBlocker,
   useLocation,
   type Blocker,
   type BlockerFunction,
   type Location,
 } from "react-router";
+import { isAuthLoginTransition } from "../auth/login-transition";
 import { LeaveConfirmDialog } from "./components/LeaveConfirmDialog";
 import {
   LeaveGuardContext,
@@ -45,8 +49,29 @@ type QueryNavigationOpener = {
   element: HTMLElement;
 };
 
-// ログアウトの 401（自動）と、確認を済ませた手動ログアウトの移動先。ここへの移動では止めない（下書きは残す）
-const LOGIN_PATH = "/login";
+type Blocked = Extract<Blocker, { state: "blocked" }>;
+type StopReason =
+  | { kind: "busy" }
+  | { kind: "dirty"; guards: Set<Guard>; opener: Element | null };
+
+function createStopReasons() {
+  const decisions = new WeakMap<Blocked, StopReason>();
+  let pending: { destinationKey: string; reason: StopReason } | null = null;
+  return {
+    decide(destinationKey: string, reason: StopReason) {
+      pending = { destinationKey, reason };
+    },
+    capture(blocker: Blocker) {
+      if (blocker.state !== "blocked" || pending === null) return;
+      if (blocker.location.key !== pending.destinationKey) return;
+      decisions.set(blocker, pending.reason);
+      pending = null;
+    },
+    get(blocker: Blocker) {
+      return blocker.state === "blocked" ? decisions.get(blocker) : undefined;
+    },
+  };
+}
 
 const isDirtyGuard = (guard: Guard) => guard.isDirty !== false;
 const isBusyGuard = (guard: Guard) => guard.busy?.() === true;
@@ -62,15 +87,14 @@ function currentHistoryKey(): string | undefined {
 
 export function LeaveGuardProvider({ children }: { children: ReactNode }) {
   const guards = useRef(new Set<Guard>());
-  const [guardCount, setGuardCount] = useState(0);
-  const blockedGuards = useRef(new Set<Guard>());
-  const [blockedGuardCount, setBlockedGuardCount] = useState(0);
-  const [busyBlockKey, setBusyBlockKey] = useState<string | null>(null);
+  const [dirtyGuards, setDirtyGuards] = useState<ReadonlySet<Guard>>(
+    () => new Set(),
+  );
+  const [stopReasons] = useState(createStopReasons);
+  const router = useContext(UNSAFE_DataRouterContext)?.router;
   const location = useLocation();
   const logoutWait = useRef<ConfirmationWait | null>(null);
   const [logoutWaiting, setLogoutWaiting] = useState(false);
-  // 遷移を止めたときにフォーカスのあった要素。留まるときの復帰や、移動先への引き継ぎに使う
-  const opener = useRef<Element | null>(null);
   const queryNavigationOpener = useRef<QueryNavigationOpener | null>(null);
   const afterClose = useRef<(() => void) | null>(null);
   // proceed・reset を呼んだ後、描画に反映されるまでの間は、もう一度呼ばない（素早い2回押し）
@@ -78,14 +102,13 @@ export function LeaveGuardProvider({ children }: { children: ReactNode }) {
   const settledBlocker = useRef<Blocker | null>(null);
 
   const shouldBlock = useCallback<BlockerFunction>(
-    ({ currentLocation, nextLocation }) => {
-      if (nextLocation.pathname === LOGIN_PATH) return false;
+    (transition) => {
+      if (isAuthLoginTransition(transition)) return false;
+      const { currentLocation, nextLocation } = transition;
       const registered = [...guards.current];
       if (registered.some(isBusyGuard)) {
         // 試行が終わって見張りが外れても、この移動は取り消す。
-        setBusyBlockKey(nextLocation.key);
-        blockedGuards.current.clear();
-        setBlockedGuardCount(0);
+        stopReasons.decide(nextLocation.key, { kind: "busy" });
         queryNavigationOpener.current = null;
         return true;
       }
@@ -102,18 +125,30 @@ export function LeaveGuardProvider({ children }: { children: ReactNode }) {
             ),
       );
       if (targets.size === 0) return false;
-      setBusyBlockKey(null);
       queryNavigationOpener.current = null;
-      blockedGuards.current = targets;
-      setBlockedGuardCount(targets.size);
-      opener.current = document.activeElement;
+      stopReasons.decide(nextLocation.key, {
+        kind: "dirty",
+        guards: targets,
+        opener: document.activeElement,
+      });
       return true;
     },
-    [],
+    [stopReasons],
+  );
+  // 各遷移の判断を、ルーターが作る個別の blocker に描画より先に結び付ける。
+  // 履歴の同じ項目へ戻る操作を繰り返すと、移動先のキーだけでは遷移を区別できない。
+  useLayoutEffect(
+    () =>
+      router?.subscribe(({ blockers }) => {
+        for (const stopped of blockers.values()) stopReasons.capture(stopped);
+      }),
+    [router, stopReasons],
   );
   const blocker = useBlocker(shouldBlock);
-  const blockedWhileBusy =
-    blocker.state === "blocked" && blocker.location.key === busyBlockKey;
+  const stopReason = stopReasons.get(blocker);
+  const hasBlockedChanges =
+    stopReason?.kind === "dirty" &&
+    [...stopReason.guards].some((guard) => dirtyGuards.has(guard));
 
   const blockerRef = useRef(blocker);
   const locationKeyRef = useRef(location.key);
@@ -128,19 +163,28 @@ export function LeaveGuardProvider({ children }: { children: ReactNode }) {
   // 戻る（POP）で止めた直後は、ルーターが履歴を元の位置へ戻すまで、履歴が戻り先（blocker.location.key）にある。
   // ルーターはその間も blocked なので、これも許す。push で止めたときの blocker.location.key は履歴にないキーで、401 の /login のキーとも違うため、競合の防止は保たれる。
   // 履歴が使えない環境（memory router）では、最新の描画の blocker だけで判断する
-  const canSettleBlocker = useCallback((): Blocker | null => {
-    const latest = blockerRef.current;
-    if (latest.state !== "blocked" || latest === settledBlocker.current)
-      return null;
-    const key = currentHistoryKey();
-    if (
-      key !== undefined &&
-      key !== locationKeyRef.current &&
-      key !== latest.location.key
-    )
-      return null;
-    return latest;
-  }, []);
+  const canSettleBlocker = useCallback(
+    (expected: Blocker): Blocked | null => {
+      const latest = blockerRef.current;
+      if (
+        latest !== expected ||
+        latest.state !== "blocked" ||
+        latest === settledBlocker.current ||
+        ![...(router?.state.blockers.values() ?? [])].includes(latest)
+      ) {
+        return null;
+      }
+      const key = currentHistoryKey();
+      if (
+        key !== undefined &&
+        key !== locationKeyRef.current &&
+        key !== latest.location.key
+      )
+        return null;
+      return latest;
+    },
+    [router],
+  );
 
   const focusFirstGuard = useCallback(
     () => [...guards.current].find(isDirtyGuard)?.focus(),
@@ -148,27 +192,30 @@ export function LeaveGuardProvider({ children }: { children: ReactNode }) {
   );
 
   // 確認を閉じた後、遷移を始めた要素（なければ入力欄）へフォーカスを戻すよう予約する
-  const restoreFocusToOpener = useCallback(() => {
-    const target = opener.current;
-    afterClose.current = () => {
-      if (isFocusable(target)) target.focus();
-      else focusFirstGuard();
-    };
-  }, [focusFirstGuard]);
+  const restoreFocusToOpener = useCallback(
+    (target: Element | null) => {
+      afterClose.current = () => {
+        if (isFocusable(target)) target.focus();
+        else focusFirstGuard();
+      };
+    },
+    [focusFirstGuard],
+  );
 
   const settleBlocker = useCallback(
-    (action: "proceed" | "reset" | "discard") => {
-      const latest = canSettleBlocker();
-      if (latest === null || latest.state !== "blocked") return false;
+    (expected: Blocker, action: "proceed" | "reset" | "discard") => {
+      const latest = canSettleBlocker(expected);
+      if (latest === null) return false;
       settledBlocker.current = latest;
-      if (action === "reset" || latest.location.key === busyBlockKey) {
+      const reason = stopReasons.get(latest);
+      if (action === "reset" || reason?.kind !== "dirty") {
         latest.reset();
         return true;
       }
       const queryChanged =
         latest.location.pathname === location.pathname &&
         latest.location.search !== location.search;
-      const target = opener.current;
+      const target = reason.opener;
       if (queryChanged && isFocusable(target)) {
         // PUSH の再開時はルーターが新しいキーを作るので、移動先の URL で照合する。
         queryNavigationOpener.current = {
@@ -178,16 +225,17 @@ export function LeaveGuardProvider({ children }: { children: ReactNode }) {
         };
       }
       if (action === "discard") {
-        for (const guard of [...blockedGuards.current]) guard.discard();
+        for (const guard of reason.guards)
+          if (guards.current.has(guard)) guard.discard();
       }
       latest.proceed();
       // 同じ画面内の移動では、移動先が決めた初期フォーカスを保つ。
-      if (action === "proceed" && !queryChanged) restoreFocusToOpener();
+      if (action === "proceed" && !queryChanged) restoreFocusToOpener(target);
       return true;
     },
     [
       canSettleBlocker,
-      busyBlockKey,
+      stopReasons,
       location.key,
       location.pathname,
       location.search,
@@ -217,12 +265,12 @@ export function LeaveGuardProvider({ children }: { children: ReactNode }) {
 
   const register = useCallback((guard: Guard) => {
     guards.current.add(guard);
-    setGuardCount([...guards.current].filter(isDirtyGuard).length);
+    const updateDirtyGuards = () =>
+      setDirtyGuards(new Set([...guards.current].filter(isDirtyGuard)));
+    updateDirtyGuards();
     return () => {
       guards.current.delete(guard);
-      setGuardCount([...guards.current].filter(isDirtyGuard).length);
-      if (blockedGuards.current.delete(guard))
-        setBlockedGuardCount(blockedGuards.current.size);
+      updateDirtyGuards();
     };
   }, []);
 
@@ -267,36 +315,28 @@ export function LeaveGuardProvider({ children }: { children: ReactNode }) {
 
   // 失う下書きがなくなったら、そのままログアウトを進める
   useEffect(() => {
-    if (guardCount === 0) settleLogout(true);
-  }, [guardCount, settleLogout]);
+    if (dirtyGuards.size === 0) settleLogout(true);
+  }, [dirtyGuards, settleLogout]);
 
   // blocked の blocker にだけ proceed・reset ができる（unblocked に呼ぶと React Router が例外を投げる）。
   // 描画の後に別の遷移（401 の /login）が済んで unblocked に戻っていることがあるため、次のタスクまで待ち、
   // その間に再描画されたら取り消し（effect の後始末）、実行の直前にも最新の状態を確かめる
   useEffect(() => {
-    const keepBlockedOnly =
-      blockedWhileBusy || blockedGuardCount === 0 || logoutWaiting;
-    if (!keepBlockedOnly || blocker.state !== "blocked") return;
+    if (blocker.state !== "blocked" || (hasBlockedChanges && !logoutWaiting))
+      return;
     const timer = setTimeout(() => {
-      if (blockedWhileBusy || logoutWait.current !== null) {
+      if (stopReason?.kind !== "dirty" || logoutWait.current !== null) {
         // ログアウトの確認を優先する。戻る等で止めた遷移は取り消して、確認を重ねない
-        settleBlocker("reset");
+        settleBlocker(blocker, "reset");
         return;
       }
       // 離脱の確認の表示中に見張りがなくなった。失う入力がないので、確認を閉じて遷移を進める
-      settleBlocker("proceed");
+      settleBlocker(blocker, "proceed");
     }, 0);
     return () => clearTimeout(timer);
-  }, [
-    blockedWhileBusy,
-    blockedGuardCount,
-    logoutWaiting,
-    blocker,
-    settleBlocker,
-  ]);
+  }, [hasBlockedChanges, stopReason, logoutWaiting, blocker, settleBlocker]);
 
-  const open =
-    logoutWaiting || (blocker.state === "blocked" && !blockedWhileBusy);
+  const open = logoutWaiting || stopReason?.kind === "dirty";
   useEffect(() => {
     if (open) return;
     const restore = afterClose.current;
@@ -310,7 +350,8 @@ export function LeaveGuardProvider({ children }: { children: ReactNode }) {
       settleLogout(false);
       return;
     }
-    if (settleBlocker("reset")) restoreFocusToOpener();
+    if (stopReason?.kind === "dirty" && settleBlocker(blocker, "reset"))
+      restoreFocusToOpener(stopReason.opener);
   };
 
   const discard = () => {
@@ -319,7 +360,7 @@ export function LeaveGuardProvider({ children }: { children: ReactNode }) {
       settleLogout(true);
       return;
     }
-    settleBlocker("discard");
+    if (stopReason?.kind === "dirty") settleBlocker(blocker, "discard");
   };
 
   const value = useMemo<LeaveGuardContextValue>(

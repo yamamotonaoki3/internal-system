@@ -197,6 +197,14 @@ export function AccountForm({
         });
         completed = true;
       })(event);
+    } catch {
+      if (currentAttempt(id) !== null) {
+        setError("root.server", {
+          message: "登録できたか確かめられませんでした。一覧で確かめてください",
+        });
+      }
+      // 例外には初期パスワードや個人情報が含まれ得るので、値や原因を渡さずに報告する。
+      reportError(new Error("アカウントの登録結果を処理できませんでした"));
     } finally {
       // handleSubmit のエラー反映を待つ。成功の場合はフォームの取り外しまで待たせる。
       if (!completed && currentAttempt(id) !== null)

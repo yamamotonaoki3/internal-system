@@ -32,6 +32,7 @@ import {
   verifyBySummaryFetch,
 } from "./features/cases";
 import { createUnauthenticatedHandler } from "./features/auth/unauthenticated-handler";
+import { authLoginState } from "./features/auth/login-transition";
 import {
   openDraftStorage,
   purgeExpiredDraftsOnStartup,
@@ -66,7 +67,7 @@ purgeExpiredDraftsOnStartup(openDraftStorage(), Date.now());
 setUnauthenticatedHandler(
   createUnauthenticatedHandler({
     queryClient,
-    navigate: (to) => void router.navigate(to),
+    navigate: (to) => void router.navigate(to, { state: authLoginState }),
     currentPath: () => window.location.pathname,
   }),
 );

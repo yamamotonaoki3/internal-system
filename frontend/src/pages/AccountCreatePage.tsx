@@ -41,27 +41,34 @@ export function AccountCreatePage() {
             void navigate("/accounts", { state: { registered: true } });
           }}
         />
-      ) : departments.isPending ? (
-        <p role="status">読み込み中です</p>
-      ) : departments.data === undefined ? (
-        <Alert tone="error" role="alert">
-          <p className="mb-3">所属部署の候補を取得できませんでした。</p>
-          <Button
-            variant="secondary"
-            onClick={() => void departments.refetch()}
-          >
-            再試行
-          </Button>
-        </Alert>
       ) : (
-        <AccountForm
-          departments={departments.data}
-          focusOnMount={focusOnMount}
-          onIssued={() =>
-            void queryClient.invalidateQueries({ queryKey: accountKeys.list })
-          }
-          onRegistered={show}
-        />
+        <>
+          {departments.isPending && <p role="status">読み込み中です</p>}
+          {departments.isError && (
+            <Alert className="mb-4" tone="error" role="alert">
+              <p className="mb-3">所属部署の候補を取得できませんでした。</p>
+              <Button
+                variant="secondary"
+                disabled={departments.isFetching}
+                onClick={() => void departments.refetch()}
+              >
+                再試行
+              </Button>
+            </Alert>
+          )}
+          {departments.data !== undefined && (
+            <AccountForm
+              departments={departments.data}
+              focusOnMount={focusOnMount}
+              onIssued={() =>
+                void queryClient.invalidateQueries({
+                  queryKey: accountKeys.list,
+                })
+              }
+              onRegistered={show}
+            />
+          )}
+        </>
       )}
     </section>
   );
