@@ -7,7 +7,7 @@
 // 既存の e2e/case-access-loss-reload.spec.ts に任せ、重ねない。
 // 「概要を取得していない」前提は、案件の GET（/api/cases/:caseId と、その下）を page.route で記録し、資格を失う前に0回であることで確かめる。
 // 「文書が置き換わった」ことは、既存の E2E と同じく、window の目印が消え、ナビゲーションの種類が reload であることで確かめる。
-// 2件目の観測の仕組みは e2e/case-access-loss-cross-tab.spec.ts と同じ（起動の前の見張り・自分の検出の保留・区間の中の概要の GET の数）。
+// 概要の GET は、1件目は削除操作の直前から、2件目は合図を受けてから、いずれも元の文書内で数える（#470）。
 // 時計（page.clock）・固定の待ち・toPass・条件つきの分岐は使わない。
 // 前提：e2e/seeds/case-access-loss-outside-view.sql（[E2E_TEST]部署339・e2euser_outv_a・e2euser_outv_b・取引先 QKQ・案件2件と、各部屋のスレッド）。
 //   後始末は e2e/seeds/case-access-loss-outside-view-cleanup.sql（識別子だけ。残数 0 を確かめる）。
@@ -15,11 +15,15 @@
 import { execFile } from "node:child_process";
 import type { Browser, BrowserContext, Page, Route } from "@playwright/test";
 import { expect, test } from "./console-guard";
+import {
+  beginCaseAccessLossObservation,
+  installCaseAccessLossObservation,
+  readCaseAccessLossObservation,
+} from "./support/case-access-loss-observation";
 
 const ORIGIN = "http://localhost:5173";
 const PASSWORD = "TestPass123!";
 const NAME_A = "E2E画面外A";
-const CHANNEL = "internal-system:access-loss:v1";
 const CASES = {
   o1: {
     id: "01JTE2E00000000000V0011339",
@@ -45,8 +49,6 @@ const LOST_TEXT =
   "この案件を表示できなくなったため、画面を読み込み直しました。保存していない入力は消えています。";
 /** スレッド一覧の定期の取得（2秒ごと）と確かめの後、読み込み直しが済むまでの余裕 */
 const RELOAD_TIMEOUT_MS = 20_000;
-/** 見張りが記録する sessionStorage のキー（テスト専用。e2e339:） */
-const HINT_KEY = "e2e339:hint-received-at";
 
 function seedFile(
   file:
@@ -136,51 +138,18 @@ async function login(browser: Browser, loginId: string): Promise<Signed> {
   return { context, page, errors };
 }
 
-/** A の別のページ（同じコンテキスト）。アプリの起動の前に、合図の見張りを登録する */
-async function openWatchedPage(): Promise<Page> {
-  const page = await a.context.newPage();
-  watch(page, a.errors);
-  await page.addInitScript(
-    ({ channel, key }) => {
-      const watcher = new BroadcastChannel(channel);
-      watcher.addEventListener("message", () => {
-        if (window.sessionStorage.getItem(key) === null)
-          window.sessionStorage.setItem(key, String(Date.now()));
-      });
-    },
-    { channel: CHANNEL, key: HINT_KEY },
-  );
-  return page;
-}
-
-async function hintReceivedAt(page: Page): Promise<number | null> {
-  const value = await page.evaluate(
-    (key) => window.sessionStorage.getItem(key),
-    HINT_KEY,
-  );
-  return value === null ? null : Number(value);
-}
-
-/**
- * その案件の GET（概要 /api/cases/:caseId と、その下の詳細・TODO・添付など）の始まった時刻と URL を記録する。
- * 概要だけの時刻は summaryAt に分けて持つ
- */
+/** 概要未取得の前提を確かめるため、その案件の下の詳細・TODO・添付なども含めて GET を記録する。 */
 async function recordCaseRequests(page: Page, caseId: string) {
-  const any: string[] = [];
-  const summaryAt: number[] = [];
+  const requests: string[] = [];
   await page.route(
     new RegExp(`/api/cases/${caseId}([/?]|$)`),
     async (route) => {
       const request = route.request();
-      if (request.method() === "GET") {
-        any.push(request.url());
-        if (new URL(request.url()).pathname === `/api/cases/${caseId}`)
-          summaryAt.push(Date.now());
-      }
+      if (request.method() === "GET") requests.push(request.url());
       await route.fallback();
     },
   );
-  return { any, summaryAt };
+  return requests;
 }
 
 /** S-35 で、案件の部屋のスレッドを開き、返信の取得が 200 で済んだこと（スレッドの実績）を確かめる */
@@ -221,14 +190,6 @@ async function holdOwnDetection(page: Page, caseItem: CaseItem) {
   await page.route(`**/api/messages/${caseItem.parent}/replies**`, hold);
   await page.route(`**/api/rooms/${caseItem.room}/messages**`, hold);
   return release;
-}
-
-function recordNavigations(page: Page): number[] {
-  const at: number[] = [];
-  page.on("framenavigated", (frame) => {
-    if (frame === page.mainFrame()) at.push(Date.now());
-  });
-  return at;
 }
 
 async function documentState(page: Page) {
@@ -294,23 +255,24 @@ test("#339 AC-1: 概要未取得のS-35で資格を失うと文書が置き換�
   const page = a.page;
   // 記録は、S-35 を開く前から始める（この文書で、案件を一度も取得していないことを確かめるため）
   const caseRequests = await recordCaseRequests(page, caseItem.id);
+  await installCaseAccessLossObservation(page, {
+    caseId: caseItem.id,
+    beginOnHint: false,
+    includeQuery: true,
+  });
   await openThreadOnS35(page, caseItem);
-  expect(caseRequests.any).toEqual([]);
-  const navigations = recordNavigations(page);
+  expect(caseRequests).toEqual([]);
+  expect((await readCaseAccessLossObservation(page)).summaryGets).toBe(0);
   await placeMarker(page);
   const reloaded = page.waitForEvent("load", { timeout: RELOAD_TIMEOUT_MS });
 
-  const removalStartedAt = Date.now();
+  await beginCaseAccessLossObservation(page);
   await removeA(b.page, caseItem);
 
   await reloaded;
   // AC-1「資格の確認が走る」：外した後、文書が替わる前に、この文書から概要の GET が出た（回数の網羅は単体に任せる）
-  const replacedAt = navigations.find((at) => at >= removalStartedAt);
-  expect(replacedAt).toBeDefined();
   expect(
-    caseRequests.summaryAt.filter(
-      (at) => at >= removalStartedAt && at < (replacedAt ?? -Infinity),
-    ).length,
+    (await readCaseAccessLossObservation(page)).summaryGets,
   ).toBeGreaterThanOrEqual(1);
   expect(await documentState(page)).toEqual({ type: "reload", marker: null });
   await expect(page.getByText(LOST_TEXT, { exact: true })).toHaveCount(1);
@@ -324,15 +286,19 @@ test("#339 AC-1: 概要未取得のS-35で資格を失うと文書が置き換�
 test("#339 AC-1: 概要未取得でもスレッドの実績がある別タブは合図から文書を置き換える", async () => {
   const caseItem = CASES.o2;
   const tab1 = a.page;
-  const tab2 = await openWatchedPage();
+  const tab2 = await a.context.newPage();
   extraPages.push(tab2);
+  watch(tab2, a.errors);
+  await installCaseAccessLossObservation(tab2, {
+    caseId: caseItem.id,
+    includeQuery: true,
+  });
 
   // タブ2：S-35 で案件のスレッドだけを取得する（概要は取得しない）
   const caseRequests = await recordCaseRequests(tab2, caseItem.id);
   await openThreadOnS35(tab2, caseItem);
-  expect(caseRequests.any).toEqual([]);
+  expect(caseRequests).toEqual([]);
   const releaseOwn = await holdOwnDetection(tab2, caseItem);
-  const navigations = recordNavigations(tab2);
   await placeMarker(tab2);
   // タブ1：同じ案件の S-17。観測の区間の前に前面にし、以後タブ2を前面にしない・操作しない
   await tab1.goto(`/cases/${caseItem.id}`);
@@ -340,7 +306,10 @@ test("#339 AC-1: 概要未取得でもスレッドの実績がある別タブは
     tab1.getByRole("main").getByText(caseItem.description, { exact: true }),
   ).toBeVisible();
   await tab1.bringToFront();
-  expect(await hintReceivedAt(tab2)).toBeNull();
+  expect(await readCaseAccessLossObservation(tab2)).toEqual({
+    received: false,
+    summaryGets: 0,
+  });
   const tab1Reloaded = tab1.waitForEvent("load", {
     timeout: RELOAD_TIMEOUT_MS,
   });
@@ -355,15 +324,10 @@ test("#339 AC-1: 概要未取得でもスレッドの実績がある別タブは
   await tab2Reloaded;
   releaseOwn.fire();
 
-  const receivedAt = await hintReceivedAt(tab2);
-  expect(receivedAt).not.toBeNull();
-  const replacedAt = navigations.find((at) => at >= (receivedAt ?? Infinity));
-  expect(replacedAt).toBeDefined();
-  // 合図を受けた後、文書が替わる前に、タブ2の概要の GET が1回あった（合図から確かめて読み込み直した）
-  const inWindow = caseRequests.summaryAt.filter(
-    (at) => at >= (receivedAt ?? Infinity) && at < (replacedAt ?? -Infinity),
-  );
-  expect(inWindow).toHaveLength(1);
+  expect(await readCaseAccessLossObservation(tab2)).toEqual({
+    received: true,
+    summaryGets: 1,
+  });
   expect(await documentState(tab2)).toEqual({ type: "reload", marker: null });
   await expect(tab2.getByText(LOST_TEXT, { exact: true })).toHaveCount(1);
   expect(a.errors).toEqual([]);

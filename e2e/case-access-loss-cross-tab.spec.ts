@@ -20,11 +20,15 @@
 import { execFile } from "node:child_process";
 import type { Browser, BrowserContext, Page, Route } from "@playwright/test";
 import { expect, test } from "./console-guard";
+import {
+  ACCESS_LOSS_HINT_KEY,
+  installCaseAccessLossObservation,
+  readCaseAccessLossObservation,
+} from "./support/case-access-loss-observation";
 
 const ORIGIN = "http://localhost:5173";
 const PASSWORD = "TestPass123!";
 const NAME_A = "E2E別タブA";
-const CHANNEL = "internal-system:access-loss:v1";
 const CASES = {
   e1: {
     id: "01JTE2E00000000000X0011341",
@@ -44,8 +48,6 @@ const LOST_TEXT =
   "この案件を表示できなくなったため、画面を読み込み直しました。保存していない入力は消えています。";
 /** タブ1の自動の更新（2秒ごと）と概要の取り直しの後、読み込み直しが済むまでの余裕 */
 const RELOAD_TIMEOUT_MS = 20_000;
-const HINT_KEY = "e2e341:hint-received";
-const SUMMARY_GETS_KEY = "e2e341:summary-gets-after-hint";
 
 function seedFile(
   file:
@@ -138,102 +140,11 @@ async function openWatchedPage(
 ): Promise<Page> {
   const page = await a.context.newPage();
   watch(page, a.errors);
-  await page.addInitScript(
-    ({ channel, hintKey, summaryGetsKey, summaryPath, hideFromApp }) => {
-      if (window !== window.top) return;
-
-      let received = false;
-      const watcher = new BroadcastChannel(channel);
-      watcher.addEventListener("message", () => {
-        received = true;
-        window.sessionStorage.setItem(hintKey, "true");
-      });
-
-      if (hideFromApp)
-        Object.defineProperty(window, "BroadcastChannel", {
-          configurable: true,
-          writable: true,
-          value: undefined,
-        });
-
-      // 最初の文書でだけ記録する。読み込み直した文書の初回取得は集計に入らない。
-      if (
-        summaryPath === null ||
-        sessionStorage.getItem(summaryGetsKey) !== null
-      )
-        return;
-      let summaryGets = 0;
-      sessionStorage.setItem(summaryGetsKey, String(summaryGets));
-
-      function isSummaryGet(method: string, url: string | URL): boolean {
-        const address = new URL(url, document.baseURI);
-        return (
-          method.toUpperCase() === "GET" &&
-          address.origin === location.origin &&
-          `${address.pathname}${address.search}` === summaryPath
-        );
-      }
-
-      function countAfterHint() {
-        if (received)
-          sessionStorage.setItem(summaryGetsKey, String(++summaryGets));
-      }
-
-      const summaryRequests = new WeakSet<XMLHttpRequest>();
-      XMLHttpRequest.prototype.open = new Proxy(XMLHttpRequest.prototype.open, {
-        apply(
-          open,
-          xhr: XMLHttpRequest,
-          args: [string, string | URL, ...unknown[]],
-        ) {
-          Reflect.apply(open, xhr, args);
-          if (isSummaryGet(args[0], args[1])) summaryRequests.add(xhr);
-          else summaryRequests.delete(xhr);
-        },
-      });
-      XMLHttpRequest.prototype.send = new Proxy(XMLHttpRequest.prototype.send, {
-        apply(send, xhr: XMLHttpRequest, args: unknown[]) {
-          Reflect.apply(send, xhr, args);
-          if (summaryRequests.has(xhr)) countAfterHint();
-        },
-      });
-
-      const fetchFromPage = window.fetch.bind(window);
-      window.fetch = (input, init) => {
-        const result = fetchFromPage(input, init);
-        const request = input instanceof Request ? input : null;
-        if (
-          isSummaryGet(
-            init?.method ?? request?.method ?? "GET",
-            request?.url ?? String(input),
-          )
-        )
-          countAfterHint();
-        return result;
-      };
-    },
-    {
-      channel: CHANNEL,
-      hintKey: HINT_KEY,
-      summaryGetsKey: SUMMARY_GETS_KEY,
-      summaryPath: caseId === null ? null : `/api/cases/${caseId}`,
-      hideFromApp,
-    },
-  );
+  await installCaseAccessLossObservation(page, {
+    caseId: caseId ?? undefined,
+    hideFromApp,
+  });
   return page;
-}
-
-async function readObservation(page: Page) {
-  return page.evaluate(
-    ({ hintKey, summaryGetsKey }) => {
-      const count = sessionStorage.getItem(summaryGetsKey);
-      return {
-        received: sessionStorage.getItem(hintKey) === "true",
-        summaryGets: count === null ? null : Number(count),
-      };
-    },
-    { hintKey: HINT_KEY, summaryGetsKey: SUMMARY_GETS_KEY },
-  );
 }
 
 /** タブ2自身の検出（部屋のメッセージ・TODO の取得）を保留して止める。解くと、そのまま通す */
@@ -331,7 +242,7 @@ test("#341 AC-1 T-E1: タブ1で喪失が確定すると、合図を受けたタ
     tab1.getByRole("main").getByText(caseItem.description, { exact: true }),
   ).toBeVisible();
   await tab1.bringToFront();
-  expect(await readObservation(tab2)).toEqual({
+  expect(await readCaseAccessLossObservation(tab2)).toEqual({
     received: false,
     summaryGets: 0,
   });
@@ -347,7 +258,7 @@ test("#341 AC-1 T-E1: タブ1で喪失が確定すると、合図を受けたタ
   // 区間の終わり：タブ3が受けたこと・タブ1の新しい文書の知らせ・タブ2の文書の置き換わりの、遅いほう
   await tab3.waitForFunction(
     (key) => window.sessionStorage.getItem(key) !== null,
-    HINT_KEY,
+    ACCESS_LOSS_HINT_KEY,
     { timeout: RELOAD_TIMEOUT_MS },
   );
   await tab1Reloaded;
@@ -355,7 +266,7 @@ test("#341 AC-1 T-E1: タブ1で喪失が確定すると、合図を受けたタ
   await tab2Reloaded;
   releaseOwn.fire();
 
-  expect(await readObservation(tab2)).toEqual({
+  expect(await readCaseAccessLossObservation(tab2)).toEqual({
     received: true,
     summaryGets: 1,
   });
@@ -390,7 +301,7 @@ test("#341 AC-1 T-E2（対照）: タブ2だけ、アプリから見える Broad
     tab1.getByRole("main").getByText(caseItem.description, { exact: true }),
   ).toBeVisible();
   await tab1.bringToFront();
-  expect(await readObservation(tab2)).toEqual({
+  expect(await readCaseAccessLossObservation(tab2)).toEqual({
     received: false,
     summaryGets: 0,
   });
@@ -403,14 +314,14 @@ test("#341 AC-1 T-E2（対照）: タブ2だけ、アプリから見える Broad
   // 区間の終わり：タブ3が受けたことと、タブ1の新しい文書の知らせ（タブ2は置き換わらないため）
   await tab3.waitForFunction(
     (key) => window.sessionStorage.getItem(key) !== null,
-    HINT_KEY,
+    ACCESS_LOSS_HINT_KEY,
     { timeout: RELOAD_TIMEOUT_MS },
   );
   await tab1Reloaded;
   await expect(tab1.getByText(LOST_TEXT, { exact: true })).toHaveCount(1);
 
   // 見張りは消す前に作ったので、合図は受けている（受けたのに、アプリは動かない）
-  expect(await readObservation(tab2)).toEqual({
+  expect(await readCaseAccessLossObservation(tab2)).toEqual({
     received: true,
     summaryGets: 0,
   });
