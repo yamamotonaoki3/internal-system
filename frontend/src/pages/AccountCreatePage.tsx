@@ -45,7 +45,7 @@ export function AccountCreatePage() {
         <>
           {departments.isPending && <p role="status">読み込み中です</p>}
           {departments.isError && (
-            <Alert className="mb-4" tone="error" role="alert">
+            <Alert tone="error" role="alert">
               <p className="mb-3">所属部署の候補を取得できませんでした。</p>
               <Button
                 variant="secondary"

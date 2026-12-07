@@ -162,7 +162,7 @@ export function LeaveGuardProvider({ children }: { children: ReactNode }) {
   // 止めている間の履歴は、描画中の場所（location.key）にある。別の遷移（401 の /login など）が済んでいれば、履歴のキーが変わる。
   // 戻る（POP）で止めた直後は、ルーターが履歴を元の位置へ戻すまで、履歴が戻り先（blocker.location.key）にある。
   // ルーターはその間も blocked なので、これも許す。push で止めたときの blocker.location.key は履歴にないキーで、401 の /login のキーとも違うため、競合の防止は保たれる。
-  // 履歴が使えない環境（memory router）では、最新の描画の blocker だけで判断する
+  // memory router ではブラウザの履歴キーを照合せず、描画とルーターの現在の blocker を照合する
   const canSettleBlocker = useCallback(
     (expected: Blocker): Blocked | null => {
       const latest = blockerRef.current;
