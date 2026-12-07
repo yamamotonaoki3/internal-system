@@ -2,13 +2,7 @@
 // 成功の応答は onRegistered に渡すだけで、このコンポーネントには残さない（初期パスワードをキャッシュに残さない）。
 // 入力値は React の状態の中だけに置き、localStorage・sessionStorage・URL には保存しない。
 import { zodResolver } from "@hookform/resolvers/zod";
-import {
-  useId,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type FormEvent,
-} from "react";
+import { useId, useLayoutEffect, useRef, type FormEvent } from "react";
 import { useForm } from "react-hook-form";
 import { useNavigate } from "react-router";
 import { Alert } from "../../components/Alert";
@@ -31,10 +25,8 @@ import {
   type AccountFormInput,
   type AccountFormValues,
 } from "./schemas/account-form";
+import { useAccountSubmission } from "./useAccountSubmission";
 import type { Registered } from "./useOneTimeSecret";
-
-type Submission = { id: number; phase: "pending" | "settled" };
-type Attempt = Submission & { doc: "active" | "hidden" | "unmounted" };
 
 type AccountFormProps = {
   departments: DepartmentOption[];
@@ -68,12 +60,6 @@ export function AccountForm({
   focusOnMount = false,
 }: AccountFormProps) {
   const navigate = useNavigate();
-  const attempt = useRef<Attempt>({ id: 0, phase: "settled", doc: "active" });
-  const [submission, setSubmission] = useState<Submission>({
-    id: 0,
-    phase: "settled",
-  });
-  const submitting = submission.phase === "pending";
   const {
     register,
     handleSubmit,
@@ -95,33 +81,17 @@ export function AccountForm({
       emailConfirmed: false,
     },
   });
+  const { submitting, busy, start, documentOf, settle } =
+    useAccountSubmission();
   useLeaveGuard({
     isDirty,
-    busy: () => attempt.current.phase === "pending",
+    busy,
     onDiscard: reset,
     focus: () => setFocus("loginId"),
   });
   const confirmErrorId = useId();
   // 表示名を利用者が書き換えたら、本名に合わせた初期値の入れ替えをやめる
   const displayNameEdited = useRef(false);
-
-  useLayoutEffect(() => {
-    attempt.current.doc = "active";
-    function onPageHide() {
-      attempt.current.doc = "hidden";
-    }
-    window.addEventListener("pagehide", onPageHide);
-    return () => {
-      attempt.current.doc = "unmounted";
-      window.removeEventListener("pagehide", onPageHide);
-    };
-  }, []);
-
-  useLayoutEffect(() => {
-    // エラーが文書に反映されるまでは、フォーカスの移動などから始まる離脱も待たせる。
-    if (submission.phase === "settled" && submission.id === attempt.current.id)
-      attempt.current.phase = "settled";
-  }, [submission]);
 
   useLayoutEffect(() => {
     if (focusOnMount) setFocus("loginId");
@@ -163,42 +133,33 @@ export function AccountForm({
     }
   };
 
-  const currentAttempt = (id: number) => {
-    const current = attempt.current;
-    return current.id === id && current.doc !== "unmounted" ? current : null;
-  };
-
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
-    const id = attempt.current.id + 1;
-    attempt.current = { id, phase: "pending", doc: "active" };
-    setSubmission({ id, phase: "pending" });
-
+    const id = start();
     let completed = false;
     try {
       await handleSubmit(async (values) => {
-        if (currentAttempt(id)?.doc !== "active") return;
+        if (documentOf(id) !== "active") return;
 
         let result: AccountCreated;
         try {
           result = await submitAccount(toRequest(values));
         } catch (error) {
           if (!isApiError(error)) throw error;
-          if (currentAttempt(id) !== null) showSubmitError(error);
+          if (documentOf(id) !== null) showSubmitError(error);
           return;
         }
 
         onIssued?.();
-        const current = currentAttempt(id);
-        if (current === null) return;
+        const state = documentOf(id);
+        if (state === null) return;
         onRegistered({
           loginId: result.loginId,
-          initialPassword:
-            current.doc === "active" ? result.initialPassword : null,
+          initialPassword: state === "active" ? result.initialPassword : null,
         });
         completed = true;
       })(event);
     } catch {
-      if (currentAttempt(id) !== null) {
+      if (documentOf(id) !== null) {
         setError("root.server", {
           message: "登録できたか確かめられませんでした。一覧で確かめてください",
         });
@@ -207,8 +168,7 @@ export function AccountForm({
       reportError(new Error("アカウントの登録結果を処理できませんでした"));
     } finally {
       // handleSubmit のエラー反映を待つ。成功の場合はフォームの取り外しまで待たせる。
-      if (!completed && currentAttempt(id) !== null)
-        setSubmission({ id, phase: "settled" });
+      if (!completed) settle(id);
     }
   }
 
