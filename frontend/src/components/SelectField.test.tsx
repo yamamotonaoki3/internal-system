@@ -107,3 +107,31 @@ describe("#199 SelectField", () => {
     expect(screen.getByLabelText("型")).toBeDefined();
   });
 });
+
+describe("#464 AC-2: 選択欄の必須の印", () => {
+  it("印をラベルの外に置き、読み上げの名前を保つ", () => {
+    render(
+      <SelectField label="所属部署" requiredMark>
+        {options}
+      </SelectField>,
+    );
+    const select = screen.getByRole("combobox", { name: "所属部署" });
+    const mark = screen.getByText("必須", { exact: true });
+    expect(mark.getAttribute("aria-hidden")).toBe("true");
+    expect(mark.closest("label")).toBeNull();
+    expect(select.getAttribute("aria-required")).toBe("true");
+    expect(select).toHaveProperty("required", false);
+  });
+
+  it("ネイティブの required はそのまま渡し、印は出さない", () => {
+    render(
+      <SelectField label="所属部署" required>
+        {options}
+      </SelectField>,
+    );
+    const select = screen.getByRole("combobox", { name: "所属部署" });
+    expect(select).toHaveProperty("required", true);
+    expect(select.hasAttribute("aria-required")).toBe(false);
+    expect(screen.queryByText("必須", { exact: true })).toBeNull();
+  });
+});

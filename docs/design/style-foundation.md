@@ -108,6 +108,8 @@ Issue #171（親 #108）で実装した、フロントエンドのスタイル�
 | `Alert` | 画面内の通知。`role` は呼び出し側が渡したものだけ付く（勝手に読み上げさせない） | `tone`（`error`・`info`・`warning`）、`role` |
 | `FieldMessages` | 内部用。`TextField`・`SelectField`・`SecretField` の中だけで使う | — |
 
+`TextField` と `SelectField` の `requiredMark` は、ラベルの外に「必須」を表示し、入力欄に `aria-required="true"` を付ける。印は `aria-hidden` で読み上げる名前から除く。フォームの先頭で印を説明する。標準の `required` 属性は従来どおり入力欄に渡る（#464、C-232）。
+
 ### 部品を足す手順
 
 1. 置く条件：2つ以上の画面・機能で同じ見た目を使う、または使う見込みがあるときに `frontend/src/components/` に置く。1つの機能だけで使うものは、その機能のフォルダ（`frontend/src/features/<機能>/components/`）に置く

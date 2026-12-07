@@ -7,6 +7,7 @@ import { useNavigate } from "react-router";
 import { openDraftStorage, removeUserDrafts } from "../../drafts";
 import { logout, type SessionInfo } from "../api/auth-api";
 import { authKeys } from "../api/query-keys";
+import { authLoginState } from "../login-transition";
 
 /** 端末の下書きを消す。消せたら true */
 function removeDraftsOf(userId: string | undefined): boolean {
@@ -35,12 +36,12 @@ export function useLogout() {
     onSuccess: (_data, _variables, context) => {
       const removed = removeDraftsOf(context.userId);
       queryClient.clear();
-      void navigate(
-        "/login",
-        removed
-          ? { replace: true }
-          : { replace: true, state: { draftCleanupFailed: true } },
-      );
+      void navigate("/login", {
+        replace: true,
+        state: removed
+          ? authLoginState
+          : { ...authLoginState, draftCleanupFailed: true },
+      });
     },
   });
 }

@@ -159,3 +159,23 @@ describe("#337 AC-2 TextField 既定", () => {
     expect(screen.getByText("会社名").getAttribute("for")).toBe(input.id);
   });
 });
+
+describe("#464 AC-2: テキスト欄の必須の印", () => {
+  it("印をラベルの外に置き、読み上げの名前を保つ", () => {
+    render(<TextField label="会社名" requiredMark />);
+    const input = screen.getByRole("textbox", { name: "会社名" });
+    const mark = screen.getByText("必須", { exact: true });
+    expect(mark.getAttribute("aria-hidden")).toBe("true");
+    expect(mark.closest("label")).toBeNull();
+    expect(input.getAttribute("aria-required")).toBe("true");
+    expect(input).toHaveProperty("required", false);
+  });
+
+  it("ネイティブの required はそのまま渡し、印は出さない", () => {
+    render(<TextField label="会社名" required />);
+    const input = screen.getByRole("textbox", { name: "会社名" });
+    expect(input).toHaveProperty("required", true);
+    expect(input.hasAttribute("aria-required")).toBe(false);
+    expect(screen.queryByText("必須", { exact: true })).toBeNull();
+  });
+});

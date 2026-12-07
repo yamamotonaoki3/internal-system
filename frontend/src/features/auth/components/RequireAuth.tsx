@@ -8,6 +8,7 @@ import { Button } from "../../../components/Button";
 import { PageLayout } from "../../../components/PageLayout";
 import { useSession } from "../hooks/useSession";
 import { useSignedInUserId } from "../hooks/useSignedInUserId";
+import { authLoginState } from "../login-transition";
 import {
   isSessionTrusted,
   sessionGateOf,
@@ -31,7 +32,8 @@ export function RequireAuth({ children }: { children: ReactNode }) {
   });
 
   if (gate.kind === "checking") return <SessionChecking />;
-  if (gate.kind === "unauthenticated") return <Navigate to="/login" replace />;
+  if (gate.kind === "unauthenticated")
+    return <Navigate to="/login" replace state={authLoginState} />;
 
   if (gate.kind === "unconfirmed") {
     return (

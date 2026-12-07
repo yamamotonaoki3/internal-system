@@ -1,7 +1,7 @@
 // #239 AC-4・AC-5（1-1 AC-4・C-82）：画面を離れる前の確認（LeaveGuardProvider・LeaveConfirmDialog）と、手動ログアウトの前の確認。
 // main.tsx と同じく、データルーター（createMemoryRouter）の根の要素を LeaveGuardProvider で包み、その中を <Routes> で振り分ける。
 // 契約（実装前の仮置き。計画 plan-239 と改訂1〜5）：
-//   features/leave-guard/index.ts から LeaveGuardProvider を公開する。ブロッカーは1つ。止めないのは、pathname が同じ遷移と /login への遷移。
+//   features/leave-guard/index.ts から LeaveGuardProvider を公開する。ブロッカーは1つ。認証の失効・完了による /login への遷移は止めない。
 //   確認ダイアログは <dialog>（role=dialog）で、名前に「入力した内容は失われます」を含み、ボタンは「編集を続ける」「破棄して離れる」。
 //   開いたときのフォーカスは「編集を続ける」。Esc は「編集を続ける」と同じ。
 //   ブロッカーの確認：「編集を続ける」で留まり、遷移を始めた要素がまだあればそこへ（なければ入力欄へ）フォーカスを戻す。
@@ -48,6 +48,7 @@ import { respondMessages } from "../../test/message-handlers";
 import { server } from "../../test/server";
 import { authKeys } from "../auth";
 import { LogoutButton } from "../auth/components/LogoutButton";
+import { authLoginState } from "../auth/login-transition";
 import { RoomMessages } from "../messages";
 import { LeaveGuardProvider } from "./index";
 
@@ -129,7 +130,9 @@ function Layout() {
       <nav aria-label="テストのメニュー">
         <Link to={`/rooms/${ROOM_2}`}>別の部屋</Link>
         <Link to="/other">別の画面</Link>
-        <Link to="/login">ログイン画面へ</Link>
+        <Link to="/login" state={authLoginState}>
+          ログイン画面へ
+        </Link>
         <Link to={`${pathname}?tab=1`}>同じ画面</Link>
       </nav>
       <LogoutButton />
@@ -381,7 +384,7 @@ describe("#239 AC-5 アプリの中で画面を離れる前の確認", () => {
     await typeDirty(user);
     await act(async () => {
       client.removeQueries({ queryKey: authKeys.session });
-      await router.navigate("/login");
+      await router.navigate("/login", { state: authLoginState });
     });
     await waitFor(() => expect(path()).toBe("/login"));
     expect(dialog()).toBeNull();
@@ -423,7 +426,7 @@ describe("#239 AC-5 アプリの中で画面を離れる前の確認", () => {
     await screen.findByRole("dialog", { name: DIALOG_NAME });
     await act(async () => {
       client.removeQueries({ queryKey: authKeys.session });
-      await router.navigate("/login");
+      await router.navigate("/login", { state: authLoginState });
     });
     await waitFor(() => expect(path()).toBe("/login"));
     expect(dialog()).toBeNull();
@@ -588,9 +591,9 @@ describe("#239 AC-4・AC-5 手動ログアウトの前の確認", () => {
       await act(async () => {
         if (removeFirst) {
           client.removeQueries({ queryKey: authKeys.session });
-          await router.navigate("/login");
+          await router.navigate("/login", { state: authLoginState });
         } else {
-          await router.navigate("/login");
+          await router.navigate("/login", { state: authLoginState });
           client.removeQueries({ queryKey: authKeys.session });
         }
       });

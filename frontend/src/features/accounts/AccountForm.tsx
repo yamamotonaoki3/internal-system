@@ -2,8 +2,9 @@
 // 成功の応答は onRegistered に渡すだけで、このコンポーネントには残さない（初期パスワードをキャッシュに残さない）。
 // 入力値は React の状態の中だけに置き、localStorage・sessionStorage・URL には保存しない。
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useId, useRef } from "react";
+import { useId, useLayoutEffect, useRef, type FormEvent } from "react";
 import { useForm } from "react-hook-form";
+import { useNavigate } from "react-router";
 import { Alert } from "../../components/Alert";
 import { Button } from "../../components/Button";
 import { TextField } from "../../components/TextField";
@@ -11,6 +12,7 @@ import { useLeaveGuard } from "../leave-guard";
 import { isConflictError, type ApiError } from "../../services/api-client";
 import {
   submitAccount,
+  type AccountCreated,
   type AccountCreateRequest,
   type DepartmentOption,
 } from "./account-api";
@@ -23,12 +25,14 @@ import {
   type AccountFormInput,
   type AccountFormValues,
 } from "./schemas/account-form";
-
-export type Registered = { loginId: string; initialPassword: string };
+import { useAccountSubmission } from "./useAccountSubmission";
+import type { Registered } from "./useOneTimeSecret";
 
 type AccountFormProps = {
   departments: DepartmentOption[];
+  onIssued?: () => void;
   onRegistered: (registered: Registered) => void;
+  focusOnMount?: boolean;
 };
 
 function isApiError(error: unknown): error is ApiError {
@@ -49,7 +53,13 @@ function toRequest(values: AccountFormValues): AccountCreateRequest {
   };
 }
 
-export function AccountForm({ departments, onRegistered }: AccountFormProps) {
+export function AccountForm({
+  departments,
+  onIssued,
+  onRegistered,
+  focusOnMount = false,
+}: AccountFormProps) {
+  const navigate = useNavigate();
   const {
     register,
     handleSubmit,
@@ -57,7 +67,7 @@ export function AccountForm({ departments, onRegistered }: AccountFormProps) {
     setError,
     setFocus,
     setValue,
-    formState: { errors, isDirty, isSubmitting },
+    formState: { errors, isDirty },
   } = useForm<AccountFormInput, unknown, AccountFormValues>({
     resolver: zodResolver(accountFormSchema),
     defaultValues: {
@@ -71,8 +81,11 @@ export function AccountForm({ departments, onRegistered }: AccountFormProps) {
       emailConfirmed: false,
     },
   });
+  const { submitting, busy, start, documentOf, settle } =
+    useAccountSubmission();
   useLeaveGuard({
     isDirty,
+    busy,
     onDiscard: reset,
     focus: () => setFocus("loginId"),
   });
@@ -80,55 +93,95 @@ export function AccountForm({ departments, onRegistered }: AccountFormProps) {
   // 表示名を利用者が書き換えたら、本名に合わせた初期値の入れ替えをやめる
   const displayNameEdited = useRef(false);
 
+  useLayoutEffect(() => {
+    if (focusOnMount) setFocus("loginId");
+  }, [focusOnMount, setFocus]);
+
   const legalName = register("legalName");
   const displayName = register("displayName");
 
-  const onSubmit = async (values: AccountFormValues) => {
-    try {
-      const result = await submitAccount(toRequest(values));
-      onRegistered({
-        loginId: result.loginId,
-        initialPassword: result.initialPassword,
+  const showSubmitError = (e: ApiError) => {
+    if (e.status === 422) {
+      // サーバーが返した fields を、該当する入力欄のエラーにする
+      const message = e.message || "入力内容を確かめてください";
+      const fields = (e.fields ?? []).filter(
+        (field): field is AccountFieldName =>
+          (accountFieldNames as string[]).includes(field),
+      );
+      if (fields.length === 0) setError("root.server", { message });
+      for (const field of fields) setError(field, { message });
+    } else if (isConflictError(e)) {
+      const message = `${e.message}　別の値に直して再送信してください`;
+      const field = e.fields?.find(
+        (field) => field === "loginId" || field === "email",
+      );
+      if (field === undefined) setError("root.server", { message });
+      else setError(field, { message }, { shouldFocus: true });
+    } else if (e.status === 403) {
+      setError("root.server", {
+        message: "この操作を行う権限がありません",
       });
-    } catch (e) {
-      if (!isApiError(e)) throw e;
-      if (e.status === 422) {
-        // サーバーが返した fields を、該当する入力欄のエラーにする
-        const message = e.message || "入力内容を確かめてください";
-        const fields = (e.fields ?? []).filter(
-          (field): field is AccountFieldName =>
-            (accountFieldNames as string[]).includes(field),
-        );
-        if (fields.length === 0) setError("root.server", { message });
-        for (const field of fields) setError(field, { message });
-      } else if (isConflictError(e)) {
-        // 重複したユーザーID・メール。入力を残して直してもらう
-        setError("root.server", {
-          message: `${e.message}　別の値に直して再送信してください`,
-        });
-      } else if (e.status === 403) {
-        setError("root.server", {
-          message: "この操作を行う権限がありません",
-        });
-      } else if (e.status === 503) {
-        setError("root.server", {
-          message:
-            "アカウントの登録を利用できません。運用者に、設定を確かめるよう伝えてください",
-        });
-      } else {
-        setError("root.server", {
-          message: "登録できませんでした。時間をおいて、もう一度お試しください",
-        });
-      }
+    } else if (e.status === 503) {
+      setError("root.server", {
+        message:
+          "アカウントの登録を利用できません。運用者に、設定を確かめるよう伝えてください",
+      });
+    } else {
+      setError("root.server", {
+        message: "登録できませんでした。時間をおいて、もう一度お試しください",
+      });
     }
   };
+
+  async function onSubmit(event: FormEvent<HTMLFormElement>) {
+    const id = start();
+    let completed = false;
+    try {
+      await handleSubmit(async (values) => {
+        if (documentOf(id) !== "active") return;
+
+        let result: AccountCreated;
+        try {
+          result = await submitAccount(toRequest(values));
+        } catch (error) {
+          if (!isApiError(error)) throw error;
+          if (documentOf(id) !== null) showSubmitError(error);
+          return;
+        }
+
+        onIssued?.();
+        const state = documentOf(id);
+        if (state === null) return;
+        onRegistered({
+          loginId: result.loginId,
+          initialPassword: state === "active" ? result.initialPassword : null,
+        });
+        completed = true;
+      })(event);
+    } catch {
+      if (documentOf(id) !== null) {
+        setError("root.server", {
+          message: "登録できたか確かめられませんでした。一覧で確かめてください",
+        });
+      }
+      // 例外には初期パスワードや個人情報が含まれ得るので、値や原因を渡さずに報告する。
+      reportError(new Error("アカウントの登録結果を処理できませんでした"));
+    } finally {
+      // handleSubmit のエラー反映を待つ。成功の場合はフォームの取り外しまで待たせる。
+      if (!completed) settle(id);
+    }
+  }
 
   const message = (name: AccountFieldName) => errors[name]?.message;
 
   return (
-    <form onSubmit={handleSubmit(onSubmit)} noValidate>
+    <form onSubmit={onSubmit} noValidate>
+      <p className="mb-4 text-sm text-text-muted">
+        「必須」の項目は入力してください。
+      </p>
       <TextField
         label="社員ID"
+        requiredMark
         hint="半角英数字と「.」「_」「-」の3〜32文字。大文字と小文字は区別せず、重複できません"
         autoComplete="off"
         error={message("loginId")}
@@ -136,6 +189,7 @@ export function AccountForm({ departments, onRegistered }: AccountFormProps) {
       />
       <TextField
         label="本名"
+        requiredMark
         hint="1〜50文字。表示名の初期値になります"
         autoComplete="off"
         error={message("legalName")}
@@ -150,6 +204,7 @@ export function AccountForm({ departments, onRegistered }: AccountFormProps) {
       />
       <TextField
         label="表示名"
+        requiredMark
         hint="1〜30文字。ほかの人に表示される名前です"
         autoComplete="off"
         error={message("displayName")}
@@ -161,6 +216,7 @@ export function AccountForm({ departments, onRegistered }: AccountFormProps) {
       />
       <TextField
         label="メールアドレス"
+        requiredMark
         type="email"
         autoComplete="off"
         error={message("email")}
@@ -168,6 +224,7 @@ export function AccountForm({ departments, onRegistered }: AccountFormProps) {
       />
       <SelectField
         label="所属部署"
+        requiredMark
         error={message("departmentId")}
         {...register("departmentId")}
       >
@@ -192,18 +249,27 @@ export function AccountForm({ departments, onRegistered }: AccountFormProps) {
         {...register("jobTitle")}
       />
       <div className="mb-4">
-        <label className="flex items-start gap-2">
-          <input
-            type="checkbox"
-            className="mt-1 size-5 shrink-0"
-            aria-invalid={errors.emailConfirmed ? true : undefined}
-            aria-describedby={
-              errors.emailConfirmed ? confirmErrorId : undefined
-            }
-            {...register("emailConfirmed")}
-          />
-          会社が発行したメールアドレスだと確認しました
-        </label>
+        <div className="flex items-baseline gap-2">
+          <label className="flex items-start gap-2">
+            <input
+              type="checkbox"
+              className="mt-1 size-5 shrink-0"
+              aria-required="true"
+              aria-invalid={errors.emailConfirmed ? true : undefined}
+              aria-describedby={
+                errors.emailConfirmed ? confirmErrorId : undefined
+              }
+              {...register("emailConfirmed")}
+            />
+            会社が発行したメールアドレスだと確認しました
+          </label>
+          <span
+            aria-hidden="true"
+            className="shrink-0 text-xs font-bold text-danger"
+          >
+            必須
+          </span>
+        </div>
         {errors.emailConfirmed && (
           <p id={confirmErrorId} className="mt-1 text-sm text-danger">
             {errors.emailConfirmed.message}
@@ -218,9 +284,23 @@ export function AccountForm({ departments, onRegistered }: AccountFormProps) {
           {errors.root.server.message}
         </Alert>
       )}
-      <Button type="submit" disabled={isSubmitting}>
-        登録する
-      </Button>
+      {submitting && (
+        <p role="status" className="mb-3">
+          登録しています。完了するまで、この画面から移動できません
+        </p>
+      )}
+      <div className="flex flex-wrap gap-2">
+        <Button type="submit" disabled={submitting}>
+          登録する
+        </Button>
+        <Button
+          variant="secondary"
+          disabled={submitting}
+          onClick={() => void navigate("/accounts")}
+        >
+          キャンセル
+        </Button>
+      </div>
     </form>
   );
 }

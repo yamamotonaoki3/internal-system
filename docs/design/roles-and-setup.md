@@ -164,6 +164,8 @@ Resolverが返す集合は、「この範囲で、この操作を試してよい
 - 画面側の保持：`submitSetup`は`useMutation`を使わず、応答を`SetupFlow`の`useState`にだけ入れる（TanStack QueryのQueryCache・MutationCacheに初期パスワードとトークンを残さないため。Skill「frontend-state」の「サーバーデータを`useState`にコピーしない」の**例外**。理由は`SetupFlow.tsx`のコメントとPRに書いた）
 - 消去：「ログイン画面へ進む」で状態を空にして`/login`へ置き換え遷移する。離脱・再読み込みでは部品が外れて消え、再び開くと状態が`setupRequired: false`なので「完了済み」と表示される。URL・ルーターの`state`・`localStorage`・`sessionStorage`・コンソールには出さない。表示前に失った場合は、全体管理者が再発行する（0-3。画面にも書く）
 
+【C-232・#464 の追記】`InitialPasswordNotice` に「初期パスワードをコピー」とクリップボードの履歴・同期の注意を追加した。コピーできないときはパスワードの文字を選択して Ctrl+C を案内する。文字を選択できなかった場合は、利用者が手動で文字を選んでからコピーするよう案内する。処理が表示の終了後に完了したら、その結果で通知や選択を更新しない。`secondaryAction` と、`initialPassword: null` の場合の再発行案内は S-23 の完了表示で用いる。S-34 の文書の復元時の破棄と送信中の離脱は #469 で扱う。
+
 ## メールの自己確認
 
 - 画面に必須のチェック「会社が発行した自分のメールアドレスだと確認しました」を置く。APIは`emailConfirmed: true`を必須にする（欠落・`false`は422）。保存する値には含めない

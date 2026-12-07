@@ -117,6 +117,10 @@ const CONFLICT_MESSAGES: Record<AccountConflictReason, string> = {
   login_id: "そのユーザーIDはすでに使われています",
   email: "そのメールアドレスはすでに使われています",
 };
+const CONFLICT_FIELDS = {
+  login_id: "loginId",
+  email: "email",
+} as const satisfies Record<AccountConflictReason, "loginId" | "email">;
 
 const COMPANY_GENERAL_MISSING_MESSAGE =
   "初期チャンネルが準備されていないため、アカウントを発行できません。システム管理者へ連絡してください。";
@@ -307,7 +311,7 @@ export function createAccountService(
           throw new AppError(
             "CONFLICT",
             CONFLICT_MESSAGES[error.reason],
-            {},
+            { fields: [CONFLICT_FIELDS[error.reason]] },
             { cause: error },
           );
         }
