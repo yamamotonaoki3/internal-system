@@ -48,6 +48,9 @@ type QueryNavigationOpener = {
 // ログアウトの 401（自動）と、確認を済ませた手動ログアウトの移動先。ここへの移動では止めない（下書きは残す）
 const LOGIN_PATH = "/login";
 
+const isDirtyGuard = (guard: Guard) => guard.isDirty !== false;
+const isBusyGuard = (guard: Guard) => guard.busy?.() === true;
+
 // ブラウザの履歴の今の項目のキー。ルーターは遷移の完了のとき、描画の反映（startTransition）より先に履歴を更新する。
 // memory router（jsdom のテスト）では window.history.state が使えないので undefined になる
 function currentHistoryKey(): string | undefined {
@@ -62,6 +65,7 @@ export function LeaveGuardProvider({ children }: { children: ReactNode }) {
   const [guardCount, setGuardCount] = useState(0);
   const blockedGuards = useRef(new Set<Guard>());
   const [blockedGuardCount, setBlockedGuardCount] = useState(0);
+  const [busyBlockKey, setBusyBlockKey] = useState<string | null>(null);
   const location = useLocation();
   const logoutWait = useRef<ConfirmationWait | null>(null);
   const [logoutWaiting, setLogoutWaiting] = useState(false);
@@ -75,20 +79,30 @@ export function LeaveGuardProvider({ children }: { children: ReactNode }) {
 
   const shouldBlock = useCallback<BlockerFunction>(
     ({ currentLocation, nextLocation }) => {
-      if (nextLocation.pathname === LOGIN_PATH || guards.current.size === 0)
-        return false;
+      if (nextLocation.pathname === LOGIN_PATH) return false;
+      const registered = [...guards.current];
+      if (registered.some(isBusyGuard)) {
+        // 試行が終わって見張りが外れても、この移動は取り消す。
+        setBusyBlockKey(nextLocation.key);
+        blockedGuards.current.clear();
+        setBlockedGuardCount(0);
+        queryNavigationOpener.current = null;
+        return true;
+      }
+      const dirty = registered.filter(isDirtyGuard);
       const from = new URLSearchParams(currentLocation.search);
       const to = new URLSearchParams(nextLocation.search);
       const targets = new Set(
         currentLocation.pathname !== nextLocation.pathname
-          ? guards.current
-          : [...guards.current].filter(
+          ? dirty
+          : dirty.filter(
               ({ searchParam }) =>
                 searchParam !== undefined &&
                 from.get(searchParam) !== to.get(searchParam),
             ),
       );
       if (targets.size === 0) return false;
+      setBusyBlockKey(null);
       queryNavigationOpener.current = null;
       blockedGuards.current = targets;
       setBlockedGuardCount(targets.size);
@@ -98,6 +112,8 @@ export function LeaveGuardProvider({ children }: { children: ReactNode }) {
     [],
   );
   const blocker = useBlocker(shouldBlock);
+  const blockedWhileBusy =
+    blocker.state === "blocked" && blocker.location.key === busyBlockKey;
 
   const blockerRef = useRef(blocker);
   const locationKeyRef = useRef(location.key);
@@ -127,7 +143,7 @@ export function LeaveGuardProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const focusFirstGuard = useCallback(
-    () => guards.current.values().next().value?.focus(),
+    () => [...guards.current].find(isDirtyGuard)?.focus(),
     [],
   );
 
@@ -145,7 +161,7 @@ export function LeaveGuardProvider({ children }: { children: ReactNode }) {
       const latest = canSettleBlocker();
       if (latest === null || latest.state !== "blocked") return false;
       settledBlocker.current = latest;
-      if (action === "reset") {
+      if (action === "reset" || latest.location.key === busyBlockKey) {
         latest.reset();
         return true;
       }
@@ -171,6 +187,7 @@ export function LeaveGuardProvider({ children }: { children: ReactNode }) {
     },
     [
       canSettleBlocker,
+      busyBlockKey,
       location.key,
       location.pathname,
       location.search,
@@ -200,16 +217,22 @@ export function LeaveGuardProvider({ children }: { children: ReactNode }) {
 
   const register = useCallback((guard: Guard) => {
     guards.current.add(guard);
-    setGuardCount(guards.current.size);
+    setGuardCount([...guards.current].filter(isDirtyGuard).length);
     return () => {
       guards.current.delete(guard);
-      setGuardCount(guards.current.size);
+      setGuardCount([...guards.current].filter(isDirtyGuard).length);
       if (blockedGuards.current.delete(guard))
         setBlockedGuardCount(blockedGuards.current.size);
     };
   }, []);
 
-  const hasChanges = useCallback(() => guards.current.size > 0, []);
+  const hasChanges = useCallback(
+    () =>
+      [...guards.current].some(
+        (guard) => isDirtyGuard(guard) || isBusyGuard(guard),
+      ),
+    [],
+  );
 
   const settleLogout = useCallback((leave: boolean) => {
     const wait = logoutWait.current;
@@ -220,7 +243,9 @@ export function LeaveGuardProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const confirmLeave = useCallback((options?: ConfirmLeaveOptions) => {
-    if (guards.current.size === 0) return Promise.resolve(true);
+    const registered = [...guards.current];
+    if (registered.some(isBusyGuard)) return Promise.resolve(false);
+    if (!registered.some(isDirtyGuard)) return Promise.resolve(true);
     // 確認は1つだけ。待ち中の連打・離脱の確認の表示中は、確認を重ねずに留まる
     if (logoutWait.current !== null || blockerRef.current.state === "blocked")
       return Promise.resolve(false);
@@ -249,10 +274,11 @@ export function LeaveGuardProvider({ children }: { children: ReactNode }) {
   // 描画の後に別の遷移（401 の /login）が済んで unblocked に戻っていることがあるため、次のタスクまで待ち、
   // その間に再描画されたら取り消し（effect の後始末）、実行の直前にも最新の状態を確かめる
   useEffect(() => {
-    const keepBlockedOnly = blockedGuardCount === 0 || logoutWaiting;
+    const keepBlockedOnly =
+      blockedWhileBusy || blockedGuardCount === 0 || logoutWaiting;
     if (!keepBlockedOnly || blocker.state !== "blocked") return;
     const timer = setTimeout(() => {
-      if (logoutWait.current !== null) {
+      if (blockedWhileBusy || logoutWait.current !== null) {
         // ログアウトの確認を優先する。戻る等で止めた遷移は取り消して、確認を重ねない
         settleBlocker("reset");
         return;
@@ -261,9 +287,16 @@ export function LeaveGuardProvider({ children }: { children: ReactNode }) {
       settleBlocker("proceed");
     }, 0);
     return () => clearTimeout(timer);
-  }, [blockedGuardCount, logoutWaiting, blocker, settleBlocker]);
+  }, [
+    blockedWhileBusy,
+    blockedGuardCount,
+    logoutWaiting,
+    blocker,
+    settleBlocker,
+  ]);
 
-  const open = logoutWaiting || blocker.state === "blocked";
+  const open =
+    logoutWaiting || (blocker.state === "blocked" && !blockedWhileBusy);
   useEffect(() => {
     if (open) return;
     const restore = afterClose.current;
