@@ -5,11 +5,11 @@
 // frontend/src/features/cases/case-access-loss-relay.test.ts）と画面のテスト（frontend/src/pages/CaseAccessLossCrossTab*.test.tsx・
 // CaseAccessLossReload.test.tsx）に任せ、重ねない。#298 の食い違いの状態（AC-2）も、画面のテスト T-S3 に任せる（計画 13 の注記）。
 // 観測の仕組み（計画 13 の T-E1）：
-//   - 見張り：タブ2・タブ3に addInitScript で、アプリの起動の「前」に、同じ名前の BroadcastChannel を作り、受けた時刻を sessionStorage に記録する
-//     （同じ文書では、先に作ったチャンネルから順に配られる。HTML 標準）。sessionStorage はタブごとで、読み込み直した後の文書からも読める
+//   - 見張り：タブ2・タブ3に addInitScript で、アプリの起動の「前」に、同じ名前の BroadcastChannel を作る
+//     （同じ文書では、先に作ったチャンネルから順に配られる。HTML 標準）。受信の印は、読み込み直した後も sessionStorage から読める
 //   - タブ2自身の検出（部屋・TODO の取得）は page.route で保留して止め、合図だけで読み込み直したことを示す
 //   - 観測の区間では、タブ2を前面にしない・操作しない（フォーカス・表示の切り替えでの、関係のない概要の取り直しを起こさない）
-//   - 概要の GET は page.route で時刻を記録し、見張りが受けた時刻の後で、タブ2の文書が替わる前に始まったものだけを数える
+//   - タブ2の最初の文書だけで、見張りが受けた後に発行した概要の GET を数える。ブラウザと Node.js の時刻は比べない（#470）
 // 対照（T-E2）：タブ2だけ、見張りを作った「後」に、アプリから見える BroadcastChannel を消す。同じ区間で、タブ2は動かない。
 // 時計（page.clock）は使わない（#338 の E2E で分かったとおり、時計はコンテキストで共有されるため）。固定の待ち・toPass・条件つきの分岐は使わない。
 // 前提：e2e/seeds/case-access-loss-cross-tab.sql（[E2E_TEST]部署341・e2euser_xtab_a・e2euser_xtab_b・取引先 QKZ・案件2件）。
@@ -20,11 +20,15 @@
 import { execFile } from "node:child_process";
 import type { Browser, BrowserContext, Page, Route } from "@playwright/test";
 import { expect, test } from "./console-guard";
+import {
+  ACCESS_LOSS_HINT_KEY,
+  installCaseAccessLossObservation,
+  readCaseAccessLossObservation,
+} from "./support/case-access-loss-observation";
 
 const ORIGIN = "http://localhost:5173";
 const PASSWORD = "TestPass123!";
 const NAME_A = "E2E別タブA";
-const CHANNEL = "internal-system:access-loss:v1";
 const CASES = {
   e1: {
     id: "01JTE2E00000000000X0011341",
@@ -44,8 +48,6 @@ const LOST_TEXT =
   "この案件を表示できなくなったため、画面を読み込み直しました。保存していない入力は消えています。";
 /** タブ1の自動の更新（2秒ごと）と概要の取り直しの後、読み込み直しが済むまでの余裕 */
 const RELOAD_TIMEOUT_MS = 20_000;
-/** 見張りが記録する sessionStorage のキー（テスト専用。e2e341:） */
-const HINT_KEY = "e2e341:hint-received-at";
 
 function seedFile(
   file:
@@ -130,39 +132,19 @@ async function login(browser: Browser, loginId: string): Promise<Signed> {
 
 /**
  * A の別のページ（同じコンテキスト）。アプリの起動の前に、合図の見張りを登録する。
- * hideFromApp が真なら、見張りを作った後に、アプリから見える BroadcastChannel を消す（T-E2 の対照）。初期化のスクリプトは登録した順に動く
+ * タブ2だけ概要の要求も数える。対照では、見張りを作った後にアプリから見える BroadcastChannel を消す。
  */
-async function openWatchedPage(hideFromApp: boolean): Promise<Page> {
+async function openWatchedPage(
+  caseId: string | null,
+  hideFromApp = false,
+): Promise<Page> {
   const page = await a.context.newPage();
   watch(page, a.errors);
-  await page.addInitScript(
-    ({ channel, key }) => {
-      const watcher = new BroadcastChannel(channel);
-      watcher.addEventListener("message", () => {
-        if (window.sessionStorage.getItem(key) === null)
-          window.sessionStorage.setItem(key, String(Date.now()));
-      });
-    },
-    { channel: CHANNEL, key: HINT_KEY },
-  );
-  if (hideFromApp)
-    await page.addInitScript(() => {
-      Object.defineProperty(window, "BroadcastChannel", {
-        configurable: true,
-        writable: true,
-        value: undefined,
-      });
-    });
+  await installCaseAccessLossObservation(page, {
+    caseId: caseId ?? undefined,
+    hideFromApp,
+  });
   return page;
-}
-
-/** 見張りが最初に受けた時刻（ページの時計の Date.now）。受けていなければ null */
-async function hintReceivedAt(page: Page): Promise<number | null> {
-  const value = await page.evaluate(
-    (key) => window.sessionStorage.getItem(key),
-    HINT_KEY,
-  );
-  return value === null ? null : Number(value);
 }
 
 /** タブ2自身の検出（部屋のメッセージ・TODO の取得）を保留して止める。解くと、そのまま通す */
@@ -178,28 +160,6 @@ async function holdOwnDetection(
   await page.route(`**/api/rooms/${caseItem.room}/messages**`, hold);
   await page.route(`**/api/cases/${caseItem.id}/todos**`, hold);
   return release;
-}
-
-/** 概要（GET /api/cases/:caseId）の要求が始まった時刻（テストの側の Date.now） */
-async function recordSummaryRequests(
-  page: Page,
-  caseId: string,
-): Promise<number[]> {
-  const startedAt: number[] = [];
-  await page.route(`**/api/cases/${caseId}`, async (route) => {
-    if (route.request().method() === "GET") startedAt.push(Date.now());
-    await route.fallback();
-  });
-  return startedAt;
-}
-
-/** タブ2の主のフレームの文書が替わった時刻（テストの側の Date.now） */
-function recordNavigations(page: Page): number[] {
-  const at: number[] = [];
-  page.on("framenavigated", (frame) => {
-    if (frame === page.mainFrame()) at.push(Date.now());
-  });
-  return at;
 }
 
 async function documentState(page: Page) {
@@ -263,8 +223,8 @@ test.afterAll(async () => {
 test("#341 AC-1 T-E1: タブ1で喪失が確定すると、合図を受けたタブ2（自分の検出は止めてある）が、概要を1回取り直し、新しい文書に読み込み直され、中身が出ず、lost の知らせが出る", async () => {
   const caseItem = CASES.e1;
   const tab1 = a.page;
-  const tab2 = await openWatchedPage(false);
-  const tab3 = await openWatchedPage(false);
+  const tab2 = await openWatchedPage(caseItem.id);
+  const tab3 = await openWatchedPage(null);
   extraPages.push(tab2, tab3);
 
   // タブ2：S-17 を参加者として開き、自分の検出を止め、目印を置く
@@ -273,8 +233,6 @@ test("#341 AC-1 T-E1: タブ1で喪失が確定すると、合図を受けたタ
     tab2.getByRole("main").getByText(caseItem.description, { exact: true }),
   ).toBeVisible();
   const releaseOwn = await holdOwnDetection(tab2, caseItem);
-  const summaryRequests = await recordSummaryRequests(tab2, caseItem.id);
-  const navigations = recordNavigations(tab2);
   await placeMarker(tab2);
   // タブ3：見張りだけを置いたページ（その案件の概要を持たない）
   await tab3.goto("/");
@@ -284,7 +242,10 @@ test("#341 AC-1 T-E1: タブ1で喪失が確定すると、合図を受けたタ
     tab1.getByRole("main").getByText(caseItem.description, { exact: true }),
   ).toBeVisible();
   await tab1.bringToFront();
-  expect(await hintReceivedAt(tab2)).toBeNull();
+  expect(await readCaseAccessLossObservation(tab2)).toEqual({
+    received: false,
+    summaryGets: 0,
+  });
   const tab1Reloaded = tab1.waitForEvent("load", {
     timeout: RELOAD_TIMEOUT_MS,
   });
@@ -297,7 +258,7 @@ test("#341 AC-1 T-E1: タブ1で喪失が確定すると、合図を受けたタ
   // 区間の終わり：タブ3が受けたこと・タブ1の新しい文書の知らせ・タブ2の文書の置き換わりの、遅いほう
   await tab3.waitForFunction(
     (key) => window.sessionStorage.getItem(key) !== null,
-    HINT_KEY,
+    ACCESS_LOSS_HINT_KEY,
     { timeout: RELOAD_TIMEOUT_MS },
   );
   await tab1Reloaded;
@@ -305,15 +266,10 @@ test("#341 AC-1 T-E1: タブ1で喪失が確定すると、合図を受けたタ
   await tab2Reloaded;
   releaseOwn.fire();
 
-  const receivedAt = await hintReceivedAt(tab2);
-  expect(receivedAt).not.toBeNull();
-  const replacedAt = navigations.find((at) => at >= (receivedAt ?? Infinity));
-  expect(replacedAt).toBeDefined();
-  // 区間の中で、タブ2の概要の GET が1回あり、その後にタブ2の文書が替わった
-  const inWindow = summaryRequests.filter(
-    (at) => at >= (receivedAt ?? Infinity) && at < (replacedAt ?? -Infinity),
-  );
-  expect(inWindow).toHaveLength(1);
+  expect(await readCaseAccessLossObservation(tab2)).toEqual({
+    received: true,
+    summaryGets: 1,
+  });
   expect(await documentState(tab2)).toEqual({ type: "reload", marker: null });
   const main2 = tab2.getByRole("main");
   await expect(main2.getByText(PRIVATE_TEXT, { exact: true })).toHaveCount(1);
@@ -329,8 +285,8 @@ test("#341 AC-1 T-E1: タブ1で喪失が確定すると、合図を受けたタ
 test("#341 AC-1 T-E2（対照）: タブ2だけ、アプリから見える BroadcastChannel を消すと、同じ区間で、タブ2は概要を取らず、文書も替わらない", async () => {
   const caseItem = CASES.e2;
   const tab1 = a.page;
-  const tab2 = await openWatchedPage(true);
-  const tab3 = await openWatchedPage(false);
+  const tab2 = await openWatchedPage(caseItem.id, true);
+  const tab3 = await openWatchedPage(null);
   extraPages.push(tab2, tab3);
 
   await tab2.goto(`/cases/${caseItem.id}`);
@@ -338,7 +294,6 @@ test("#341 AC-1 T-E2（対照）: タブ2だけ、アプリから見える Broad
     tab2.getByRole("main").getByText(caseItem.description, { exact: true }),
   ).toBeVisible();
   const releaseOwn = await holdOwnDetection(tab2, caseItem);
-  const summaryRequests = await recordSummaryRequests(tab2, caseItem.id);
   await placeMarker(tab2);
   await tab3.goto("/");
   await tab1.goto(`/cases/${caseItem.id}`);
@@ -346,6 +301,10 @@ test("#341 AC-1 T-E2（対照）: タブ2だけ、アプリから見える Broad
     tab1.getByRole("main").getByText(caseItem.description, { exact: true }),
   ).toBeVisible();
   await tab1.bringToFront();
+  expect(await readCaseAccessLossObservation(tab2)).toEqual({
+    received: false,
+    summaryGets: 0,
+  });
   const tab1Reloaded = tab1.waitForEvent("load", {
     timeout: RELOAD_TIMEOUT_MS,
   });
@@ -355,18 +314,17 @@ test("#341 AC-1 T-E2（対照）: タブ2だけ、アプリから見える Broad
   // 区間の終わり：タブ3が受けたことと、タブ1の新しい文書の知らせ（タブ2は置き換わらないため）
   await tab3.waitForFunction(
     (key) => window.sessionStorage.getItem(key) !== null,
-    HINT_KEY,
+    ACCESS_LOSS_HINT_KEY,
     { timeout: RELOAD_TIMEOUT_MS },
   );
   await tab1Reloaded;
   await expect(tab1.getByText(LOST_TEXT, { exact: true })).toHaveCount(1);
 
   // 見張りは消す前に作ったので、合図は受けている（受けたのに、アプリは動かない）
-  const receivedAt = await hintReceivedAt(tab2);
-  expect(receivedAt).not.toBeNull();
-  expect(
-    summaryRequests.filter((at) => at >= (receivedAt ?? Infinity)),
-  ).toHaveLength(0);
+  expect(await readCaseAccessLossObservation(tab2)).toEqual({
+    received: true,
+    summaryGets: 0,
+  });
   expect(await documentState(tab2)).toEqual({
     type: "navigate",
     marker: "前の文書",
