@@ -13,17 +13,24 @@ const captured = vi.hoisted(() => ({
 
 vi.mock("./App", async () => {
   const { useQueryClient } = await import("@tanstack/react-query");
+  const { useLocation } = await import("react-router");
   const { useLeaveGuard } = await import("./features/leave-guard");
   return {
     App: function TestApp() {
       captured.client = useQueryClient();
+      const { pathname } = useLocation();
       useLeaveGuard({
         isDirty: false,
         busy: () => captured.busy,
         onDiscard: () => undefined,
         focus: () => undefined,
       });
-      return <p>[UNIT_TEST]355アプリの代わり</p>;
+      return (
+        <>
+          <p>[UNIT_TEST]355アプリの代わり</p>
+          <output>{pathname}</output>
+        </>
+      );
     },
   };
 });
@@ -80,7 +87,7 @@ it("#464 コードレビュー 重大2: 送信中に認証が失効したら、�
       code: "UNAUTHENTICATED",
     });
   });
-  expect(window.location.pathname).toBe("/login");
+  expect(await screen.findByText("/login")).toBeTruthy();
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 

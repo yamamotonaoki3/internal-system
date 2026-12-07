@@ -20,7 +20,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import {
   createBrowserRouter,
   createMemoryRouter,
@@ -138,11 +138,16 @@ function Page() {
   );
 }
 
-type Options = { initialEntries?: string[]; initialIndex?: number };
+type Options = {
+  initialEntries?: string[];
+  initialIndex?: number;
+  guard?: ReactNode;
+};
 
 function renderProvider({
   initialEntries = ["/a"],
   initialIndex,
+  guard,
 }: Options = {}) {
   const router = createMemoryRouter(
     [
@@ -150,6 +155,7 @@ function renderProvider({
         path: "*",
         element: (
           <LeaveGuardProvider>
+            {guard}
             <Routes>
               <Route path="/a" element={<Page />} />
               <Route path="/b" element={<p>別の画面です</p>} />
@@ -197,14 +203,13 @@ async function askLeave() {
   });
 }
 
-it("#464 コードレビュー 重大1: 2回目の移動の描画が遅れても、送信中に止めた移動の確認は開かない", async () => {
-  let busy = true;
-  const deliverSecondBlock: (() => void)[] = [];
+function renderOverlappingStops(busy: () => boolean, discard: () => void) {
+  const delayedUpdates: (() => void)[] = [];
   function BusyField() {
     useLeaveGuard({
       isDirty: true,
-      busy: () => busy,
-      onDiscard: () => undefined,
+      busy,
+      onDiscard: discard,
       focus: () => undefined,
     });
     return null;
@@ -229,11 +234,24 @@ it("#464 コードレビュー 重大1: 2回目の移動の描画が遅れても
           blocker.state === "blocked" &&
           blocker.location.pathname === "/second",
       );
-      if (second) deliverSecondBlock.push(() => listener(state, options));
+      if (second) delayedUpdates.push(() => listener(state, options));
       else listener(state, options);
     }),
   );
   render(<RouterProvider router={router} />);
+  function deliverSecondStop() {
+    expect(delayedUpdates.length).toBeGreaterThan(0);
+    for (const deliver of delayedUpdates) deliver();
+  }
+  return { router, deliverSecondStop };
+}
+
+it("#464 コードレビュー 重大1: 2回目の移動の描画が遅れても、送信中に止めた移動の確認は開かない", async () => {
+  let busy = true;
+  const { router, deliverSecondStop } = renderOverlappingStops(
+    () => busy,
+    () => undefined,
+  );
   const watched = watchDialogs();
   try {
     await act(async () => {
@@ -243,12 +261,9 @@ it("#464 コードレビュー 重大1: 2回目の移動の描画が遅れても
     act(() => {
       void router.navigate("/second");
     });
-    expect(deliverSecondBlock.length).toBeGreaterThan(0);
     expect(dialog()).toBeNull();
     busy = false;
-    await act(async () => {
-      for (const deliver of deliverSecondBlock) deliver();
-    });
+    await act(async () => deliverSecondStop());
     await waitFor(() =>
       expect(
         [...router.state.blockers.values()].map(({ state }) => state),
@@ -259,6 +274,84 @@ it("#464 コードレビュー 重大1: 2回目の移動の描画が遅れても
   } finally {
     watched.stop();
   }
+});
+
+function AdditionalGuard({
+  isDirty,
+  searchParam,
+}: {
+  isDirty: boolean;
+  searchParam?: string;
+}) {
+  useLeaveGuard({
+    isDirty,
+    searchParam,
+    busy: () => false,
+    onDiscard: () => undefined,
+    focus: () => undefined,
+  });
+  return null;
+}
+
+it("#464 コードレビュー 軽微7: 下書きが外れたら、送信していない空欄が残っていてもログアウトの確認を終える", async () => {
+  const { user } = renderProvider({
+    guard: <AdditionalGuard isDirty={false} />,
+  });
+  await user.type(field("入力欄A"), "testuser_464_a");
+  await askLeave();
+  await screen.findByRole("dialog", { name: DIALOG_NAME });
+  fireEvent.click(button("入力欄Aを閉じる"));
+  await waitFor(() => expect(results()).toBe("true"));
+  expect(dialog()).toBeNull();
+  await user.click(screen.getByRole("link", { name: "別の画面" }));
+  expect(path()).toBe("/b");
+  expect(dialog()).toBeNull();
+});
+
+it("#464 コードレビュー 重大1: 返信以外のクエリの変更では、返信の入力があっても移動を待たせない", async () => {
+  const { router } = renderProvider({
+    guard: <AdditionalGuard isDirty searchParam="thread" />,
+    initialEntries: ["/a?thread=one"],
+  });
+  await act(async () => {
+    await router.navigate("/a?thread=one&panel=details");
+  });
+  expect(path()).toBe("/a?thread=one&panel=details");
+  expect(dialog()).toBeNull();
+  await act(async () => {
+    await router.navigate("/a?thread=two&panel=details");
+  });
+  expect(path()).toBe("/a?thread=one&panel=details");
+  expect(dialog()).toBeTruthy();
+});
+
+it("#464 コードレビュー 重大1: 前の確認の破棄操作で、送信中に止めた次の移動は進まない", async () => {
+  let busy = false;
+  const discard = vi.fn();
+  const { router, deliverSecondStop } = renderOverlappingStops(
+    () => busy,
+    discard,
+  );
+  await act(async () => {
+    await router.navigate("/first");
+  });
+  await screen.findByRole("dialog", { name: DIALOG_NAME });
+  busy = true;
+  await act(async () => {
+    await router.navigate("/second");
+    fireEvent.click(button("破棄して離れる"));
+  });
+  expect(discard).not.toHaveBeenCalled();
+  expect(router.state.location.pathname).toBe("/");
+  busy = false;
+  await act(async () => deliverSecondStop());
+  await waitFor(() =>
+    expect(
+      [...router.state.blockers.values()].map(({ state }) => state),
+    ).toEqual(["unblocked"]),
+  );
+  expect(router.state.location.pathname).toBe("/");
+  expect(dialog()).toBeNull();
 });
 
 it.each([true, false])(
@@ -574,6 +667,23 @@ describe("#239 AC-5 ブロッカーの確認（提供元）", () => {
     expect(screen.getByText("別の画面です")).toBeTruthy();
     expect(dialog()).toBeNull();
     expect(discarded).toEqual([]);
+  });
+
+  it("#464 コードレビュー 重大1: 確認中に見張りが一部外れても、残った入力は破棄するまで待つ", async () => {
+    const { user } = renderProvider();
+    await user.type(field("入力欄A"), "testuser_464_a");
+    await user.type(field("入力欄B"), "testuser_464_b");
+    await user.click(screen.getByRole("link", { name: "別の画面" }));
+    await screen.findByRole("dialog", { name: DIALOG_NAME });
+    fireEvent.click(button("入力欄Aを閉じる"));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(path()).toBe("/a");
+    expect(dialog()).toBeTruthy();
+    await user.click(button("破棄して離れる"));
+    await waitFor(() => expect(path()).toBe("/b"));
+    expect(discarded).toEqual(["入力欄B"]);
   });
 });
 
