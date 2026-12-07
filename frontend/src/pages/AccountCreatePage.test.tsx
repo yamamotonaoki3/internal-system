@@ -275,7 +275,7 @@ describe("#464 アカウントの個別発行", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it.each(["リンク先", "履歴"])(
+  it.each(["アプリ内遷移", "履歴"])(
     "#464 コードレビュー 重大2: 送信中は利用者が操作したログイン画面への移動（%s）を待たせる",
     async (source) => {
       const { router, user } = renderGuardedCreate(false, {
@@ -288,7 +288,8 @@ describe("#464 アカウントの個別発行", () => {
       await request.started;
       try {
         await act(async () => {
-          await router.navigate(source === "履歴" ? -1 : "/login");
+          if (source === "履歴") await router.navigate(-1);
+          else await router.navigate("/login");
         });
         expect(router.state.location.pathname).toBe(CREATE_PATH);
         expect(screen.queryByRole("dialog")).toBeNull();
