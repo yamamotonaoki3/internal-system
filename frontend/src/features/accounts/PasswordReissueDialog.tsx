@@ -70,22 +70,18 @@ export function PasswordReissueDialog({ account, onClose, onDone }: Props) {
   }
 
   function handleFailure(error: unknown, id: number) {
-    if (documentOf(id) === null) return;
     const failure = readPostError(error);
-    if (failure?.status === 401) {
-      settle(id);
-      return;
-    }
+    const noResponse = failure?.status === 0;
     const rejected = error instanceof NotSentError ? error : failure;
-    const message =
-      failure?.status === 0 ? null : describeLifecycleError(rejected);
-    if (message === null) {
-      setServerError(RESULT_UNKNOWN);
-      reportError(new Error("パスワードの再発行の結果を処理できませんでした"));
-    } else {
-      setServerError(message);
+    const message = noResponse ? null : describeLifecycleError(rejected);
+    const isCurrent = documentOf(id) !== null;
+    if (isCurrent) {
+      if (failure?.status !== 401) setServerError(message ?? RESULT_UNKNOWN);
+      settle(id);
     }
-    settle(id);
+    if (message === null && (!noResponse || isCurrent)) {
+      reportError(new Error("パスワードの再発行の結果を処理できませんでした"));
+    }
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {

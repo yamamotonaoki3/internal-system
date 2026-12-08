@@ -146,7 +146,7 @@ export type AccountReactivateInput = {
   traceId: string;
 };
 
-/** 異動の判定に使う、対象の事実。ownedDepartmentIds はオーナーの割り当ての部署 */
+/** パスワードの再発行の判定・生成・書き込みの前提に使う対象の情報。 */
 export type AccountReissueState = {
   isActive: boolean;
   loginId: string;
@@ -166,6 +166,7 @@ export type AccountReissueInput = {
   traceId: string;
 };
 
+/** 異動の判定に使う、対象の事実。ownedDepartmentIds はオーナーの割り当ての部署 */
 export type AccountTransferState = {
   id: string;
   isActive: boolean;
