@@ -374,6 +374,70 @@ it("#469 AC-2 T-R3: 応答を待つ間に離れたら、値なしで完了を表
   expect(invalidate).toHaveBeenCalledWith({ queryKey: accountKeys.all });
 });
 
+it("#469 AC-2 レビュー2・2: 再認証の成功後に一度だけ送信し、応答待ちの離脱では値なしで完了する", async () => {
+  const reauth = pauseResponse(reauthResponse);
+  const request = pauseResponse();
+  const { invalidate, posted, user } = renderAccounts(request.handler, true);
+  server.use(http.post("/api/auth/reauthenticate", reauth.handler));
+  await openDialog(user);
+  await user.click(submit());
+  const challenge = within(
+    await screen.findByRole("dialog", { name: "再認証" }),
+  );
+  expect(posted).not.toHaveBeenCalled();
+  await user.type(
+    challenge.getByLabelText("パスワード"),
+    "FAKE_SECRET_FOR_TEST_469_REAUTH",
+  );
+  await user.click(challenge.getByRole("button", { name: "再認証" }));
+  await reauth.started;
+  try {
+    expect(posted).not.toHaveBeenCalled();
+  } finally {
+    reauth.finish();
+  }
+  await request.started;
+  try {
+    expect(posted).toHaveBeenCalledOnce();
+    firePageHide();
+    firePageShow();
+    expect(screen.queryByRole("dialog", { name: "再認証" })).toBeNull();
+    expect(within(dialog()).getByText(busyMessage)).toBeTruthy();
+    expect(screen.queryByText(reactivationSkipped)).toBeNull();
+  } finally {
+    request.finish();
+  }
+  expect(await within(dialog()).findByText(discarded)).toBeTruthy();
+  expect(within(dialog()).getByText(employee)).toBeTruthy();
+  expect(screen.queryByText(password)).toBeNull();
+  expect(screen.queryByText(reactivationSkipped)).toBeNull();
+  expect(invalidate).toHaveBeenCalledWith({ queryKey: accountKeys.all });
+  expect(posted).toHaveBeenCalledOnce();
+});
+
+it("#469 AC-6 レビュー2・3: 送信直前の確認だけで見送ったときも待機を解除する", async () => {
+  const { posted, user } = renderAccounts();
+  await openDialog(user);
+  const form = submit().closest("form");
+  if (form === null) throw new Error("再有効化のフォームが見つかりません");
+
+  // 文書の状態を記録する見張りだけに pagehide を届け、送信直前の確認で見送る経路を確かめる。
+  const stop = (event: Event) => event.stopImmediatePropagation();
+  window.addEventListener("pagehide", stop, { once: true });
+  try {
+    act(() => {
+      fireEvent.submit(form);
+      firePageHide();
+      firePageShow();
+    });
+    await waitFor(() => expect(submit().hasAttribute("disabled")).toBe(false));
+    expect(posted).not.toHaveBeenCalled();
+    expect(screen.queryByText(password)).toBeNull();
+  } finally {
+    window.removeEventListener("pagehide", stop);
+  }
+});
+
 it("#469 AC-2 T-R4: 再認証の待機中に離れたら復元直後に再操作を案内する", async () => {
   const { posted, user } = renderAccounts(successResponse, true);
   await openDialog(user);
@@ -483,6 +547,25 @@ it.each([
   { name: "不正な成功応答", response: malformedResponse },
   { name: "不正なエラー応答", response: malformedError },
   { name: "応答なし", response: () => HttpResponse.error() },
+  {
+    name: "本文のない応答",
+    response: () => new HttpResponse(null, { status: 503 }),
+  },
+  {
+    name: "JSON でない応答",
+    response: () =>
+      HttpResponse.html(`<p>${responseMarker}</p>`, { status: 502 }),
+  },
+  {
+    name: "コードのない応答",
+    response: () =>
+      HttpResponse.json({ message: responseMarker }, { status: 500 }),
+  },
+  {
+    name: "メッセージのない応答",
+    response: () =>
+      HttpResponse.json({ code: "INTERNAL_ERROR" }, { status: 500 }),
+  },
 ])(
   "#469 AC-2 T-R6: $nameは確認先を案内し、描画までは移動を留める",
   async ({ response }) => {
@@ -514,6 +597,31 @@ it.each([
     expect(
       await screen.findByRole("heading", { name: "別の画面です" }),
     ).toBeTruthy();
+  },
+);
+
+it.each([
+  { response: conflictResponse, expected: conflict },
+  {
+    response: () =>
+      HttpResponse.json(
+        { code: "SERVICE_UNAVAILABLE", message: responseMarker },
+        { status: 503 },
+      ),
+    expected: "操作できませんでした。時間をおいて、もう一度お試しください。",
+  },
+])(
+  "#469 AC-2 レビュー2・1: アプリのエラーには既存の案内を表示する %#",
+  async ({ response, expected }) => {
+    const { invalidate, user } = renderAccounts(response);
+    const report = vi.spyOn(globalThis, "reportError");
+    await openDialog(user);
+    await user.click(submit());
+    expect(await within(dialog()).findByText(expected)).toBeTruthy();
+    expect(submit().hasAttribute("disabled")).toBe(false);
+    expect(screen.queryByText(uncertain)).toBeNull();
+    expect(report).not.toHaveBeenCalled();
+    expect(invalidate).not.toHaveBeenCalledWith({ queryKey: accountKeys.all });
   },
 );
 

@@ -492,6 +492,25 @@ it.each([
     status: statusCases[0],
   },
   { response: () => HttpResponse.error(), status: statusCases[1] },
+  {
+    response: () => new HttpResponse(null, { status: 503 }),
+    status: statusCases[0],
+  },
+  {
+    response: () =>
+      HttpResponse.html(`<p>${responseMarker}</p>`, { status: 502 }),
+    status: statusCases[1],
+  },
+  {
+    response: () =>
+      HttpResponse.json({ message: responseMarker }, { status: 500 }),
+    status: statusCases[0],
+  },
+  {
+    response: () =>
+      HttpResponse.json({ code: "INTERNAL_ERROR" }, { status: 500 }),
+    status: statusCases[1],
+  },
 ])(
   "#469 AC-4・AC-5 T-S9: 結果を確認できないときは案内のあるフォームを保つ %#",
   async ({ response, status }) => {
@@ -531,6 +550,42 @@ it.each([
     expect(
       await screen.findByRole("heading", { name: "別の画面です" }),
     ).toBeTruthy();
+  },
+);
+
+it.each([
+  {
+    response: () =>
+      HttpResponse.json(
+        {
+          code: "VALIDATION_ERROR",
+          message: responseMarker,
+          fields: ["loginId"],
+        },
+        { status: 422 },
+      ),
+    expected: responseMarker,
+  },
+  {
+    response: () =>
+      HttpResponse.json(
+        { code: "SERVICE_UNAVAILABLE", message: responseMarker },
+        { status: 503 },
+      ),
+    expected:
+      "初回セットアップを利用できません。運用者に、セットアップの設定を確かめるよう伝えてください",
+  },
+])(
+  "#469 AC-4 レビュー2・1: アプリのエラーには既存の案内を表示する %#",
+  async ({ response, expected }) => {
+    const { user } = renderSetup({ post: () => response() });
+    const report = vi.spyOn(globalThis, "reportError");
+    await fill(user);
+    await user.click(submit());
+    expect(await screen.findByText(expected)).toBeTruthy();
+    expect(submit().hasAttribute("disabled")).toBe(false);
+    expect(screen.queryByText(uncertain)).toBeNull();
+    expect(report).not.toHaveBeenCalled();
   },
 );
 
