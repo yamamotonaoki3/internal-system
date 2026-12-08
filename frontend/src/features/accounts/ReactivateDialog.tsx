@@ -154,7 +154,10 @@ export function ReactivateDialog({ account, onClose, onDone }: Props) {
       finishWaiting();
     }
 
-    if (result === null) return;
+    if (result === null) {
+      settle(id);
+      return;
+    }
     const doc = documentOf(id);
     if (doc !== null) {
       show({
