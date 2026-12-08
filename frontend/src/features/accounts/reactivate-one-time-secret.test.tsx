@@ -3,22 +3,33 @@ import {
   act,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
-import { createMemoryRouter, Link, Outlet, RouterProvider } from "react-router";
+import { useState } from "react";
+import {
+  createMemoryRouter,
+  Link,
+  MemoryRouter,
+  Outlet,
+  RouterProvider,
+  useNavigate,
+} from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import { holdResponse } from "../../test/leave-guard-harness";
 import { firePageHide, firePageShow } from "../../test/page-restore-harness";
 import { server } from "../../test/server";
-import { authKeys } from "../auth";
+import { authKeys, useReauth } from "../auth";
+import * as authApi from "../auth/api/auth-api";
 import { LogoutButton } from "../auth/components/LogoutButton";
 import { authLoginState } from "../auth/login-transition";
 import { ReauthProvider } from "../auth/ReauthProvider";
 import { LeaveGuardProvider } from "../leave-guard";
+import * as accountApi from "./account-api";
 import { AccountsList } from "./AccountsList";
 import { accountKeys } from "./query-keys";
 
@@ -34,6 +45,8 @@ const busyMessage =
 const uncertain =
   "再有効化できたか確かめられませんでした。一覧で、この社員の状態を確かめてください";
 const conflict = "社員の状態が変わりました";
+const reactivationSkipped =
+  "画面を離れたため、再有効化は行っていません。もう一度操作してください";
 
 const successResponse = () =>
   HttpResponse.json({ id: employee, initialPassword: password });
@@ -41,6 +54,17 @@ const conflictResponse = () =>
   HttpResponse.json({ code: "CONFLICT", message: conflict }, { status: 409 });
 const malformedResponse = () =>
   HttpResponse.json({ id: responseMarker, unexpectedValue: password });
+const malformedError = () =>
+  HttpResponse.json(
+    {
+      code: "VALIDATION_ERROR",
+      message: responseMarker,
+      fields: { departmentId: password },
+    },
+    { status: 422 },
+  );
+const reauthResponse = () =>
+  HttpResponse.json({ reauthenticatedAt: new Date().toISOString() });
 const dialog = () =>
   screen.getByRole("dialog", { name: "アカウントの再有効化" });
 const submit = () =>
@@ -51,6 +75,16 @@ const logoutButton = () => screen.getByRole("button", { name: "ログアウト" 
 afterEach(() => {
   vi.restoreAllMocks();
 });
+
+function RemovableAccounts() {
+  const [shown, setShown] = useState(true);
+  return (
+    <>
+      <button onClick={() => setShown(false)}>一覧の部品を外す</button>
+      {shown && <AccountsList />}
+    </>
+  );
+}
 
 function renderAccounts(
   reactivate: () => Response | Promise<Response> = successResponse,
@@ -89,9 +123,7 @@ function renderAccounts(
       logout();
       return new HttpResponse(null, { status: 204 });
     }),
-    http.post("/api/auth/reauthenticate", () =>
-      HttpResponse.json({ reauthenticatedAt: new Date().toISOString() }),
-    ),
+    http.post("/api/auth/reauthenticate", reauthResponse),
   );
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -122,7 +154,7 @@ function renderAccounts(
             path: "/accounts",
             element: (
               <ReauthProvider>
-                <AccountsList />
+                <RemovableAccounts />
               </ReauthProvider>
             ),
           },
@@ -141,6 +173,96 @@ function renderAccounts(
   const user = userEvent.setup();
   return { client, invalidate, logout, posted, router, user };
 }
+
+function renderReauthCall(reauthenticatedAt: string | null = null) {
+  const client = new QueryClient();
+  client.setQueryData(authKeys.session, { reauthenticatedAt });
+  const { result } = renderHook(
+    () => ({ ...useReauth(), navigate: useNavigate() }),
+    {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={client}>
+          <MemoryRouter>
+            <button>再認証前の操作</button>
+            <ReauthProvider>{children}</ReauthProvider>
+          </MemoryRouter>
+        </QueryClientProvider>
+      ),
+    },
+  );
+  const user = userEvent.setup();
+  return { client, result, user };
+}
+
+it.each(["呼び出し前", "再認証を省略する送信の直前"])(
+  "#469 AC-2 T-R4: %sに中止した操作は送らない",
+  async (when) => {
+    const { result } = renderReauthCall(
+      when === "呼び出し前" ? null : new Date().toISOString(),
+    );
+    const controller = new AbortController();
+    const operation = vi.fn(async () => "完了");
+    const success = vi.fn();
+    const failure = vi.fn();
+    if (when === "呼び出し前") controller.abort();
+    act(() => {
+      void result.current
+        .withReauth("再有効化", operation, controller.signal)
+        .then(success, failure);
+      controller.abort();
+    });
+    await waitFor(() =>
+      expect(failure).toHaveBeenCalledWith(new Error("再認証を中止しました")),
+    );
+    expect(operation).not.toHaveBeenCalled();
+    expect(success).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["文書を離れる", "認証による画面移動", "再認証のキャンセル"])(
+  "#469 AC-2 T-R4: %sで再認証待ちを解き、次の試行を受け付ける",
+  async (when) => {
+    const { result, user } = renderReauthCall();
+    const controller = new AbortController();
+    const remove = vi.spyOn(controller.signal, "removeEventListener");
+    const operation = vi.fn(async () => "完了");
+    const firstFocus = screen.getByRole("button", { name: "再認証前の操作" });
+    firstFocus.focus();
+    const restoreFocus = vi.spyOn(firstFocus, "focus");
+    const failure = vi.fn();
+    act(() => {
+      void result.current
+        .withReauth("再有効化", operation, controller.signal)
+        .catch(failure);
+    });
+    await screen.findByRole("dialog", { name: "再認証" });
+    if (when === "文書を離れる") {
+      act(() => controller.abort());
+      expect(restoreFocus).not.toHaveBeenCalled();
+    } else if (when === "認証による画面移動") {
+      await act(() => result.current.navigate("/login"));
+    } else {
+      await user.click(screen.getByRole("button", { name: "キャンセル" }));
+      expect(restoreFocus).toHaveBeenCalledOnce();
+    }
+    await waitFor(() =>
+      expect(failure).toHaveBeenCalledWith(new Error("再認証を中止しました")),
+    );
+    expect(remove).toHaveBeenCalledWith("abort", expect.any(Function));
+    expect(screen.queryByRole("dialog", { name: "再認証" })).toBeNull();
+    expect(operation).not.toHaveBeenCalled();
+    const nextFailure = vi.fn();
+    act(() => {
+      void result.current
+        .withReauth("再有効化をやり直す", operation)
+        .catch(nextFailure);
+    });
+    await screen.findByRole("heading", {
+      name: "再有効化をやり直すの再認証",
+    });
+    expect(nextFailure).not.toHaveBeenCalled();
+  },
+);
 
 async function openDialog(
   user: ReturnType<typeof userEvent.setup>,
@@ -241,6 +363,8 @@ it("#469 AC-2 T-R3: 応答を待つ間に離れたら、値なしで完了を表
   try {
     firePageHide();
     firePageShow();
+    expect(within(dialog()).getByText(busyMessage)).toBeTruthy();
+    expect(screen.queryByText(reactivationSkipped)).toBeNull();
   } finally {
     pending.finish();
   }
@@ -250,26 +374,80 @@ it("#469 AC-2 T-R3: 応答を待つ間に離れたら、値なしで完了を表
   expect(invalidate).toHaveBeenCalledWith({ queryKey: accountKeys.all });
 });
 
-it("#469 AC-2 T-R4: 再認証の待機中に離れたら送らず、再操作を案内する", async () => {
+it("#469 AC-2 T-R4: 再認証の待機中に離れたら復元直後に再操作を案内する", async () => {
   const { posted, user } = renderAccounts(successResponse, true);
   await openDialog(user);
   await user.click(submit());
-  const reauth = within(await screen.findByRole("dialog", { name: "再認証" }));
+  await screen.findByRole("dialog", { name: "再認証" });
   firePageHide();
   firePageShow();
-  await user.type(
-    reauth.getByLabelText("パスワード"),
-    "FAKE_SECRET_FOR_TEST_469_REAUTH",
-  );
-  await user.click(reauth.getByRole("button", { name: "再認証" }));
-  expect(
-    await screen.findByText(
-      "画面を離れたため、再有効化は行っていません。もう一度操作してください",
-    ),
-  ).toBeTruthy();
+
+  expect(screen.queryByRole("dialog", { name: "再認証" })).toBeNull();
+  expect(within(dialog()).getByText(reactivationSkipped)).toBeTruthy();
   expect(posted).not.toHaveBeenCalled();
   expect(submit().hasAttribute("disabled")).toBe(false);
+
+  await user.click(submit());
+  const retry = await screen.findByRole("dialog", { name: "再認証" });
+  await user.click(within(retry).getByRole("button", { name: "キャンセル" }));
+  const canceled = "再認証が完了しなかったため、操作は実行していません";
+  expect(await within(dialog()).findByText(canceled)).toBeTruthy();
+  firePageHide();
+  firePageShow();
+  expect(within(dialog()).getByText(canceled)).toBeTruthy();
+  expect(screen.queryByText(reactivationSkipped)).toBeNull();
+  expect(posted).not.toHaveBeenCalled();
 });
+
+it.each(["文書から離れる", "ダイアログを取り外す"])(
+  "#469 AC-2 レビュー1・8: 再認証の応答を待つ間に%sと遅れた認証から送信しない",
+  async (reason) => {
+    const { client, posted, user } = renderAccounts(successResponse, true);
+    const pending = pauseResponse(reauthResponse);
+    server.use(http.post("/api/auth/reauthenticate", pending.handler));
+    const authenticate = vi.spyOn(authApi, "reauthenticate");
+    await openDialog(user);
+    await user.click(submit());
+    const reauth = within(
+      await screen.findByRole("dialog", { name: "再認証" }),
+    );
+    await user.type(
+      reauth.getByLabelText("パスワード"),
+      "FAKE_SECRET_FOR_TEST_469_REAUTH",
+    );
+    await user.click(reauth.getByRole("button", { name: "再認証" }));
+    await pending.started;
+    try {
+      if (reason === "文書から離れる") {
+        firePageHide();
+        firePageShow();
+        expect(within(dialog()).getByText(reactivationSkipped)).toBeTruthy();
+        expect(submit().hasAttribute("disabled")).toBe(false);
+      } else {
+        fireEvent.click(
+          screen.getByRole("button", { name: "一覧の部品を外す" }),
+        );
+        expect(screen.queryByText(reactivationSkipped)).toBeNull();
+      }
+      expect(screen.queryByRole("dialog", { name: "再認証" })).toBeNull();
+    } finally {
+      await act(async () => {
+        pending.finish();
+        await authenticate.mock.results[0]?.value;
+      });
+    }
+    expect(posted).not.toHaveBeenCalled();
+    expect(screen.queryByText(password)).toBeNull();
+    if (reason === "文書から離れる") {
+      expect(within(dialog()).getByText(reactivationSkipped)).toBeTruthy();
+    } else {
+      expect(screen.queryByText(reactivationSkipped)).toBeNull();
+    }
+    expect(client.getQueryData(authKeys.session)).toMatchObject({
+      reauthenticatedAt: null,
+    });
+  },
+);
 
 it.each([
   { hide: false, escape: false },
@@ -301,33 +479,43 @@ it.each([
   },
 );
 
-it("#469 AC-2 T-R6: 不正な応答は案内の描画まで移動を留め、固定の文だけを報告する", async () => {
-  const pending = pauseResponse(malformedResponse);
-  const { invalidate, router, user } = renderAccounts(pending.handler);
-  const report = vi.spyOn(globalThis, "reportError").mockImplementation(() => {
-    expect(screen.queryByText(uncertain)).toBeNull();
-    void router.navigate("/other");
-  });
-  await openDialog(user);
-  await user.click(submit());
-  await pending.started;
-  pending.finish();
-  expect(await screen.findByText(uncertain)).toBeTruthy();
-  expect(router.state.location.pathname).toBe("/accounts");
-  expect(invalidate).toHaveBeenCalledWith({ queryKey: accountKeys.all });
-  expect(report).toHaveBeenCalledExactlyOnceWith(
-    new Error("アカウントの再有効化の結果を処理できませんでした"),
-  );
-  const error = report.mock.calls[0]?.[0];
-  expect(error).not.toHaveProperty("cause");
-  expect(String(error)).not.toContain(responseMarker);
-  expect(String(error)).not.toContain(password);
-  expect(screen.queryByText(password)).toBeNull();
-  await user.click(elsewhere());
-  expect(
-    await screen.findByRole("heading", { name: "別の画面です" }),
-  ).toBeTruthy();
-});
+it.each([
+  { name: "不正な成功応答", response: malformedResponse },
+  { name: "不正なエラー応答", response: malformedError },
+  { name: "応答なし", response: () => HttpResponse.error() },
+])(
+  "#469 AC-2 T-R6: $nameは確認先を案内し、描画までは移動を留める",
+  async ({ response }) => {
+    const pending = pauseResponse(response);
+    const { invalidate, router, user } = renderAccounts(pending.handler);
+    const report = vi
+      .spyOn(globalThis, "reportError")
+      .mockImplementation(() => {
+        expect(screen.queryByText(uncertain)).toBeNull();
+        void router.navigate("/other");
+      });
+    await openDialog(user);
+    await user.click(submit());
+    await pending.started;
+    pending.finish();
+    expect(await screen.findByText(uncertain)).toBeTruthy();
+    expect(router.state.location.pathname).toBe("/accounts");
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: accountKeys.all });
+    expect(report).toHaveBeenCalledExactlyOnceWith(
+      new Error("アカウントの再有効化の結果を処理できませんでした"),
+    );
+    const error = report.mock.calls[0]?.[0];
+    expect(error).not.toHaveProperty("cause");
+    expect(String(error)).not.toContain(responseMarker);
+    expect(String(error)).not.toContain(password);
+    expect(screen.queryByText(responseMarker)).toBeNull();
+    expect(screen.queryByText(password)).toBeNull();
+    await user.click(elsewhere());
+    expect(
+      await screen.findByRole("heading", { name: "別の画面です" }),
+    ).toBeTruthy();
+  },
+);
 
 it.each([
   {
@@ -348,10 +536,17 @@ it.each([
     invalidates: true,
     reports: true,
   },
+  {
+    response: () => HttpResponse.error(),
+    name: "応答なし",
+    invalidates: true,
+    reports: false,
+  },
 ])(
   "#469 AC-2・AC-6 T-R7・T-R9: 二重送信を止め、強制移動後の$nameを表示しない",
   async ({ response, invalidates, reports }) => {
     const pending = pauseResponse(response);
+    const send = vi.spyOn(accountApi, "reactivateAccount");
     const { client, invalidate, posted, router, user } = renderAccounts(
       pending.handler,
     );
@@ -379,7 +574,10 @@ it.each([
       ).toBeTruthy();
       expect(router.state.location.pathname).toBe("/login");
     } finally {
-      await act(async () => pending.finish());
+      await act(async () => {
+        pending.finish();
+        await Promise.allSettled([send.mock.results[0]?.value]);
+      });
     }
     if (invalidates)
       await waitFor(() =>

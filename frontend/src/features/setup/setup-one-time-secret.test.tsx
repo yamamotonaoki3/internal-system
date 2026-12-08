@@ -308,29 +308,44 @@ it("#469 AC-4 T-S5: 送信中は通常の戻るとリンクでの移動を確認
   expect(await screen.findByText(password)).toBeTruthy();
 });
 
-it("#469 AC-4 T-S6: 認証による移動を通し、後から届く初期パスワードを捨てる", async () => {
-  const pending = deferredResponse();
-  const { client, router, user } = renderSetup({ post: pending.handler });
-  const setQueryData = vi.spyOn(client, "setQueryData");
-  await fill(user);
-  await user.click(submit());
-  await pending.started;
-  try {
-    await act(() => router.navigate("/login", { state: authLoginState }));
-    expect(
-      await screen.findByRole("heading", { name: "ログイン（テスト用）" }),
-    ).toBeTruthy();
-    expect(router.state.location.pathname).toBe("/login");
-    expect(confirmation()).toBeNull();
-  } finally {
-    await act(async () => pending.respond(HttpResponse.json(success)));
-  }
-  expect(screen.queryByText(password)).toBeNull();
-  expect(setQueryData).not.toHaveBeenCalledWith(setupKeys.status, {
-    setupRequired: false,
-  });
-  expectNoStoredSecret(client, router.state.location);
-});
+it.each([
+  { name: "成功", response: () => HttpResponse.json(success) },
+  { name: "応答なし", response: () => HttpResponse.error() },
+])(
+  "#469 AC-4 T-S6: 認証による移動の後に決着した$nameを破棄する",
+  async ({ response }) => {
+    const report = vi
+      .spyOn(globalThis, "reportError")
+      .mockImplementation(() => undefined);
+    const pending = deferredResponse();
+    const send = vi.spyOn(setupApi, "submitSetup");
+    const { client, router, user } = renderSetup({ post: pending.handler });
+    const setQueryData = vi.spyOn(client, "setQueryData");
+    await fill(user);
+    await user.click(submit());
+    await pending.started;
+    try {
+      await act(() => router.navigate("/login", { state: authLoginState }));
+      expect(
+        await screen.findByRole("heading", { name: "ログイン（テスト用）" }),
+      ).toBeTruthy();
+      expect(router.state.location.pathname).toBe("/login");
+      expect(confirmation()).toBeNull();
+    } finally {
+      await act(async () => {
+        pending.respond(response());
+        await Promise.allSettled([send.mock.results[0]?.value]);
+      });
+    }
+    expect(screen.queryByText(password)).toBeNull();
+    expect(screen.queryByText(uncertain)).toBeNull();
+    expect(report).not.toHaveBeenCalled();
+    expect(setQueryData).not.toHaveBeenCalledWith(setupKeys.status, {
+      setupRequired: false,
+    });
+    expectNoStoredSecret(client, router.state.location);
+  },
+);
 
 it("#469 AC-4 T-S7: 未入力の送信直後から検証が反映されるまで移動を留める", async () => {
   const { logout, postCalls, router, user } = renderSetup();
@@ -390,7 +405,30 @@ it("#469 AC-3・AC-5 T-S7: 検証中に離れて送信を見送った後はフ�
   expect(postCalls).not.toHaveBeenCalled();
 });
 
-it("#469 AC-4・AC-5 T-S8: 409 の状態取り直し中に次の試行を始めると古い結果を表示しない", async () => {
+it("#469 AC-4・AC-5 T-S8: POST の応答待ちには次の送信を止め、最初の試行の結果を表示する", async () => {
+  const first = deferredResponse();
+  const send = vi.spyOn(setupApi, "submitSetup");
+  const { postCalls, user } = renderSetup({ post: first.handler });
+  await fill(user);
+  const form = submit().closest("form");
+  if (!form) throw new Error("登録フォームがありません");
+  await user.click(submit());
+  await first.started;
+  try {
+    const second = new Event("submit", { bubbles: true, cancelable: true });
+    await act(async () => {
+      form.dispatchEvent(second);
+    });
+    expect(second.defaultPrevented).toBe(true);
+    expect(send).toHaveBeenCalledTimes(1);
+  } finally {
+    first.respond(HttpResponse.json(success));
+  }
+  expect(await screen.findByText(password)).toBeTruthy();
+  expect(postCalls).toHaveBeenCalledTimes(1);
+});
+
+it("#469 AC-4・AC-5 レビュー2: 409 の状態取り直し中に次の試行を始めると古い結果を表示しない", async () => {
   const status = deferredResponse();
   const latest = deferredResponse();
   let count = 0;
@@ -422,15 +460,41 @@ it("#469 AC-4・AC-5 T-S8: 409 の状態取り直し中に次の試行を始め�
 });
 
 it.each([
-  { body: { initialPassword: password }, status: statusCases[0] },
-  { body: { user: { loginId } }, status: statusCases[1] },
   {
-    body: { user: { loginId: "" }, initialPassword: password },
+    response: () =>
+      HttpResponse.json({ initialPassword: password, note: responseMarker }),
     status: statusCases[0],
   },
+  {
+    response: () =>
+      HttpResponse.json({ user: { loginId }, note: responseMarker }),
+    status: statusCases[1],
+  },
+  {
+    response: () =>
+      HttpResponse.json({
+        user: { loginId: "" },
+        initialPassword: password,
+        setupToken: token,
+      }),
+    status: statusCases[0],
+  },
+  {
+    response: () =>
+      HttpResponse.json(
+        {
+          code: "VALIDATION_ERROR",
+          message: responseMarker,
+          fields: { loginId: password },
+        },
+        { status: 422 },
+      ),
+    status: statusCases[0],
+  },
+  { response: () => HttpResponse.error(), status: statusCases[1] },
 ])(
-  "#469 AC-4・AC-5 T-S9: 不正な応答でも案内のあるフォームを保つ %#",
-  async ({ body, status }) => {
+  "#469 AC-4・AC-5 T-S9: 結果を確認できないときは案内のあるフォームを保つ %#",
+  async ({ response, status }) => {
     const pending = deferredResponse();
     const { client, router, user } = renderSetup({ post: pending.handler });
     const report = vi
@@ -445,9 +509,7 @@ it.each([
     try {
       await refreshStatus(client, status.response);
     } finally {
-      pending.respond(
-        HttpResponse.json({ ...body, setupToken: token, note: responseMarker }),
-      );
+      pending.respond(response());
     }
     expect(await screen.findByText(uncertain)).toBeTruthy();
     expect(screen.getByDisplayValue(loginId)).toBe(employee());
@@ -462,6 +524,7 @@ it.each([
     expect(error).not.toHaveProperty("cause");
     for (const value of [responseMarker, token, password])
       expect(String(error)).not.toContain(value);
+    expect(screen.queryByText(responseMarker)).toBeNull();
     expectNoStoredSecret(client, router.state.location);
     await user.click(elsewhere());
     await user.click(await discardAndLeave());
