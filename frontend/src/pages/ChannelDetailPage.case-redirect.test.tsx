@@ -38,6 +38,7 @@ function channelDetail(isCase: boolean) {
     visibility: "private",
     departmentId: null,
     isCaseChannel: isCase,
+    moderation: null,
     caseId: isCase ? caseId(N) : null,
     version: 1,
     manage: { canRename: true, canEditDescription: true, canArchive: true },

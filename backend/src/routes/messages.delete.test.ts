@@ -250,8 +250,6 @@ describe("#134 AC-1（1-3 AC-2・AC-4）他人の投稿は削除できない", (
     ["全体管理者", "dedicated", () => admin],
     ["一般の参加者", "announcement", () => other],
     ["部署のオーナー", "announcement", () => ownerA],
-    // お知らせ専用での全体管理者の直接削除（C-112）は #142。#134 では R-29 の付与の経路がなく、全ロール 403
-    ["全体管理者", "announcement", () => admin],
   ] as const)(
     "#134 AC-1（1-3 AC-4・R-29）: 再認証済みの%sでも、%s チャンネルの他人の投稿は削除できず 403 FORBIDDEN。DB・監査は変わらず、拒否の監査（logger.audit）が残る",
     async (_label, channel, who) => {

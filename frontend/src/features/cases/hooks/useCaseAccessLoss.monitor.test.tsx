@@ -851,6 +851,7 @@ function channelDetailOf(roomId: string, caseId: string | null) {
     departmentId: null,
     joined: true,
     isCaseChannel: caseId !== null,
+    moderation: null,
     caseId,
     canPost: true,
     readOnly: false,

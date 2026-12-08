@@ -61,6 +61,7 @@ const detailBase = {
   departmentId: null,
   joined: false,
   isCaseChannel: false,
+  moderation: null,
   caseId: null,
   // #143：詳細の応答に version・manage（必須）が加わった
   version: 1,
