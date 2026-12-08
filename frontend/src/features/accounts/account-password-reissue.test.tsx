@@ -11,7 +11,7 @@ import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { useState } from "react";
 import { createMemoryRouter, Link, Outlet, RouterProvider } from "react-router";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { holdResponse } from "../../test/leave-guard-harness";
 import { firePageHide, firePageShow } from "../../test/page-restore-harness";
 import { server } from "../../test/server";
@@ -21,11 +21,14 @@ import { LogoutButton } from "../auth/components/LogoutButton";
 import { authLoginState } from "../auth/login-transition";
 import { ReauthProvider } from "../auth/ReauthProvider";
 import { LeaveGuardProvider } from "../leave-guard";
+import { reissueAccountPassword } from "./account-api";
 import { AccountsList } from "./AccountsList";
 import { accountKeys } from "./query-keys";
 
 const base = "/api/admin/accounts";
 const loginId = "testuser_127_component_target";
+const targetId = "01JTE2E1270000000000000A02";
+const otherId = "01JTE2E1270000000000000A03";
 const admin = "testuser_127_component_admin";
 const inactive = "testuser_127_component_inactive";
 const fixtureSecret = "FAKE_SECRET_FOR_TEST_127_REISSUE";
@@ -39,14 +42,14 @@ const department = {
   id: "testuser_127_department",
   name: "[UNIT_TEST]127部署",
 };
-const accounts = [loginId, admin, inactive].map((id) => ({
-  id,
-  loginId: id,
-  displayName: `表示名 ${id}`,
+const accounts = [loginId, admin, inactive].map((name) => ({
+  id: name === loginId ? targetId : name,
+  loginId: name,
+  displayName: `表示名 ${name}`,
   department,
-  active: id !== inactive,
+  active: name !== inactive,
   mustChangePassword: false,
-  email: `${id}@example.com`,
+  email: `${name}@example.com`,
   extension: null,
   jobTitle: null,
   createdAt: "2026-12-08T00:00:00.000Z",
@@ -59,7 +62,7 @@ const row = async (id: string) =>
 const secretIsPresent = () =>
   (document.body.textContent ?? "").includes(fixtureSecret);
 const result = () =>
-  HttpResponse.json({ id: loginId, initialPassword: fixtureSecret });
+  HttpResponse.json({ id: targetId, initialPassword: fixtureSecret });
 
 function RemountableAccounts() {
   const [version, setVersion] = useState(0);
@@ -84,7 +87,7 @@ function setup(
     http.get(`${base}/department-options`, () =>
       HttpResponse.json({ items: [department] }),
     ),
-    http.post(`${base}/${loginId}/password-reissue`, () => {
+    http.post(`${base}/${targetId}/password-reissue`, () => {
       posted();
       return handler();
     }),
@@ -147,6 +150,9 @@ function setup(
   return { client, invalidate, router, posted, logout, user, open };
 }
 
+beforeEach(() => {
+  vi.spyOn(globalThis, "reportError").mockImplementation(() => undefined);
+});
 afterEach(() => vi.restoreAllMocks());
 
 it("#127 AC-1h: 有効な他の社員の行から入力欄なしの確認を開き、取り消せる", async () => {
@@ -377,6 +383,7 @@ it("#127 AC-1h: 操作者のセッション失効ではダイアログの失敗�
   await waitFor(() => expect(submit().hasAttribute("disabled")).toBe(false));
   expect(within(dialog()).queryByRole("alert")).toBeNull();
   expect(secretIsPresent()).toBe(false);
+  expect(vi.mocked(globalThis.reportError)).not.toHaveBeenCalled();
 });
 
 it("#127 AC-1h: 再操作を始めると前の失敗文を消す", async () => {
@@ -481,19 +488,48 @@ it.each([false, true])(
 it.each([
   [
     "形式の不正な応答",
-    () => HttpResponse.json({ id: loginId, unexpected: fixtureSecret }),
+    () => HttpResponse.json({ id: targetId, unexpected: fixtureSecret }),
+  ],
+  [
+    "別の社員の ID を返す応答",
+    () => HttpResponse.json({ id: otherId, initialPassword: fixtureSecret }),
+  ],
+  [
+    "余分な項目を返す応答",
+    () =>
+      HttpResponse.json({
+        id: targetId,
+        initialPassword: fixtureSecret,
+        unexpected: true,
+      }),
+  ],
+  [
+    "ULID 形式でない ID を返す応答",
+    () => HttpResponse.json({ id: loginId, initialPassword: fixtureSecret }),
+  ],
+  [
+    "一時パスワードが空の応答",
+    () => HttpResponse.json({ id: targetId, initialPassword: "" }),
   ],
   ["送信した後の通信の失敗", () => HttpResponse.error()],
 ])(
   "#127 AC-1h: %sは結果不明として再操作を案内する",
   async (_label, response) => {
-    const report = vi
-      .spyOn(globalThis, "reportError")
-      .mockImplementation(() => undefined);
+    const report = vi.mocked(globalThis.reportError);
     const { open, router, user } = setup(response);
     await open();
     await user.click(submit());
-    expect(await within(dialog()).findByText(uncertain)).toBeTruthy();
+    await waitFor(
+      () =>
+        expect(
+          within(dialog())
+            .queryByRole("button", { name: "再発行する" })
+            ?.hasAttribute("disabled") !== true,
+        ).toBe(true),
+      { onTimeout: (error) => error },
+    );
+    expect(within(dialog()).queryByText(uncertain) !== null).toBe(true);
+    expect(within(dialog()).queryByText(completed) === null).toBe(true);
     expect(secretIsPresent()).toBe(false);
     expect(report).toHaveBeenCalledExactlyOnceWith(
       new Error("パスワードの再発行の結果を処理できませんでした"),
@@ -503,6 +539,43 @@ it.each([
     expect(router.state.location.pathname).toBe("/other");
   },
 );
+
+it("#127 AC-1h: 要求と同じ値でも ULID 形式でない ID の成功応答を受け取らない", async () => {
+  server.use(
+    http.post(`${base}/${loginId}/password-reissue`, () =>
+      HttpResponse.json({ id: loginId, initialPassword: fixtureSecret }),
+    ),
+  );
+  const accepted = await reissueAccountPassword(loginId).then(
+    () => true,
+    () => false,
+  );
+  expect(accepted).toBe(false);
+});
+
+it("#127 AC-1h: 取り外した操作の不正な応答は、開き直した画面に出さず固定文だけを報告する", async () => {
+  const report = vi.mocked(globalThis.reportError);
+  const gate = holdResponse();
+  const { open, posted, user } = setup(async () => {
+    await gate.promise;
+    return HttpResponse.json({ id: targetId, unexpected: fixtureSecret });
+  });
+  await open();
+  await user.click(submit());
+  await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+  fireEvent.click(screen.getByRole("button", { name: "一覧を差し替える" }));
+  await open();
+  gate.resolve();
+  await waitFor(() => expect(report.mock.calls.length).toBe(1));
+  expect(report).toHaveBeenCalledExactlyOnceWith(
+    new Error("パスワードの再発行の結果を処理できませんでした"),
+  );
+  expect(report.mock.calls[0]?.[0]).not.toHaveProperty("cause");
+  expect(within(dialog()).queryByRole("alert")).toBeNull();
+  expect(screen.queryByText(completed) === null).toBe(true);
+  expect(submit().hasAttribute("disabled")).toBe(false);
+  expect(secretIsPresent()).toBe(false);
+});
 
 it.each([
   [403, "FORBIDDEN", undefined, "アカウントを管理する権限がありません。"],
@@ -549,5 +622,6 @@ it.each([
     );
     expect(submit().hasAttribute("disabled")).toBe(false);
     expect(secretIsPresent()).toBe(false);
+    expect(vi.mocked(globalThis.reportError)).not.toHaveBeenCalled();
   },
 );

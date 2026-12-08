@@ -171,7 +171,13 @@ const preconditions: [
     "対象が本人",
     async () => {
       await setUserPassword(actor, TEST_PASSWORD_HASH);
-      return { targetId: actor, expectedDisplayName: "testuser_127_db_admin" };
+      const self = await env.DB.prepare(
+        "SELECT display_name FROM users WHERE id = ?",
+      )
+        .bind(actor)
+        .first<{ display_name: string }>();
+      if (self === null) throw new Error("操作者のテストデータがありません");
+      return { targetId: actor, expectedDisplayName: self.display_name };
     },
   ],
   [

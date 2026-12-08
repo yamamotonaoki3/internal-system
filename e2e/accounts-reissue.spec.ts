@@ -1,7 +1,5 @@
 import { execFile } from "node:child_process";
-import type { Locator, Page } from "@playwright/test";
-import { expect, test } from "./console-guard";
-import { allowSessionCheck401 } from "./session-console";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 // DOM と通信の本文の両方に一時パスワードがあるため、この spec では記録しない。
 test.use({ trace: "off", screenshot: "off", video: "off" });
@@ -11,8 +9,66 @@ const target = "e2euser_reissue_target";
 const displayName = "testuser_reissue_target";
 const oldPassword = "TestPass123!";
 const nextPassword = "Different456!";
-const authorizedFailure =
-  /^Failed to load resource: the server responded with a status of 401\b/;
+const resource401 =
+  /^Failed to load resource: the server responded with a status of 401(?: \(Unauthorized\))?$/;
+
+function watchBrowserErrors(page: Page, origin: string) {
+  const errors: string[] = [];
+  let expected401:
+    | { method: string; path: string; responses: number; consoleErrors: number }
+    | undefined;
+  page.on("response", (response) => {
+    if (response.status() !== 401) return;
+    const url = new URL(response.url());
+    if (
+      expected401 &&
+      url.origin === origin &&
+      url.pathname === expected401.path &&
+      response.request().method() === expected401.method
+    ) {
+      expected401.responses += 1;
+    } else {
+      errors.push("想定外の HTTP 401");
+    }
+  });
+  page.on("console", (message) => {
+    if (message.type() !== "error") return;
+    const url = URL.parse(message.location().url);
+    if (
+      expected401 &&
+      url?.origin === origin &&
+      url.pathname === expected401.path &&
+      resource401.test(message.text())
+    ) {
+      expected401.consoleErrors += 1;
+    } else {
+      errors.push("想定外のコンソールエラー");
+    }
+  });
+  page.on("pageerror", () => errors.push("未処理の例外"));
+
+  async function expect401(
+    method: "GET" | "POST",
+    path: string,
+    count: number,
+    action: () => Promise<void>,
+  ) {
+    const observed = { method, path, responses: 0, consoleErrors: 0 };
+    expected401 = observed;
+    try {
+      await action();
+      await expect
+        .poll(() => [observed.responses, observed.consoleErrors], {
+          message: "意図した HTTP 401 の応答とコンソール通知の件数",
+        })
+        .toEqual([count, count]);
+    } finally {
+      expected401 = undefined;
+    }
+  }
+
+  return { errors, expect401 };
+}
 
 function seed(file: "accounts-reissue.sql" | "accounts-reissue-cleanup.sql") {
   return new Promise<string>((resolve, reject) => {
@@ -88,48 +144,28 @@ test("#127 AC-1f・1h・AC-2: 再発行の結果を一度だけ表示し、旧�
   browser,
   baseURL,
 }) => {
-  allowSessionCheck401(page);
-  const unexpectedAdmin401: string[] = [];
-  page.on("response", (response) => {
-    const path = new URL(response.url()).pathname;
-    if (response.status() === 401 && path !== "/api/auth/session") {
-      unexpectedAdmin401.push(path);
-    }
-  });
+  if (baseURL === undefined) throw new Error("検証用の接続先がありません");
+  const origin = new URL(baseURL).origin;
+  const adminGuard = watchBrowserErrors(page, origin);
   const context = await browser.newContext({ baseURL });
   const employee = await context.newPage();
-  const errors: string[] = [];
-  let observingRevocation = false;
-  employee.on("console", (message) => {
-    if (message.type() !== "error") return;
-    const url = message.location().url;
-    const path = URL.canParse(url) ? new URL(url).pathname : "発生元なし";
-    // 失効の直後は、対象者の共通レイアウトが既読や通知も取得しうる。
-    const expectedRequest =
-      path === "/api/auth/session" ||
-      path === "/api/auth/login" ||
-      (observingRevocation &&
-        (path === "/api/me/notifications/unread-count" ||
-          path === "/api/me/unread"));
-    if (authorizedFailure.test(message.text()) && expectedRequest) return;
-    // コンソールの本文には値が含まれうるため、種別と HTTP ステータスだけを残す。
-    const status = /status of (\d{3})\b/.exec(message.text())?.[1];
-    errors.push(`コンソール ${status ?? "HTTP 応答以外"} ${path}`);
-  });
-  employee.on("pageerror", (error) => {
-    errors.push(`未処理の例外 ${error.name}`);
-  });
+  const employeeGuard = watchBrowserErrors(employee, origin);
+  const sessionPath = "/api/auth/session";
 
   try {
-    await openLogin(employee);
+    await employeeGuard.expect401("GET", sessionPath, 1, () =>
+      openLogin(employee),
+    );
     expect(
       await signIn(employee, target, oldPassword),
       "対象の事前ログイン",
     ).toBe(200);
     const welcome = employee.getByText(`ようこそ、${displayName}さん`);
     await expect(welcome).toBeVisible();
+    // Cookie を保ったまま、管理者の操作中に対象者の画面が API を定期取得するのを止める。
+    await employee.goto("about:blank");
 
-    await openLogin(page);
+    await adminGuard.expect401("GET", sessionPath, 1, () => openLogin(page));
     expect(await signIn(page, admin, oldPassword), "管理者のログイン").toBe(
       200,
     );
@@ -153,7 +189,6 @@ test("#127 AC-1f・1h・AC-2: 再発行の結果を一度だけ表示し、旧�
       "POST",
       "/api/admin/accounts/01JTE2E1270000000000000A02/password-reissue",
     );
-    observingRevocation = true;
     await reauth.getByRole("button", { name: "再認証", exact: true }).click();
     const response = await reissued;
     expect(response.status(), "再発行の応答").toBe(200);
@@ -189,18 +224,25 @@ test("#127 AC-1f・1h・AC-2: 再発行の結果を一度だけ表示し、旧�
       (await page.locator("body").textContent())?.includes(initialPassword),
     ).toBe(false);
 
-    const revoked = apiResponse(employee, "GET", "/api/auth/session");
-    await employee.reload();
-    expect((await revoked).status(), "対象の旧セッション").toBe(401);
-    await expect(employee).toHaveURL(/\/login$/);
-    expect(
-      await signIn(employee, target, oldPassword),
-      "対象の旧パスワード",
-    ).toBe(401);
-    await expect(
-      employee.getByText("ユーザーIDまたはパスワードが違います"),
-    ).toBeVisible();
-    observingRevocation = false;
+    // 保護画面での失効確認に続き、遷移先のログイン画面もセッションを取得する。
+    await employeeGuard.expect401("GET", sessionPath, 2, async () => {
+      const revoked = apiResponse(employee, "GET", sessionPath);
+      await employee.goto("/");
+      expect((await revoked).status(), "対象の旧セッション").toBe(401);
+      await expect(employee).toHaveURL(/\/login$/);
+      await expect(
+        employee.getByRole("heading", { name: "ログイン", exact: true }),
+      ).toBeVisible();
+    });
+    await employeeGuard.expect401("POST", "/api/auth/login", 1, async () => {
+      expect(
+        await signIn(employee, target, oldPassword),
+        "対象の旧パスワード",
+      ).toBe(401);
+      await expect(
+        employee.getByText("ユーザーIDまたはパスワードが違います"),
+      ).toBeVisible();
+    });
     expect(
       await signIn(employee, target, initialPassword),
       "一時パスワードでのログイン",
@@ -234,9 +276,8 @@ test("#127 AC-1f・1h・AC-2: 再発行の結果を一度だけ表示し、旧�
       await context.close();
     }
     expect(
-      errors,
-      "対象の画面での予期しないコンソールエラーと未処理の例外",
-    ).toEqual([]);
-    expect(unexpectedAdmin401, "管理者の画面での予期しない401").toEqual([]);
+      { 管理者: adminGuard.errors, 対象者: employeeGuard.errors },
+      "画面で想定外のエラーが発生していないこと",
+    ).toEqual({ 管理者: [], 対象者: [] });
   }
 });
