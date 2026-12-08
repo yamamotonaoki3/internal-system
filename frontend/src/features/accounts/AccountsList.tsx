@@ -7,6 +7,7 @@ import { AccountInfoDialog } from "./AccountInfoDialog";
 import { AccountsFilterForm } from "./AccountsFilterForm";
 import { AccountsTable, type AccountOperation } from "./AccountsTable";
 import { DeactivateDialog } from "./DeactivateDialog";
+import { PasswordReissueDialog } from "./PasswordReissueDialog";
 import { ReactivateDialog } from "./ReactivateDialog";
 import { TransferDialog } from "./TransferDialog";
 import { useAdminAccounts } from "./useAdminAccounts";
@@ -194,6 +195,13 @@ export function AccountsList() {
           account={operation.account}
           onClose={close}
           onDone={() => finish("アカウントを再有効化しました")}
+        />
+      )}
+      {operation?.kind === "reissue" && (
+        <PasswordReissueDialog
+          account={operation.account}
+          onClose={close}
+          onDone={() => finish("パスワードを再発行しました")}
         />
       )}
       {operation?.kind === "transfer" && (

@@ -98,12 +98,15 @@ export async function submitAccount(
   return createdSchema.parse(response.data);
 }
 
-const reactivatedSchema = z.object({
+const oneTimePasswordResponseSchema = z.object({
   id: z.string().min(1),
   initialPassword: z.string().min(1),
 });
 
-export type AccountReactivated = z.infer<typeof reactivatedSchema>;
+export type AccountReactivated = z.infer<typeof oneTimePasswordResponseSchema>;
+export type AccountPasswordReissued = z.infer<
+  typeof oneTimePasswordResponseSchema
+>;
 
 export async function deactivateAccount(id: string): Promise<void> {
   await apiClient.post(`/admin/accounts/${encodeURIComponent(id)}/deactivate`);
@@ -118,7 +121,16 @@ export async function reactivateAccount(
     `/admin/accounts/${encodeURIComponent(id)}/reactivate`,
     input,
   );
-  return reactivatedSchema.parse(response.data);
+  return oneTimePasswordResponseSchema.parse(response.data);
+}
+
+export async function reissueAccountPassword(
+  id: string,
+): Promise<AccountPasswordReissued> {
+  const response = await apiClient.post(
+    `/admin/accounts/${encodeURIComponent(id)}/password-reissue`,
+  );
+  return oneTimePasswordResponseSchema.parse(response.data);
 }
 
 export async function transferAccount(

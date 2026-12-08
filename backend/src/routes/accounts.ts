@@ -186,6 +186,21 @@ export function adminAccountRoutes() {
           );
         },
       )
+      .post("/:id/password-reissue", noStore, async (c) => {
+        const principal = c.get("principal");
+        if (principal === null) {
+          throw new AppError("UNAUTHENTICATED", "ログインしてください");
+        }
+        const actor = { ...actorOf(c), sessionId: principal.sessionId };
+        const targetId = c.req.param("id");
+        const result = await withAccountService(c.env, (service) =>
+          service.reissuePassword(actor, targetId),
+        );
+        return c.json(
+          { id: result.id, initialPassword: result.initialPassword },
+          200,
+        );
+      })
       .post("/:id/transfer", validate("json", transferSchema), async (c) => {
         const actor = actorOf(c);
         const targetId = c.req.param("id");

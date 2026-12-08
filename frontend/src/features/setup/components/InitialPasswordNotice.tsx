@@ -7,6 +7,7 @@ type InitialPasswordNoticeProps = {
   loginId: string;
   initialPassword: string | null;
   onProceed: () => void;
+  heading?: string;
   // 進むボタンの文言。省略すると、初回セットアップの「ログイン画面へ進む」
   proceedLabel?: string;
   secondaryAction?: { label: string; onClick: () => void };
@@ -26,6 +27,7 @@ export function InitialPasswordNotice({
   loginId,
   initialPassword,
   onProceed,
+  heading = "登録が完了しました",
   proceedLabel = "ログイン画面へ進む",
   secondaryAction,
 }: InitialPasswordNoticeProps) {
@@ -80,7 +82,7 @@ export function InitialPasswordNotice({
         tabIndex={-1}
         className="mb-3 text-lg font-bold"
       >
-        登録が完了しました
+        {heading}
       </h2>
       <dl className="mb-4">
         <dt className="text-xs text-text-muted">社員ID</dt>

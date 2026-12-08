@@ -17,6 +17,10 @@ import type { RoleAssignmentRepository } from "../db/role-assignment.repository"
 import { AppError } from "../lib/app-error";
 import { createLogger } from "../lib/logger/logger";
 import { generateInitialPassword, hashPassword } from "../lib/password";
+import {
+  generateAllowedPassword,
+  PasswordGenerationExhaustedError,
+} from "../lib/password-policy";
 import type { Permission } from "../lib/permissions";
 import { encryptLegalName } from "../lib/pii-crypto";
 import { newUlid } from "../lib/ulid";
@@ -36,6 +40,29 @@ export type AccountReactivated = {
   /** 一度だけ画面に表示する。保存しない */
   initialPassword: string;
 };
+
+export type AccountReissueActor = AccountLifecycleActor & { sessionId: string };
+
+export type AccountPasswordReissued = {
+  id: string;
+  /** 一度だけ画面に表示する。保存しない */
+  initialPassword: string;
+};
+
+const REISSUE_CONFLICT_MESSAGES = {
+  inactive:
+    "無効なアカウントのパスワードは再発行できません。再有効化すると一時パスワードが発行されます",
+  target_changed:
+    "この社員の情報が、操作の途中で変わりました。一覧を読み込み直して、もう一度お試しください",
+} as const;
+
+function reissueConflict(
+  reason: keyof typeof REISSUE_CONFLICT_MESSAGES,
+): AppError {
+  return new AppError("CONFLICT", REISSUE_CONFLICT_MESSAGES[reason], {
+    reason,
+  });
+}
 
 type LifecycleConflictReason =
   | "already_inactive"
@@ -201,6 +228,27 @@ export function createAccountService(
     }
     assertRecentReauth(actor.reauthenticatedAt);
     if (target.isActive) throw lifecycleConflict("already_active");
+  }
+
+  /** 生成の前と確定できなかったときに、同じ順で対象の状態を確かめる。 */
+  async function decidePasswordReissue(
+    actor: AccountReissueActor,
+    targetId: string,
+  ) {
+    const target = await repository.findReissueState(targetId);
+    if (target === null) {
+      throw new AppError("NOT_FOUND", "アカウントが見つかりません");
+    }
+    await authorizeFor(actor, "perm.password.reissue");
+    if (targetId === actor.userId) {
+      throw new AppError(
+        "VALIDATION_ERROR",
+        "自分のパスワードは、ここでは再発行できません。プロフィールから変更してください",
+      );
+    }
+    assertRecentReauth(actor.reauthenticatedAt);
+    if (!target.isActive) throw reissueConflict("inactive");
+    return target;
   }
 
   /** 異動の判定（最初と、前提が崩れた後の読み直しで同じものを使う）。異動元の部署を返す */
@@ -398,6 +446,53 @@ export function createAccountService(
           traceId: actor.traceId,
         }),
       );
+      return { id: targetId, initialPassword };
+    },
+    async reissuePassword(
+      actor: AccountReissueActor,
+      targetId: string,
+    ): Promise<AccountPasswordReissued> {
+      const { loginId, displayName, credentialStamp } =
+        await decidePasswordReissue(actor, targetId);
+      let initialPassword: string;
+      try {
+        initialPassword = generateAllowedPassword({ loginId, displayName });
+      } catch (error) {
+        if (!(error instanceof PasswordGenerationExhaustedError)) throw error;
+        createLogger({ traceId: actor.traceId }).warn(
+          "一時パスワードの生成の上限に達しました",
+        );
+        throw new AppError(
+          "SERVICE_UNAVAILABLE",
+          "一時パスワードを作れませんでした。もう一度お試しください",
+          {},
+          { cause: error },
+        );
+      }
+      const passwordHash = await hashPassword(initialPassword);
+      try {
+        await repository.reissuePassword({
+          targetId,
+          actorId: actor.userId,
+          actorSessionId: actor.sessionId,
+          expectedCredentialStamp: credentialStamp,
+          expectedDisplayName: displayName,
+          passwordHash,
+          now: new Date(),
+          traceId: actor.traceId,
+        });
+      } catch (error) {
+        if (!(error instanceof AccountStateChangedError)) throw error;
+        const sessionActive = await repository.isSessionActive({
+          sessionId: actor.sessionId,
+          userId: actor.userId,
+          now: new Date(),
+        });
+        if (!sessionActive)
+          throw new AppError("UNAUTHENTICATED", "ログインしてください");
+        await decidePasswordReissue(actor, targetId);
+        throw reissueConflict("target_changed");
+      }
       return { id: targetId, initialPassword };
     },
     async transfer(

@@ -21,6 +21,7 @@ export const ACTION_LABELS: ReadonlyMap<string, string> = new Map([
   ["account.create", "アカウント登録"],
   ["account.deactivate", "アカウント無効化"],
   ["account.reactivate", "アカウント再有効化"],
+  ["account.password_reissue", "パスワードの再発行"],
   ["account.transfer", "部署異動"],
   ["account.info_change", "社員情報の変更"],
   ["channel.join", "チャンネル参加"],
