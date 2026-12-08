@@ -1,6 +1,7 @@
-// API 層：アカウントの発行・一覧・部署の候補・無効化・再有効化の通信はここに書く。共通の apiClient（services/）を使う（C-46）。
+// アカウント管理の通信には共通の apiClient（services/）を使う（C-46）。
 import { z } from "zod";
 import type { AccountListState } from "../../../../shared/account-rules";
+import { ULID_PATTERN } from "../../../../shared/ulid-rules";
 import { apiClient } from "../../services/api-client";
 
 const departmentOptionSchema = z.object({
@@ -98,12 +99,21 @@ export async function submitAccount(
   return createdSchema.parse(response.data);
 }
 
-const reactivatedSchema = z.object({
+const oneTimePasswordResponseSchema = z.object({
   id: z.string().min(1),
   initialPassword: z.string().min(1),
 });
+const passwordReissueResponseSchema = z
+  .object({
+    id: z.string().regex(ULID_PATTERN),
+    initialPassword: z.string().min(1),
+  })
+  .strict();
 
-export type AccountReactivated = z.infer<typeof reactivatedSchema>;
+export type AccountReactivated = z.infer<typeof oneTimePasswordResponseSchema>;
+export type AccountPasswordReissued = z.infer<
+  typeof passwordReissueResponseSchema
+>;
 
 export async function deactivateAccount(id: string): Promise<void> {
   await apiClient.post(`/admin/accounts/${encodeURIComponent(id)}/deactivate`);
@@ -118,7 +128,20 @@ export async function reactivateAccount(
     `/admin/accounts/${encodeURIComponent(id)}/reactivate`,
     input,
   );
-  return reactivatedSchema.parse(response.data);
+  return oneTimePasswordResponseSchema.parse(response.data);
+}
+
+export async function reissueAccountPassword(
+  id: string,
+): Promise<AccountPasswordReissued> {
+  const response = await apiClient.post(
+    `/admin/accounts/${encodeURIComponent(id)}/password-reissue`,
+  );
+  const parsed = passwordReissueResponseSchema.safeParse(response.data);
+  if (!parsed.success || parsed.data.id !== id) {
+    throw new Error("パスワード再発行の成功応答が不正です");
+  }
+  return parsed.data;
 }
 
 export async function transferAccount(

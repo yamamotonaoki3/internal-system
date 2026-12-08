@@ -17,6 +17,7 @@ const COLUMNS = {
 const ACTION_LABELS = {
   info: "情報を変更",
   transfer: "異動",
+  reissue: "再発行",
   deactivate: "無効化",
   reactivate: "再有効化",
 } as const;
@@ -30,17 +31,17 @@ export type AccountOperation = {
 
 type ActionsProps = {
   account: AccountListItem;
-  canDeactivate: boolean;
+  isOwnAccount: boolean;
   onSelect: (operation: AccountOperation) => void;
 };
 
-function AccountActions({ account, canDeactivate, onSelect }: ActionsProps) {
+function AccountActions({ account, isOwnAccount, onSelect }: ActionsProps) {
   const actions: Action[] = account.active
     ? ["info", "transfer"]
     : ["reactivate"];
-  if (canDeactivate) actions.push("deactivate");
+  if (account.active && !isOwnAccount) actions.push("reissue", "deactivate");
   const buttonLabel = (kind: Action) =>
-    `${account.loginId}${kind === "info" ? "の" : "を"}${ACTION_LABELS[kind]}`;
+    `${account.loginId}${kind === "info" ? "の" : kind === "reissue" ? "のパスワードを" : "を"}${ACTION_LABELS[kind]}`;
 
   function selectFromMenu(kind: Action) {
     // RowActionsMenu は項目を実行する前に、開いたボタンへフォーカスを戻す。
@@ -143,9 +144,7 @@ export function AccountsTable({ items, signedInUserId, onSelect }: Props) {
               <AccountCell column="actions">
                 <AccountActions
                   account={account}
-                  canDeactivate={
-                    account.active && account.id !== signedInUserId
-                  }
+                  isOwnAccount={account.id === signedInUserId}
                   onSelect={onSelect}
                 />
               </AccountCell>

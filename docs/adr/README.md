@@ -54,3 +54,4 @@
 | [0041](0041-hold-rate-limit-for-channel-folder-api.md) | 共通フォルダの API（9操作）に、レート上限を今回は入れない（上限の値が未決定で、推測で決めないため。書き込みは自部署のオーナーと全体管理者だけ。Skill「security」の「公開するAPIすべてにレート制限」を緩める。上限の値を決める回に、まとめて入れる）（Issue #418。C-220） | 採用 |
 | [0044](0044-hold-rate-limit-for-avatar-api.md) | アバター画像の設定・削除・取得のレート上限を X-8 の決定時に扱う（Issue #141、C-225） | 採用 |
 | [0045](0045-hold-rate-limit-for-account-list-api.md) | アカウント一覧の検索・絞り込みを含む API のレート上限を X-8 の決定時に扱う（Issue #463、C-230） | 採用 |
+| [0046](0046-hold-rate-limit-for-password-reissue-api.md) | パスワード再発行 API のレート上限を X-8 の決定時に扱う（Issue #127、C-233） | 採用 |

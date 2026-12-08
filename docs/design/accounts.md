@@ -20,9 +20,9 @@
 | ファイル | 役割 |
 | --- | --- |
 | `shared/account-rules.ts` | 発行の入力規則の定義元。本名50文字・表示名30文字を持ち、社員ID・メール・内線・役職は`shared/setup-rules.ts`の定義を参照して二重に定義しない。`noControlCharacters`と各`account*Schema`をAPIと画面が共用する |
-| `backend/src/routes/accounts.ts` | `adminAccountRoutes`。`requireAccountAdmin`が認可を入力検証より先に行い、`createSchema`で入力を検証する。発行応答に`noStore`を付ける。#128で`POST /:id/deactivate`・`POST /:id/reactivate`（`reactivateSchema`。応答は`noStore`）・`POST /:id/transfer`（`transferSchema`。204）を足した |
-| `backend/src/services/account.service.ts` | `createAccountService`が認可・部署の確認・初期パスワード生成とハッシュ・本名の暗号化・重複の409変換を行う。`withAccountService`が構成する。#128で`deactivate`・`reactivate`と、判定の純粋な関数`decideDeactivation`・`decideReactivation`、書き込みの失敗を読み直す`writeWithRecheck`を足した。128-bで`transfer`と、異動の判定`decideTransfer`（異動元の部署を返す）を足した |
-| `backend/src/db/account.repository.ts` | `createAccountRepository`が部署の確認、利用者の追加と監査ログの`db.batch`、一覧を扱う。一意制約違反を`AccountConflictError`にする。`withAccounts`が構成する。#128で`findAccountState`・`deactivate`・`reactivate`、前提の確認の`assertStatement`、前提が崩れたときの`AccountStateChangedError`、参加の文を発行と共用する`joinInitialChannels`を足した。128-bで`findTransferState`（異動の判定に使う対象の事実）・`transfer`・型`AccountTransferState`・`AccountTransferInput`を足した（`AccountStateChangedError`・`assertStatement`は共用）。128-cで、`deactivate`に、申請中の退職処理の申請を読む処理・前提の条件・申請を完了にする文・通知・監査の`detail`への`retirementRequestId`を足した。#149の149-Dで、`deactivate`の batch に、対象が担当の TODO（終了中の案件を含む全案件）の担当を外す4文と、件数の確認`guardUsers`を足した（先頭の前提の直後、申請の取り消しの前。監査の`detail`は変えない）。前提が崩れたときのやり直し（合計4回。超えたら 503）は`account.service.ts`の`deactivate`が行う。詳細は[cases.md](cases.md)の「149-D の設計」 |
+| `backend/src/routes/accounts.ts` | `adminAccountRoutes`。`requireAccountAdmin`が認可を入力検証より先に行い、`createSchema`で入力を検証する。発行応答に`noStore`を付ける。#128で`POST /:id/deactivate`・`POST /:id/reactivate`（`reactivateSchema`。応答は`noStore`）・`POST /:id/transfer`（`transferSchema`。204）を足した。再発行の POST は `noStore` を付け、操作者のセッション ID を渡す（#127）。 |
+| `backend/src/services/account.service.ts` | `createAccountService`が認可・部署の確認・初期パスワード生成とハッシュ・本名の暗号化・重複の409変換を行う。`withAccountService`が構成する。#128で`deactivate`・`reactivate`と、判定の純粋な関数`decideDeactivation`・`decideReactivation`、書き込みの失敗を読み直す`writeWithRecheck`を足した。128-bで`transfer`と、異動の判定`decideTransfer`（異動元の部署を返す）を足した。再発行の判定は `decidePasswordReissue`、生成と確定は `reissuePassword`（#127）。 |
+| `backend/src/db/account.repository.ts` | `createAccountRepository`が部署の確認、利用者の追加と監査ログの`db.batch`、一覧を扱う。一意制約違反を`AccountConflictError`にする。`withAccounts`が構成する。#128で`findAccountState`・`deactivate`・`reactivate`、前提の確認の`assertStatement`、前提が崩れたときの`AccountStateChangedError`、参加の文を発行と共用する`joinInitialChannels`を足した。128-bで`findTransferState`（異動の判定に使う対象の事実）・`transfer`・型`AccountTransferState`・`AccountTransferInput`を足した（`AccountStateChangedError`・`assertStatement`は共用）。128-cで、`deactivate`に、申請中の退職処理の申請を読む処理・前提の条件・申請を完了にする文・通知・監査の`detail`への`retirementRequestId`を足した。#149の149-Dで、`deactivate`の batch に、対象が担当の TODO（終了中の案件を含む全案件）の担当を外す4文と、件数の確認`guardUsers`を足した（先頭の前提の直後、申請の取り消しの前。監査の`detail`は変えない）。前提が崩れたときのやり直し（合計4回。超えたら 503）は`account.service.ts`の`deactivate`が行う。詳細は[cases.md](cases.md)の「149-D の設計」。`findReissueState`・`reissuePassword`・`isSessionActive` は、生成に使う事実、再発行の batch、操作者のセッションの読み直しを担当する（#127）。 |
 | `backend/src/routes/retirement-requests.ts` | `retirementRequestRoutes`（`POST /`・`GET /mine`・`POST /:requestId/withdraw`）と`adminRetirementRequestRoutes`（`GET /`・`POST /:requestId/reject`）。入力の形（`createSchema`・`rejectSchema`・カーソルと`status`のクエリ）の確認と応答だけを行い、認可・再認証・状態の確認はServiceに任せる。申請IDは形を確かめず渡す。`backend/src/index.ts`で`/api/retirement-requests`と`/api/admin/retirement-requests`へ登録した（128-c） |
 | `backend/src/services/retirement-request.service.ts` | `createRetirementRequestService`（`create`・`listMine`・`listForReview`・`reject`・`withdraw`）。判定の関数（`decideCreate`・`decideReject`・`decideWithdraw`）が、最初の判定と、書き込みの前提が崩れた後の読み直し（`writeWithRecheck`）の両方に使われる。`withRetirementRequestService`が構成する。承認の専用の操作は作らない（128-c） |
 | `backend/src/db/retirement-request.repository.ts` | `createRetirementRequestRepository`。対象・申請の事実を読む`findTarget`・`findForDecision`、通知の宛先を読む`findGlobalAdminIds`、`create`・`reject`・`withdraw`（1操作＝1つの`db.batch`。先頭に前提の確認、続けて申請の更新・監査・通知）、一覧の`listMine`・`listForReview`。前提の崩れは`RetirementRequestStateChangedError`、申請中の重複は`RetirementRequestConflictError`にし、それ以外のDBエラーは変換しない。`withRetirementRequests`が構成する（128-c） |
@@ -36,11 +36,12 @@
 | `backend/src/lib/audit-actions.ts` | 監査操作名`account.create`を足した。#128で`account.deactivate`・`account.reactivate`・`account.transfer`を足した |
 | `backend/src/index.ts` | `/api/admin/accounts`へ`adminAccountRoutes`を登録 |
 | `frontend/src/features/accounts/DeactivateDialog.tsx`・`ReactivateDialog.tsx` | 無効化の確認と、再有効化の部署選択・再認証・送信・一時パスワードの表示。再有効化では送信中に離脱を待たせ、文書を離れるときに値を消す（#128、#469） |
+| `frontend/src/features/accounts/PasswordReissueDialog.tsx` | 対象の確認、再認証、送信、一時パスワードを含む完了、失敗の案内（#127）。 |
 | `frontend/src/features/accounts/TransferDialog.tsx` | 異動のダイアログ（異動先の部署の選択→再認証を挟んで送信）。#128（128-b） |
 | `frontend/src/features/accounts/useAccountLifecycle.ts` | `useDeactivateAccount`・`useTransferAccount`（どちらも`useMutation`）と、成功後に取り直す`invalidateAfterLifecycle`（`accountKeys`・`channelKeys`・`profileKeys`）。再有効化は一時パスワードを返すためhookにしない。#128 |
 | `frontend/src/features/accounts/lifecycle-errors.ts` | `sendWithReauth`（再認証を挟んで送る。再認証が完了しなかったときは要求を送らず`NotSentError`にする）、`describeLifecycleError`（想定できる失敗を画面の文にし、想定外は`null`で呼び出し側に判定を返す）。#128 |
 | `docs/api/openapi.json`、`backend/src/openapi.test.ts` | 発行・無効化・再有効化・異動のAPI仕様と実routeとの契約確認 |
-| `frontend/src/features/accounts/account-api.ts` | `fetchDepartmentOptions`・`fetchAdminAccounts`・`submitAccount`。応答はzodで検証する。#128で`deactivateAccount`・`reactivateAccount`・`transferAccount`を足した |
+| `frontend/src/features/accounts/account-api.ts` | `fetchDepartmentOptions`・`fetchAdminAccounts`・`submitAccount`。応答はzodで検証する。#128で`deactivateAccount`・`reactivateAccount`・`transferAccount`を足した。`reissueAccountPassword` は専用のスキーマに応答を通し、要求した対象と ID を照合する（#127）。 |
 | `frontend/src/features/accounts/query-keys.ts` | `accountKeys`（一覧・部署の候補）。`listOf` で条件ごとの一覧を識別する |
 | `frontend/src/features/accounts/AccountForm.tsx`、`schemas/account-form.ts` | 入力フォームと入力チェック。`initialDisplayName`が30文字以内の本名から表示名の初期値を作る。422と、社員ID・メールの重複を特定できた409は該当欄へ出す。#464で登録の試行と送信中の離脱を管理する |
 | `frontend/src/hooks/useOneTimeSecret.ts` | S-23・S-22 の再有効化・S-34 の完了を保持する。`show` に社員IDとパスワードを渡す。`pagehide` でパスワードを同期して破棄し、`clear` で完了の表示全体を捨てる |
@@ -51,7 +52,7 @@
 | `frontend/src/features/accounts/AccountsTable.tsx`・`frontend/src/components/RowActionsMenu.tsx` | 一覧を表とカードに切り替え、行の操作を表示する。共通のメニューには項目ごとの省略可能な `ariaLabel` を渡せる |
 | `frontend/src/pages/AccountsPage.tsx`、`AccountCreatePage.tsx` | S-22・S-23の画面構成 |
 | `frontend/src/components/SelectField.tsx` | 共通の選択欄（[style-foundation.md](style-foundation.md)） |
-| `frontend/src/features/setup/components/InitialPasswordNotice.tsx` | 初回セットアップと共用の初期パスワード表示。`proceedLabel`で進むボタンの文言を変えられる（S-23は「一覧へ戻る」） |
+| `frontend/src/features/setup/components/InitialPasswordNotice.tsx` | 初回セットアップと共用の初期パスワード表示。`proceedLabel`で進むボタンの文言を変えられる（S-23は「一覧へ戻る」） 再発行では `heading` と `proceedLabel` を渡す。アカウント管理からは `features/setup/index.ts` を通して利用する。 |
 | `frontend/src/App.tsx`、`frontend/src/features/app-shell/navigation.ts`、`frontend/src/features/auth/api/auth-api.ts` | `AccountManageRoute`（権限がなければ`NotFoundPage`）、管理メニューの「アカウント管理」、`SessionInfo.permissions`の型の拡張 |
 
 ## 処理の流れ
@@ -394,6 +395,19 @@ batchの中身は、先頭の前提の確認の後に、申請の更新（作成
 - S-13（部署管理）は作らない（U-8）。申請の画面はS-20とS-22のタブ
 - 案件の作成申請の自動取消（5-3 AC-8）は、128-cでは作っていない（C-177の統括の決定(8)。案件の機能の#146で足す）
 
+## パスワードの再発行（Issue #127）
+
+`POST /api/admin/accounts/:id/password-reissue` は本文なし。成功は 200 と `{ id, initialPassword }`、`Cache-Control: no-store` を返す。[OpenAPI](../api/openapi.json) と [ADR-0046](../adr/0046-hold-rate-limit-for-password-reissue-api.md) を参照。
+
+1. `requireAccountAdmin` が対象の検索前に入口を絞る。`decidePasswordReissue` は 404（対象の有無）、403（`perm.password.reissue`）、422（本人）、403（再認証）、409 `inactive`（対象が無効）の順で判定する。
+2. `generateAllowedPassword` が、判定で読んだ社員ID・表示名と禁止語を含むパスワード規則で生成候補を確かめる。10 回の生成がすべて規則に合わなければ固定文を WARN に記録し、503 を返す。
+3. ハッシュを計算した後の時刻を使い、`account.repository.ts` の `reissuePassword` が `assertStatement` で対象の有効性、本人以外、判定で読んだハッシュと表示名の一致、操作者の全体管理者ロール、セッションの有効性を確かめる。同じ batch でハッシュの更新、初回変更の設定、全セッションの失効、`account.password_reissue`（`detail` は空）を確定する。
+4. 前提が崩れたときは、読み直し時点の時刻でセッションを調べる。失効していれば 401。続いて判定をやり直し、別の理由がなければ 409 `target_changed`。同じ対象への並行した要求は、一方が確定するともう一方の比較条件が崩れ、監査は一件だけになる。
+
+S-22 の「再発行」は有効な他の社員の行にあり、幅が狭いときは操作メニューから開く。確定時に `sendWithReauth` を使い、`useSubmissionAttempt` が送信中の移動と手動ログアウトを待たせる。文書が有効な試行だけ POST を送る。成功応答は `reissueAccountPassword` で検証する。応答に含める項目は ULID 形式の `id` と空でない `initialPassword` の2つで、`id` は要求した値と一致する必要がある。検証後に一覧を取り直し、表示できる試行の結果を `useOneTimeSecret` に渡す。応答待ちに離れた試行は秘密のない完了を表示し、外れた試行から画面を更新しない。表示中の `pagehide` では同期して値を消す。
+
+`InitialPasswordNotice` に完了の見出しと「閉じる」を指定し、コピーとクリップボードの注意を共用する。閉じると一覧に完了を表示する。結果が分からない通信の失敗や応答契約の違反は、表示中の試行で確認先を案内する。応答契約の違反はダイアログの取り外し後も、固定文だけをブラウザの例外報告に渡す。
+
 ## 初期パスワードの扱い
 
 - 生成するのはサーバーで、保存するのはハッシュだけ。平文は発行応答に一度だけ入れ、ログ・監査ログ・エラーには入れない。応答には`noStore`を付け、キャッシュさせない
@@ -410,9 +424,14 @@ batchの中身は、先頭の前提の確認の後に、申請の更新（作成
 | 後続 | 足す位置 |
 | --- | --- |
 | #127・#128・#129（再発行・部署異動・退職処理の申請・社員情報の変更など。無効化・再有効化は#128の128-a、部署異動（即時）は128-b、退職処理の申請は128-cで実装済み） | 操作ごとにrouteを`adminAccountRoutes`へ足し、Serviceに認可つきの操作を足す。128-bの異動は、128-aと同じ`assertStatement`の方式でbatchを足した。異動日の指定（#274）は、予約の仕組みを別に足す。128-cは、無効化のbatchに申請を完了にする文を足し、申請そのものは別のroute（`retirement-requests.ts`）・Service・Repositoryに置いた。一覧の行の操作は`AccountsTable`の操作欄に追加し、ダイアログは`AccountsList`で開く。`AccountListItem`は`active`・`mustChangePassword`を既に持つ。再認証が必要な操作は、既存の再認証の仕組み（[auth-session.md](auth-session.md)）を呼ぶ |
+| #127 | パスワードを置き換える処理を追加する場合は、判定で得た照合値・生成後の確定時刻と操作者のセッションを用いた batch を参照する。#122 ではログインチャレンジの消費をこの batch に足す。 |
 | 部署の候補の統合 | `listActiveDepartments`は部署の管理（#196）のRepositoryができたら、そちらへ統合する |
 
 ## テストの場所
+
+- #127 は `password-policy.generate.test.ts`、`account.service.reissue.test.ts`、`account.repository.reissue.db.test.ts`、`accounts.reissue.test.ts`、`openapi.password-reissue.test.ts` で、生成・判定・確定・同時性・応答を確かめる。
+- 画面は `account-password-reissue.test.tsx`・`account-row-actions.test.tsx`・`InitialPasswordNotice.test.tsx`・`action-labels.password-reissue.test.ts`。主な流れと幅375の操作は `e2e/accounts-reissue.spec.ts`・`e2e/accounts-search.spec.ts`、実際の復元は [M-127](../testing/bfcache.md#m-127-パスワードの再発行) を参照。
+- 再発行の E2E は、意図した 401 を操作の区間・要求のメソッド・パス・件数で限定する。両方の画面のコンソールエラーと未処理の例外は、失敗結果に固定文だけを残す。
 
 - 入力規則：`backend/src/lib/account-rules.test.ts`、`frontend/src/features/accounts/schemas/account-form.test.ts`
 - バックエンド：`backend/src/routes/accounts.test.ts`、`backend/src/services/account.service.test.ts`、`backend/src/db/account.repository.db.test.ts`・`account.repository.errors.db.test.ts`（参加・全社連絡がないとき）、`backend/src/services/account.service.logging.test.ts`、`backend/src/routes/accounts.channels.test.ts`、`backend/src/routes/auth.test.ts`（セッション応答の権限）、`backend/src/openapi.test.ts`
@@ -493,6 +512,8 @@ S-22 で検索条件を確定すると、`GET /api/admin/accounts` を次の条�
 - 社員情報変更の実装（#221）は草案の `PATCH /api/users/:userId`・`200` を、`PATCH /api/admin/accounts/:id`・`204` にした。C-224 を参照。
 
 ## 関係するIssue・ADR
+
+- Issue #127：全体管理者による有効な他の社員のパスワード再発行。C-233 と [ADR-0046](../adr/0046-hold-rate-limit-for-password-reissue-api.md) を参照。
 
 - Issue #199：アカウントの個別発行とアカウント一覧
 - Issue #463：アカウント一覧の検索・絞り込みとスマートフォンでの操作。C-230 と [ADR-0045](../adr/0045-hold-rate-limit-for-account-list-api.md) を参照。

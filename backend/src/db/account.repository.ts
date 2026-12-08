@@ -25,12 +25,14 @@ import {
   unassignPreSql,
   unassignStatements,
 } from "./case-todo-unassign.sql";
+import { sessionCondition } from "./credential.repository";
 import { withDatabase, type Database } from "./database";
 import { notificationInserts } from "./notification.repository";
 import {
   createRoleAssignmentRepository,
   type RoleAssignmentRepository,
 } from "./role-assignment.repository";
+import { revokeAllForUserStatement } from "./session.repository";
 
 export type AccountCreateInput = {
   id: string;
@@ -141,6 +143,26 @@ export type AccountReactivateInput = {
   passwordHash: string;
   actorId: string;
   now: string;
+  traceId: string;
+};
+
+/** パスワードの再発行の判定・生成・書き込みの前提に使う対象の情報。 */
+export type AccountReissueState = {
+  isActive: boolean;
+  loginId: string;
+  displayName: string;
+  /** 判定時に読んだハッシュ。照合にだけ使い、ログ・応答・例外の文に出さない。 */
+  credentialStamp: string;
+};
+
+export type AccountReissueInput = {
+  targetId: string;
+  actorId: string;
+  actorSessionId: string;
+  expectedCredentialStamp: AccountReissueState["credentialStamp"];
+  expectedDisplayName: string;
+  passwordHash: string;
+  now: Date;
   traceId: string;
 };
 
@@ -641,6 +663,64 @@ export function createAccountRepository(db: Database) {
       } catch (error) {
         throw translateError(error);
       }
+    },
+    async findReissueState(id: string): Promise<AccountReissueState | null> {
+      const row = await db
+        .select({
+          isActive: users.isActive,
+          loginId: users.loginId,
+          displayName: users.displayName,
+          credentialStamp: users.passwordHash,
+        })
+        .from(users)
+        .where(eq(users.id, id))
+        .get();
+      return row ?? null;
+    },
+    async reissuePassword(input: AccountReissueInput): Promise<void> {
+      const actorSession = sessionCondition({
+        userId: input.actorId,
+        sessionId: input.actorSessionId,
+        now: input.now,
+      });
+      const condition = sql`EXISTS (
+        SELECT 1 FROM users t WHERE t.id = ${input.targetId}
+          AND t.is_active = 1 AND t.id <> ${input.actorId}
+          AND t.password_hash = ${input.expectedCredentialStamp}
+          AND t.display_name = ${input.expectedDisplayName}
+        ) AND ${actorIsGlobalAdmin(input.actorId)} AND ${actorSession}`;
+      try {
+        await db.batch([
+          assertStatement(db, input, condition),
+          db
+            .update(users)
+            .set({ passwordHash: input.passwordHash, mustChangePassword: true })
+            .where(eq(users.id, input.targetId)),
+          revokeAllForUserStatement(
+            db,
+            input.targetId,
+            input.now.toISOString(),
+          ),
+          auditLogInsert(db, {
+            actorId: input.actorId,
+            action: "account.password_reissue",
+            targetType: "user",
+            targetId: input.targetId,
+            result: "success",
+            traceId: input.traceId,
+          }),
+        ]);
+      } catch (error) {
+        throw translateError(error);
+      }
+    },
+    async isSessionActive(
+      input: Parameters<typeof sessionCondition>[0],
+    ): Promise<boolean> {
+      const row = await db.get<{ active: number }>(
+        sql`SELECT ${sessionCondition(input)} AS active`,
+      );
+      return row?.active === 1;
     },
     /** 異動の判定に使う、対象の事実。ない社員は null */
     async findTransferState(id: string): Promise<AccountTransferState | null> {

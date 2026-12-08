@@ -122,13 +122,14 @@ test("#463 AC-3・AC-4: 幅375でカードと操作メニューを使え、閉�
     .toBeLessThanOrEqual(0);
   await expect(
     active.getByRole("button", {
-      name: /情報を変更|異動|無効化/,
+      name: /情報を変更|異動|再発行|無効化/,
       includeHidden: true,
     }),
-  ).toHaveCount(3);
+  ).toHaveCount(4);
   for (const label of [
     `${LONG}の情報を変更`,
     `${LONG}を異動`,
+    `${LONG}のパスワードを再発行`,
     `${LONG}を無効化`,
   ]) {
     await expect(
@@ -143,6 +144,15 @@ test("#463 AC-3・AC-4: 幅375でカードと操作メニューを使え、閉�
   await expect(edit).toHaveCount(0);
   await expect(menu).toBeFocused();
 
+  await menu.click();
+  await active
+    .getByRole("menuitem", { name: `${LONG}のパスワードを再発行` })
+    .click();
+  const reissue = page.getByRole("dialog", { name: "パスワードの再発行" });
+  await reissue.getByRole("button", { name: "キャンセル" }).click();
+  await expect(reissue).toHaveCount(0);
+  await expect(menu).toBeFocused();
+
   const inactive = row(page, INACTIVE);
   await expect(
     inactive.getByRole("button", { name: `${INACTIVE}を再有効化` }),
@@ -151,6 +161,12 @@ test("#463 AC-3・AC-4: 幅375でカードと操作メニューを使え、閉�
     name: `${INACTIVE}の操作`,
   });
   await inactiveMenu.click();
+  await expect(inactive.getByRole("menuitem", { name: /再発行/ })).toHaveCount(
+    0,
+  );
+  await expect(
+    inactive.getByRole("button", { name: /再発行/, includeHidden: true }),
+  ).toHaveCount(0);
   await inactive
     .getByRole("menuitem", { name: `${INACTIVE}を再有効化` })
     .click();

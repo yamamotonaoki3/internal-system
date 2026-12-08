@@ -1659,6 +1659,116 @@
         }
       }
     },
+    "/api/admin/accounts/{id}/password-reissue": {
+      "post": {
+        "operationId": "reissueAccountPassword",
+        "summary": "有効な他の社員のパスワードを再発行する",
+        "description": "再認証済みの全体管理者（perm.password.reissue）が使える。対象の既存セッションをすべて失効させ、次のログインでパスワードの変更を求める。一時パスワードは成功の応答に一度だけ含める。",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "再発行したアカウントの ID と、一度だけ返す一時パスワード",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["id", "initialPassword"],
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                    },
+                    "initialPassword": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未ログイン、または処理の途中で操作者のセッションが失効した（UNAUTHENTICATED）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "権限不足（FORBIDDEN）、送信元不正（FORBIDDEN_ORIGIN）、再認証が必要（REAUTH_REQUIRED）、または操作者の初回パスワード変更が必要（PASSWORD_CHANGE_REQUIRED）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "アカウントがない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "対象が無効（reason: inactive）、または判定の後で対象のパスワードか表示名が変わった（reason: target_changed）。画面の想定する利用者と Cookie のセッションの利用者が食い違うとき（要求ヘッダー X-Expected-User-Id、SESSION_USER_MISMATCH、共通の応答 SessionUserMismatch と同じ形で Cache-Control: no-store）も 409 になる。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "対象が操作者本人（VALIDATION_ERROR）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "一時パスワードの生成の上限に達した（SERVICE_UNAVAILABLE）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/accounts/{id}/transfer": {
       "post": {
         "operationId": "transferAccount",
@@ -15779,6 +15889,7 @@
               "account.create",
               "account.deactivate",
               "account.reactivate",
+              "account.password_reissue",
               "account.transfer",
               "account.info_change",
               "channel.join",
@@ -15906,6 +16017,7 @@
               "account.create",
               "account.deactivate",
               "account.reactivate",
+              "account.password_reissue",
               "account.transfer",
               "account.info_change",
               "channel.join",

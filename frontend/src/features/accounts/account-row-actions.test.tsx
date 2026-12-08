@@ -80,7 +80,7 @@ it("#463 AC-4: 直接の操作ボタンにIDを含む読み上げ名と短い表
       .textContent,
   ).toBe("再有効化");
   expect(
-    inactive.queryByRole("button", { name: /情報を変更|異動|無効化/ }),
+    inactive.queryByRole("button", { name: /情報を変更|異動|再発行|無効化/ }),
   ).toBeNull();
   expect(
     (await row("testuser_463_me")).queryByRole("button", { name: /無効化/ }),
@@ -90,9 +90,10 @@ it("#463 AC-4: 直接の操作ボタンにIDを含む読み上げ名と短い表
 it.each([
   ["の情報を変更", "情報を変更", "社員情報の変更"],
   ["を異動", "異動", "部署の異動"],
+  ["のパスワードを再発行", "再発行", "パスワードの再発行"],
   ["を無効化", "無効化", "アカウントの無効化"],
 ])(
-  "#463 AC-3・AC-4: 有効な行のメニューから%sを開く",
+  "#463 AC-3・AC-4・#127 AC-1h: 有効な行のメニューから%sを開く",
   async (suffix, label, dialogName) => {
     const user = setup();
     const active = await row("testuser_463_a");
@@ -102,7 +103,7 @@ it.each([
     const menu = within(
       active.getByRole("menu", { name: "testuser_463_aの操作" }),
     );
-    expect(menu.getAllByRole("menuitem")).toHaveLength(3);
+    expect(menu.getAllByRole("menuitem")).toHaveLength(4);
     const item = menu.getByRole("menuitem", {
       name: `testuser_463_a${suffix}`,
     });

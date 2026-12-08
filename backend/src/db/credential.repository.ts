@@ -19,7 +19,9 @@ type ConfirmInput = {
 
 type ChangeInput = ConfirmInput & { newPasswordHash: string };
 
-function sessionCondition(input: ConfirmInput) {
+export function sessionCondition(
+  input: Pick<ConfirmInput, "userId" | "sessionId" | "now">,
+) {
   const idleCutoff = new Date(
     input.now.getTime() - SESSION_IDLE_MS,
   ).toISOString();
