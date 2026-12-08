@@ -94,6 +94,7 @@
 - `/api/sample-users` はログインが必要になったため、`e2e/sample-users.spec.ts` はログインしてから読む（未ログインは 401）
 - 未ログインのときのセッションの確認（`GET /api/auth/session`）は、仕様どおり 401 を返し、ブラウザがコンソールのエラーとして出す。`e2e/session-console.ts` の `allowSessionCheck401` で、この 401 だけを許す（許可は1か所にまとめる）
 - シナリオは、`e2e/` に `<名前>.spec.ts` として足す。`e2e/console-guard.ts` の `test` を使い、コンソールのエラーを失敗にする
+- 一時パスワードなどの秘密を画面に出すシナリオでは、`test.use({ redactConsoleErrors: true })` を指定する。失敗の記録にはコンソールエラーと未処理の例外の種類だけを残す。別のページを開く場合は `watchConsole` で監視する。意図した HTTP エラーは操作の区間・メソッド・パス・件数で限定する（例は `e2e/accounts-reissue.spec.ts`）。
 - シナリオ用のシードは、`e2e/seeds/<名前>.sql` に足す。架空のデータだけを使い、ユーザー名は `e2euser_` で始める。何回流しても同じ結果になるようにする（`ON CONFLICT DO NOTHING`）。流すには、`pretest:e2e` に `node scripts/db-local.ts test seed-file e2e/seeds/<名前>.sql` を足す（`e2e/seeds/` の下の SQL だけを指定できる）。test 環境の `seed-file` は、シードの適用後に、`login_id` が `e2euser_` で始まり、本名（`legal_name`）が暗号化済みの形式（`v1:`）でない行を、その利用者のIDを追加認証データにして暗号化する（`backend/src/lib/pii-crypto.ts`。件数だけを表示し、値は出さない）。アプリは暗号化した本名しか読めないため、SQLのシードには本名を平文で書いてよい。development・本番には影響しない
 
 ### 部署の管理のシナリオ（開発サーバー。Issue #196・#462）
