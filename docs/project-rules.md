@@ -37,6 +37,7 @@
 | Skill「security」の「公開するAPIすべてにレート制限を設ける」 | アバター画像 API の3操作（Issue #141）のレート上限は X-8 の値を決める回に扱う。利用者承認済み（2026-12-04） | [0044](adr/0044-hold-rate-limit-for-avatar-api.md)（#141） |
 | Skill「security」の「公開するAPIすべてにレート制限を設ける」 | アカウント一覧 API（Issue #463）のレート上限は X-8 の値を決める回に扱う。取得できるのは全体管理者。利用者承認済み（2026-12-06） | [0045](adr/0045-hold-rate-limit-for-account-list-api.md)（#463） |
 | Skill「security」の「公開するAPIすべてにレート制限を設ける」 | パスワード再発行 API（Issue #127）のレート上限は X-8 の値を決める回に扱う。再認証済みの全体管理者が実行できる。利用者承認済み（2026-12-07） | [0046](adr/0046-hold-rate-limit-for-password-reissue-api.md)（#127） |
+| Skill「security」の「公開するAPIすべてにレート制限を設ける」 | 全体管理者によるお知らせの直接削除（Issue #480、EP-1-04）のレート上限は X-8 の値を決める回に扱う。実行には再認証が必要。利用者承認済み（2026-12-08） | [0047](adr/0047-hold-rate-limit-for-announcement-moderation-api.md)（#480） |
 
 ## このプロジェクトのルール
 

@@ -54,6 +54,10 @@
 | `frontend/src/features/app-shell/navigation.ts` | 管理メニューの「マスタ・ログ」のまとまりに「監査ログ」を足した（`requires`は`perm.audit_log.view`。[app-shell.md](app-shell.md)）【Issue #143の143-bで、まとまりの名前を「マスタ・記録」に直した（C-183）。`id`・項目は変えていない】 |
 | `frontend/src/features/auth/api/auth-api.ts` | セッションの`permissions`の型とzodの列挙値に`perm.audit_log.view`を足した（足さないと応答の検証で落ちる） |
 
+## お知らせの直接削除の監査（Issue #480、C-235）
+
+`announcement.message_delete` は対象の種類を `message` とし、`detail` に `roomId` と理由を残す。削除の更新と同時に確定する。`AUDIT_ACTIONS` と OpenAPI の列挙、および画面の操作名「お知らせの投稿の削除（全体管理者）」に追加した。資格の拒否は運用ログに記録する。[直接削除の設計](announcement-moderation.md)
+
 ## API（POST /api/admin/audit-logs/search。EP-0-19）
 
 - 要件の草案の`/api/audit-logs/search`から、既存の管理APIに合わせて`/api/admin/`の下に置いた。POSTにしたのは、取得のたびに閲覧の記録を伴うため（`app.ts`の送信元の確認の対象になる）。GETの一覧は作らない
