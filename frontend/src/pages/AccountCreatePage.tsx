@@ -7,7 +7,7 @@ import { Button } from "../components/Button";
 import { fetchDepartmentOptions } from "../features/accounts/account-api";
 import { AccountForm } from "../features/accounts/AccountForm";
 import { accountKeys } from "../features/accounts/query-keys";
-import { useOneTimeSecret } from "../features/accounts/useOneTimeSecret";
+import { useOneTimeSecret } from "../hooks/useOneTimeSecret";
 import { InitialPasswordNotice } from "../features/setup/components/InitialPasswordNotice";
 
 export function AccountCreatePage() {

@@ -25,8 +25,8 @@ import {
   type AccountFormInput,
   type AccountFormValues,
 } from "./schemas/account-form";
-import { useAccountSubmission } from "./useAccountSubmission";
-import type { Registered } from "./useOneTimeSecret";
+import type { Registered } from "../../hooks/useOneTimeSecret";
+import { useSubmissionAttempt } from "../../hooks/useSubmissionAttempt";
 
 type AccountFormProps = {
   departments: DepartmentOption[];
@@ -82,7 +82,7 @@ export function AccountForm({
     },
   });
   const { submitting, busy, start, documentOf, settle } =
-    useAccountSubmission();
+    useSubmissionAttempt();
   useLeaveGuard({
     isDirty,
     busy,

@@ -8,6 +8,7 @@ import axios, {
   type AxiosRequestConfig,
   type InternalAxiosRequestConfig,
 } from "axios";
+import { z } from "zod";
 import { EXPECTED_USER_ID_HEADER } from "../../../shared/session-user-header";
 
 /** immediate：読み取りの失敗の方針に渡さず、すぐに失敗を返す（答えを待って止まってはいけない確かめの取得。#391） */
@@ -26,6 +27,27 @@ export type ApiError = {
   message: string;
   fields?: string[];
 };
+
+const appErrorBodySchema = z.object({
+  code: z.string(),
+  message: z.string(),
+  fields: z.array(z.string()).optional(),
+});
+const postErrorSchema = appErrorBodySchema.extend({
+  status: z.union([z.literal(0), z.number().int().min(400).max(599)]),
+});
+// 補完前の本文がアプリの形だったかだけを、変換後のエラーにひも付ける。
+const errorsWithAppBody = new WeakSet<object>();
+
+/** POST の失敗の形を確かめる。応答なし（status: 0）は成否が分からない。 */
+export function readPostError(value: unknown): ApiError | null {
+  const result = postErrorSchema.safeParse(value);
+  if (!result.success) return null;
+  // 検証に通った元のオブジェクトで、変換時に付けた印を確かめる。
+  return result.data.status === 0 || errorsWithAppBody.has(value as object)
+    ? result.data
+    : null;
+}
 
 let onUnauthenticated: ((error: ApiError) => void) | undefined;
 
@@ -252,6 +274,8 @@ function rejectAsApiError(
         : "エラーが発生しました"),
     fields: body.fields,
   };
+  if (appErrorBodySchema.safeParse(data).success)
+    errorsWithAppBody.add(apiError);
   if (status === 401) onUnauthenticated?.(apiError);
   if (isSessionUserMismatchError(apiError)) onSessionUserMismatch?.(apiError);
   return Promise.reject(apiError);

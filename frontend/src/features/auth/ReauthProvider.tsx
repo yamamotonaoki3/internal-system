@@ -14,7 +14,11 @@ import { authKeys } from "./api/query-keys";
 import { ReauthDialog } from "./components/ReauthDialog";
 
 type ReauthValue = {
-  withReauth: <T>(title: string, operation: () => Promise<T>) => Promise<T>;
+  withReauth: <T>(
+    title: string,
+    operation: () => Promise<T>,
+    signal?: AbortSignal,
+  ) => Promise<T>;
 };
 
 type Pending = {
@@ -22,6 +26,7 @@ type Pending = {
   startFocus: HTMLElement | null;
   run: () => Promise<void>;
   reject: (error: Error) => void;
+  stopWatching: () => void;
 };
 
 export const ReauthContext = createContext<ReauthValue | null>(null);
@@ -51,6 +56,7 @@ export function ReauthProvider({ children }: { children: ReactNode }) {
 
   function finish(focus = true, release = true) {
     const current = pendingRef.current;
+    current?.stopWatching();
     pendingRef.current = null;
     setPending(null);
     setError(undefined);
@@ -71,6 +77,7 @@ export function ReauthProvider({ children }: { children: ReactNode }) {
       locationKey.current = location.key;
       const current = pendingRef.current;
       if (current) {
+        current.stopWatching();
         pendingRef.current = null;
         activeRef.current = false;
         setPending(null);
@@ -84,6 +91,7 @@ export function ReauthProvider({ children }: { children: ReactNode }) {
   useEffect(
     () => () => {
       const current = pendingRef.current;
+      current?.stopWatching();
       pendingRef.current = null;
       activeRef.current = false;
       current?.reject(canceled());
@@ -132,7 +140,9 @@ export function ReauthProvider({ children }: { children: ReactNode }) {
   function withReauth<T>(
     title: string,
     operation: () => Promise<T>,
+    signal?: AbortSignal,
   ): Promise<T> {
+    if (signal?.aborted) return Promise.reject(canceled());
     if (activeRef.current)
       return Promise.reject(new Error("再認証が進行中です"));
     activeRef.current = true;
@@ -146,12 +156,20 @@ export function ReauthProvider({ children }: { children: ReactNode }) {
       Date.now() >= at
     ) {
       return Promise.resolve()
-        .then(operation)
+        .then(() => {
+          if (signal?.aborted) throw canceled();
+          return operation();
+        })
         .finally(() => {
           activeRef.current = false;
         });
     }
     return new Promise<T>((resolve, reject) => {
+      function abortPending() {
+        if (pendingRef.current !== current) return;
+        finish(false);
+        reject(canceled());
+      }
       const current: Pending = {
         title,
         startFocus:
@@ -159,6 +177,7 @@ export function ReauthProvider({ children }: { children: ReactNode }) {
             ? document.activeElement
             : null,
         reject,
+        stopWatching: () => signal?.removeEventListener("abort", abortPending),
         run: async () => {
           try {
             resolve(await operation());
@@ -170,6 +189,7 @@ export function ReauthProvider({ children }: { children: ReactNode }) {
         },
       };
       pendingRef.current = current;
+      signal?.addEventListener("abort", abortPending, { once: true });
       setPending(current);
       setError(undefined);
     });

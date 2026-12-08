@@ -35,15 +35,16 @@
 | `backend/src/routes/auth.ts` | セッション取得の`permissions`に`perm.account.create`を含める |
 | `backend/src/lib/audit-actions.ts` | 監査操作名`account.create`を足した。#128で`account.deactivate`・`account.reactivate`・`account.transfer`を足した |
 | `backend/src/index.ts` | `/api/admin/accounts`へ`adminAccountRoutes`を登録 |
-| `frontend/src/features/accounts/DeactivateDialog.tsx`・`ReactivateDialog.tsx` | 無効化の確認ダイアログ、再有効化のダイアログ（部署の選択→送信→一時パスワードの一度だけの表示）。#128 |
+| `frontend/src/features/accounts/DeactivateDialog.tsx`・`ReactivateDialog.tsx` | 無効化の確認と、再有効化の部署選択・再認証・送信・一時パスワードの表示。再有効化では送信中に離脱を待たせ、文書を離れるときに値を消す（#128、#469） |
 | `frontend/src/features/accounts/TransferDialog.tsx` | 異動のダイアログ（異動先の部署の選択→再認証を挟んで送信）。#128（128-b） |
 | `frontend/src/features/accounts/useAccountLifecycle.ts` | `useDeactivateAccount`・`useTransferAccount`（どちらも`useMutation`）と、成功後に取り直す`invalidateAfterLifecycle`（`accountKeys`・`channelKeys`・`profileKeys`）。再有効化は一時パスワードを返すためhookにしない。#128 |
-| `frontend/src/features/accounts/lifecycle-errors.ts` | `sendWithReauth`（再認証を挟んで送る。再認証が完了しなかったときは要求を送らず`NotSentError`にする）、`describeLifecycleError`（想定できる失敗を画面の文にし、想定外はnullを返して呼び出し側に再送出させる）。#128 |
+| `frontend/src/features/accounts/lifecycle-errors.ts` | `sendWithReauth`（再認証を挟んで送る。再認証が完了しなかったときは要求を送らず`NotSentError`にする）、`describeLifecycleError`（想定できる失敗を画面の文にし、想定外は`null`で呼び出し側に判定を返す）。#128 |
 | `docs/api/openapi.json`、`backend/src/openapi.test.ts` | 発行・無効化・再有効化・異動のAPI仕様と実routeとの契約確認 |
 | `frontend/src/features/accounts/account-api.ts` | `fetchDepartmentOptions`・`fetchAdminAccounts`・`submitAccount`。応答はzodで検証する。#128で`deactivateAccount`・`reactivateAccount`・`transferAccount`を足した |
 | `frontend/src/features/accounts/query-keys.ts` | `accountKeys`（一覧・部署の候補）。`listOf` で条件ごとの一覧を識別する |
 | `frontend/src/features/accounts/AccountForm.tsx`、`schemas/account-form.ts` | 入力フォームと入力チェック。`initialDisplayName`が30文字以内の本名から表示名の初期値を作る。422と、社員ID・メールの重複を特定できた409は該当欄へ出す。#464で登録の試行と送信中の離脱を管理する |
-| `frontend/src/features/accounts/useOneTimeSecret.ts` | S-23 の完了を保持し、文書を離れるときに初期パスワードを同期して破棄する |
+| `frontend/src/hooks/useOneTimeSecret.ts` | S-23・S-22 の再有効化・S-34 の完了を保持する。`show` に社員IDとパスワードを渡す。`pagehide` でパスワードを同期して破棄し、`clear` で完了の表示全体を捨てる |
+| `frontend/src/hooks/useSubmissionAttempt.ts` | `start` で試行番号を同期して更新する。`documentOf` は現在の試行に `active` または `hidden` を返す。`settle` は終了の描画を予約し、`busy` はその反映まで離脱を待たせる |
 | `frontend/src/features/accounts/AccountsList.tsx` | 確定した検索条件と一覧の読み込み・空・失敗・表示の状態、行の操作と完了の案内を管理する |
 | `frontend/src/features/accounts/useAdminAccounts.ts` | 条件ごとの一覧をカーソル順に取得し、使い終えた条件の取得とキャッシュを片付ける |
 | `frontend/src/features/accounts/AccountsFilterForm.tsx` | 検索語・部署・状態の入力を管理し、送信した時点の条件を一覧に渡す |
@@ -72,12 +73,19 @@
 
 ### S-23 の試行と完了（#464、C-232）
 
-- `AccountForm` は入力の検証より前に `useAccountSubmission` で試行の番号を確定し、`pending` と文書の状態を記録する。`useLeaveGuard` は未入力のフォームでも `busy` の判定を受け付ける。送信の入口と同じ処理でも、アプリ内の移動・ログアウトを確認なしで待たせる。エラーの場合は表示が反映されたところ、成功の場合は完了の表示への切り替えで待ちが終わる。古い試行の終了では今の試行を解除しない
+- `AccountForm` は入力の検証より前に `useSubmissionAttempt` で試行の番号を確定し、`pending` と文書の状態を記録する。`useLeaveGuard` は未入力のフォームでも `busy` の判定を受け付ける。送信の入口と同じ処理でも、アプリ内の移動・ログアウトを確認なしで待たせる。エラーの場合は表示が反映されたところ、成功の場合は完了の表示への切り替えで待ちが終わる。古い試行の終了では今の試行を解除しない
 - 検証の後、試行の番号が一致し、文書が有効な間だけ `submitAccount` を呼ぶ。`pagehide` とフォームの取り外しで文書の状態を同期して記録する。成功時は応答を受けた試行の状態にかかわらず一覧を無効化する。現在の試行は有効な文書で初期パスワードを表示し、文書を離れた場合は社員IDと再発行の案内だけを表示する。古い試行と外れたフォームの応答で表示を更新しない
 - `useOneTimeSecret` は `pagehide` の処理中に `flushSync` で初期パスワードを消す。タブを切り替えても表示は保つ。「続けて登録」は入力を初期化して社員IDにフォーカスし、「一覧へ戻る」は登録の案内を一覧に渡す。どちらも初期パスワードを捨てる
 - 部署の候補の取得に失敗したら失敗の案内と「再試行」を表示する。取得済みの候補があればフォームと入力値を保つ。部署の有効性は登録時にもサーバーで確かめる
 - 成功応答の形式が合わないなど、登録結果を確認できない例外では、現在の試行に一覧で確認する案内を表示してから待ちを解除する。ブラウザの標準の例外報告には個人情報・初期パスワード・応答内容を含まない固定の文を渡す
 - 送信中は、履歴の「戻る」を含む利用者の `/login` への移動も待たせる。認証が失効したときやログアウトが完了したときの `/login` への移動は、離脱の確認の設計に従って通す。失効によってフォームが外れた後に応答が届いた場合は、初期パスワードの再発行が必要になる
+
+### 共通フックの契約（#469、C-234）
+
+- 送信の入口で `start()` を呼び、送信の直前と結果を出す直前に `documentOf(id)` を照合する。古い試行や取り外された部品には `null` が返る。文書を離れた試行は復元後も `hidden` のままで、新たな試行は `active` から始まる
+- 現在の試行の `show` には社員IDとパスワードの2項目だけを渡す。`hidden` のときはパスワードを `null` にする。`clear` が捨てるのは完了の表示だけ
+- `useOneTimeSecret` はキャッシュや端末に秘密を残さず表示部品の寿命で破棄できるよう、`useState` で表示を管理する（project-rules #199、Skill「frontend-state」の例外）
+- `settle(id)` は現在の試行の終了を描画に予約する。同じ番号は次の開始または取り外しまでは有効。完了表示で送信フォームが外れる画面では取り外しで待機を終え、同じ部品で完了を表示する再有効化では成功時も `settle` を呼ぶ
 
 ## API契約
 
@@ -170,7 +178,7 @@ DM（`conversation_members`）・既読位置・投稿には触れない。相�
 ### 一時パスワードの扱い
 
 - 再有効化の中で、発行と同じ`generateInitialPassword`・`hashPassword`で作る。保存するのはハッシュだけ。値は応答に一度だけ入れ、`Cache-Control: no-store`を付ける。ログ・監査・エラーの詳細・例外のメッセージには出さない。Serviceの戻り値の型（`AccountReactivated`）を分け、routeは`id`と`initialPassword`だけを返す
-- 画面では、`reactivateAccount`を`useMutation`に載せず、`ReactivateDialog`の`onSubmit`で直接awaitする。値はダイアログの`useState`だけに置き、「閉じる」で破棄する。storage・URL・遷移のstateには入れない（project-rules #199）。成功後は`invalidateAfterLifecycle`で一覧・チャンネル・社員一覧を取り直す。一時パスワードの表示は、一覧の取得の状態に左右されない
+- `ReactivateDialog` は `reactivateAccount` を直接呼び、表示に使う2項目を `useOneTimeSecret` に渡す。値は「閉じる」と `pagehide` で破棄する。保持先はダイアログの状態だけとする（project-rules #199）。成功後は `invalidateAfterLifecycle` で一覧・チャンネル・社員一覧を取り直す。一覧の取得が失敗してもダイアログを保つ
 - 本人への伝達は、別の連絡手段で全体管理者が行う（0-3 AC-7）
 
 ### 前提が崩れた後の読み直し
@@ -187,11 +195,20 @@ Serviceの`writeWithRecheck`は、書き込みが`AccountStateChangedError`で�
 
 - 行の操作列：有効な行に「無効化」（自分の行には出さない。表示の制御で、認可はサーバー）、無効な行に「再有効化」
 - 無効化：`DeactivateDialog`で対象の表示名を示して確認 → `useDeactivateAccount`が`sendWithReauth`で再認証（期限内なら省く）を挟んで送る → 成功でダイアログが閉じ、一覧を取り直し、`onDone`で一覧の上に「アカウントを無効化しました」を出す。失敗はダイアログの中に出す（409は理由ごとの文、422は本人）
-- 再有効化：`ReactivateDialog`で所属部署（`fetchDepartmentOptions`の候補）を選ぶ → 再認証を挟んで送る → 成功すると、同じダイアログに社員IDと一時パスワードを一度だけ表示する → 「閉じる」で一時パスワードを破棄してダイアログを閉じ、その時に`onDone`で一覧の上に「アカウントを再有効化しました」を出す（キャンセルや一時パスワード表示前の閉じ方では出さない）。メッセージに一時パスワードの値は含めない
+- 再有効化：`ReactivateDialog` で所属部署を選び、再認証を挟んで送る。成功すると、同じダイアログに社員IDと一時パスワードを一度だけ表示する。文書を離れた後の完了では社員IDと再発行の案内を示す。完了したダイアログを閉じると `onDone` で一覧の上に「アカウントを再有効化しました」を表示する
 - 完了のメッセージ：`AccountsList`の`useState`（`done`）に置き、`role="status"`の`Alert`で一覧の上に出す。時間では消さず、次の操作（無効化・再有効化のボタン）を始めたときに消す
 - 一覧の取得がエラー・読み込み中になっても、開いているダイアログ（一時パスワードの表示中を含む）を破棄しない。ダイアログは一覧の状態の分岐の外に置く
 - 再有効化が422で、`fields`に`departmentId`があるときは、所属部署の入力欄のエラーとして出す（`isDepartmentFieldError`）
 - 再認証が完了しなかったときは、要求を送らず、その旨をダイアログに出す
+
+### 再有効化の一時パスワードの守り（#469、C-234）
+
+- `ReactivateDialog` は送信イベントで既定の送信を止める。試行中の再送信は無視し、`busy` で画面内の移動と手動ログアウトを確認なしで待たせる。認証側の印を付けたログイン画面への移動は通す
+- 再認証を待つ間に文書を離れたときは、その試行の再認証を取り消し、復元直後から見送りの案内を表示して待機を終える。ダイアログが外れた場合も再認証を取り消す。POST の応答待ちに離れた試行の成功は社員IDと再発行の案内だけを表示する。成功時は、試行の状態にかかわらず一覧を取り直す
+- `pagehide` では表示中の一時パスワードを同期して消し、見出し、社員ID、再発行の案内、「閉じる」を残す。タブを切り替えるだけなら表示を保つ
+- 成功・エラーの応答の形式が合わないか、POST の応答を受け取れない場合は、一覧で社員の状態を確認するよう案内し、一覧を取り直す。例外報告には固定文を渡す。`settle` で結果の表示を反映してから離脱の待機を終える
+- エラー応答の形式は、`api-client` がエラーの文を補う前の本文で確かめる。`code` と `message` は文字列、`fields` があれば文字列の配列とし、判定だけを変換後のエラーにひも付ける。本文が空、非JSON、必須項目が欠けている場合は結果不明を案内する
+- 文書の状態を送信直前に確かめて送信を見送った試行も、`settle` で待機を終える
 
 ### 要件・画面案との差
 

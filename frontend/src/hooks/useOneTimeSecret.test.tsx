@@ -1,6 +1,6 @@
 import { act, renderHook } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
-import { firePageHide } from "../../test/page-restore-harness";
+import { firePageHide } from "../test/page-restore-harness";
 import { useOneTimeSecret } from "./useOneTimeSecret";
 
 const issued = {
