@@ -37,14 +37,15 @@ Issue #119（親Issue #108）で実装した、ロールと権限、会社・部
 | ファイル | 役割 |
 | --- | --- |
 | `frontend/src/pages/SetupPage.tsx` | 画面S-34（`/setup`）。部品を組み合わせるだけ。`frontend/src/App.tsx`に経路を足した |
-| `frontend/src/features/setup/components/SetupFlow.tsx` | 状態の振り分け（読み込み中・取得失敗で再試行・完了済み・未設定でフォーム）と、登録成功後の初期パスワードの表示 |
-| `frontend/src/features/setup/components/SetupForm.tsx` | 入力フォーム（トークン・会社名・部署名・社員ID・本名・メール・メール確認のチェック・内線・役職）と送信 |
+| `frontend/src/features/setup/components/SetupFlow.tsx` | 状態の振り分けと `holdForm` によるフォームの保持。`useOneTimeSecret` で完了を表示し、初期パスワードを消した後はログインを案内する |
+| `frontend/src/features/setup/components/SetupForm.tsx` | 入力フォームと送信。`useSubmissionAttempt` で入力検証の開始からの試行、離脱の待機、応答の反映を管理する |
 | `frontend/src/features/setup/components/InitialPasswordNotice.tsx` | 初期パスワードを一度だけ文字で表示する |
 | `frontend/src/components/SecretField.tsx` | 秘密の入力欄（表示の切り替え）。ログイン画面（#120）と共通にするため、`features/setup/components/`から移した |
 | `frontend/src/features/setup/components/SetupEntryLink.tsx` | 「初回セットアップへ」のリンク。未設定と分かっているときだけ出す。#120で`HomePage`から`LoginPage`（未ログインでも見える場所）へ移した |
 | `frontend/src/features/setup/api/setup-api.ts` | `fetchSetupStatus`・`submitSetup`。共通の`apiClient`を使う |
 | `frontend/src/features/setup/hooks/useSetupStatus.ts` | 状態の取得 |
 | `frontend/src/features/setup/schemas/setup-form.ts` | 入力チェック（サーバーと同じ長さ・文字種。サーバー側でも検査する） |
+| `frontend/src/features/setup/schemas/setup-result.ts` | `readSetupRegistered` で登録応答の社員IDと初期パスワードを検証し、表示に必要な2項目を返す |
 
 ## ロールと権限
 
@@ -161,10 +162,14 @@ Resolverが返す集合は、「この範囲で、この操作を試してよい
 - 生成：`generateInitialPassword`。16文字。大文字・小文字・数字・記号を各1文字以上。読み間違えやすい文字と空白は使わない。乱数は`crypto.getRandomValues`で、範囲の端数を捨てる方法（棄却サンプリング）で偏りを作らない
 - 保存：`hashPassword`でscrypt（N=2^16・r=8・p=2）のPHC形式にして`users.password_hash`に保存する。**平文は保存しない**。`must_change_password`は`true`（初回ログインで変更を必須にする）。パラメータは`password.ts`の定数1か所
 - 表示：登録成功の応答に**一度だけ**含める（応答は`no-store`）。ログ・監査ログ・DBに残さない
-- 画面側の保持：`submitSetup`は`useMutation`を使わず、応答を`SetupFlow`の`useState`にだけ入れる（TanStack QueryのQueryCache・MutationCacheに初期パスワードとトークンを残さないため。Skill「frontend-state」の「サーバーデータを`useState`にコピーしない」の**例外**。理由は`SetupFlow.tsx`のコメントとPRに書いた）
+- 画面側の保持：`SetupForm` は `submitSetup` を直接呼び、`readSetupRegistered` で確かめた2項目だけを `SetupFlow` の `useOneTimeSecret` へ渡す。TanStack Query のキャッシュに書き込むのは、初回セットアップが完了済みであることだけ
 - 消去：「ログイン画面へ進む」で状態を空にして`/login`へ置き換え遷移する。離脱・再読み込みでは部品が外れて消え、再び開くと状態が`setupRequired: false`なので「完了済み」と表示される。URL・ルーターの`state`・`localStorage`・`sessionStorage`・コンソールには出さない。表示前に失った場合は、全体管理者が再発行する（0-3。画面にも書く）
 
 【C-232・#464 の追記】`InitialPasswordNotice` に「初期パスワードをコピー」とクリップボードの履歴・同期の注意を追加した。コピーできないときはパスワードの文字を選択して Ctrl+C を案内する。文字を選択できなかった場合は、利用者が手動で文字を選んでからコピーするよう案内する。処理が表示の終了後に完了したら、その結果で通知や選択を更新しない。`secondaryAction` と、`initialPassword: null` の場合の再発行案内は S-23 の完了表示で用いる。S-34 の文書の復元時の破棄と送信中の離脱は #469 で扱う。
+
+【C-234 により追記】`pagehide` で初期パスワードを同期して消す。応答待ちに文書を離れた試行も、成功時は「初回セットアップは完了しています」とログインへの案内を表示する。タブの切り替えでは表示を保つ。
+
+入力検証の開始から送信結果の反映までは `busy` で離脱を待たせ、`holdForm` で状態取得の結果が変わっても同じフォームを保つ。入力検証エラーや文書離脱で送信を見送った場合、予期できる失敗の場合は、現在の試行が終わると保持を解除する。結果を確かめられない場合は、フォームに再読み込みの案内を残したまま `busy` を解除する。報告には固定文を渡す。
 
 ## メールの自己確認
 
