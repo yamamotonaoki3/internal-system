@@ -4817,7 +4817,7 @@
                 "properties": {
                   "reason": {
                     "type": "string",
-                    "description": "全体管理者の直接削除では必須。前後の空白を除いて 1〜500 文字。本人の削除では指定不可"
+                    "description": "全体管理者の直接削除では必須。前後の空白を除いて 1〜500 文字、NUL は使用不可。本人の削除では指定不可"
                   }
                 }
               }
@@ -16199,7 +16199,7 @@
           },
           "reason": {
             "type": "string",
-            "description": "理由の分類（あるときだけ）"
+            "description": "理由の分類（あるときだけ）。announcement.message_delete では「理由あり」だけを返す"
           }
         }
       },

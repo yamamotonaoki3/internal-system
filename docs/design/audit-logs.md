@@ -56,7 +56,7 @@
 
 ## お知らせの直接削除の監査（Issue #480、C-235）
 
-`announcement.message_delete` は対象の種類を `message` とし、`detail` に `roomId` と理由を残す。削除の更新と同時に確定する。`AUDIT_ACTIONS` と OpenAPI の列挙、および画面の操作名「お知らせの投稿の削除（全体管理者）」に追加した。資格の拒否は運用ログに記録する。[直接削除の設計](announcement-moderation.md)
+`announcement.message_delete` は対象の種類を `message` とし、`detail` に `roomId` と理由の原文を残し、削除の更新と同時に確定する。`toAuditLogItem` はこの操作の原文を「理由あり」に置き換え、S-25 も「理由あり」とだけ表示する（C-235）。`AUDIT_ACTIONS` と OpenAPI の列挙、および画面の操作名「お知らせの投稿の削除（全体管理者）」に追加した。資格の拒否は運用ログに記録する。[直接削除の設計](announcement-moderation.md)
 
 ## API（POST /api/admin/audit-logs/search。EP-0-19）
 
