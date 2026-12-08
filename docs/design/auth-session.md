@@ -133,7 +133,9 @@ Issue #120（親 #108）と #123 で実装した、ログイン（S-02）・ロ�
 
 ### 失効の関数と呼び出し元
 
-`revokeAllForUserStatement`（その利用者の有効なセッションをすべて失効させる）と`revokeOthersForUserStatement`（現在のセッションを除く）は文を返す。後者は`credential.repository.ts`がパスワード変更の`db.batch`で実行する。前者は再発行（#127）・無効化のIssueで使う。失効の書き込みが失敗したら、成功扱いにせずエラーにする（ADR-0008）。
+`revokeAllForUserStatement`（その利用者の有効なセッションをすべて失効させる）と`revokeOthersForUserStatement`（現在のセッションを除く）は文を返す。後者は`credential.repository.ts`がパスワード変更の`db.batch`で実行する。前者は再発行（#127）・無効化のIssueで使う。失効の書き込みが失敗したら、成功扱いにせずエラーにする（ADR-0008）。 再発行（#127）では `account.repository.ts` が前者を認証情報の更新や監査と同じ `db.batch` に入れる。
+
+再発行の確定時と失敗後の読み直しでは、`credential.repository.ts` が公開する `sessionCondition` で操作者のセッションを確かめる。確定にはハッシュ計算後の時刻、読み直しにはその時点の時刻を使う。
 
 ## 利用者の切り替え（Issue #284。表示の側）
 
@@ -424,7 +426,7 @@ Cookie はブラウザ全体で1つのため、別のタブで別の利用者が
 ## 申し送り
 
 - **#122（TOTP）**：`verifyFirstFactor`と`issueSession`の間に第二要素を挿入する。#122までは全体管理者もパスワードだけでログインできるため、本番に出さない
-- **#127（再発行）・無効化のIssue**：`revokeAllForUserStatement`を同じ`db.batch`に入れる（0-3 AC-8、0-1 AC-9）
+- **#127（再発行）・無効化のIssue**：`revokeAllForUserStatement`を同じ`db.batch`に入れる（0-3 AC-8、0-1 AC-9）【#127 で実装】同じ batch に対象のセッションの失効を入れた。#122 では同じ batch にログインチャレンジの消費を追加する。
 - **1-1（下書き）**：手動ログアウトで、端末の下書きをすべて消す（0-2 AC-8）。今は`queryClient.clear()`のみ【Issue #239で実装した。[drafts.md](drafts.md)。元の記述は残す】
 - **#121（共通レイアウト）**：実装済み。`HomePage`の最小の枠は`AppShell`に置き換わった（[app-shell.md](app-shell.md)）
 - **運用**：本番の`LOGIN_THROTTLE_KEY`は利用者が`wrangler secret put`で入れる（`docs/secrets.md`）。Cron Triggersは利用者のデプロイ後に有効になる。`wrangler.jsonc`には`limits.cpu_ms`の設定がまだない。scryptの計算（1回約270〜530ミリ秒）がCPU時間の既定に収まるか、Workers Paidでの`cpu_ms`の扱いは、本番のデプロイ前に利用者が確認する（ADR-0007、spike-d1-hash.mdの6章）
