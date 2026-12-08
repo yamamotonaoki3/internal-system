@@ -222,7 +222,7 @@ API仕様書は `docs/api/openapi.json`。operationIdは設計の段階で埋め
 | --- | --- | --- |
 | 0-1（AC-1〜AC-22） | 社員のアカウントを登録する（画面・CSVの一括登録。各行で所属部署を指定する）。アカウントを無効化する・再有効化する・部署異動を登録する | 未割当 |
 | 0-2（AC-1〜AC-8） | ログイン・ログアウトする | `login`・`logout`・`getSession`（Issue #120。`docs/api/openapi.json`） |
-| 0-3（AC-1〜AC-11） | パスワードを変更する・再発行する | `reissueAccountPassword`（再発行） |
+| 0-3（AC-1〜AC-11） | パスワードを変更する・再発行する | `changeMyPassword`（変更）、`reissueAccountPassword`（再発行） |
 | 0-4（AC-1〜AC-15） | プロフィール（表示名・アバター画像・ステータス）を設定する。表示名を押して本名を取得する。全体管理者が所属部署・役職・メールアドレス・内線番号を変更する。本名変更届を提出し、全体管理者が承認・更新する | `getMyProfile`・`updateMyProfile`・`getProfileCard`・`setUserStatusByProxy`（Issue #130。AC-7・8・12〜15は#221・#222で割り当てる。`docs/api/openapi.json`） |
 | 0-5（AC-1〜AC-5） | 重要な操作の前に再認証する | 未割当 |
 | 0-6（AC-1〜AC-7） | 監査ログを検索して一覧する | 未割当 |
