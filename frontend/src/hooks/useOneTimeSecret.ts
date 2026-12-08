@@ -3,6 +3,7 @@ import { flushSync } from "react-dom";
 
 export type Registered = { loginId: string; initialPassword: string | null };
 
+// キャッシュや端末に秘密を残さず表示部品の寿命で破棄できるよう、useState で表示を管理する（project-rules #199、frontend-state の例外）。
 export function useOneTimeSecret() {
   const [registered, setRegistered] = useState<Registered | null>(null);
   const latest = useRef<Registered | null>(null);

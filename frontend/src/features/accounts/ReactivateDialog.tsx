@@ -1,12 +1,20 @@
 // S-22 アカウントの再有効化。所属部署を選び、再認証の後に送る。成功すると一時パスワードを一度だけ表示する。
 // 一時パスワードはダイアログだけに置き、閉じるか文書を離れる時点で捨てる（project-rules #199）。
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
+import { flushSync } from "react-dom";
 import { Alert } from "../../components/Alert";
 import { Button } from "../../components/Button";
 import { SelectField } from "../../components/SelectField";
 import { useOneTimeSecret } from "../../hooks/useOneTimeSecret";
 import { useSubmissionAttempt } from "../../hooks/useSubmissionAttempt";
+import { readPostError } from "../../services/api-client";
 import { useReauth } from "../auth";
 import { useLeaveGuard } from "../leave-guard";
 import {
@@ -18,6 +26,7 @@ import {
 import {
   describeLifecycleError,
   isDepartmentFieldError,
+  NotSentError,
   sendWithReauth,
 } from "./lifecycle-errors";
 import { accountKeys } from "./query-keys";
@@ -32,6 +41,7 @@ type Props = {
 
 export function ReactivateDialog({ account, onClose, onDone }: Props) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const reauthWait = useRef<AbortController | null>(null);
   const queryClient = useQueryClient();
   const { withReauth } = useReauth();
   const departments = useQuery({
@@ -56,6 +66,8 @@ export function ReactivateDialog({ account, onClose, onDone }: Props) {
     dialogRef.current?.showModal();
   }, []);
 
+  useLayoutEffect(() => () => reauthWait.current?.abort(), []);
+
   function close() {
     if (busy()) return;
     if (registered !== null) {
@@ -63,6 +75,34 @@ export function ReactivateDialog({ account, onClose, onDone }: Props) {
       onDone();
     } else {
       onClose();
+    }
+  }
+
+  async function handleFailure(error: unknown, id: number) {
+    const failure = readPostError(error);
+    const noResponse = failure?.status === 0;
+    const rejected = error instanceof NotSentError ? error : failure;
+    const message = noResponse ? null : describeLifecycleError(rejected);
+    const isCurrent = documentOf(id) !== null;
+    if (isCurrent) {
+      if (message === null) {
+        setServerError(
+          "再有効化できたか確かめられませんでした。一覧で、この社員の状態を確かめてください",
+        );
+      } else if (isDepartmentFieldError(rejected)) {
+        setDepartmentError(message);
+      } else {
+        setServerError(message);
+      }
+      settle(id);
+    }
+    if (message === null) {
+      if (!noResponse || isCurrent) {
+        reportError(
+          new Error("アカウントの再有効化の結果を処理できませんでした"),
+        );
+      }
+      await invalidateAfterLifecycle(queryClient);
     }
   }
 
@@ -77,49 +117,45 @@ export function ReactivateDialog({ account, onClose, onDone }: Props) {
       settle(id);
       return;
     }
+    const waiting = new AbortController();
+    reauthWait.current = waiting;
+    function stopForPageHide() {
+      // 文書が保存される前に再認証を取り消し、復元直後から見送りの案内を表示する。
+      flushSync(() => {
+        waiting.abort();
+        setServerError(
+          "画面を離れたため、再有効化は行っていません。もう一度操作してください",
+        );
+        settle(id);
+      });
+    }
+    function finishWaiting() {
+      window.removeEventListener("pagehide", stopForPageHide);
+      if (reauthWait.current === waiting) reauthWait.current = null;
+    }
+    window.addEventListener("pagehide", stopForPageHide, {
+      signal: waiting.signal,
+    });
     let result: AccountReactivated | null;
     try {
       result = await sendWithReauth(
-        withReauth,
+        (title, operation) => withReauth(title, operation, waiting.signal),
         "アカウントの再有効化",
         async () => {
+          finishWaiting();
           if (documentOf(id) !== "active") return null;
           return reactivateAccount(account.id, { departmentId });
         },
       );
     } catch (error) {
-      const message = describeLifecycleError(error);
-      if (documentOf(id) !== null) {
-        if (message === null) {
-          setServerError(
-            "再有効化できたか確かめられませんでした。一覧で、この社員の状態を確かめてください",
-          );
-        } else if (isDepartmentFieldError(error)) {
-          setDepartmentError(message);
-        } else {
-          setServerError(message);
-        }
-        settle(id);
-      }
-      if (message === null) {
-        reportError(
-          new Error("アカウントの再有効化の結果を処理できませんでした"),
-        );
-        await invalidateAfterLifecycle(queryClient);
-      }
+      if (!waiting.signal.aborted) await handleFailure(error, id);
       return;
+    } finally {
+      finishWaiting();
     }
 
+    if (result === null) return;
     const doc = documentOf(id);
-    if (result === null) {
-      if (doc === "hidden") {
-        setServerError(
-          "画面を離れたため、再有効化は行っていません。もう一度操作してください",
-        );
-        settle(id);
-      }
-      return;
-    }
     if (doc !== null) {
       show({
         loginId: account.loginId,

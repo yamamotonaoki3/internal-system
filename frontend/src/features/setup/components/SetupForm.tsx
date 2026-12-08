@@ -1,7 +1,7 @@
 // S-34 の入力フォーム。送信（submitSetup）は onSubmit で直接 await し、
 // 成功の応答は onRegistered に渡すだけで、このコンポーネントには残さない。
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useId, type FormEvent } from "react";
+import { useId, useRef, type FormEvent } from "react";
 import { useForm } from "react-hook-form";
 import { useLeaveGuard } from "../../leave-guard";
 import { Alert } from "../../../components/Alert";
@@ -10,7 +10,11 @@ import { SecretField } from "../../../components/SecretField";
 import { TextField } from "../../../components/TextField";
 import type { Registered } from "../../../hooks/useOneTimeSecret";
 import { useSubmissionAttempt } from "../../../hooks/useSubmissionAttempt";
-import { isConflictError, type ApiError } from "../../../services/api-client";
+import {
+  isConflictError,
+  readPostError,
+  type ApiError,
+} from "../../../services/api-client";
 import { submitSetup, type SetupRequest } from "../api/setup-api";
 import {
   setupFieldNames,
@@ -27,15 +31,6 @@ type SetupFormProps = {
   onConflict: () => Promise<boolean>;
   onHoldChange?: (hold: boolean) => void;
 };
-
-function isApiError(error: unknown): error is ApiError {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "status" in error &&
-    "code" in error
-  );
-}
 
 function toRequest(values: SetupFormValues): SetupRequest {
   const { extension, jobTitle, ...required } = values;
@@ -74,6 +69,7 @@ export function SetupForm({
   });
   const { submitting, busy, start, documentOf, settle } =
     useSubmissionAttempt();
+  const checkingConflict = useRef(false);
   useLeaveGuard({
     isDirty,
     busy,
@@ -105,6 +101,7 @@ export function SetupForm({
     } else if (isConflictError(e)) {
       // 登録済みになっていれば呼び出し側が「完了済み」を示す。
       // 未設定のまま（社員ID・メール・部署名などの重複）なら、入力を残して直してもらう
+      checkingConflict.current = true;
       const stillRequired = await onConflict();
       if (documentOf(id) !== null && stillRequired) {
         setError("root.server", {
@@ -124,7 +121,10 @@ export function SetupForm({
   }
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy() && !checkingConflict.current) return;
     const id = start();
+    checkingConflict.current = false;
     onHoldChange?.(true);
     let completed = false;
     let resultUnknown = false;
@@ -150,8 +150,12 @@ export function SetupForm({
         try {
           result = await submitSetup(toRequest(values));
         } catch (error) {
-          if (isApiError(error)) await showApiError(error, id);
-          else reportUnknownResult();
+          const failure = readPostError(error);
+          if (failure !== null && failure.status !== 0) {
+            await showApiError(failure, id);
+          } else if (failure === null || documentOf(id) !== null) {
+            reportUnknownResult();
+          }
           return;
         }
 
@@ -170,6 +174,7 @@ export function SetupForm({
       })(event);
     } finally {
       if (!completed && documentOf(id) !== null) {
+        checkingConflict.current = false;
         // 結果不明の案内を読む間も、状態の取得結果でフォームが外れないようにする。
         if (!resultUnknown) onHoldChange?.(false);
         settle(id);
