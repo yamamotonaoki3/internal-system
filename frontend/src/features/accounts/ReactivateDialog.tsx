@@ -1,15 +1,19 @@
 // S-22 アカウントの再有効化。所属部署を選び、再認証の後に送る。成功すると一時パスワードを一度だけ表示する。
-// 一時パスワードは useMutation に載せず（project-rules #199）、このダイアログの useState だけに置く。閉じると消える。
+// 一時パスワードはダイアログだけに置き、閉じるか文書を離れる時点で捨てる（project-rules #199）。
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Alert } from "../../components/Alert";
 import { Button } from "../../components/Button";
 import { SelectField } from "../../components/SelectField";
+import { useOneTimeSecret } from "../../hooks/useOneTimeSecret";
+import { useSubmissionAttempt } from "../../hooks/useSubmissionAttempt";
 import { useReauth } from "../auth";
+import { useLeaveGuard } from "../leave-guard";
 import {
   fetchDepartmentOptions,
   reactivateAccount,
   type AccountListItem,
+  type AccountReactivated,
 } from "./account-api";
 import {
   describeLifecycleError,
@@ -38,46 +42,90 @@ export function ReactivateDialog({ account, onClose, onDone }: Props) {
   const [departmentId, setDepartmentId] = useState("");
   const [departmentError, setDepartmentError] = useState<string>();
   const [serverError, setServerError] = useState<string>();
-  const [submitting, setSubmitting] = useState(false);
-  // 例外：サーバーのデータを useState に入れている。一時パスワードをキャッシュ・端末に残さないため
-  const [initialPassword, setInitialPassword] = useState<string | null>(null);
+  const { registered, show, clear } = useOneTimeSecret();
+  const { submitting, busy, start, documentOf, settle } =
+    useSubmissionAttempt();
+  useLeaveGuard({
+    isDirty: false,
+    busy,
+    onDiscard: clear,
+    focus: () => dialogRef.current?.focus(),
+  });
 
   useEffect(() => {
     dialogRef.current?.showModal();
   }, []);
 
   function close() {
-    const succeeded = initialPassword !== null;
-    setInitialPassword(null);
-    if (succeeded) onDone();
-    else onClose();
+    if (busy()) return;
+    if (registered !== null) {
+      clear();
+      onDone();
+    } else {
+      onClose();
+    }
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (busy()) return;
+    const id = start();
     setServerError(undefined);
     setDepartmentError(undefined);
     if (departmentId === "") {
       setDepartmentError("所属部署を選んでください");
+      settle(id);
       return;
     }
-    setSubmitting(true);
+    let result: AccountReactivated | null;
     try {
-      const result = await sendWithReauth(
+      result = await sendWithReauth(
         withReauth,
         "アカウントの再有効化",
-        () => reactivateAccount(account.id, { departmentId }),
+        async () => {
+          if (documentOf(id) !== "active") return null;
+          return reactivateAccount(account.id, { departmentId });
+        },
       );
-      setInitialPassword(result.initialPassword);
     } catch (error) {
       const message = describeLifecycleError(error);
-      if (message === null) throw error;
-      // サーバーが部署の欄を指したときは、入力欄のエラーとして出す
-      if (isDepartmentFieldError(error)) setDepartmentError(message);
-      else setServerError(message);
+      if (documentOf(id) !== null) {
+        if (message === null) {
+          setServerError(
+            "再有効化できたか確かめられませんでした。一覧で、この社員の状態を確かめてください",
+          );
+        } else if (isDepartmentFieldError(error)) {
+          setDepartmentError(message);
+        } else {
+          setServerError(message);
+        }
+        settle(id);
+      }
+      if (message === null) {
+        reportError(
+          new Error("アカウントの再有効化の結果を処理できませんでした"),
+        );
+        await invalidateAfterLifecycle(queryClient);
+      }
       return;
-    } finally {
-      setSubmitting(false);
+    }
+
+    const doc = documentOf(id);
+    if (result === null) {
+      if (doc === "hidden") {
+        setServerError(
+          "画面を離れたため、再有効化は行っていません。もう一度操作してください",
+        );
+        settle(id);
+      }
+      return;
+    }
+    if (doc !== null) {
+      show({
+        loginId: account.loginId,
+        initialPassword: doc === "active" ? result.initialPassword : null,
+      });
+      settle(id);
     }
     await invalidateAfterLifecycle(queryClient);
   }
@@ -88,26 +136,36 @@ export function ReactivateDialog({ account, onClose, onDone }: Props) {
       aria-label="アカウントの再有効化"
       onCancel={(event) => {
         event.preventDefault();
-        if (!submitting) close();
+        close();
       }}
       className="w-full max-w-md rounded-lg bg-surface p-6 text-text shadow-float backdrop:bg-overlay"
     >
       <section>
         <h2 className="mb-4 text-xl font-bold">アカウントの再有効化</h2>
-        {initialPassword !== null ? (
+        {registered !== null ? (
           <>
             <dl className="mb-4">
               <dt className="text-xs text-text-muted">社員ID</dt>
               <dd className="mb-3">
-                <code className="font-mono break-all">{account.loginId}</code>
+                <code className="font-mono break-all">
+                  {registered.loginId}
+                </code>
               </dd>
-              <dt className="text-xs text-text-muted">一時パスワード</dt>
-              <dd className="mb-3">
-                <code className="font-mono break-all">{initialPassword}</code>
-              </dd>
+              {registered.initialPassword !== null && (
+                <>
+                  <dt className="text-xs text-text-muted">一時パスワード</dt>
+                  <dd className="mb-3">
+                    <code className="font-mono break-all">
+                      {registered.initialPassword}
+                    </code>
+                  </dd>
+                </>
+              )}
             </dl>
             <p className="mb-4">
-              一時パスワードは、ここで一度だけ表示します。別の連絡手段で本人へ伝え、次のログインで変更してもらってください。
+              {registered.initialPassword === null
+                ? "画面を離れたため、一時パスワードは表示しません。本人へ伝えていない場合は、パスワードを再発行してください"
+                : "一時パスワードは、ここで一度だけ表示します。別の連絡手段で本人へ伝え、次のログインで変更してもらってください。"}
             </p>
             <Button onClick={close}>閉じる</Button>
           </>
@@ -139,6 +197,11 @@ export function ReactivateDialog({ account, onClose, onDone }: Props) {
               <Alert tone="error" role="alert">
                 {serverError}
               </Alert>
+            )}
+            {submitting && (
+              <p role="status" className="mb-3 text-text-muted">
+                再有効化しています。完了するまで、この画面から移動できません
+              </p>
             )}
             <div className="flex gap-2">
               <Button type="submit" disabled={submitting}>

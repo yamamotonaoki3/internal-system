@@ -1,13 +1,15 @@
 // S-34 の入力フォーム。送信（submitSetup）は onSubmit で直接 await し、
 // 成功の応答は onRegistered に渡すだけで、このコンポーネントには残さない。
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useId } from "react";
+import { useId, type FormEvent } from "react";
 import { useForm } from "react-hook-form";
 import { useLeaveGuard } from "../../leave-guard";
 import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
 import { SecretField } from "../../../components/SecretField";
 import { TextField } from "../../../components/TextField";
+import type { Registered } from "../../../hooks/useOneTimeSecret";
+import { useSubmissionAttempt } from "../../../hooks/useSubmissionAttempt";
 import { isConflictError, type ApiError } from "../../../services/api-client";
 import { submitSetup, type SetupRequest } from "../api/setup-api";
 import {
@@ -17,13 +19,13 @@ import {
   type SetupFormInput,
   type SetupFormValues,
 } from "../schemas/setup-form";
-
-export type Registered = { loginId: string; initialPassword: string };
+import { readSetupRegistered } from "../schemas/setup-result";
 
 type SetupFormProps = {
   onRegistered: (registered: Registered) => void;
   // 状態を取り直し、まだ未設定なら true を返す
   onConflict: () => Promise<boolean>;
+  onHoldChange?: (hold: boolean) => void;
 };
 
 function isApiError(error: unknown): error is ApiError {
@@ -44,14 +46,18 @@ function toRequest(values: SetupFormValues): SetupRequest {
   };
 }
 
-export function SetupForm({ onRegistered, onConflict }: SetupFormProps) {
+export function SetupForm({
+  onRegistered,
+  onConflict,
+  onHoldChange,
+}: SetupFormProps) {
   const {
     register,
     handleSubmit,
     reset,
     setError,
     setFocus,
-    formState: { errors, isDirty, isSubmitting },
+    formState: { errors, isDirty },
   } = useForm<SetupFormInput, unknown, SetupFormValues>({
     resolver: zodResolver(setupFormSchema),
     defaultValues: {
@@ -66,66 +72,115 @@ export function SetupForm({ onRegistered, onConflict }: SetupFormProps) {
       emailConfirmed: false,
     },
   });
+  const { submitting, busy, start, documentOf, settle } =
+    useSubmissionAttempt();
   useLeaveGuard({
     isDirty,
+    busy,
     onDiscard: reset,
     focus: () => setFocus("setupToken"),
   });
   const confirmErrorId = useId();
 
-  const onSubmit = async (values: SetupFormValues) => {
-    try {
-      const result = await submitSetup(toRequest(values));
-      onRegistered({
-        loginId: result.user.loginId,
-        initialPassword: result.initialPassword,
+  async function showApiError(e: ApiError, id: number) {
+    if (documentOf(id) === null) return;
+    if (e.status === 422) {
+      // サーバーが返した fields を、該当する入力欄のエラーにする
+      const message = e.message || "入力内容を確かめてください";
+      const fields = (e.fields ?? []).filter((field): field is SetupFieldName =>
+        (setupFieldNames as string[]).includes(field),
+      );
+      if (fields.length === 0) setError("root.server", { message });
+      for (const field of fields) setError(field, { message });
+    } else if (e.status === 403 && e.code === "FORBIDDEN_ORIGIN") {
+      setError("root.server", {
+        message:
+          "接続元が許可されていません。接続先と許可設定（運用者）を確認してください",
       });
-    } catch (e) {
-      if (!isApiError(e)) throw e;
-      if (e.status === 422) {
-        // サーバーが返した fields を、該当する入力欄のエラーにする
-        const message = e.message || "入力内容を確かめてください";
-        const fields = (e.fields ?? []).filter(
-          (field): field is SetupFieldName =>
-            (setupFieldNames as string[]).includes(field),
-        );
-        if (fields.length === 0) setError("root.server", { message });
-        for (const field of fields) setError(field, { message });
-      } else if (e.status === 403 && e.code === "FORBIDDEN_ORIGIN") {
+    } else if (e.status === 403) {
+      setError("setupToken", {
+        message:
+          "トークンが正しくありません。運用者から受け取ったトークンを確かめてください",
+      });
+    } else if (isConflictError(e)) {
+      // 登録済みになっていれば呼び出し側が「完了済み」を示す。
+      // 未設定のまま（社員ID・メール・部署名などの重複）なら、入力を残して直してもらう
+      const stillRequired = await onConflict();
+      if (documentOf(id) !== null && stillRequired) {
         setError("root.server", {
-          message:
-            "接続元が許可されていません。接続先と許可設定（運用者）を確認してください",
-        });
-      } else if (e.status === 403) {
-        setError("setupToken", {
-          message:
-            "トークンが正しくありません。運用者から受け取ったトークンを確かめてください",
-        });
-      } else if (isConflictError(e)) {
-        // 登録済みになっていれば呼び出し側が「完了済み」を示す。
-        // 未設定のまま（社員ID・メール・部署名などの重複）なら、入力を残して直してもらう
-        if (await onConflict()) {
-          setError("root.server", {
-            message: `${e.message}　別の値に直して再送信してください`,
-          });
-        }
-      } else if (e.status === 503) {
-        setError("root.server", {
-          message:
-            "初回セットアップを利用できません。運用者に、セットアップの設定を確かめるよう伝えてください",
-        });
-      } else {
-        setError("root.server", {
-          message: "登録できませんでした。時間をおいて、もう一度お試しください",
+          message: `${e.message}　別の値に直して再送信してください`,
         });
       }
+    } else if (e.status === 503) {
+      setError("root.server", {
+        message:
+          "初回セットアップを利用できません。運用者に、セットアップの設定を確かめるよう伝えてください",
+      });
+    } else {
+      setError("root.server", {
+        message: "登録できませんでした。時間をおいて、もう一度お試しください",
+      });
     }
-  };
+  }
+
+  async function onSubmit(event: FormEvent<HTMLFormElement>) {
+    const id = start();
+    onHoldChange?.(true);
+    let completed = false;
+    let resultUnknown = false;
+
+    function reportUnknownResult() {
+      if (documentOf(id) !== null) {
+        resultUnknown = true;
+        setError("root.server", {
+          message:
+            "登録できたか確かめられませんでした。画面を読み込み直して、初回セットアップの状態を確かめてください",
+        });
+      }
+      reportError(
+        new Error("初回セットアップの登録結果を処理できませんでした"),
+      );
+    }
+
+    try {
+      await handleSubmit(async (values) => {
+        if (documentOf(id) !== "active") return;
+
+        let result: unknown;
+        try {
+          result = await submitSetup(toRequest(values));
+        } catch (error) {
+          if (isApiError(error)) await showApiError(error, id);
+          else reportUnknownResult();
+          return;
+        }
+
+        const registered = readSetupRegistered(result);
+        if (registered === null) {
+          reportUnknownResult();
+          return;
+        }
+        const doc = documentOf(id);
+        if (doc === null) return;
+        onRegistered({
+          loginId: registered.loginId,
+          initialPassword: doc === "active" ? registered.initialPassword : null,
+        });
+        completed = true;
+      })(event);
+    } finally {
+      if (!completed && documentOf(id) !== null) {
+        // 結果不明の案内を読む間も、状態の取得結果でフォームが外れないようにする。
+        if (!resultUnknown) onHoldChange?.(false);
+        settle(id);
+      }
+    }
+  }
 
   const message = (name: SetupFieldName) => errors[name]?.message;
 
   return (
-    <form onSubmit={handleSubmit(onSubmit)} noValidate>
+    <form onSubmit={onSubmit} noValidate>
       <h2 className="mb-3 text-lg font-bold">初回セットアップ</h2>
       <p className="mb-4">
         この登録は、代表取締役社長本人が行います。本人かどうかは、運用者から受け取ったトークンを持っていることで確かめます。
@@ -232,7 +287,12 @@ export function SetupForm({ onRegistered, onConflict }: SetupFormProps) {
               {errors.root.server.message}
             </Alert>
           )}
-          <Button type="submit" disabled={isSubmitting}>
+          {submitting && (
+            <p role="status" className="mt-3 text-text-muted">
+              登録しています。完了するまで、この画面から移動できません
+            </p>
+          )}
+          <Button type="submit" disabled={submitting}>
             登録する
           </Button>
         </li>

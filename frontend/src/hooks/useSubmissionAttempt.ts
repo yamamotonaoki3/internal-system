@@ -1,9 +1,10 @@
 import { useLayoutEffect, useRef, useState } from "react";
 
 type Submission = { id: number; phase: "pending" | "settled" };
-type Attempt = Submission & { doc: "active" | "hidden" | "unmounted" };
+export type AttemptDocument = "active" | "hidden";
+type Attempt = Submission & { doc: AttemptDocument | "unmounted" };
 
-export function useAccountSubmission() {
+export function useSubmissionAttempt() {
   const attempt = useRef<Attempt>({ id: 0, phase: "settled", doc: "active" });
   const [submission, setSubmission] = useState<Submission>({
     id: 0,
@@ -35,7 +36,7 @@ export function useAccountSubmission() {
     return id;
   }
 
-  function documentOf(id: number) {
+  function documentOf(id: number): AttemptDocument | null {
     const current = attempt.current;
     return current.id === id && current.doc !== "unmounted"
       ? current.doc
