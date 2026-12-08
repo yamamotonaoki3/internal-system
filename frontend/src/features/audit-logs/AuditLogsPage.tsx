@@ -80,6 +80,13 @@ function CellLabel({ children }: { children: string }) {
   return <span className="mr-1 font-bold md:hidden">{children}：</span>;
 }
 
+function auditReasonLabel({ action, reason }: AuditLogItem): string | null {
+  if (reason === undefined) return null;
+  return action === "announcement.message_delete"
+    ? "理由あり"
+    : `理由：${reason}`;
+}
+
 type RowProps = {
   item: AuditLogItem;
   onPickActor: (actor: NonNullable<FilterDraft["actor"]>) => void;
@@ -89,6 +96,7 @@ type RowProps = {
 function AuditLogRow({ item, onPickActor, onPickTarget }: RowProps) {
   const { actor, target } = item;
   const actorName = actor?.displayName ?? null;
+  const reasonLabel = auditReasonLabel(item);
   const hasFailureInfo =
     item.failureCategory !== undefined || item.affectedCount !== undefined;
   return (
@@ -156,8 +164,8 @@ function AuditLogRow({ item, onPickActor, onPickTarget }: RowProps) {
       <td className="p-2 align-top max-md:block">
         <CellLabel>結果</CellLabel>
         <span>{item.result === "success" ? "成功" : "失敗"}</span>
-        {item.reason !== undefined && (
-          <span className="block text-text-muted">理由：{item.reason}</span>
+        {reasonLabel !== null && (
+          <span className="block text-text-muted">{reasonLabel}</span>
         )}
       </td>
     </tr>

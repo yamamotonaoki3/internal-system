@@ -63,6 +63,8 @@ export type ChannelDetail = {
   version: number;
   /** 閲覧者に出してよい管理の操作（表示用。判定は管理の API が毎回行う） */
   manage: ChannelManageView;
+  /** お知らせ専用の投稿に出す操作の表示用。 */
+  moderation: "admin" | "owner" | null;
   /** 参加者にだけ返す */
   memberCount?: number;
   members?: ChannelMember[];
@@ -148,6 +150,28 @@ export function createChannelService(
       type: "department",
       departmentId,
     });
+  }
+
+  async function moderationOf(
+    actor: ChannelActor,
+    channel: ChannelViewRow,
+  ): Promise<ChannelDetail["moderation"]> {
+    if (channel.purpose !== "announcement" || channel.departmentId === null)
+      return null;
+    if (roles === undefined)
+      throw new Error("権限の判定に必要な Repository が渡されていません");
+    const authorizer = createAppAuthorizer(roles, {
+      logger: createLogger({ traceId: actor.traceId, userId: actor.userId }),
+    });
+    const permission = "perm.announcement.edit_delete";
+    if (await authorizer.can(actor, permission, { type: "company" }))
+      return "admin";
+    return (await authorizer.can(actor, permission, {
+      type: "department",
+      departmentId: channel.departmentId,
+    }))
+      ? "owner"
+      : null;
   }
 
   // 表示用の管理の操作（#143）。can で判定し、拒否を監査に記録しない（記録するのは管理の API だけ）
@@ -248,7 +272,10 @@ export function createChannelService(
       // 案件専用チャンネルは非公開なので、ここまで来るのは参加者だけ（非参加者は 404 で、案件の存在を明かさない）
       const { caseId } = channel;
       if (caseId !== null) await authorizeCompany(actor, "perm.case.view");
-      const manage = await manageOf(actor, channel);
+      const [manage, moderation] = await Promise.all([
+        manageOf(actor, channel),
+        moderationOf(actor, channel),
+      ]);
       const base = {
         id: channel.roomId,
         roomId: channel.roomId,
@@ -261,6 +288,7 @@ export function createChannelService(
         readOnly: !channel.departmentIsActive,
         version: channel.version,
         manage,
+        moderation,
       } as const;
       if (channel.joinedAt === null)
         return { ...base, joined: false, canPost: false };

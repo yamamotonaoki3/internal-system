@@ -79,6 +79,12 @@ export const NOTIFICATION_VIEWS: Readonly<
     label: "参加しているチャンネルが復元されました",
     to: (item) => (item.roomId === null ? null : `/channels/${item.roomId}`),
   },
+  "announcement.message_deleted": {
+    label: "お知らせの投稿が全体管理者に削除されました",
+    suffix: (item) =>
+      item.reason === null ? null : `（理由：${item.reason}）`,
+    to: (item) => (item.roomId === null ? null : `/channels/${item.roomId}`),
+  },
   // 案件の終了・再開（#150）。通知の行に件名を保存しないため、固定の文にする。終了は「アーカイブ」と呼ばない
   "case.closed": {
     label: "参加している案件が終了しました",

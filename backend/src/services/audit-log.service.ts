@@ -104,7 +104,12 @@ export function toAuditLogItem(row: AuditLogRow): AuditLogItem {
     ...(isRegistrationFailure && typeof affectedCount === "number"
       ? { affectedCount }
       : {}),
-    ...(typeof reason === "string" ? { reason } : {}),
+    ...(typeof reason === "string"
+      ? {
+          reason:
+            row.action === "announcement.message_delete" ? "理由あり" : reason,
+        }
+      : {}),
   };
 }
 

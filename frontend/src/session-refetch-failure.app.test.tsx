@@ -51,6 +51,7 @@ beforeEach(() => {
         departmentId: null,
         joined: true,
         isCaseChannel: false,
+        moderation: null,
         caseId: null,
         version: 1,
         manage: {

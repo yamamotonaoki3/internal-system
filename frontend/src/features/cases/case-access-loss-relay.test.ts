@@ -789,6 +789,7 @@ describe("#339 AC-1 チャンネルの詳細で分かる対応（コードレビ
       departmentId: null,
       joined: true,
       isCaseChannel: caseIdValue !== null,
+      moderation: null,
       caseId: caseIdValue,
       canPost: true,
       readOnly: false,

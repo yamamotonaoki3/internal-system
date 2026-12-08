@@ -101,6 +101,7 @@ async function mockApi(page: Page): Promise<void> {
       },
       canPost: true,
       readOnly: false,
+      moderation: null,
       memberCount: 1,
       members: [{ id: USER_ID, displayName: "テスト記法" }],
     }),

@@ -310,6 +310,10 @@ S-05のチャンネルのメッセージ一覧で、有効な投稿者の名前�
 - `requirePostable`・`requireReplyable`は、操作の種類（投稿／アップロード）の引数を受け取る（409の文言を選ぶため）。部屋の情報は`findForViewer`の`caseId`・`caseStatus`から得る（問い合わせは増やしていない）
 - テスト：`backend/src/db/case-room.db.test.ts`・`backend/src/services/message.case-room.test.ts`・`message.case-room.interleave.test.ts`・`backend/src/routes/messages.case-room.test.ts`
 
+## お知らせ専用チャンネルの直接削除（Issue #480）
+
+全体管理者による他人の投稿・返信の削除を EP-1-04 に追加した。本人の削除と添付・検索索引を更新する処理を共有し、直接削除では理由の記録・通知・監査も同じ D1 バッチに含める。[直接削除の設計](announcement-moderation.md)
+
 ## 検索の索引を足したときの変更（Issue #155の155-A）
 
 元の記述は残し、#155で変わった点だけをここに書く。全体は[search.md](search.md)、手で書いた migration は[ADR-0031](../adr/0031-search-fts-handwritten-migration.md)、決定は C-200。

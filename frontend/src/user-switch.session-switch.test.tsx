@@ -208,6 +208,7 @@ function respondWorld(initialUser: TestUser | null): World {
         visibility: "public",
         departmentId: null,
         isCaseChannel: false,
+        moderation: null,
         caseId: null,
         version: 1,
         manage: {

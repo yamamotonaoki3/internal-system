@@ -56,6 +56,7 @@ export const AUDIT_ACTIONS = [
   "case.edit",
   "case.attachment.visibility.change",
   "message.delete",
+  "announcement.message_delete",
   "attachment.delete",
   "audit_log.view",
 ] as const;

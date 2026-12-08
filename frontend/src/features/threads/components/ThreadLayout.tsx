@@ -16,6 +16,7 @@ type ThreadLayoutProps = {
   onDeleted?: () => void;
   /** 案件のスレッドの返信の入力欄で、添付ごとに公開範囲を選ばせる設定 */
   publication?: AttachmentPublicationConfig;
+  threadNotice?: ReactNode;
   children: ReactNode;
 };
 
@@ -25,6 +26,7 @@ export function ThreadLayout({
   onReplied,
   onDeleted,
   publication,
+  threadNotice,
   children,
 }: ThreadLayoutProps) {
   const { parentMessageId } = useThreadParam();
@@ -40,6 +42,7 @@ export function ThreadLayout({
           onReplied={onReplied}
           onDeleted={onDeleted}
           publication={publication}
+          notice={threadNotice}
         />
       )}
     </div>

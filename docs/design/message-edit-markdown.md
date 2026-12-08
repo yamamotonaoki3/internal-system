@@ -9,7 +9,7 @@
 | 区分 | 内容 |
 | --- | --- |
 | このIssueで作ったもの | EP-1-03（編集）・EP-1-04（削除）／`messages`への列の追加（migration 0019：`edited_at`・`deleted_at`・`deleted_by`）／EP-1-01の応答の`editedAt`・`deleted`と`body`のnullable化／EP-2-06の`readOnly`／監査`message.delete`／未読で削除済みを数えない／マークダウンの描画／編集・削除の画面 |
-| 別のIssueに残すもの | 他人の投稿の削除・依頼・緊急削除（#142）、開いたままの画面への他の人の編集・削除の即時反映（#117）、無効な部署への投稿の側の読み取り専用（#154。下の「既知の限界」）、削除した親への返信を不可にすること（#137）、全文検索で削除済みを対象から外すこと（別Issue）、投稿のレート制限（X-8が未決定） |
+| 別のIssueに残すもの | 編集・削除の依頼（#481）・緊急削除（#482）、開いたままの画面への他の人の編集・削除の即時反映（#117）、無効な部署への投稿の側の読み取り専用（#154。下の「既知の限界」）、削除した親への返信を不可にすること（#137）、全文検索で削除済みを対象から外すこと（別Issue）、投稿のレート制限（X-8が未決定） |
 
 メンションの入力・保存・通知・強調表示は、Issue #139の[mentions.md](mentions.md)を参照する。
 ## ファイルと役割
@@ -98,7 +98,7 @@
 
 ### 削除（`DELETE /api/messages/:messageId`）
 
-- 成功は204。`reason`は受け付けない（他人の投稿の削除は#142）。本文はDBに残す
+- 本人の削除は理由を指定せずに行い、成功は 204。本文は DB に残す。他人のお知らせ投稿を全体管理者が削除する経路は [直接削除の設計](announcement-moderation.md) を参照。
 - 監査`message.delete`は、`deleteIfModifiable`の`db.batch`の中で、**UPDATEの前に**同じ条件で記録する（UPDATEのあとは条件が偽になるため）。`detail`は`{ roomId }`だけで、本文を入れない。削除できなかった（0行の）ときは監査を残さない
 - 他人の投稿の削除は、全ロール403（R-29の付与の経路を作らない）。拒否は`not_author`として監査に残る
 - 【#270の1つ目】**同じ`db.batch`で、そのメッセージの添付にも削除の印（`deleted_at`・`deleted_by`）を付ける**（`deleteIfModifiable`。順は、監査 → 添付のUPDATE → メッセージのUPDATE → 索引の組。添付のUPDATEも同じ条件`modifiable`で、メッセージのUPDATEの前に置く）。**監査は`message.delete`の1件に含め**、添付の個別の監査は増やさない。戻り値は、積んだ位置を保持して読む**メッセージの更新件数**（1か0）のままで、添付の件数に左右されない。削除が成功した後に、`remove`が依存`purgeAttachmentsOf(messageId)`（`withMessageService`が`attachment-purge.ts`の`purgeAttachmentsOfMessage`を組んで渡す。省略すると何もしない）を同じ要求の中で1回呼び、R2の実体の削除を試す。失敗・0行のときは呼ばない。後始末が失敗しても204のまま、errorログに残し、毎日の定期の処理が消す。詳細は[attachments.md](attachments.md)の「添付の削除」

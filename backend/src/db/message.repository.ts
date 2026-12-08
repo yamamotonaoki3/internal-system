@@ -32,6 +32,7 @@ import { createChannelRepository } from "./channel.repository";
 import { withDatabase, type Database } from "./database";
 import { assertBodyOrAttachments, fromStoredBody } from "./message-body";
 import {
+  deleteByGlobalAdmin,
   deleteIfModifiable,
   updateBodyIfModifiable,
   visibleAttachmentCountIfModifiable,
@@ -57,6 +58,28 @@ import {
   announcementPostable,
 } from "./channel-member.sql";
 import { caseRoomOpen } from "./case-room.sql";
+
+export class AnnouncementDeletePreconditionError extends Error {
+  override readonly name = "AnnouncementDeletePreconditionError";
+}
+
+function translateError(error: unknown): unknown {
+  let current: unknown = error;
+  for (let depth = 0; depth < 5 && current instanceof Error; depth += 1) {
+    if (
+      /^(?:D1_ERROR: )?(?:NOT NULL|UNIQUE) constraint failed: announcement_deletions\.message_id(?:$|:)/i.test(
+        current.message,
+      )
+    ) {
+      return new AnnouncementDeletePreconditionError(
+        "お知らせの直接削除の前提が変わりました",
+        { cause: error },
+      );
+    }
+    current = current.cause;
+  }
+  return error;
+}
 
 export type MessageItem = {
   id: string;
@@ -318,6 +341,15 @@ export function createMessageRepository(db: Database) {
       visibleAttachmentCountIfModifiable(db, messageId, userId),
     deleteIfModifiable: (input: Parameters<typeof deleteIfModifiable>[1]) =>
       deleteIfModifiable(db, input),
+    async deleteByGlobalAdmin(
+      input: Parameters<typeof deleteByGlobalAdmin>[1],
+    ) {
+      try {
+        await deleteByGlobalAdmin(db, input);
+      } catch (error) {
+        throw translateError(error);
+      }
+    },
     async findDisplayName(userId: string): Promise<string | null> {
       const row = await db.query.users.findFirst({
         columns: { displayName: true },

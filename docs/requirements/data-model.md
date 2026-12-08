@@ -129,7 +129,7 @@ erDiagram
 
 ### 2.4 メッセージ・通知・自分専用の整理スペース
 
-メッセージとその添付・リアクション・メンション、既読位置、通知。自分専用の整理スペース（登録したものと自分用のフォルダ）、お知らせ専用チャンネルの編集・削除の依頼と緊急削除の申請（C-114）。線は20本。
+メッセージとその添付・リアクション・メンション、既読位置、通知。自分専用の整理スペース（登録したものと自分用のフォルダ）、お知らせ専用チャンネルの直接削除の記録（C-235）、編集・削除の依頼と緊急削除の申請（C-114）。線は24本。
 
 ```mermaid
 ---
@@ -159,6 +159,8 @@ erDiagram
     messages ||--o{ emergency_deletion_requests : "申請される"
     users ||--o{ emergency_deletion_requests : "申請者"
     users |o--o{ emergency_deletion_requests : "承認・却下した人"
+    messages ||--o| announcement_deletions : "直接削除の記録"
+    users ||--o{ announcement_deletions : "直接削除した人"
 ```
 
 - 自分専用の整理スペースの「登録したもの」（`personal_items`）が指す元（チャンネル・ファイル・メッセージ・案件・DM）への線は、引かない。元情報を複製せず、対象の種類とIDの組で参照する（C-67）。元が削除・閲覧不可になった場合の表示方針はC-70で決定済み。外部キーを設けるか、状態をどのように取得・保持するかは設計事項（#32、3.3）
@@ -430,6 +432,8 @@ erDiagram
     messages ||--o{ emergency_deletion_requests : "申請される"
     users ||--o{ emergency_deletion_requests : "申請者"
     users |o--o{ emergency_deletion_requests : "承認・却下した人"
+    messages ||--o| announcement_deletions : "直接削除の記録"
+    users ||--o{ announcement_deletions : "直接削除した人"
 
     rooms {
         text id PK
@@ -554,6 +558,13 @@ erDiagram
         text parent_message_id PK, FK "親の投稿（返信でない）"
         text last_read_message_id "外部キーにしない 比較はIDの大小だけ【C-172。#137で確定】"
         text updated_at
+    }
+    announcement_deletions {
+        text id PK
+        text message_id UK, FK "投稿ごとに1行"
+        text deleted_by FK "削除した社員"
+        text reason "1〜500文字"
+        text deleted_at
     }
     notifications {
         text id PK
@@ -705,6 +716,7 @@ erDiagram
 | `personal_folders` | 自分専用の整理スペースの、自分用フォルダ（本人のみ） | ユーザー、名前 | 2-8 |
 | `personal_items` | 自分専用の整理スペースに登録したもの（チャンネル・ファイル・メッセージ・案件・DM。本人のみ。C-67） | ユーザー、対象の種類、対象のID、自分用フォルダ | 2-8 |
 | `messages` | メッセージ（返信を含む） | 部屋、親のメッセージ、送信者、本文、編集・削除の日時【Issue #270の2つ目（C-205）：本文のない投稿（添付だけの投稿）は、本文の列に見えない目印（半角の空白1文字）を保存する。列の制約・migrationは変えない。目印は`backend/src/db/message-body.ts`だけが知り、API・画面は空文字で扱う】 | 1-1〜1-5、5-2 |
+| `announcement_deletions` | お知らせ専用チャンネルの直接削除の記録（C-235、migration 0040） | `id`、`message_id`（`messages` を参照。一意・必須）、`deleted_by`（`users` を参照。必須）、`reason`（必須・1〜500 文字の CHECK）、`deleted_at`（必須）。通知の `target_id` で参照し、記録の行を保持する | 7-2 AC-3・AC-8〜10 |
 | `attachments` | 添付ファイルの情報（実体はR2）【Issue #140（C-176）で実装した：表の名前は`message_attachments`。列は`id`・`room_id`・`thread_parent_id`（アップロードの文脈。通常の投稿用はNULL、返信用は親のID）・`message_id`（NULL可。NULLの間は未投稿で、アップロードした本人だけが取得でき、24時間で消える）・`uploader_id`・`storage_key`（一意。`attachments/<ULID>`）・`original_name`（1〜255文字のCHECK）・`kind`（`image`・`document`・`video`のCHECK）・`content_type`（検査の結果。CHECKは付けない。ADR-0029）・`size_bytes`（0より大きいCHECK）・`created_at`。索引は`message_id`、（`uploader_id`, `message_id`）、未投稿の`created_at`（部分索引）。`messages`は変えない。削除の列（`deleted_at`・`deleted_by`）は後の子 #270 で足す【#270の1つ目で足した（C-204。migration 0036）：`deleted_at`・`deleted_by`（`users`を参照）・`purge_failed_at`（実体〔R2〕の削除に最後に失敗した時刻）の3列（いずれもNULL可）と、後始末用の部分索引`message_attachments_deleted_at_idx`（`(deleted_at, id)`、`deleted_at IS NOT NULL`）。印の付いた行はどこにも出さず、後始末がR2の実体を消してから行を消す。本番に未適用】。案件の添付の公開可否の列は案件の機能で足す【#148の148-B-2で足した（2026-11-20。C-195。migration 0030）：`publication_visibility`（NOT NULL・既定`participants_only`・`participants_only`／`public_archive`のCHECK。値の意味があるのは案件の部屋の行だけで、ほかの部屋の行は既定値のまま。読み取りの資格には使わない。本番に未適用）】。設計書 [attachments.md](../design/attachments.md)。元の記述は残す】 | メッセージ、R2のキー、種類、形式、サイズ、アップロードした人 | 1-6、5-2 |
 | `reactions` | 絵文字・スタンプのリアクション【Issue #138（C-174）で実装した：表の名前は`message_reactions`、主キーは（`message_id`, `kind`, `value`, `user_id`）。`kind`は`emoji`・`stamp`のCHECK、`value`は長さ1〜64のCHECK、`user_id`に索引。物理的に消さず、削除済みの投稿の行も残す。設計書 [reactions.md](../design/reactions.md)】 | メッセージ、ユーザー、種類、値 | 1-7 |
 | `mentions` | メッセージでの指名 | メッセージ、指名された人 | 1-8、3-2 |

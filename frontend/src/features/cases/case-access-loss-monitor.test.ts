@@ -1452,6 +1452,7 @@ function channelDetail(roomId: string, caseIdValue: string | null) {
     departmentId: null,
     joined: true,
     isCaseChannel: caseIdValue !== null,
+    moderation: null,
     caseId: caseIdValue,
     canPost: true,
     readOnly: false,

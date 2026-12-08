@@ -551,6 +551,7 @@ describe("#339 AC-2 実績が、チャンネルの詳細と、その部屋のメ
               departmentId: null,
               joined: true,
               isCaseChannel: true,
+              moderation: null,
               caseId: CASE,
               canPost: true,
               readOnly: false,
