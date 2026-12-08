@@ -541,16 +541,38 @@ it.each([
 );
 
 it("#127 AC-1h: 要求と同じ値でも ULID 形式でない ID の成功応答を受け取らない", async () => {
+  const path = `${base}/${loginId}/password-reissue`;
+  const statuses: number[] = [];
+  function recordStatus({
+    request,
+    response,
+  }: {
+    request: Request;
+    response: Response;
+  }) {
+    if (request.method === "POST" && new URL(request.url).pathname === path) {
+      statuses.push(response.status);
+    }
+  }
+
   server.use(
-    http.post(`${base}/${loginId}/password-reissue`, () =>
+    http.post(path, () =>
       HttpResponse.json({ id: loginId, initialPassword: fixtureSecret }),
     ),
   );
-  const accepted = await reissueAccountPassword(loginId).then(
-    () => true,
-    () => false,
-  );
-  expect(accepted).toBe(false);
+  server.events.on("response:mocked", recordStatus);
+  try {
+    const rejectedAsInvalid = await reissueAccountPassword(loginId).then(
+      () => false,
+      (error: unknown) =>
+        error instanceof Error &&
+        error.message === "パスワード再発行の成功応答が不正です",
+    );
+    expect(statuses, "モックから届いた HTTP ステータス").toEqual([200]);
+    expect(rejectedAsInvalid, "成功応答の形式違反による拒否").toBe(true);
+  } finally {
+    server.events.removeListener("response:mocked", recordStatus);
+  }
 });
 
 it("#127 AC-1h: 取り外した操作の不正な応答は、開き直した画面に出さず固定文だけを報告する", async () => {

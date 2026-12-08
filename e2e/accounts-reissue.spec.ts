@@ -1,8 +1,14 @@
 import { execFile } from "node:child_process";
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
+import { expect, test, type WatchConsole } from "./console-guard";
 
 // DOM と通信の本文の両方に一時パスワードがあるため、この spec では記録しない。
-test.use({ trace: "off", screenshot: "off", video: "off" });
+test.use({
+  redactConsoleErrors: true,
+  trace: "off",
+  screenshot: "off",
+  video: "off",
+});
 
 const admin = "e2euser_reissue_admin";
 const target = "e2euser_reissue_target";
@@ -12,7 +18,7 @@ const nextPassword = "Different456!";
 const resource401 =
   /^Failed to load resource: the server responded with a status of 401(?: \(Unauthorized\))?$/;
 
-function watchBrowserErrors(page: Page, origin: string) {
+function watch401(page: Page, origin: string, watchConsole: WatchConsole) {
   const errors: string[] = [];
   let expected401:
     | { method: string; path: string; responses: number; consoleErrors: number }
@@ -31,8 +37,7 @@ function watchBrowserErrors(page: Page, origin: string) {
       errors.push("想定外の HTTP 401");
     }
   });
-  page.on("console", (message) => {
-    if (message.type() !== "error") return;
+  watchConsole(page, (message) => {
     const url = URL.parse(message.location().url);
     if (
       expected401 &&
@@ -41,11 +46,10 @@ function watchBrowserErrors(page: Page, origin: string) {
       resource401.test(message.text())
     ) {
       expected401.consoleErrors += 1;
-    } else {
-      errors.push("想定外のコンソールエラー");
+      return true;
     }
+    return false;
   });
-  page.on("pageerror", () => errors.push("未処理の例外"));
 
   async function expect401(
     method: "GET" | "POST",
@@ -143,13 +147,14 @@ test("#127 AC-1f・1h・AC-2: 再発行の結果を一度だけ表示し、旧�
   page,
   browser,
   baseURL,
+  watchConsole,
 }) => {
   if (baseURL === undefined) throw new Error("検証用の接続先がありません");
   const origin = new URL(baseURL).origin;
-  const adminGuard = watchBrowserErrors(page, origin);
+  const adminGuard = watch401(page, origin, watchConsole);
   const context = await browser.newContext({ baseURL });
   const employee = await context.newPage();
-  const employeeGuard = watchBrowserErrors(employee, origin);
+  const employeeGuard = watch401(employee, origin, watchConsole);
   const sessionPath = "/api/auth/session";
 
   try {
@@ -277,7 +282,7 @@ test("#127 AC-1f・1h・AC-2: 再発行の結果を一度だけ表示し、旧�
     }
     expect(
       { 管理者: adminGuard.errors, 対象者: employeeGuard.errors },
-      "画面で想定外のエラーが発生していないこと",
+      "画面で想定外の HTTP 401 が発生していないこと",
     ).toEqual({ 管理者: [], 対象者: [] });
   }
 });
