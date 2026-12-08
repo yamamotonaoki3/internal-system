@@ -9,6 +9,20 @@ import { InitialPasswordNotice } from "./InitialPasswordNotice";
 // 架空の初期パスワード（テスト専用）
 const TEST_INITIAL_PASSWORD = "Tq7#xZ9!mK2$pW4v";
 
+it("#127 AC-1h: 完了の見出しを指定できる", () => {
+  render(
+    <InitialPasswordNotice
+      loginId="testuser_127_notice"
+      initialPassword={null}
+      heading="パスワードを再発行しました"
+      onProceed={vi.fn()}
+    />,
+  );
+  expect(
+    screen.getByRole("heading", { name: "パスワードを再発行しました" }),
+  ).toBeTruthy();
+});
+
 function renderNotice(onProceed: () => void = () => {}) {
   return render(
     <InitialPasswordNotice
