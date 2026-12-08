@@ -85,16 +85,17 @@ export function useDirectDeleteMessage(): (
           : readFailure(error, session);
       }
       if (!isCurrent()) return { kind: "notSent" };
-      if (target.parentMessageId === null)
-        await markThreadParentDeletedForSession(client, target, session);
-      else
-        await replaceMessageForSession(
-          client,
-          target,
-          session,
-          toDeletedAnnouncementMessage,
-        );
-      return isCurrent() ? { kind: "done", session } : { kind: "notSent" };
+      const applied =
+        target.parentMessageId === null
+          ? await markThreadParentDeletedForSession(client, target, session)
+          : await replaceMessageForSession(
+              client,
+              target,
+              session,
+              toDeletedAnnouncementMessage,
+            );
+      if (!isCurrent()) return { kind: "notSent" };
+      return { kind: applied ? "done" : "check", session };
     } finally {
       unsubscribe();
       pending.current = null;

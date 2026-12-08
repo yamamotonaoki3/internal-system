@@ -1,6 +1,5 @@
-import type { QueryClient } from "@tanstack/react-query";
+import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { REPLY_BLOCKED_REASONS } from "../../../../../shared/message-rules";
-import { setQueryDataUnlessBlocked } from "../../../lib/query-write-guard";
 import type { RoomMessage } from "../api/message-api";
 import { messageKeys } from "../api/query-keys";
 import {
@@ -15,21 +14,44 @@ export type AnnouncementTarget = {
   parentMessageId: string | null;
 };
 
+function updateExistingData<T>(
+  client: QueryClient,
+  key: QueryKey,
+  session: SessionSnapshot,
+  update: (current: T) => T,
+): boolean {
+  const query = client.getQueryCache().find<T>({ queryKey: key, exact: true });
+  if (query === undefined || !isSameSession(client, session)) return false;
+  const { data, status, dataUpdateCount } = query.state;
+  if (data === undefined) return false;
+  const updated = update(data);
+  if (updated === data) return false;
+  // 定期取得の失敗は、削除された行だけを書き替えても解消しない。
+  if (status === "error")
+    query.setState({ data: updated, dataUpdateCount: dataUpdateCount + 1 });
+  else client.setQueryData<T>(key, updated);
+  return true;
+}
+
 export async function replaceMessageForSession(
   client: QueryClient,
   target: AnnouncementTarget,
   session: SessionSnapshot,
   replace: (message: RoomMessage) => RoomMessage,
   replyBlockedReason?: ThreadRepliesData["replyBlockedReason"],
-): Promise<void> {
-  if (!isSameSession(client, session)) return;
+): Promise<boolean> {
+  if (!isSameSession(client, session)) return false;
   const threadKey = messageKeys.thread(
     target.parentMessageId ?? target.messageId,
   );
-  const updateMessages = (messages: RoomMessage[]) =>
-    messages.map((message) =>
-      message.id === target.messageId ? replace(message) : message,
+  const updateMessages = (messages: RoomMessage[]) => {
+    const index = messages.findIndex(
+      (message) => message.id === target.messageId,
     );
+    if (index === -1) return messages;
+    const message = messages[index];
+    return messages.with(index, replace(message));
+  };
   const roomKey = messageKeys.room(target.roomId);
   await Promise.all([
     client.cancelQueries({ queryKey: threadKey }),
@@ -37,25 +59,19 @@ export async function replaceMessageForSession(
       ? [client.cancelQueries({ queryKey: roomKey })]
       : []),
   ]);
-  if (target.parentMessageId === null) {
-    setQueryDataUnlessBlocked<RoomMessage[]>(
-      client,
-      roomKey,
-      (messages) =>
-        messages === undefined || !isSameSession(client, session)
-          ? undefined
-          : updateMessages(messages),
-      { blockWhileFetching: false },
-    );
-  }
-  setQueryDataUnlessBlocked<ThreadRepliesData>(
+  const updatedRoom =
+    target.parentMessageId === null &&
+    updateExistingData<RoomMessage[]>(client, roomKey, session, updateMessages);
+  const updatedThread = updateExistingData<ThreadRepliesData>(
     client,
     threadKey,
+    session,
     (thread) => {
-      if (thread === undefined || !isSameSession(client, session))
-        return undefined;
-      if (target.parentMessageId !== null)
-        return { ...thread, replies: updateMessages(thread.replies) };
+      if (target.parentMessageId !== null) {
+        const replies = updateMessages(thread.replies);
+        return replies === thread.replies ? thread : { ...thread, replies };
+      }
+      if (thread.parent.id !== target.messageId) return thread;
       return {
         ...thread,
         parent: replace(thread.parent),
@@ -65,15 +81,15 @@ export async function replaceMessageForSession(
             : replyBlockedReason,
       };
     },
-    { blockWhileFetching: false },
   );
+  return updatedRoom || updatedThread;
 }
 
 export function markThreadParentDeletedForSession(
   client: QueryClient,
   target: AnnouncementTarget,
   session: SessionSnapshot,
-): Promise<void> {
+): Promise<boolean> {
   return replaceMessageForSession(
     client,
     target,

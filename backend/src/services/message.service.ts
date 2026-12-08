@@ -81,7 +81,8 @@ const STATE_CHANGED_MESSAGE =
 export type ReactionsResult = { messageId: string; reactions: Reaction[] };
 
 type Dependencies = {
-  authorizer: Pick<ReturnType<typeof createAppAuthorizer>, "authorize">;
+  authorizer: Pick<ReturnType<typeof createAppAuthorizer>, "authorize"> &
+    Partial<Pick<ReturnType<typeof createAppAuthorizer>, "can">>;
   now?: () => Date;
   /** メッセージの削除が成功した後に、その添付の実体の削除を1回試す（#270。省略時は何もしない） */
   purgeAttachmentsOf?: (messageId: string) => Promise<void>;
@@ -476,14 +477,14 @@ export function createMessageService(
     if (
       own ||
       room.kind !== "channel" ||
-      room.channel.purpose !== "announcement"
+      room.channel.purpose !== "announcement" ||
+      !(await authorizer.can?.(actor, "perm.announcement.edit_delete", {
+        type: "company",
+      }))
     ) {
       await requireOwnModifiable(actor, message, room, "delete");
       return { roomId: message.roomId };
     }
-    await authorizer.authorize(actor, "perm.announcement.edit_delete", {
-      type: "company",
-    });
     const parsed = announcementDeleteReasonSchema.safeParse(reason ?? "");
     if (!parsed.success)
       throw new AppError(

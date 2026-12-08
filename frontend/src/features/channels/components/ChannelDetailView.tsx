@@ -59,8 +59,8 @@ export function ChannelDetailView({ channelId }: { channelId: string }) {
       selfId={moderationSelfId}
       enabled={canDirectDelete}
     >
-      {(controls) => (
-        <ThreadLayout roomId={data.roomId}>
+      {({ notice, dialog }) => (
+        <ThreadLayout roomId={data.roomId} threadNotice={notice}>
           <section className="mx-auto w-full min-w-0 max-w-3xl flex-1 rounded-lg bg-surface p-4 md:p-6">
             <div className="mb-2 flex flex-wrap items-start justify-between gap-2">
               <h1 className="text-2xl font-bold">{data.name}</h1>
@@ -81,7 +81,8 @@ export function ChannelDetailView({ channelId }: { channelId: string }) {
                 />
               </div>
             </div>
-            {controls}
+            {thread.parentMessageId === null && notice}
+            {dialog}
             <p className="mb-4 text-sm text-text-muted">
               {data.visibility === "private"
                 ? "非公開のチャンネル"

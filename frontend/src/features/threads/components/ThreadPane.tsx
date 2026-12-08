@@ -2,7 +2,7 @@
 // 見出し「スレッド」は、読み込み中・失敗でも出し、開いたときにフォーカスする。離脱の確認で留まると閉じるボタンへ戻し、閉じると開いた要素へ戻す。
 // 参加者として最新の返信が表示されたら、スレッドの既読を送る（参加していない公開チャンネルでは ThreadReplies が知らせない）。
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, type RefObject } from "react";
+import { useEffect, useRef, type ReactNode, type RefObject } from "react";
 import { useLocation } from "react-router";
 import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
@@ -28,6 +28,7 @@ type ThreadPaneProps = {
   onDeleted?: () => void;
   /** 案件のスレッドの返信の入力欄で、添付ごとに公開範囲を選ばせる設定 */
   publication?: AttachmentPublicationConfig;
+  notice?: ReactNode;
 };
 
 function OpenThreadPane({
@@ -37,6 +38,7 @@ function OpenThreadPane({
   onReplied,
   onDeleted,
   publication,
+  notice,
   openerRef,
 }: ThreadPaneProps & { openerRef: RefObject<HTMLElement | null> }) {
   const { close } = useThreadParam();
@@ -80,6 +82,7 @@ function OpenThreadPane({
           閉じる
         </Button>
       </div>
+      {notice}
       <ThreadReplies
         parentMessageId={parentMessageId}
         roomId={roomId}

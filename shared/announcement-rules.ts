@@ -10,4 +10,9 @@ export const announcementDeleteReasonSchema = z
   .string()
   .trim()
   .min(1, ANNOUNCEMENT_DELETE_REASON_REQUIRED)
-  .max(ANNOUNCEMENT_DELETE_REASON_MAX, ANNOUNCEMENT_DELETE_REASON_TOO_LONG);
+  .max(ANNOUNCEMENT_DELETE_REASON_MAX, ANNOUNCEMENT_DELETE_REASON_TOO_LONG)
+  // SQLite の length() は NUL より前だけを数える。
+  .refine(
+    (reason) => !reason.includes("\0"),
+    "理由に使用できない文字があります",
+  );

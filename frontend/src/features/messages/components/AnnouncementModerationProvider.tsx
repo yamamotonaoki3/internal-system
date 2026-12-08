@@ -30,7 +30,7 @@ export function AnnouncementModerationProvider({
 }: {
   selfId: string | undefined;
   enabled: boolean;
-  children: (controls: ReactNode) => ReactNode;
+  children: (controls: { notice: ReactNode; dialog: ReactNode }) => ReactNode;
 }) {
   const client = useQueryClient();
   const [dialog, setDialog] = useState<AnnouncementActionTarget | null>(null);
@@ -91,24 +91,22 @@ export function AnnouncementModerationProvider({
     <AnnouncementModerationContext
       value={enabled && selfId !== undefined ? { selfId, openDelete } : null}
     >
-      {children(
-        <>
-          {notice && (
-            <AnnouncementActionNotice
-              status={notice.status}
-              message={notice.message}
-              onRetry={() => void check(notice)}
-            />
-          )}
-          {dialog && (
-            <DirectDeleteDialog
-              target={dialog}
-              onClose={() => setDialog(null)}
-              onOutcome={(result) => handleOutcome(dialog, result)}
-            />
-          )}
-        </>,
-      )}
+      {children({
+        notice: notice && (
+          <AnnouncementActionNotice
+            status={notice.status}
+            message={notice.message}
+            onRetry={() => void check(notice)}
+          />
+        ),
+        dialog: dialog && (
+          <DirectDeleteDialog
+            target={dialog}
+            onClose={() => setDialog(null)}
+            onOutcome={(result) => handleOutcome(dialog, result)}
+          />
+        ),
+      })}
     </AnnouncementModerationContext>
   );
 }
