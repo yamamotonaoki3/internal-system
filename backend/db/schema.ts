@@ -714,6 +714,29 @@ export const messageAttachments = sqliteTable(
   ],
 );
 
+// お知らせの直接削除の記録（#480）。投稿者の通知が理由を読み直せるよう保持する。
+export const announcementDeletions = sqliteTable(
+  "announcement_deletions",
+  {
+    id: text("id").primaryKey(),
+    messageId: text("message_id")
+      .notNull()
+      .unique()
+      .references(() => messages.id),
+    deletedBy: text("deleted_by")
+      .notNull()
+      .references(() => users.id),
+    reason: text("reason").notNull(),
+    deletedAt: text("deleted_at").notNull(),
+  },
+  (t) => [
+    check(
+      "announcement_deletions_reason_length_check",
+      sql`length(${t.reason}) between 1 and 500`,
+    ),
+  ],
+);
+
 // 通知（#124）。文言は持たず、種類と対象の ID だけを保存する（文言・移動先は画面で組み立てる。本名・本文を行に入れない）。
 // kind に CHECK は付けない（種類を足すたびに表の作り直しが要るため。値は shared/notification-kinds.ts で守る）。
 // room_id・message_id・target_id は外部キーにしない（直接削除・物理削除の通知が、消えた対象を指しうるため）。

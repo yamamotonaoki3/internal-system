@@ -211,11 +211,13 @@ export function createNotificationRepository(
       const rows = await db
         .select({
           id: notifications.id,
-          reason: sql<
-            string | null
-          >`CASE WHEN ${sql`${notifications.kind}`} = 'channel.archived'
+          reason: sql<string | null>`CASE ${sql`${notifications.kind}`}
+            WHEN 'channel.archived'
             THEN (SELECT e.reason FROM channel_archive_events e
               WHERE e.id = ${sql`${notifications.targetId}`} AND e.channel_id = ${sql`${notifications.roomId}`})
+            WHEN 'announcement.message_deleted'
+            THEN (SELECT d.reason FROM announcement_deletions d
+              WHERE d.id = ${sql`${notifications.targetId}`} AND d.message_id = ${sql`${notifications.messageId}`})
             END`,
           // 外側の列は入れ子の SQL で渡す（直接書くと表名なしになり、内側の表の同名の列と解釈されうる）
           roomArchived:

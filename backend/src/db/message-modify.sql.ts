@@ -5,7 +5,14 @@
 //   DM：本人が当事者で、当事者に無効な社員がいない
 // お知らせ専用の投稿権限は条件に入れない（利用者の決定 U-3：今その部屋に参加している本人なら編集・削除できる）。
 import { sql, type SQL } from "drizzle-orm";
-import { messageAttachments, messageMentions, messages } from "../../db/schema";
+import {
+  announcementDeletions,
+  messageAttachments,
+  messageMentions,
+  messages,
+  notifications,
+} from "../../db/schema";
+import { newUlid } from "../lib/ulid";
 import type { Mention } from "../../../shared/message-rules";
 import {
   insertMentionNotifications,
@@ -15,6 +22,7 @@ import { auditLogInsert } from "./audit-log.repository";
 import type { Database } from "./database";
 import { isStoredEmptyBody } from "./message-body";
 import { activeChannelMember } from "./channel-member.sql";
+import { announcementDeletionAllowed } from "./announcement-moderation.sql";
 import { caseRoomOpen } from "./case-room.sql";
 import {
   removeStaleAttachmentIndexStatements,
@@ -162,13 +170,7 @@ export async function updateBodyIfModifiable(
  */
 export async function deleteIfModifiable(
   db: Database,
-  input: {
-    messageId: string;
-    userId: string;
-    roomId: string;
-    deletedAt: string;
-    traceId: string;
-  },
+  input: DeleteInput,
 ): Promise<number> {
   const allowed = modifiable(input.messageId, input.userId);
   const statements = [
@@ -186,12 +188,7 @@ export async function deleteIfModifiable(
       { onlyWhen: allowed },
     ),
     // 添付の削除の印（#270）。メッセージの UPDATE の後は条件が偽になるため、その前に置く。既に印のある添付は書き換えない
-    db
-      .update(messageAttachments)
-      .set({ deletedAt: input.deletedAt, deletedBy: input.userId })
-      .where(
-        sql`${messageAttachments.messageId} = ${input.messageId} AND ${messageAttachments.deletedAt} IS NULL AND ${allowed}`,
-      ),
+    markMessageAttachmentsDeleted(db, input, allowed),
   ] as const;
   // 戻り値はメッセージの UPDATE の結果。末尾に索引の文があるので、積んだ時点の位置を保持して読む
   const updateAt = statements.length;
@@ -202,11 +199,81 @@ export async function deleteIfModifiable(
       .set({ deletedAt: input.deletedAt, deletedBy: input.userId })
       .where(sql`${messages.id} = ${input.messageId} AND ${allowed}`),
     // 検索の索引（#155）。削除が確定したときだけ、写しが対象外になって消える
-    ...removeStaleMessageIndexStatements(db, input.messageId),
-    ...removeStaleAttachmentIndexStatements(db, input.messageId),
+    ...removeDeletedMessageIndexes(db, input.messageId),
   ]);
   const update = results[updateAt];
   if (update === undefined)
     throw new Error("メッセージの削除の結果を読めませんでした");
   return update.meta.changes;
+}
+
+type DeleteInput = {
+  messageId: string;
+  userId: string;
+  roomId: string;
+  deletedAt: string;
+  traceId: string;
+};
+
+function markMessageAttachmentsDeleted(
+  db: Database,
+  input: DeleteInput,
+  allowed: SQL,
+) {
+  return db
+    .update(messageAttachments)
+    .set({ deletedAt: input.deletedAt, deletedBy: input.userId })
+    .where(
+      sql`${messageAttachments.messageId} = ${input.messageId} AND ${messageAttachments.deletedAt} IS NULL AND ${allowed}`,
+    );
+}
+
+function removeDeletedMessageIndexes(db: Database, messageId: string) {
+  return [
+    ...removeStaleMessageIndexStatements(db, messageId),
+    ...removeStaleAttachmentIndexStatements(db, messageId),
+  ] as const;
+}
+
+export async function deleteByGlobalAdmin(
+  db: Database,
+  input: DeleteInput & { reason: string },
+): Promise<void> {
+  const deletionId = newUlid();
+  const notificationId = newUlid();
+  const beforeUpdate = [
+    // 前提が崩れていれば NOT NULL によってバッチ全体が取り消される（#196）。
+    db.insert(announcementDeletions).values({
+      id: deletionId,
+      messageId: sql`CASE WHEN ${announcementDeletionAllowed(input)} THEN ${input.messageId} ELSE NULL END`,
+      deletedBy: input.userId,
+      reason: input.reason,
+      deletedAt: input.deletedAt,
+    }),
+    markMessageAttachmentsDeleted(db, input, sql`1 = 1`),
+  ] as const;
+  const updateAt = beforeUpdate.length;
+  const results = await db.batch([
+    ...beforeUpdate,
+    db
+      .update(messages)
+      .set({ deletedAt: input.deletedAt, deletedBy: input.userId })
+      .where(sql`${messages.id} = ${input.messageId}`),
+    db.insert(notifications).select(sql`
+      SELECT ${notificationId}, m.sender_id, 'announcement.message_deleted', ${input.roomId},
+        m.id, ${deletionId}, ${input.deletedAt}, NULL
+      FROM messages m WHERE m.id = ${input.messageId}`),
+    auditLogInsert(db, {
+      actorId: input.userId,
+      action: "announcement.message_delete",
+      targetType: "message",
+      targetId: input.messageId,
+      result: "success",
+      traceId: input.traceId,
+      detail: { roomId: input.roomId, reason: input.reason },
+    }),
+    ...removeDeletedMessageIndexes(db, input.messageId),
+  ]);
+  if (results[updateAt]?.meta.changes !== 1)
+    throw new Error("お知らせの投稿の削除の結果を読めませんでした");
 }

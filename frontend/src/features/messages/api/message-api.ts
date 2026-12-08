@@ -216,8 +216,14 @@ export async function editMessage(
   return editedSchema.parse(response.data);
 }
 
-export async function deleteMessage(messageId: string): Promise<void> {
-  await apiClient.delete(messagePath(messageId));
+export async function deleteMessage(
+  messageId: string,
+  reason?: string,
+): Promise<void> {
+  await apiClient.delete(
+    messagePath(messageId),
+    reason === undefined ? undefined : { data: { reason } },
+  );
 }
 
 const reactionsPath = (messageId: string) =>
@@ -253,8 +259,9 @@ const repliesPath = (parentMessageId: string) =>
 /** スレッドの最新の返信。応答は新しい順のため、ID昇順（古い順）に直して返す */
 export async function fetchLatestReplies(
   parentMessageId: string,
+  options?: { signal?: AbortSignal; readFailureMode?: "immediate" },
 ): Promise<ThreadRepliesPage & { olderCursor: string | null }> {
-  const response = await apiClient.get(repliesPath(parentMessageId));
+  const response = await apiClient.get(repliesPath(parentMessageId), options);
   const page = repliesLatestSchema.parse(response.data);
   return {
     parent: page.parent,
@@ -272,11 +279,15 @@ export async function fetchLatestReplies(
 export async function fetchOlderReplies(
   parentMessageId: string,
   cursor: string,
-  { signal }: { signal: AbortSignal },
+  {
+    signal,
+    readFailureMode,
+  }: { signal: AbortSignal; readFailureMode?: "immediate" },
 ): Promise<{ items: RoomMessage[]; nextCursor: string | null }> {
   const response = await apiClient.get(repliesPath(parentMessageId), {
     params: { cursor },
     signal,
+    readFailureMode,
   });
   const page = repliesLatestSchema.parse(response.data);
   return { items: page.items.toReversed(), nextCursor: page.nextCursor };

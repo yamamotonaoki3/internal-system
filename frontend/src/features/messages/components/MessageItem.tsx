@@ -10,6 +10,8 @@ import { Button } from "../../../components/Button";
 import { ProfileCardTrigger } from "../../profile";
 import type { RoomMessage } from "../api/message-api";
 import { formatMessageTime } from "../format-time";
+import { useAnnouncementModeration } from "../hooks/useAnnouncementModeration";
+import { AnnouncementActions } from "./AnnouncementActions";
 import { DeleteMessageDialog } from "./DeleteMessageDialog";
 import { MessageAttachments } from "./MessageAttachments";
 import { MessageBody } from "./MessageBody";
@@ -192,6 +194,7 @@ export function MessageItem({
 }: MessageItemProps) {
   const [mode, setMode] = useState<"view" | "edit" | "delete">("view");
   const [localPickerOpen, setLocalPickerOpen] = useState(false);
+  const moderation = useAnnouncementModeration();
   const close = () => setMode("view");
   return (
     <li className="mb-3">
@@ -238,6 +241,20 @@ export function MessageItem({
         onEdit={() => setMode("edit")}
         onDelete={() => setMode("delete")}
       />
+      {moderation !== null &&
+        !message.deleted &&
+        moderation.selfId !== message.author.id && (
+          <AnnouncementActions
+            onDelete={() =>
+              moderation.openDelete({
+                messageId: message.id,
+                roomId: message.roomId,
+                parentMessageId: message.parentMessageId,
+                authorName: message.author.displayName,
+              })
+            }
+          />
+        )}
       {canModify && !message.deleted && mode === "delete" && (
         <DeleteMessageDialog
           roomId={message.roomId}

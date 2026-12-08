@@ -25,7 +25,11 @@
 // 書き込みは条件付きの INSERT 1文。挿入できなかった（0 行）ときは、原因を読み直して分ける：
 //   状態が崩れた → 404／403、IDが部屋の最大以下 → 最大より大きいIDで作り直して再試行（上限あり。超えたら 503）。
 import { AttachmentBindError } from "../db/attachment.repository";
-import { withMessages, type MessageRepository } from "../db/message.repository";
+import {
+  AnnouncementDeletePreconditionError,
+  withMessages,
+  type MessageRepository,
+} from "../db/message.repository";
 import { withRoleAssignments } from "../db/role-assignment.repository";
 import { AppError } from "../lib/app-error";
 import { canViewChannel } from "../lib/channel-rules";
@@ -40,6 +44,7 @@ import {
 } from "../../../shared/message-rules";
 import { fromStoredBody, toStoredBody } from "../db/message-body";
 import { MAX_ATTACHMENT_TOTAL_BYTES } from "../../../shared/attachment-rules";
+import { announcementDeleteReasonSchema } from "../../../shared/announcement-rules";
 import {
   MAX_REACTION_TYPES,
   type ReactionKind,
@@ -410,13 +415,33 @@ export function createMessageService(
     messageId: string,
     operation: ModifyOperation,
   ) {
+    const { message, room } = await loadModificationTarget(actor, messageId);
+    await requireOwnModifiable(actor, message, room, operation);
+    return message;
+  }
+
+  async function loadModificationTarget(
+    actor: MessageActor,
+    messageId: string,
+  ) {
     const message = await repository.findForModification(messageId);
     if (message === null) throw new AppError("NOT_FOUND", NOT_FOUND_MESSAGE);
     const room = await findModifiableRoom(actor, message.roomId);
+    return { message, room };
+  }
+
+  async function requireOwnModifiable(
+    actor: MessageActor,
+    message: NonNullable<
+      Awaited<ReturnType<MessageRepository["findForModification"]>>
+    >,
+    room: FoundRoom,
+    operation: ModifyOperation,
+  ) {
     if (message.senderId !== actor.userId) {
       createLogger({ traceId: actor.traceId, userId: actor.userId }).audit(
         `message.${operation}`,
-        messageId,
+        message.id,
         "failure",
         { reason: "not_author" },
       );
@@ -431,9 +456,49 @@ export function createMessageService(
       throw new AppError("CONFLICT", "このメッセージはすでに削除されています");
     await requireRoomModifiable(actor, room, {
       action: `message.${operation}`,
-      target: messageId,
+      target: message.id,
     });
-    return message;
+  }
+
+  async function requireDeletable(
+    actor: MessageActor,
+    messageId: string,
+    reason: string | undefined,
+  ) {
+    const { message, room } = await loadModificationTarget(actor, messageId);
+    const own = message.senderId === actor.userId;
+    if (own && reason !== undefined)
+      throw new AppError(
+        "VALIDATION_ERROR",
+        "自分の投稿を削除するときは理由を指定できません",
+        { fields: ["reason"] },
+      );
+    if (
+      own ||
+      room.kind !== "channel" ||
+      room.channel.purpose !== "announcement"
+    ) {
+      await requireOwnModifiable(actor, message, room, "delete");
+      return { roomId: message.roomId };
+    }
+    await authorizer.authorize(actor, "perm.announcement.edit_delete", {
+      type: "company",
+    });
+    const parsed = announcementDeleteReasonSchema.safeParse(reason ?? "");
+    if (!parsed.success)
+      throw new AppError(
+        "VALIDATION_ERROR",
+        parsed.error.issues[0]?.message ?? "削除の理由を確かめてください",
+        { fields: ["reason"] },
+      );
+    if (message.deletedAt !== null)
+      throw new AppError("CONFLICT", "このメッセージはすでに削除されています");
+    if (!room.channel.departmentIsActive)
+      throw new AppError(
+        "CONFLICT",
+        "部署が無効のため、このチャンネルは読み取り専用です",
+      );
+    return { roomId: message.roomId, reason: parsed.data };
   }
 
   // 編集・削除（メッセージ・添付）の部屋が見えるか（DM は perm.dm.message.view、チャンネルは canViewChannel。見えなければ 404）
@@ -694,17 +759,39 @@ export function createMessageService(
         mentions: [...mentions],
       };
     },
-    async remove(actor: MessageActor, messageId: string): Promise<void> {
-      const message = await requireModifiable(actor, messageId, "delete");
+    async remove(
+      actor: MessageActor,
+      messageId: string,
+      reason?: string,
+    ): Promise<void> {
+      const target = await requireDeletable(actor, messageId, reason);
       assertRecentReauth(actor.reauthenticatedAt ?? null, now());
-      const deleted = await repository.deleteIfModifiable({
+      const input = {
         messageId,
         userId: actor.userId,
-        roomId: message.roomId,
+        roomId: target.roomId,
         deletedAt: now().toISOString(),
         traceId: actor.traceId,
-      });
-      if (deleted === 0) return failWrite(actor, messageId, "delete");
+      };
+      if (target.reason === undefined) {
+        const deleted = await repository.deleteIfModifiable(input);
+        if (deleted === 0) return failWrite(actor, messageId, "delete");
+      } else {
+        try {
+          await repository.deleteByGlobalAdmin({
+            ...input,
+            reason: target.reason,
+          });
+        } catch (error) {
+          if (!(error instanceof AnnouncementDeletePreconditionError))
+            throw error;
+          await requireDeletable(actor, messageId, reason);
+          throw new AppError(
+            "CONFLICT",
+            "状態が変わりました。読み込み直してください",
+          );
+        }
+      }
       // 添付の実体の削除を1回試す（#270）。後始末の失敗は削除の結果を変えず、error ログに残す（次の定期の処理が消す）
       if (purgeAttachmentsOf === undefined) return;
       try {

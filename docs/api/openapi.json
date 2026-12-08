@@ -4793,8 +4793,8 @@
       },
       "delete": {
         "operationId": "deleteMessage",
-        "summary": "自分の投稿を削除する",
-        "description": "投稿した本人だけが削除できる（他人の投稿の削除は、権限を持つ役割がないため全員 403）。再認証（5 分以内）が必要。判定の順：見えるか（404）→ 本人か（403）→ 権限（403）→ 削除済み（409）→ 部屋の状態（未参加 403・部署が無効 409・DM の相手が無効 409）→ 再認証（403 REAUTH_REQUIRED）。本文は DB に残すが、API では返さない。監査ログ（message.delete）を残す。要求の本文は読まない。",
+        "summary": "投稿を削除する",
+        "description": "投稿者本人は理由を指定せずに削除する。お知らせ専用チャンネルでは、全体管理者も参加の有無にかかわらず他人の投稿と返信を理由つきで削除できる。まず要求本文の構文と型を検証（422）し、投稿と部屋の可視性（404）、本人か全体管理者かの認可（403）、理由の有無と長さ（422）、削除済み・部屋の状態（409 または 403）、再認証（5 分以内）の順に判定する。投稿の本文は DB に残し、API の表示対象から外す。本人の削除は message.delete、直接削除は announcement.message_delete の監査を記録し、投稿者本人に理由つきの通知を送る。",
         "parameters": [
           {
             "name": "messageId",
@@ -4807,6 +4807,23 @@
             }
           }
         ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "description": "全体管理者の直接削除では必須。前後の空白を除いて 1〜500 文字。本人の削除では指定不可"
+                  }
+                }
+              }
+            }
+          }
+        },
         "responses": {
           "204": {
             "description": "削除した（本文なし）"
@@ -4815,7 +4832,7 @@
             "$ref": "#/components/responses/Unauthenticated"
           },
           "403": {
-            "description": "本人の投稿ではない・今その部屋に参加していない・権限がない（FORBIDDEN）、再認証が必要（REAUTH_REQUIRED）、送信元（Origin）が許可されていない（FORBIDDEN_ORIGIN）",
+            "description": "他人の投稿を直接削除する権限がない、または本人がチャンネルに参加していない（FORBIDDEN）、再認証が必要（REAUTH_REQUIRED）、送信元（Origin）が許可されていない（FORBIDDEN_ORIGIN）",
             "content": {
               "application/json": {
                 "schema": {
@@ -4835,7 +4852,17 @@
             }
           },
           "409": {
-            "description": "すでに削除済み・部署が無効・DM の相手が無効（CONFLICT）。メッセージで区別する。案件専用チャンネルで案件が終了している（「終了した案件のメッセージは変更できません」。#148）。加えて、画面の想定する利用者と Cookie のセッションの利用者が食い違うとき（要求ヘッダー X-Expected-User-Id。SESSION_USER_MISMATCH。共通の応答 SessionUserMismatch と同じ形で、Cache-Control: no-store）も 409 になる",
+            "description": "すでに削除済み・部署が無効・DM の相手が無効・削除直前に投稿や部屋の状態が変わった（CONFLICT）。メッセージで区別する。案件専用チャンネルで案件が終了している（「終了した案件のメッセージは変更できません」。#148）。画面の想定する利用者と Cookie のセッションの利用者が食い違うときは SESSION_USER_MISMATCH（Cache-Control: no-store）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "本文の構文か型、または削除の理由が不正（VALIDATION_ERROR）。理由の入力エラーでは fields に reason が入る",
             "content": {
               "application/json": {
                 "schema": {
@@ -11329,7 +11356,8 @@
           "canPost",
           "readOnly",
           "version",
-          "manage"
+          "manage",
+          "moderation"
         ],
         "additionalProperties": false,
         "properties": {
@@ -11402,6 +11430,11 @@
           },
           "manage": {
             "$ref": "#/components/schemas/ChannelManage"
+          },
+          "moderation": {
+            "type": ["string", "null"],
+            "enum": ["admin", "owner", null],
+            "description": "お知らせ専用チャンネルで、全体管理者は admin、自部署のオーナーは owner、その他は null。画面の表示に使う"
           }
         }
       },
@@ -11619,7 +11652,7 @@
               "string",
               "null"
             ],
-            "description": "channel.archived の行だけ、その回のアーカイブの理由（なければ null）。ほかの種類は null"
+            "description": "channel.archived はその回のアーカイブの理由。announcement.message_deleted は投稿者宛ての直接削除の理由。それ以外や理由がない場合は null"
           },
           "roomArchived": {
             "type": "boolean",
@@ -15921,6 +15954,7 @@
               "case.edit",
               "case.attachment.visibility.change",
               "message.delete",
+              "announcement.message_delete",
               "attachment.delete",
               "audit_log.view",
               "channel_folder.create",
@@ -16049,6 +16083,7 @@
               "case.edit",
               "case.attachment.visibility.change",
               "message.delete",
+              "announcement.message_delete",
               "attachment.delete",
               "audit_log.view",
               "channel_folder.create",

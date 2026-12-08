@@ -86,9 +86,25 @@ const listQuerySchema = z
 
 const messageParamSchema = z.object({ messageId: z.string().min(1).max(64) });
 
-// 編集は本文だけ。削除の理由（reason）は他人の投稿の削除（#142）で扱うため、ここでは受け付けない
+// 編集は本文だけ。直接削除の理由は DELETE が受け付ける。
 // 本文の空は通す。見える添付があるかは、Service が①〜⑤の後に判定する（#270・C-205）
 const editSchema = messageContentMaybeBlankSchema;
+const deleteSchema = z.object({ reason: z.string() }).partial().strict();
+const validateDeleteJson = validate("json", deleteSchema);
+const validateDeleteBody: typeof validateDeleteJson = (c, next) => {
+  if (c.req.raw.body === null) return next();
+  const contentType = c.req.header("Content-Type");
+  if (
+    contentType === undefined ||
+    !/^application\/([a-z-.]+\+)?json(?:;\s*[a-z0-9-]+=[^;]+)*$/i.test(
+      contentType,
+    )
+  )
+    throw new AppError("VALIDATION_ERROR", "入力内容を確かめてください", {
+      fields: [],
+    });
+  return validateDeleteJson(c, next);
+};
 
 // リアクションの値は、固定の一覧（shared/reaction-rules.ts）にあるものだけ。422 の応答に入力値を含めない（validate は項目名だけを返す）
 const reactionValueSchema = z.object({
@@ -141,13 +157,22 @@ export function messageItemRoutes() {
         return c.json(edited, 200);
       },
     )
-    .delete("/:messageId", validate("param", messageParamSchema), async (c) => {
-      const actor = actorOf(c);
-      await withMessageService(c.env, actor, (service) =>
-        service.remove(actor, c.req.valid("param").messageId),
-      );
-      return c.body(null, 204);
-    })
+    .delete(
+      "/:messageId",
+      validate("param", messageParamSchema),
+      validateDeleteBody,
+      async (c) => {
+        const actor = actorOf(c);
+        await withMessageService(c.env, actor, (service) =>
+          service.remove(
+            actor,
+            c.req.valid("param").messageId,
+            c.req.valid("json")?.reason,
+          ),
+        );
+        return c.body(null, 204);
+      },
+    )
     .post(
       "/:messageId/reactions",
       validate("param", messageParamSchema),
