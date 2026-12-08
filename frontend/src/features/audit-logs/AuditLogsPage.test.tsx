@@ -58,6 +58,30 @@ const rowWith = (text: RegExp | string) =>
   });
 
 describe("#156 0-6 AC-2: 一覧の表示", () => {
+  it("#480 S-25: お知らせの直接削除の行では理由ありだけを出す", async () => {
+    const privateReason = "[UNIT_TEST_480] 掲示の差し替え";
+    await openPage([
+      auditItem(1, {
+        action: "announcement.message_delete",
+        target: {
+          type: "message",
+          id: auditTargetId(1),
+          label: null,
+          isActive: null,
+        },
+        reason: privateReason,
+      }),
+      auditItem(2, {
+        action: "channel.archive",
+        reason: "[UNIT_TEST_480] 整理",
+      }),
+    ]);
+    const row = await rowWith("お知らせの投稿の削除");
+    expect(within(row).getByText("理由あり")).toBeTruthy();
+    expect(screen.queryByText(privateReason, { exact: false })).toBeNull();
+    expect(screen.getByText("理由：[UNIT_TEST_480] 整理")).toBeTruthy();
+  });
+
   it("#156 0-6 AC-2: 表は、日時・操作した人・操作の種類・対象・結果の列見出しを持つ", async () => {
     await openPage();
     const table = await screen.findByRole("table");

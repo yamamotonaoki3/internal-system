@@ -215,7 +215,7 @@ it("#480 7-2 AC-3: 削除を反映しても確定済みの一覧取得エラー�
   expect(client.getQueryState(roomKey)).toMatchObject({
     status: "error",
     error: denied,
-    data: [parent],
+    data: [{ id: parent.id, deleted: true, body: null }],
   });
   expect(client.getQueryData(threadKey)).toMatchObject({
     parent: { deleted: true },

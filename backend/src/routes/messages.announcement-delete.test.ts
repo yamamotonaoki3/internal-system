@@ -300,20 +300,75 @@ describe("#480 お知らせ専用チャンネルの直接削除", () => {
     },
   );
 
+  it.each(["\0理由", "理由\0続き"])(
+    "#480 7-2 AC-8: DB の文字数と食い違う理由 %j は 422 になり何も確定しない",
+    async (reason) => {
+      const { messageId: id, attachmentId } = await seedModeratedAttachment(
+        roomId(),
+        seed.author.userId,
+      );
+      const response = await deleteAnnouncement(id, seed.admin.token, {
+        reason,
+      });
+      expect(response.status).toBe(422);
+      expect(await response.json()).toMatchObject({
+        code: "VALIDATION_ERROR",
+        message: "理由に使用できない文字があります",
+        fields: ["reason"],
+      });
+      expect(await deletionRecords(id)).toEqual([]);
+      expect(await attachmentDeletion(attachmentId)).toMatchObject({
+        deleted_at: null,
+        deleted_by: null,
+      });
+      await expectNoDeletion(id);
+    },
+  );
+
+  it("#480 7-2 AC-8: 投稿者以外の全体管理者の監査検索には理由の原文を返さない", async () => {
+    const id = await post();
+    expect(
+      (await deleteAnnouncement(id, seed.admin.token, payload)).status,
+    ).toBe(204);
+    const response = await apiRequest("POST", "/api/admin/audit-logs/search", {
+      token: seed.admin.token,
+      body: {
+        action: "announcement.message_delete",
+        targetType: "message",
+        targetId: id,
+      },
+    });
+    expect(response.status).toBe(200);
+    const result: unknown = await response.json();
+    expect(result).toMatchObject({
+      items: [
+        {
+          action: "announcement.message_delete",
+          reason: "理由あり",
+          target: { id, type: "message" },
+        },
+      ],
+    });
+    expect(JSON.stringify(result)).not.toContain(MODERATION_TEST_REASON);
+  });
+
   it.each(["owner", "otherOwner", "author"] as const)(
     "#480 7-2 AC-3: %s による他人の投稿の直接削除は拒否を監査する",
     async (role) => {
       const id = await seedModeratedMessage(roomId(), seed.admin.userId);
       const response = await deleteAnnouncement(id, seed[role].token, payload);
       expect(response.status).toBe(403);
-      expect(await response.json()).toMatchObject({ code: "FORBIDDEN" });
+      expect(await response.json()).toMatchObject({
+        code: "FORBIDDEN",
+        message: "他の人の投稿は編集・削除できません",
+      });
       await expectNoDeletion(id);
       expect(failureAuditLines(lines)).toEqual([
         expect.objectContaining({
-          body: "perm.announcement.edit_delete",
+          body: "message.delete",
           attributes: expect.objectContaining({
-            target: "company",
-            reason: "forbidden",
+            target: id,
+            reason: "not_author",
           }),
         }),
       ]);

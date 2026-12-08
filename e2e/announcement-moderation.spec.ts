@@ -1,10 +1,12 @@
 import { execFile } from "node:child_process";
 import type { Page } from "@playwright/test";
-import { expect, test } from "./console-guard";
+import { allowConsoleError, expect, test } from "./console-guard";
 import { allowSessionCheck401 } from "./session-console";
 
 const CHANNEL = "/channels/01JTE2E0000000000048000003";
 const THREAD = CHANNEL + "?thread=01JTE2E0000000000048000010";
+const PARENT_ID = "01JTE2E0000000000048000010";
+const REPLY_ID = "01JTE2E0000000000048000011";
 const PARENT = "[E2E_TEST]#480 親の投稿";
 const REPLY = "[E2E_TEST]#480 対象の返信";
 const REMAINING = "[E2E_TEST]#480 残す返信";
@@ -137,6 +139,73 @@ test("#480 7-2 AC-3・AC-8・AC-9・AC-10: 全体管理者が親と返信を直�
   await notice.click();
   await expect(page).toHaveURL(new RegExp(`${CHANNEL}$`));
   await expect(page.getByText(DELETED, { exact: true })).toBeVisible();
+});
+
+test("#480 S-07: スマートフォンのスレッド内で競合後の失敗を読み、対象を再確認できる", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  allowConsoleError(
+    page,
+    /Failed to load resource:.*\((Conflict|Service Unavailable)\)/,
+    "削除の競合と直後の取得失敗を再現するため",
+  );
+  await login(page, "admin");
+  await page.goto(THREAD);
+  const pane = page.getByRole("region", { name: "スレッド" });
+  const entry = pane.getByRole("listitem").filter({ hasText: REPLY });
+  let deleted = false;
+  let checks = 0;
+  let releaseCheck = () => {};
+  const holdCheck = new Promise<void>((resolve) => {
+    releaseCheck = resolve;
+  });
+  await page.route(`**/api/messages/${PARENT_ID}/replies**`, async (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    if (!deleted || query.has("after") || checks++ > 0) return route.continue();
+    await holdCheck;
+    await route.fulfill({
+      status: 503,
+      json: { code: "UNAVAILABLE", message: "一時的に取得できません" },
+    });
+  });
+  await page.route(`**/api/messages/${REPLY_ID}`, async (route) => {
+    if (route.request().method() !== "DELETE") return route.continue();
+    const response = await route.fetch();
+    expect(response.status()).toBe(204);
+    deleted = true;
+    await route.fulfill({
+      status: 409,
+      json: { code: "CONFLICT", message: "先に投稿が削除されました" },
+    });
+  });
+  await entry.getByRole("button", { name: "削除" }).click();
+  const dialog = page.getByRole("dialog", { name: "お知らせの投稿の削除" });
+  await dialog.getByRole("textbox", { name: "理由" }).fill(REPLY_REASON);
+  await dialog.getByRole("button", { name: "削除する" }).click();
+  const reauth = page.getByRole("dialog", { name: "再認証" });
+  await reauth.getByLabel("パスワード", { exact: true }).fill(PASSWORD);
+  await reauth.getByRole("button", { name: "再認証" }).click();
+  try {
+    await expect(pane.getByText("先に投稿が削除されました")).toBeVisible();
+    await expect(pane.getByText("今の状態を確かめています")).toBeVisible();
+  } finally {
+    releaseCheck();
+  }
+  await expect(
+    pane.getByText(/今の状態を確かめられませんでした/),
+  ).toBeVisible();
+  await pane.getByRole("button", { name: "もう一度確かめる" }).click();
+  await expect(pane.getByText("この投稿は削除されています")).toBeVisible();
+  await expect(pane.getByText(DELETED, { exact: true })).toBeVisible();
+  expect(checks).toBe(2);
+  await pane
+    .getByRole("listitem")
+    .filter({ hasText: PARENT })
+    .getByRole("button", { name: "削除" })
+    .click();
+  await confirmDeletion(page, POST_REASON, false);
+  await expect(pane.getByText("削除しました", { exact: true })).toBeVisible();
 });
 
 for (const role of ["owner", "reader"] as const) {

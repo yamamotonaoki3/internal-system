@@ -1,4 +1,10 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { Link, Route, Routes, useParams } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -170,6 +176,138 @@ async function openDelete(
 beforeEach(respondSelf);
 
 describe("#480 お知らせの投稿の直接削除", () => {
+  it("#480 7-2 AC-8: 理由に NUL が入っていると入力欄にエラーを出し送信しない", async () => {
+    const { user } = showChannel();
+    const calls = setupDelete();
+    const dialog = await openDelete(user);
+    fireEvent.change(dialog.getByRole("textbox", { name: "理由" }), {
+      target: { value: "理由\0続き" },
+    });
+    await user.click(dialog.getByRole("button", { name: "削除する" }));
+    await dialog.findByText("理由に使用できない文字があります");
+    expect(calls).toEqual([]);
+  });
+
+  it("#480: 入力を変えずキャンセルすると削除を送信しない", async () => {
+    const { user } = showChannel();
+    const calls = setupDelete();
+    const dialog = await openDelete(user);
+    await user.click(dialog.getByRole("button", { name: "キャンセル" }));
+    expect(
+      screen.queryByRole("dialog", { name: "お知らせの投稿の削除" }),
+    ).toBeNull();
+    expect(calls).toEqual([]);
+  });
+
+  it("#480: スレッド内の再試行で取得に成功すると返信の削除を反映する", async () => {
+    const { user } = showChannel();
+    setupDelete(() => apiErrorResponse(409, "CONFLICT", "先に削除されました"));
+    const thread = within(await findPane());
+    await thread.findByText(child.body ?? "");
+    const dialog = await openDelete(user, 2);
+    const read = vi.fn(() =>
+      HttpResponse.json({
+        parent,
+        items: [{ ...child, body: null, deleted: true }],
+        nextCursor: null,
+        hasMore: false,
+        joined: false,
+        roomWritable: false,
+        caseRoom: false,
+        caseId: null,
+        replyBlockedReason: "not_joined",
+      }),
+    );
+    let canRecover = false;
+    server.use(
+      http.get("/api/messages/:messageId/replies", ({ request }) => {
+        if (new URL(request.url).searchParams.has("after"))
+          return HttpResponse.json({
+            parent,
+            items: [],
+            hasMore: false,
+            joined: false,
+            roomWritable: false,
+            caseRoom: false,
+            caseId: null,
+            replyBlockedReason: "not_joined",
+          });
+        return canRecover
+          ? read()
+          : apiErrorResponse(503, "UNAVAILABLE", "取得を再試行してください");
+      }),
+    );
+    await user.type(dialog.getByRole("textbox", { name: "理由" }), reason);
+    await user.click(dialog.getByRole("button", { name: "削除する" }));
+    await thread.findByText("先に削除されました");
+    const retry = await thread.findByRole("button", {
+      name: "もう一度確かめる",
+    });
+    canRecover = true;
+    await user.click(retry);
+    await thread.findByText("この投稿は削除されています");
+    expect(thread.getByText(placeholder)).toBeTruthy();
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([true, false])(
+    "#480: スレッドの開閉に応じて手前に完了案内を表示する（開いている %s）",
+    async (threadOpen) => {
+      const { user } = showChannel();
+      setupDelete();
+      const thread = within(await findPane());
+      await thread.findByText(child.body ?? "");
+      if (!threadOpen) {
+        await user.click(
+          thread.getByRole("button", { name: "スレッドを閉じる" }),
+        );
+        await waitFor(() =>
+          expect(screen.queryByRole("region", { name: "スレッド" })).toBeNull(),
+        );
+      }
+      const dialog = await openDelete(user, threadOpen ? 1 : 0);
+      await user.type(dialog.getByRole("textbox", { name: "理由" }), reason);
+      await user.click(dialog.getByRole("button", { name: "削除する" }));
+      const notice = await screen.findByText("削除しました");
+      if (threadOpen) expect(pane().contains(notice)).toBe(true);
+      else
+        expect(screen.queryByRole("region", { name: "スレッド" })).toBeNull();
+    },
+  );
+
+  it("#480: 一覧の定期取得が失敗しても削除済みに替わり、取得の復旧後も残る", async () => {
+    const { user, client } = showChannel();
+    setupDelete();
+    const room = within(
+      await screen.findByRole("log", { name: "メッセージ一覧" }),
+    );
+    const dialog = await openDelete(user);
+    let recovering = false;
+    server.use(
+      http.get(`/api/rooms/${ROOM_ID}/messages`, () =>
+        recovering
+          ? HttpResponse.json({ items: [], nextCursor: null, hasMore: false })
+          : apiErrorResponse(503, "UNAVAILABLE", "一覧の取得に失敗しました"),
+      ),
+    );
+    const refresh = () =>
+      client.refetchQueries({ queryKey: ["messages", "room", ROOM_ID] });
+    await act(refresh);
+    const warning = "一覧の取得に失敗しました";
+    await screen.findByText(warning);
+    await user.type(dialog.getByRole("textbox", { name: "理由" }), reason);
+    await user.click(dialog.getByRole("button", { name: "削除する" }));
+    await screen.findByText("削除しました");
+    expect(room.getByText(placeholder)).toBeTruthy();
+    expect(room.queryByText(parent.body)).toBeNull();
+    expect(screen.getByText(warning)).toBeTruthy();
+    recovering = true;
+    await act(refresh);
+    await waitFor(() => expect(screen.queryByText(warning)).toBeNull());
+    expect(room.getByText(placeholder)).toBeTruthy();
+    expect(room.queryByText(parent.body)).toBeNull();
+  });
+
   it("#480 7-2 AC-9: 未参加の管理者に部屋、スレッドの親、返信の削除を出す", async () => {
     showChannel();
     await within(await findPane()).findByText(child.body ?? "");

@@ -17,6 +17,7 @@ import {
   messageRow,
 } from "../../test/message-modify-fixtures";
 import { withDatabase } from "../db/database";
+import { withChannels } from "../db/channel.repository";
 import {
   createMessageRepository,
   withMessages,
@@ -25,6 +26,7 @@ import {
 import { withRoleAssignments } from "../db/role-assignment.repository";
 import { createLogger } from "../lib/logger/logger";
 import { createAppAuthorizer } from "./authorizer";
+import { createChannelService } from "./channel.service";
 import { createMessageService } from "./message.service";
 
 let seed: Awaited<ReturnType<typeof seedAnnouncementModeration>>;
@@ -62,6 +64,27 @@ function actor(userId: string) {
     reauthenticatedAt: new Date().toISOString(),
   };
 }
+
+it("#480 7-2 AC-3: 部署が欠けた行には全体管理者にもお知らせの操作を出さない", async () => {
+  const roomId = seed.department.announcementChannelId;
+  const principal = actor(seed.admin.userId);
+  await withChannels(env, (repository) =>
+    withRoleAssignments(env, async (roles) => {
+      const channel = await repository.findForViewer(roomId, principal.userId);
+      if (channel === null) throw new Error("テストのチャンネルがありません");
+      const service = createChannelService(
+        {
+          ...repository,
+          findForViewer: async () => ({ ...channel, departmentId: null }),
+        },
+        roles,
+      );
+      await expect(service.get(principal, roomId)).resolves.toMatchObject({
+        moderation: null,
+      });
+    }),
+  );
+});
 
 it("#480 7-2 AC-3: 添付の削除の印が後始末の前に確定する", async () => {
   const { admin, author, department } = seed;
