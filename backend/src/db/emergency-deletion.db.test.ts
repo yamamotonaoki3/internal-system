@@ -41,10 +41,10 @@ afterEach(async () => {
       "DELETE FROM emergency_deletion_requests WHERE message_id = ?",
     ).bind(postId),
     env.DB.prepare(
-      "DELETE FROM notifications WHERE user_id = ? AND kind IN ('emergency_deletion.submitted', 'emergency_deletion.cancelled')",
-    ).bind(world.admin.userId),
+      "DELETE FROM notifications WHERE user_id IN (?, ?) AND kind IN ('emergency_deletion.submitted', 'emergency_deletion.cancelled', 'emergency_deletion.approved', 'emergency_deletion.rejected')",
+    ).bind(world.admin.userId, world.owner.userId),
     env.DB.prepare(
-      "DELETE FROM audit_logs WHERE target_id = ? AND action IN ('emergency_deletion_request.create', 'emergency_deletion_request.cancel', 'message.delete')",
+      "DELETE FROM audit_logs WHERE target_id = ? AND action IN ('emergency_deletion_request.create', 'emergency_deletion_request.cancel', 'emergency_deletion_request.approve', 'emergency_deletion_request.reject', 'message.delete')",
     ).bind(postId),
   ]);
   await cleanupAnnouncementChangeRequests();
@@ -90,6 +90,138 @@ async function checkNoEffects() {
 }
 
 describe("#482 緊急削除の申請の書き込みと読み取り", () => {
+  it("#482 AC-2: 決裁用の一覧は部屋の閲覧範囲と今の会社の権限の両方を確かめる", async () => {
+    const write = input();
+    await withDatabase(env, async (db) => {
+      const repository = createEmergencyDeletionRepository(db);
+      await repository.create(write);
+      const review = () =>
+        repository.list(world.admin.userId, {
+          scope: "review",
+          status: "pending",
+          limit: 20,
+        });
+      expect(await review()).toMatchObject({
+        reviewAllowed: true,
+        items: [{ id: write.id }],
+      });
+      expect(
+        await repository.list(world.owner.userId, {
+          scope: "review",
+          status: "pending",
+          limit: 20,
+        }),
+      ).toMatchObject({ reviewAllowed: false, items: [] });
+      await env.DB.prepare(
+        "UPDATE channels SET deleted_at = ? WHERE room_id = ?",
+      )
+        .bind(now, write.roomId)
+        .run();
+      expect(await review()).toMatchObject({ reviewAllowed: true, items: [] });
+      await env.DB.prepare(
+        "UPDATE channels SET deleted_at = NULL WHERE room_id = ?",
+      )
+        .bind(write.roomId)
+        .run();
+      await env.DB.prepare("UPDATE users SET is_active = 0 WHERE id = ?")
+        .bind(world.admin.userId)
+        .run();
+      expect(await review()).toMatchObject({ reviewAllowed: false, items: [] });
+      await env.DB.prepare("UPDATE users SET is_active = 1 WHERE id = ?")
+        .bind(world.admin.userId)
+        .run();
+      await env.DB.prepare(
+        "DELETE FROM user_role_assignments WHERE user_id = ? AND scope_type = 'company'",
+      )
+        .bind(world.admin.userId)
+        .run();
+      expect(await review()).toMatchObject({ reviewAllowed: false, items: [] });
+      await env.DB.prepare("UPDATE users SET is_active = 0 WHERE id = ?")
+        .bind(world.owner.userId)
+        .run();
+      expect(
+        await repository.list(world.owner.userId, {
+          scope: "mine",
+          status: "pending",
+          limit: 20,
+        }),
+      ).toMatchObject({ items: [] });
+    });
+  });
+
+  it.each(["approve", "reject"] as const)(
+    "#482 AC-2: %s の通知に失敗したら決裁・投稿・監査をすべて取り消す",
+    async (operation) => {
+      const write = input();
+      await withDatabase(env, async (db) => {
+        const repository = createEmergencyDeletionRepository(db);
+        await repository.create(write);
+        await env.DB.prepare(
+          `CREATE TRIGGER test_482_notification BEFORE INSERT ON notifications
+        WHEN NEW.kind IN ('emergency_deletion.approved', 'emergency_deletion.rejected')
+        BEGIN SELECT RAISE(ABORT, 'test_482_notification'); END`,
+        ).run();
+        try {
+          const decision = {
+            ...write,
+            userId: world.admin.userId,
+            requestedBy: world.owner.userId,
+            reason: null,
+          };
+          await expect(repository[operation](decision)).rejects.toThrow();
+        } finally {
+          await env.DB.prepare("DROP TRIGGER test_482_notification").run();
+        }
+        expect(await state()).toEqual({ status: "pending", closed_at: null });
+        expect(
+          await env.DB.prepare("SELECT deleted_at FROM messages WHERE id = ?")
+            .bind(postId)
+            .first(),
+        ).toEqual({ deleted_at: null });
+        expect(
+          await env.DB.prepare(
+            "SELECT COUNT(*) AS count FROM audit_logs WHERE target_id = ? AND action IN ('emergency_deletion_request.approve', 'emergency_deletion_request.reject')",
+          )
+            .bind(postId)
+            .first("count"),
+        ).toBe(0);
+        expect(
+          await env.DB.prepare(
+            "SELECT COUNT(*) AS count FROM notifications WHERE user_id = ? AND kind IN ('emergency_deletion.approved', 'emergency_deletion.rejected')",
+          )
+            .bind(world.owner.userId)
+            .first("count"),
+        ).toBe(0);
+      });
+    },
+  );
+
+  it.each(["approve", "reject"] as const)(
+    "#482 AC-2: %s は確定直前に会社の権限を失うと申請中のままにする",
+    async (operation) => {
+      const write = input();
+      await withDatabase(env, async (db) => {
+        const repository = createEmergencyDeletionRepository(db);
+        await repository.create(write);
+        await env.DB.prepare(
+          "DELETE FROM user_role_assignments WHERE user_id = ? AND scope_type = 'company'",
+        )
+          .bind(world.admin.userId)
+          .run();
+        const decision = {
+          ...write,
+          userId: world.admin.userId,
+          requestedBy: world.owner.userId,
+          reason: null,
+        };
+        await expect(repository[operation](decision)).rejects.toBeInstanceOf(
+          EmergencyDeletionPreconditionError,
+        );
+        expect(await state()).toEqual({ status: "pending", closed_at: null });
+      });
+    },
+  );
+
   it("#482 7-2 AC-7: 取消の対象行がなければ通知も監査も記録しない", async () => {
     const write = input();
     await expect(

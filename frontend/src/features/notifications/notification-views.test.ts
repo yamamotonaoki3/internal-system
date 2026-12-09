@@ -119,11 +119,26 @@ describe("#482 緊急削除と返信への通知", () => {
     [
       "emergency_deletion.submitted",
       "お知らせの投稿に緊急削除の申請が届きました",
+      "/emergency-deletion-requests",
     ],
-    ["emergency_deletion.cancelled", "緊急削除の申請が取り消されました"],
-  ])("#482 3-4 AC-4: %s には固定の文を出す", (kind, label) => {
+    [
+      "emergency_deletion.cancelled",
+      "緊急削除の申請が取り消されました",
+      "/emergency-deletion-requests",
+    ],
+    [
+      "emergency_deletion.approved",
+      "緊急削除の申請が承認されました",
+      "/emergency-deletion-requests?view=mine&status=approved",
+    ],
+    [
+      "emergency_deletion.rejected",
+      "緊急削除の申請が却下されました",
+      "/emergency-deletion-requests?view=mine&status=rejected",
+    ],
+  ])("#482 3-4 AC-4: %s には固定の文と移動先を出す", (kind, label, to) => {
     expect(describeNotification({ ...item(kind, null), roomId: null })).toEqual(
-      { label, to: null },
+      { label, to },
     );
   });
 

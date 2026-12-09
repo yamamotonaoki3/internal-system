@@ -807,6 +807,7 @@ describe("#192 AC-1・AC-6: セッションの取引先管理権限", () => {
     // #156（0-6 AC-1）：監査ログの閲覧の権限 perm.audit_log.view が加わる（並びは問わず、権限の組が完全に一致することを確かめる）
     // #143-b：チャンネル管理（S-39）の perm.channel.edit と、アーカイブ（S-38）の perm.channel.delete が加わる
     // #418（2-7 AC-1）：共通フォルダ管理の perm.channel.folder.manage が加わり、全体管理者は9権限
+    // #482 AC-3：緊急削除の決裁を表示する権限が加わり、全体管理者は10権限
     const { permissions } = (await response.json()) as {
       permissions: string[];
     };
@@ -822,6 +823,7 @@ describe("#192 AC-1・AC-6: セッションの取引先管理権限", () => {
         "perm.channel.edit",
         "perm.channel.delete",
         "perm.channel.folder.manage",
+        "perm.announcement.edit_delete",
       ].sort(),
     );
   });

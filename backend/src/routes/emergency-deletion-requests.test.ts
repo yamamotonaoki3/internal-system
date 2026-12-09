@@ -1,9 +1,12 @@
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  attachmentDeletion,
   cleanupAnnouncementChangeRequests,
   EMERGENCY_DELETION_TEST_REASON,
+  moderationSearchDocuments,
   seedAnnouncementChangeRequests,
+  seedModeratedAttachment,
 } from "../../test/announcement-moderation-fixtures";
 import { apiRequest } from "../../test/api-request";
 import { makeOwner } from "../../test/department-fixtures";
@@ -15,6 +18,7 @@ import {
   newSessionFor,
 } from "../../test/message-modify-fixtures";
 import { newUlid } from "../lib/ulid";
+import { encodeCursor } from "../lib/cursor";
 
 const REQUESTS = "/api/emergency-deletion-requests";
 const REASON = EMERGENCY_DELETION_TEST_REASON;
@@ -46,11 +50,11 @@ afterEach(async () => {
             ).bind(REASON, seed.owner.userId),
           ]),
       env.DB.prepare(
-        "DELETE FROM notifications WHERE user_id = ? AND kind IN ('emergency_deletion.submitted', 'emergency_deletion.cancelled')",
-      ).bind(seed.admin.userId),
+        "DELETE FROM notifications WHERE user_id IN (?, ?) AND kind IN ('emergency_deletion.submitted', 'emergency_deletion.cancelled', 'emergency_deletion.approved', 'emergency_deletion.rejected')",
+      ).bind(seed.admin.userId, seed.owner.userId),
       env.DB.prepare(
-        "DELETE FROM audit_logs WHERE actor_id = ? AND action IN ('emergency_deletion_request.create', 'emergency_deletion_request.cancel')",
-      ).bind(seed.owner.userId),
+        "DELETE FROM audit_logs WHERE actor_id IN (?, ?) AND action IN ('emergency_deletion_request.create', 'emergency_deletion_request.cancel', 'emergency_deletion_request.approve', 'emergency_deletion_request.reject')",
+      ).bind(seed.owner.userId, seed.admin.userId),
     ]);
   } finally {
     await cleanupAnnouncementChangeRequests();
@@ -75,6 +79,20 @@ function list(token: string, query = "") {
 
 function cancel(token: string, id: string) {
   return apiRequest("POST", `${REQUESTS}/${id}/cancel`, { token });
+}
+
+function decide(
+  operation: "approve" | "reject",
+  token: string | null,
+  id: string,
+  body?: unknown,
+  origin?: string,
+) {
+  return apiRequest("POST", `${REQUESTS}/${id}/${operation}`, {
+    token,
+    body,
+    ...(origin === undefined ? {} : { origin }),
+  });
 }
 
 function marks(token: string) {
@@ -483,4 +501,429 @@ describe("#482 緊急削除の申請の API", () => {
     expect(last.items.map(({ id }) => id)).toEqual(ids.slice(20));
     expect(last.nextCursor).toBeNull();
   });
+});
+
+describe("#482 緊急削除の決裁と本人用の一覧", () => {
+  it.each(["author", "admin"] as const)(
+    "#482 AC-2: 承認と %s の削除が競合しても確定するのは一方だけ",
+    async (actor) => {
+      const id = await createPending();
+      const token = await newSessionFor(seed.admin.userId, 0);
+      const authorToken =
+        actor === "author" ? await newSessionFor(seed.author.userId, 0) : null;
+      const approval = decide("approve", token, id);
+      const deletion =
+        actor === "author"
+          ? deleteMessage(postId, authorToken)
+          : apiRequest("DELETE", `/api/messages/${postId}`, {
+              token,
+              body: { reason: "[UNIT_TEST_482] 直接削除の理由" },
+            });
+      const [approved, removed] = await Promise.all([approval, deletion]);
+      expect([approved.status, removed.status]).toEqual(
+        approved.ok ? [200, 409] : [409, 204],
+      );
+      const saved = await env.DB.prepare(
+        "SELECT status FROM emergency_deletion_requests WHERE id = ?",
+      )
+        .bind(id)
+        .first();
+      expect(saved).toEqual({ status: approved.ok ? "approved" : "void" });
+      const message = await env.DB.prepare(
+        "SELECT deleted_by FROM messages WHERE id = ?",
+      )
+        .bind(postId)
+        .first();
+      expect(message).toEqual({
+        deleted_by:
+          approved.ok || actor === "admin"
+            ? seed.admin.userId
+            : seed.author.userId,
+      });
+      const result = await env.DB.prepare(
+        "SELECT COUNT(*) AS count FROM notifications WHERE user_id = ? AND kind = 'emergency_deletion.approved'",
+      )
+        .bind(seed.owner.userId)
+        .first("count");
+      expect(result).toBe(approved.ok ? 1 : 0);
+    },
+  );
+
+  it("#482 AC-2: 決裁の一覧は今の全体管理者だけに返し、本人用は本人に絞る", async () => {
+    const id = await createPending();
+    const review = await list(seed.admin.token, "?scope=review");
+    expect(review.status).toBe(200);
+    expect(await review.json()).toMatchObject({
+      scope: "review",
+      items: [{ id, reason: REASON, decidedBy: null }],
+    });
+    for (const token of [
+      seed.owner.token,
+      seed.author.token,
+      seed.reader.token,
+    ]) {
+      for (const status of ["pending", "cancelled"]) {
+        const denied = await list(token, `?scope=review&status=${status}`);
+        expect(denied.status).toBe(403);
+        expect(await denied.json()).toMatchObject({ code: "FORBIDDEN" });
+      }
+    }
+    expect(await (await list(seed.admin.token, "?scope=mine")).json()).toEqual({
+      scope: "mine",
+      items: [],
+      nextCursor: null,
+    });
+    await env.DB.prepare(
+      "DELETE FROM user_role_assignments WHERE user_id = ? AND scope_type = 'department'",
+    )
+      .bind(seed.owner.userId)
+      .run();
+    expect(
+      await (await list(seed.owner.token, "?scope=mine")).json(),
+    ).toMatchObject({ scope: "mine", items: [{ id }] });
+  });
+
+  it("#482 AC-2: 決裁用の拒否を申請の情報を含めずに監査する", async () => {
+    await createPending();
+    const lines: string[] = [];
+    const log = vi.spyOn(console, "log").mockImplementation((value) => {
+      lines.push(String(value));
+    });
+    try {
+      const response = await list(seed.owner.token, "?scope=review");
+      expect(await response.json()).toMatchObject({
+        code: "FORBIDDEN",
+        message: "緊急削除の申請を決裁する権限がありません",
+      });
+      expect(failureAuditLines(lines)).toEqual([
+        expect.objectContaining({
+          body: "emergency_deletion_request.review",
+          user_id: seed.owner.userId,
+          attributes: expect.objectContaining({
+            result: "failure",
+            target: "company",
+            reason: "not_global_admin",
+          }),
+        }),
+      ]);
+      expect(lines.join("\n")).not.toContain(REASON);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("#482 AC-2: 未指定の応答を保ち、scope と messageId の併用を拒否する", async () => {
+    const legacy = await list(seed.admin.token);
+    expect(await legacy.json()).toEqual({ items: [], nextCursor: null });
+    for (const query of ["?scope=default", `?scope=mine&messageId=${postId}`]) {
+      const invalid = await list(seed.owner.token, query);
+      expect(invalid.status).toBe(422);
+      expect(await invalid.json()).toMatchObject({ fields: ["scope"] });
+    }
+    const cursor = encodeCursor({ v: "test_482_not_a_date", id: newUlid() });
+    const invalid = await list(
+      seed.owner.token,
+      `?scope=mine&cursor=${cursor}`,
+    );
+    expect(invalid.status).toBe(422);
+    expect(await invalid.json()).toMatchObject({ fields: ["cursor"] });
+  });
+
+  it.each(["deleted", "archived", "inactive", "normal"] as const)(
+    "#482 AC-2: 承認前に投稿と部屋の状態を再認証より先に確認する（%s）",
+    async (condition) => {
+      const id = await createPending();
+      const date = new Date().toISOString();
+      if (condition === "deleted") {
+        await env.DB.prepare(
+          "UPDATE messages SET deleted_at = ?, deleted_by = ? WHERE id = ?",
+        )
+          .bind(date, seed.author.userId, postId)
+          .run();
+      } else if (condition === "archived") {
+        await env.DB.prepare(
+          "UPDATE channels SET deleted_at = ? WHERE room_id = ?",
+        )
+          .bind(date, seed.department.announcementChannelId)
+          .run();
+      } else if (condition === "inactive") {
+        await env.DB.prepare(
+          "UPDATE departments SET is_active = 0 WHERE id = ?",
+        )
+          .bind(seed.department.id)
+          .run();
+      } else {
+        await env.DB.prepare(
+          "UPDATE channels SET purpose = 'normal' WHERE room_id = ?",
+        )
+          .bind(seed.department.announcementChannelId)
+          .run();
+      }
+      const result = await decide("approve", seed.admin.token, id);
+      expect(result.status).toBe(409);
+      expect(await result.json()).toMatchObject({
+        code: "CONFLICT",
+        message:
+          condition === "deleted"
+            ? "投稿がすでに削除されているため承認できません"
+            : "このチャンネルの投稿は承認できません",
+      });
+      const token = await newSessionFor(seed.admin.userId, 0);
+      expect((await decide("reject", token, id, {})).status).toBe(200);
+    },
+  );
+
+  it.each(["approve", "reject"] as const)(
+    "#482 AC-2: %s は入力と全体管理者の資格を確認し、再認証を最後に求める",
+    async (operation) => {
+      const id = await createPending();
+      const body = operation === "reject" ? {} : undefined;
+      expect((await decide(operation, null, id, body)).status).toBe(401);
+      const otherOrigin = await decide(
+        operation,
+        seed.admin.token,
+        id,
+        body,
+        "https://example.com",
+      );
+      expect(otherOrigin.status).toBe(403);
+      expect(await otherOrigin.json()).toMatchObject({
+        code: "FORBIDDEN_ORIGIN",
+      });
+      const missingId = newUlid();
+      for (const token of [seed.owner.token, seed.reader.token]) {
+        for (const candidate of [id, missingId]) {
+          const denied = await decide(operation, token, candidate, body);
+          expect(denied.status).toBe(403);
+          expect(await denied.json()).toMatchObject({ code: "FORBIDDEN" });
+        }
+      }
+      for (const candidate of [missingId, "異なる形式"]) {
+        const missing = await decide(
+          operation,
+          seed.admin.token,
+          encodeURIComponent(candidate),
+          body,
+        );
+        expect(missing.status).toBe(404);
+      }
+      const reauth = await decide(operation, seed.admin.token, id, body);
+      expect(reauth.status).toBe(403);
+      expect(await reauth.json()).toMatchObject({ code: "REAUTH_REQUIRED" });
+      expect(await (await list(seed.owner.token)).json()).toMatchObject({
+        items: [{ id, status: "pending" }],
+      });
+      expect((await cancel(seed.owner.token, id)).status).toBe(200);
+      expect((await decide(operation, seed.admin.token, id, body)).status).toBe(
+        409,
+      );
+    },
+  );
+
+  it.each([
+    [undefined, []],
+    [{ reason: "字".repeat(501) }, ["reason"]],
+    [{ reason: "\0" }, ["reason"]],
+    [{ reason: 5 }, ["reason"]],
+    [{ extraneous: true }, ["reason"]],
+  ])(
+    "#482 7-2 AC-7: 不正な却下の本文は認可や存在の判定より先に拒否する（%#）",
+    async (body, fields) => {
+      const response = await decide(
+        "reject",
+        seed.owner.token,
+        newUlid(),
+        body,
+      );
+      expect(response.status).toBe(422);
+      expect(await response.json()).toMatchObject({
+        code: "VALIDATION_ERROR",
+        fields,
+      });
+    },
+  );
+
+  it.each([undefined, "   ", "字".repeat(500)])(
+    "#482 7-2 AC-7: 却下理由を本人に返す（%#）",
+    async (reason) => {
+      const reply = await insertMessage({
+        roomId: seed.department.announcementChannelId,
+        senderId: seed.author.userId,
+        parentMessageId: postId,
+        body: BODY,
+      });
+      const id = await createPending(reply);
+      const token = await newSessionFor(seed.admin.userId, 0);
+      const response = await decide(
+        "reject",
+        token,
+        id,
+        reason === undefined ? {} : { reason },
+      );
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        id,
+        status: "rejected",
+        decidedBy: seed.admin.userId,
+        decidedAt: expect.any(String),
+      });
+      const page = await list(seed.owner.token, "?scope=mine&status=rejected");
+      expect(await page.json()).toMatchObject({
+        scope: "mine",
+        items: [
+          {
+            id,
+            reason: REASON,
+            rejectReason: reason?.trim() || null,
+            decidedBy: { id: seed.admin.userId },
+            decidedAt: expect.any(String),
+            message: { parentMessageId: postId },
+          },
+        ],
+      });
+      const notifications = await apiRequest("GET", "/api/me/notifications", {
+        token: seed.owner.token,
+      });
+      const { items } = await notifications.json<{ items: { id: string }[] }>();
+      expect(items).toEqual([
+        expect.objectContaining({
+          kind: "emergency_deletion.rejected",
+          roomId: null,
+          messageId: null,
+          targetId: null,
+        }),
+      ]);
+      const read = await apiRequest(
+        "POST",
+        `/api/me/notifications/${items[0]?.id}/read`,
+        { token: seed.owner.token },
+      );
+      expect(await read.json()).toMatchObject({
+        roomId: null,
+        messageId: null,
+        targetId: null,
+      });
+      const audit = await env.DB.prepare(
+        "SELECT detail FROM audit_logs WHERE action = 'emergency_deletion_request.reject' AND target_id = ?",
+      )
+        .bind(reply)
+        .first<{ detail: string }>();
+      expect(JSON.parse(audit?.detail ?? "null")).toEqual({
+        roomId: seed.department.announcementChannelId,
+        requestId: id,
+      });
+    },
+  );
+
+  it("#482 7-2 AC-7: 承認で投稿・添付・索引・通知・監査をまとめて確定する", async () => {
+    const { messageId, attachmentId } = await seedModeratedAttachment(
+      seed.department.announcementChannelId,
+      seed.author.userId,
+    );
+    expect(await moderationSearchDocuments(messageId)).not.toHaveLength(0);
+    const changeId = newUlid();
+    await env.DB.prepare(
+      "INSERT INTO message_change_requests (id, message_id, requested_by, kind, status, created_at) VALUES (?, ?, ?, 'delete', 'pending', ?)",
+    )
+      .bind(changeId, messageId, seed.owner.userId, new Date().toISOString())
+      .run();
+    const id = await createPending(messageId);
+    const token = await newSessionFor(seed.admin.userId, 0);
+    // 後始末だけを失敗させ、承認で付けた削除の印が残ることを確かめる。
+    await env.DB.prepare(
+      "CREATE TRIGGER test_482_attachment_purge BEFORE DELETE ON message_attachments BEGIN SELECT RAISE(ABORT, 'test_482_attachment_purge'); END",
+    ).run();
+    const errors: unknown[] = [];
+    const log = vi.spyOn(console, "error").mockImplementation((line) => {
+      errors.push(line);
+    });
+    const response = await decide("approve", token, id).finally(async () => {
+      log.mockRestore();
+      await env.DB.prepare("DROP TRIGGER test_482_attachment_purge").run();
+    });
+    expect(errors).toEqual([
+      expect.stringContaining("メッセージの添付の後始末に失敗した"),
+    ]);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      id,
+      status: "approved",
+      decidedBy: seed.admin.userId,
+      decidedAt: expect.any(String),
+    });
+    const page = await list(seed.owner.token, "?scope=mine&status=approved");
+    expect(await page.json()).toMatchObject({
+      scope: "mine",
+      items: [{ id, message: { id: messageId, deleted: true, body: null } }],
+    });
+    expect(await attachmentDeletion(attachmentId)).toMatchObject({
+      deleted_at: expect.any(String),
+      deleted_by: seed.admin.userId,
+    });
+    expect(await moderationSearchDocuments(messageId)).toEqual([]);
+    const message = await env.DB.prepare(
+      "SELECT deleted_by FROM messages WHERE id = ?",
+    )
+      .bind(messageId)
+      .first();
+    expect(message).toEqual({ deleted_by: seed.admin.userId });
+    const notifications = await apiRequest("GET", "/api/me/notifications", {
+      token: seed.owner.token,
+    });
+    expect(await notifications.json()).toMatchObject({
+      items: [
+        {
+          kind: "emergency_deletion.approved",
+          roomId: null,
+          messageId: null,
+          targetId: null,
+        },
+      ],
+    });
+    const audit = await env.DB.prepare(
+      "SELECT detail FROM audit_logs WHERE action = 'emergency_deletion_request.approve' AND target_id = ?",
+    )
+      .bind(messageId)
+      .first<{ detail: string }>();
+    expect(JSON.parse(audit?.detail ?? "null")).toEqual({
+      roomId: seed.department.announcementChannelId,
+      requestId: id,
+      resolvedRequestIds: changeId,
+    });
+    expect(
+      await env.DB.prepare(
+        "SELECT status FROM message_change_requests WHERE id = ?",
+      )
+        .bind(changeId)
+        .first(),
+    ).toEqual({ status: "resolved" });
+  });
+
+  it.each(["approve", "reject", "cancel"] as const)(
+    "#482 AC-2: 承認と %s が競合しても一方だけを確定する",
+    async (other) => {
+      const id = await createPending();
+      const token = await newSessionFor(seed.admin.userId, 0);
+      const responses = await Promise.all([
+        decide("approve", token, id),
+        other === "cancel"
+          ? cancel(seed.owner.token, id)
+          : decide(other, token, id, other === "reject" ? {} : undefined),
+      ]);
+      expect(responses.map(({ status }) => status).sort()).toEqual([200, 409]);
+      const current = await env.DB.prepare(
+        "SELECT status FROM emergency_deletion_requests WHERE id = ?",
+      )
+        .bind(id)
+        .first();
+      expect(current).toEqual({
+        status:
+          responses[0].ok || other === "approve"
+            ? "approved"
+            : other === "reject"
+              ? "rejected"
+              : "cancelled",
+      });
+    },
+  );
 });

@@ -1454,6 +1454,89 @@ it("#420 2-8 AC-4: S-33 の利用者が替わると他人の名前と登録を�
   }
 });
 
+it.each(["review", "mine"] as const)(
+  "#482 AC-2: %s の取得済みの申請を利用者の切り替えと同時に破棄する",
+  async (scope) => {
+    const world = respondWorld(USER_A);
+    const reason = "[UNIT_TEST_482] 切り替え前の申請理由";
+    const rejectReason = "[UNIT_TEST_482] 切り替え前の却下理由";
+    const createdAt = "2026-12-09T00:00:00.000Z";
+    const gate = deferred();
+    server.use(
+      http.get("/api/auth/session", () => {
+        const user = world.user;
+        if (user === null) return unauthenticated();
+        return HttpResponse.json({
+          ...sessionOf(user),
+          permissions:
+            user === USER_A && scope === "review"
+              ? ["perm.announcement.edit_delete"]
+              : [],
+        });
+      }),
+      http.get("/api/emergency-deletion-requests", async ({ request }) => {
+        const requestedScope = new URL(request.url).searchParams.get("scope");
+        if (world.user !== USER_A) {
+          await gate.promise;
+          return HttpResponse.json({
+            scope: requestedScope,
+            items: [],
+            nextCursor: null,
+          });
+        }
+        return HttpResponse.json({
+          scope: requestedScope,
+          nextCursor: null,
+          items: [
+            {
+              id: "test_482_request_a",
+              status: "rejected",
+              reason,
+              rejectReason,
+              requestedBy: USER_A,
+              decidedBy: USER_A,
+              decidedAt: createdAt,
+              createdAt,
+              message: {
+                id: PARENT_ID,
+                channelId: CHANNEL_ID,
+                channelName: "[UNIT_TEST_482] お知らせ",
+                parentMessageId: null,
+                author: USER_A,
+                body: "[UNIT_TEST_482] 投稿",
+                deleted: false,
+              },
+            },
+          ],
+        });
+      }),
+    );
+    const app = renderUserSwitchApp(
+      `/emergency-deletion-requests?status=rejected${scope === "mine" ? "&view=mine" : ""}`,
+      { needles: [reason, rejectReason] },
+    );
+    try {
+      await screen.findByText(rejectReason);
+      const previous = app.client.getQueryCache().findAll({
+        predicate: (query) => query.queryKey.includes(scope),
+      })[0]?.queryKey;
+      if (previous === undefined)
+        throw new Error("切り替え前の申請一覧がありません");
+      app.watch.arm();
+      await switchToB(app, world, "direct", gate);
+      gate.release();
+      await screen.findByText("該当する申請はありません");
+      expect(app.watch.hits).toEqual([]);
+      expect(
+        app.client.getQueryCache().findAll({ queryKey: previous, exact: true }),
+      ).toHaveLength(0);
+    } finally {
+      gate.release();
+      await app.client.cancelQueries();
+    }
+  },
+);
+
 it("#430 AC-1: T-21 利用者切り替え後、参加中の一覧が出た確定から新しい自部署のリンクが1件あり、前の利用者の行は出ない", async () => {
   stubs.setDesktop(true);
   const world = respondWorld(USER_A);

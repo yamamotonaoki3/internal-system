@@ -167,6 +167,8 @@ const LENGTH_ONLY_PATH_PARAMETERS = new Set([
   "/api/messages/{messageId}/change-requests|messageId",
   "/api/messages/{messageId}/emergency-deletion-requests|messageId",
   "/api/emergency-deletion-requests/{requestId}/cancel|requestId",
+  "/api/emergency-deletion-requests/{requestId}/approve|requestId",
+  "/api/emergency-deletion-requests/{requestId}/reject|requestId",
   "/api/me/notifications/{notificationId}/read|notificationId",
   "/api/case-requests/{requestId}/withdraw|requestId",
   "/api/case-requests/{requestId}/approve|requestId",
@@ -1853,8 +1855,8 @@ describe("#298 AC-9 API の仕様書：利用者の食い違い（SESSION_USER_M
     ).toContain("X-Expected-User-Id");
   });
 
-  it("#298 AC-9・#418 2-7 AC-1・#420 2-8 AC-4・#221 AC-1・#141 AC-6・#127 AC-1・#481 AC-1・#482 AC-1: 全139操作に 409 があり、SESSION_USER_MISMATCH を説明している", () => {
-    expect(operations).toHaveLength(139);
+  it("#298 AC-9・#418 2-7 AC-1・#420 2-8 AC-4・#221 AC-1・#141 AC-6・#127 AC-1・#481 AC-1・#482 AC-2: 全141操作に 409 があり、SESSION_USER_MISMATCH を説明している", () => {
+    expect(operations).toHaveLength(141);
     const missing = operations
       .filter(({ name }) => !text409(name).includes("SESSION_USER_MISMATCH"))
       .map(({ name }) => name);

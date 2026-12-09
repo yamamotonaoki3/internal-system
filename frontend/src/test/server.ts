@@ -32,9 +32,14 @@ export const server = setupServer(
   http.get("/api/rooms/:roomId/change-request-marks", () =>
     HttpResponse.json({ items: [], nextCursor: null }),
   ),
-  http.get("/api/emergency-deletion-requests", () =>
-    HttpResponse.json({ items: [], nextCursor: null }),
-  ),
+  http.get("/api/emergency-deletion-requests", ({ request }) => {
+    const scope = new URL(request.url).searchParams.get("scope");
+    return HttpResponse.json({
+      items: [],
+      nextCursor: null,
+      ...(scope === null ? {} : { scope }),
+    });
+  }),
   // #136：サイドバーの DM の欄（DmSection）が DM の一覧（GET /api/dms）を取るため、枠を描画する全テストで空を既定の応答にする。
   // 個別のテストは test/dm-handlers.ts の respondDms で上書きする。
   http.get("/api/dms", () =>

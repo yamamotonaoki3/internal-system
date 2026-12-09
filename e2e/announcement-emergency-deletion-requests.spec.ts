@@ -134,14 +134,25 @@ test("#482 7-2 AC-7・3-4 AC-4: 返信の申請・取消と通知、一般の閲
     })
     .first();
   await expect(submitted).toBeVisible();
-  await submitted.getByRole("button", { name: "既読にする" }).click();
+  await expect(submitted.getByText("未読", { exact: true })).toBeVisible();
+  await submitted
+    .getByRole("button", { name: /お知らせの投稿に緊急削除の申請が届きました/ })
+    .click();
+  await expect(page).toHaveURL(/\/emergency-deletion-requests$/);
+  await page.goBack();
   await expect(page).toHaveURL(/\/notifications$/);
-  await expect(
-    submitted.getByRole("button", { name: "既読にする" }),
-  ).toHaveCount(0);
-  await expect(
-    notifications.getByText("緊急削除の申請が取り消されました"),
-  ).toBeVisible();
+  await expect(submitted.getByText("未読", { exact: true })).toHaveCount(0);
+  const cancelled = notifications
+    .getByRole("listitem")
+    .filter({ hasText: "緊急削除の申請が取り消されました" });
+  await expect(cancelled.getByText("未読", { exact: true })).toBeVisible();
+  await cancelled
+    .getByRole("button", { name: /緊急削除の申請が取り消されました/ })
+    .click();
+  await expect(page).toHaveURL(/\/emergency-deletion-requests$/);
+  await page.goBack();
+  await expect(page).toHaveURL(/\/notifications$/);
+  await expect(cancelled.getByText("未読", { exact: true })).toHaveCount(0);
   await logout(page, "admin");
 
   await login(page, "reader");
