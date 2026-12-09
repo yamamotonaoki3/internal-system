@@ -11773,6 +11773,10 @@
             "type": "boolean",
             "description": "案件専用チャンネルか（#148）。画面は真のとき、案件の画面（/cases/{caseId}）へ移る"
           },
+          "isAnnouncement": {
+            "type": "boolean",
+            "description": "お知らせ専用チャンネルか。閲覧者の役割にかかわらず返す表示用の値で、依頼の印の取得失敗を知らせるときに使う。項目がない応答では種別不明として扱う"
+          },
           "caseId": {
             "type": [
               "string",

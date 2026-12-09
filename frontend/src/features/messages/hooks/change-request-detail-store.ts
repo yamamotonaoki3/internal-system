@@ -1,6 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
 import type { ChangeRequestKind } from "../../../../../shared/announcement-rules";
-import type { fetchChangeRequests } from "../api/change-request-api";
 import { changeRequestKeys } from "../api/query-keys";
 
 export type ChangeRequestSurface = "room" | `thread:${string}`;
@@ -10,8 +9,6 @@ export type DetailOpen = {
   surface: ChangeRequestSurface;
   messageId: string;
   openedSeq: number;
-  kinds: readonly ChangeRequestKind[];
-  marksUpdateCount: number;
   key: ReturnType<typeof changeRequestKeys.detailOpen>;
 };
 
@@ -119,8 +116,6 @@ export class ChangeRequestDetailStore {
       surface,
       messageId,
       openedSeq: this.sequence,
-      kinds,
-      marksUpdateCount: marks.dataUpdateCount,
       key: changeRequestKeys.detailOpen(this.roomId, messageId, id),
     });
     this.publish();
@@ -172,34 +167,14 @@ export class ChangeRequestDetailStore {
     else this.publish();
   }
 
-  private matchesMarks(open: DetailOpen, marks: Marks | undefined): boolean {
-    const kinds = marks?.get(open.messageId);
-    const items = this.client.getQueryData<
-      Awaited<ReturnType<typeof fetchChangeRequests>>
-    >(open.key);
-    return (
-      kinds !== undefined &&
-      open.kinds.every((kind) => kinds.includes(kind)) &&
-      (items?.every(({ kind }) => kinds.includes(kind)) ?? true)
-    );
-  }
-
-  checkLoadedDetail(id: number): void {
+  confirmDetailLoaded(id: number): void {
     const open = this.opens.get(id);
-    if (open === undefined) return;
-    const marks = this.client.getQueryState<Marks>(
-      changeRequestKeys.marks(this.roomId),
-    );
     if (
-      marks?.status !== "success" ||
-      (marks.dataUpdateCount !== open.marksUpdateCount &&
-        !this.matchesMarks(open, marks.data))
+      open !== undefined &&
+      this.expireWhere(
+        (previous) => previous.messageId === open.messageId && previous.id < id,
+      )
     )
-      this.close(id);
-  }
-
-  hideMissingMarks(marks: Marks | undefined): void {
-    if (this.expireWhere((open) => !this.matchesMarks(open, marks)))
       this.publish();
   }
 
@@ -223,9 +198,11 @@ export class ChangeRequestDetailStore {
   }
 
   expireDeletedTarget(roomId: string, messageId: string): void {
-    if (this.roomId !== roomId) return;
-    this.expireWhere((open) => open.messageId === messageId);
-    this.publish();
+    if (
+      this.roomId === roomId &&
+      this.expireWhere((open) => open.messageId === messageId)
+    )
+      this.publish();
   }
 
   disposeAll(): void {

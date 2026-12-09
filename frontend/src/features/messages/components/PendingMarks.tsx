@@ -33,7 +33,6 @@ function Marks({
   useLayoutEffect(() => {
     if (deleted) store.confirmDeleted(id);
   }, [deleted, id, store]);
-  if (kinds.length === 0) return null;
   const text = kinds.map((kind) => labels[kind]).join("、");
   if (deleted || !store.canOpen(id)) return <p className="text-sm">{text}</p>;
   const open = store.current(surface, id);
@@ -63,12 +62,15 @@ export function PendingMarks({
 }) {
   const room = useRoomChangeRequestContext();
   const surface = useContext(ChangeRequestSurfaceContext);
-  return room === null ? null : (
+  if (room === null) return null;
+  const kinds = room.kindsOf(message.id);
+  if (kinds.length === 0) return null;
+  return (
     <Marks
       store={room.store}
       surface={surface}
       message={message}
-      kinds={room.kindsOf(message.id)}
+      kinds={kinds}
     />
   );
 }

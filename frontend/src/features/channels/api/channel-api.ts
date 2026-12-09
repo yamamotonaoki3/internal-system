@@ -32,6 +32,7 @@ const channelDetailSchema = z
     // 部署が無効で、読み取り専用か。真のあいだは、自分の投稿の編集・削除もできない
     readOnly: z.boolean(),
     moderation: z.enum(["admin", "owner"]).nullable(),
+    isAnnouncement: z.boolean().optional(),
     // 管理の操作（#143）が送る版
     version: z.number().int(),
     // 閲覧者に出してよい管理の操作（表示用。判定はサーバーが毎回行う）

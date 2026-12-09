@@ -14,6 +14,7 @@ import { messageKeys } from "../api/query-keys";
 import { isApiError } from "../describe-error";
 import { mergeMessages } from "../merge-messages";
 import { captureSession, isSameSession } from "./replace-message-reactions";
+import { useRoomChangeRequestContext } from "./useRoomChangeRequests";
 import type { ThreadRepliesData } from "./useThreadReplies";
 
 const LOAD_FAILURE =
@@ -36,12 +37,14 @@ async function handleReadFailure(
   queryClient: QueryClient,
   filter: { queryKey: ReturnType<typeof messageKeys.thread>; exact: boolean },
   isCurrent: () => boolean,
+  onDenied: () => void,
 ): Promise<false> {
   if (!isCurrent()) return false;
   if (isApiError(cause)) {
     if (cause.status === 401 || cause.code === "SESSION_USER_MISMATCH")
       return false;
     if (cause.status === 403 || cause.status === 404) {
+      onDenied();
       // 通常の取得にも拒否が届くようにし、案件の参加資格の確かめを共通の経路に任せる。
       await queryClient.refetchQueries({ ...filter, type: "active" });
       const thread = queryClient.getQueryState(filter.queryKey);
@@ -59,6 +62,7 @@ export function useLoadOlderReplies(parentMessageId: string): {
   errorMessage: string | undefined;
 } {
   const queryClient = useQueryClient();
+  const detailStore = useRoomChangeRequestContext()?.store;
   const active = useRef<{
     controller: AbortController;
     promise: Promise<boolean>;
@@ -93,7 +97,9 @@ export function useLoadOlderReplies(parentMessageId: string): {
       try {
         page = await fetchOlderReplies(parentMessageId, cursor, { signal });
       } catch (cause) {
-        return handleReadFailure(cause, queryClient, filter, isCurrent);
+        return handleReadFailure(cause, queryClient, filter, isCurrent, () =>
+          detailStore?.expireSurface(`thread:${parentMessageId}`),
+        );
       }
       if (!isCurrent()) return false;
 

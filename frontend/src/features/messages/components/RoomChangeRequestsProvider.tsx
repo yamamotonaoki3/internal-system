@@ -6,22 +6,14 @@ import {
 } from "@tanstack/react-query";
 import { useLayoutEffect, useMemo, type ReactNode } from "react";
 import { changeRequestKeys, messageKeys } from "../api/query-keys";
-import { isApiError } from "../describe-error";
-import {
-  ChangeRequestDetailStore,
-  type Marks,
-} from "../hooks/change-request-detail-store";
+import { ChangeRequestDetailStore } from "../hooks/change-request-detail-store";
 import { refreshChangeRequestMarks } from "../hooks/refresh-change-request-marks";
 import {
+  deniedStatus,
   RoomChangeRequestsContext,
+  useRoomChangeRequestContext,
   useRoomChangeRequests,
 } from "../hooks/useRoomChangeRequests";
-
-function deniedStatus(error: unknown): 403 | 404 | undefined {
-  return isApiError(error) && (error.status === 403 || error.status === 404)
-    ? error.status
-    : undefined;
-}
 
 function keyMatches(key: QueryKey, expected: QueryKey) {
   return (
@@ -51,7 +43,7 @@ function updateOpenDetail(
   if (event.type !== "updated") return true;
   const current = client.getQueryCache().find({ queryKey: key, exact: true });
   if (current !== event.query) return true;
-  if (event.action.type === "success") store.checkLoadedDetail(openId);
+  if (event.action.type === "success") store.confirmDetailLoaded(openId);
   if (event.action.type === "error") {
     const status = deniedStatus(event.action.error);
     if (status !== undefined) {
@@ -80,6 +72,8 @@ export function RoomChangeRequestsProvider({
     [client, roomId, selfId],
   );
   const marks = useRoomChangeRequests(roomId, selfId !== undefined);
+  // 投稿行が表示される前でも、案内のエラー状態に加えて要約の更新を購読する。
+  const { status, data } = marks;
 
   useLayoutEffect(() => {
     const stopTracking = store.trackDeletions();
@@ -104,9 +98,9 @@ export function RoomChangeRequestsProvider({
       if (event.type !== "updated") return;
       const { query, action } = event;
       if (keyMatches(query.queryKey, marksKey)) {
-        if (action.type === "success")
-          store.hideMissingMarks(client.getQueryData<Marks>(marksKey));
-        if (action.type === "error") store.hideMissingMarks(undefined);
+        // 同じ種類で再依頼されることがあるため、要約の更新で古い理由を捨てる。
+        if (action.type === "success" || action.type === "error")
+          store.disposeAll();
         return;
       }
       if (keyMatches(query.queryKey, roomKey)) {
@@ -139,12 +133,22 @@ export function RoomChangeRequestsProvider({
         store,
         marks,
         kindsOf: (messageId) =>
-          selfId !== undefined && marks.status === "success"
-            ? (marks.data.get(messageId) ?? [])
+          selfId !== undefined && status === "success"
+            ? (data.get(messageId) ?? [])
             : [],
       }}
     >
       {children}
     </RoomChangeRequestsContext>
+  );
+}
+
+export function ChangeRequestMarksNotice() {
+  const room = useRoomChangeRequestContext();
+  if (room?.marks.isError !== true) return null;
+  return (
+    <p role="status" className="mb-2 text-sm text-text-muted">
+      依頼の印を確かめられませんでした
+    </p>
   );
 }

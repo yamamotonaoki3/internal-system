@@ -3,6 +3,7 @@ import { createContext, useContext } from "react";
 import type { ChangeRequestKind } from "../../../../../shared/announcement-rules";
 import { fetchRoomChangeRequestMarks } from "../api/change-request-api";
 import { changeRequestKeys } from "../api/query-keys";
+import { isApiError } from "../describe-error";
 import type {
   ChangeRequestDetailStore,
   ChangeRequestSurface,
@@ -33,6 +34,12 @@ async function readAllMarks(
   return grouped;
 }
 
+export function deniedStatus(error: unknown): 403 | 404 | undefined {
+  return isApiError(error) && (error.status === 403 || error.status === 404)
+    ? error.status
+    : undefined;
+}
+
 export function useRoomChangeRequests(roomId: string, enabled: boolean) {
   return useQuery({
     queryKey: changeRequestKeys.marks(roomId),
@@ -40,8 +47,10 @@ export function useRoomChangeRequests(roomId: string, enabled: boolean) {
     queryFn: ({ signal }) => readAllMarks(roomId, signal),
     staleTime: 0,
     retry: false,
-    refetchInterval: (query) =>
-      (query.state.data?.size ?? 0) > 0 ? 30_000 : false,
+    refetchInterval: ({ state }) =>
+      deniedStatus(state.error) === undefined && (state.data?.size ?? 0) > 0
+        ? 30_000
+        : false,
   });
 }
 

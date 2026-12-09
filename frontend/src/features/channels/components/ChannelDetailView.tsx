@@ -10,6 +10,7 @@ import { useSession, useSignedInUserId } from "../../auth";
 import { StartDmButton } from "../../dms";
 import {
   AnnouncementModerationProvider,
+  ChangeRequestMarksNotice,
   RoomChangeRequestsProvider,
   RoomMessages,
 } from "../../messages";
@@ -54,6 +55,8 @@ export function ChannelDetailView({ channelId }: { channelId: string }) {
     return <Navigate replace to={`/cases/${data.caseId}${location.search}`} />;
   const canModerate = data.moderation !== null && !data.readOnly;
   const scopeKey = `${data.roomId}:${moderationSelfId ?? "anonymous"}`;
+  const marksNotice =
+    data.isAnnouncement === true ? <ChangeRequestMarksNotice /> : null;
   return (
     <RoomChangeRequestsProvider
       roomId={data.roomId}
@@ -67,7 +70,15 @@ export function ChannelDetailView({ channelId }: { channelId: string }) {
         role={data.moderation}
       >
         {({ notice, dialog }) => (
-          <ThreadLayout roomId={data.roomId} threadNotice={notice}>
+          <ThreadLayout
+            roomId={data.roomId}
+            threadNotice={
+              <>
+                {notice}
+                {marksNotice}
+              </>
+            }
+          >
             <section className="mx-auto w-full min-w-0 max-w-3xl flex-1 rounded-lg bg-surface p-4 md:p-6">
               <div className="mb-2 flex flex-wrap items-start justify-between gap-2">
                 <h1 className="text-2xl font-bold">{data.name}</h1>
@@ -88,7 +99,12 @@ export function ChannelDetailView({ channelId }: { channelId: string }) {
                   />
                 </div>
               </div>
-              {thread.parentMessageId === null && notice}
+              {thread.parentMessageId === null && (
+                <>
+                  {notice}
+                  {marksNotice}
+                </>
+              )}
               {dialog}
               <p className="mb-4 text-sm text-text-muted">
                 {data.visibility === "private"
