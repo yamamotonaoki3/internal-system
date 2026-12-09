@@ -5132,8 +5132,20 @@
       "get": {
         "operationId": "listEmergencyDeletionRequests",
         "summary": "閲覧できる緊急削除の申請を取得する",
-        "description": "閲覧できる部屋を対象に、全体管理者には全件、ほかの利用者には本人の申請だけを返す。作成日時と申請IDの降順。削除済みの投稿本文は返さない。",
+        "description": "閲覧できる部屋が対象。review は会社の範囲の全体管理者だけが全件を取得でき、mine は現在の役割を問わず本人の申請だけを取得できる。scope を省略すると、全体管理者には全件、ほかの利用者には本人の申請だけを返す。作成日時と申請IDの降順。削除済みの投稿本文は返さない。",
         "parameters": [
+          {
+            "name": "scope",
+            "in": "query",
+            "description": "決裁用は review、本人用は mine。messageId と併用すると 422。応答の scope は指定したときだけ返す。",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "review",
+                "mine"
+              ]
+            }
+          },
           {
             "name": "status",
             "in": "query",
@@ -5198,6 +5210,14 @@
                     "nextCursor"
                   ],
                   "properties": {
+                    "scope": {
+                      "type": "string",
+                      "description": "要求で scope を指定したときだけ返す。",
+                      "enum": [
+                        "review",
+                        "mine"
+                      ]
+                    },
                     "items": {
                       "type": "array",
                       "items": {
@@ -5372,6 +5392,9 @@
           "401": {
             "$ref": "#/components/responses/Unauthenticated"
           },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "409": {
             "$ref": "#/components/responses/SessionUserMismatch"
           },
@@ -5459,6 +5482,227 @@
           },
           "409": {
             "description": "処理済みまたは確定直前の状態の変更（CONFLICT）。画面とCookieの利用者が異なる場合は SESSION_USER_MISMATCH",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          }
+        }
+      }
+    },
+    "/api/emergency-deletion-requests/{requestId}/approve": {
+      "post": {
+        "operationId": "approveEmergencyDeletionRequest",
+        "summary": "緊急削除の申請を承認する",
+        "description": "会社の範囲の全体管理者だけが、再認証して承認する。投稿と添付の削除の印、未処理の依頼の解決、通知、監査、索引の除去を同じバッチで確定する。",
+        "parameters": [
+          {
+            "name": "requestId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "申請を承認した",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "id",
+                    "status",
+                    "decidedBy",
+                    "decidedAt"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "approved"
+                      ]
+                    },
+                    "decidedBy": {
+                      "type": "string",
+                      "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                    },
+                    "decidedAt": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "会社の範囲の全体管理者以外（FORBIDDEN）、送信元不正（FORBIDDEN_ORIGIN）、または再認証が必要（REAUTH_REQUIRED）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "申請が存在しない（NOT_FOUND）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "処理済み、投稿が削除済み、承認できないチャンネル、または確定直前の状態変更（CONFLICT）。画面とCookieの利用者が異なる場合は SESSION_USER_MISMATCH",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          }
+        }
+      }
+    },
+    "/api/emergency-deletion-requests/{requestId}/reject": {
+      "post": {
+        "operationId": "rejectEmergencyDeletionRequest",
+        "summary": "緊急削除の申請を却下する",
+        "description": "会社の範囲の全体管理者だけが、再認証して却下する。任意の却下の理由は本人用の一覧で申請者に表示する。",
+        "parameters": [
+          {
+            "name": "requestId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "description": "任意。前後の空白を除いて最大500文字。空なら null で保存する。NUL は使用不可"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "申請を却下した",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "id",
+                    "status",
+                    "decidedBy",
+                    "decidedAt"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "rejected"
+                      ]
+                    },
+                    "decidedBy": {
+                      "type": "string",
+                      "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                    },
+                    "decidedAt": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "会社の範囲の全体管理者以外（FORBIDDEN）、送信元不正（FORBIDDEN_ORIGIN）、または再認証が必要（REAUTH_REQUIRED）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "申請が存在しない（NOT_FOUND）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "処理済みまたは確定直前の状態変更（CONFLICT）。画面とCookieの利用者が異なる場合は SESSION_USER_MISMATCH",
             "content": {
               "application/json": {
                 "schema": {
@@ -12468,7 +12712,7 @@
           },
           "kind": {
             "type": "string",
-            "description": "通知の種類（shared/notification-kinds.tsの定義元。message.mentionedはメッセージ本文を含む）。message_change.edit_requested と message_change.delete_requested は投稿者にだけ届く依頼の通知。emergency_deletion.submitted と emergency_deletion.cancelled は有効な全体管理者への固定文の通知で、部屋・投稿・申請のIDを返さない"
+            "description": "通知の種類（shared/notification-kinds.tsの定義元。message.mentionedはメッセージ本文を含む）。message_change.edit_requested と message_change.delete_requested は投稿者にだけ届く依頼の通知。emergency_deletion.submitted と emergency_deletion.cancelled は有効な全体管理者、emergency_deletion.approved と emergency_deletion.rejected は申請者へ固定文を届ける。緊急削除の4種類は部屋・投稿・申請のIDを返さない"
           },
           "roomId": {
             "type": [
@@ -15096,7 +15340,7 @@
             "properties": {
               "permissions": {
                 "type": "array",
-                "description": "現在の利用者が持つ管理権限（表示の制御用。認可はサーバー側で行う）。perm.channel.request.approve.owner は全体管理者かいずれかの部署のオーナー。perm.workspace.manage はいずれかの部署のオーナー（全体管理者でも、部署のオーナーに任命されていなければ含めない）。それ以外は空配列。perm.audit_log.view は全体管理者だけ（監査ログの閲覧。管理メニュー・画面の表示用）。perm.channel.folder.manage は全体管理者か、いずれかの部署のオーナーに返す共通フォルダ管理（S-32）の入口の表示用",
+                "description": "現在の利用者が持つ管理権限（表示の制御用。認可はサーバー側で行う）。perm.channel.request.approve.owner は全体管理者かいずれかの部署のオーナー。perm.workspace.manage はいずれかの部署のオーナー（全体管理者でも、部署のオーナーに任命されていなければ含めない）。それ以外は空配列。perm.audit_log.view は全体管理者だけ（監査ログの閲覧。管理メニュー・画面の表示用）。perm.channel.folder.manage は全体管理者か、いずれかの部署のオーナーに返す共通フォルダ管理（S-32）の入口の表示用。perm.announcement.edit_delete は会社の範囲の全体管理者だけに返す緊急削除の決裁（S-37）の表示用",
                 "items": {
                   "type": "string",
                   "enum": [
@@ -15106,7 +15350,11 @@
                     "perm.workspace.manage",
                     "perm.channel.request.approve.owner",
                     "perm.case.request.approve",
-                    "perm.audit_log.view"
+                    "perm.audit_log.view",
+                    "perm.channel.edit",
+                    "perm.channel.delete",
+                    "perm.channel.folder.manage",
+                    "perm.announcement.edit_delete"
                   ]
                 }
               }
@@ -16814,6 +17062,8 @@
               "message_change_request.delete_requested",
               "emergency_deletion_request.create",
               "emergency_deletion_request.cancel",
+              "emergency_deletion_request.approve",
+              "emergency_deletion_request.reject",
               "announcement.message_delete",
               "attachment.delete",
               "audit_log.view",
@@ -16948,6 +17198,8 @@
               "message_change_request.delete_requested",
               "emergency_deletion_request.create",
               "emergency_deletion_request.cancel",
+              "emergency_deletion_request.approve",
+              "emergency_deletion_request.reject",
               "announcement.message_delete",
               "attachment.delete",
               "audit_log.view",

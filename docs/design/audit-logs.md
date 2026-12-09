@@ -173,3 +173,7 @@
 ## 緊急削除の申請と取消の監査（#482 c1、C-237）
 
 `emergency_deletion_request.create` と `emergency_deletion_request.cancel` は対象を `message` とし、投稿ID・結果を記録する。保存する `detail` には照合用の部屋IDと申請IDを残す。`audit-log.service.ts` は、両操作の公開応答から申請IDと理由を外す。S-25では操作名と対象の投稿を表示する。投稿削除に伴う自動無効は、削除の記録で確認する。
+
+## 緊急削除の決裁の監査（#482 c2、C-238）
+
+`emergency_deletion_request.approve` と `emergency_deletion_request.reject` は投稿を対象に、部屋IDと申請IDを `detail` に残す。承認のバッチでは、対応済みにする依頼があれば `resolvedRequestIds` を加える。申請・却下の理由は監査に入れない。公開応答と S-25 では操作名・実行者・対象・結果を表示する。
