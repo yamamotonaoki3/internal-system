@@ -41,6 +41,7 @@ function update(
 ) {
   return withMessages(env, (repository) =>
     repository.updateBodyIfModifiable({
+      traceId: "unit-481-edit",
       messageId,
       userId: world.alice.userId,
       body,

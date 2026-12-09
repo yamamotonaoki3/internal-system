@@ -243,17 +243,18 @@ export function createMessageService(
   }
 
   // 一覧で見てよい部屋の規則。添付の配信の条件（db/attachment-visibility.sql.ts）も同じ規則なので、変えるときは両方を直す
-  async function requireVisible(roomId: string, actor: MessageActor) {
+  async function requireRoomVisible(roomId: string, actor: MessageActor) {
     const room = await findRoom(roomId, actor);
     if (room === null) throw new AppError("NOT_FOUND", NOT_FOUND_MESSAGE);
     if (room.kind === "direct") {
       await authorizeDm(actor, "perm.dm.message.view");
-      return;
+      return room;
     }
     const { channel } = room;
     if (!canViewChannel(channel, channel.joinedAt !== null))
       throw new AppError("NOT_FOUND", NOT_FOUND_MESSAGE);
     await authorizeCase(actor, room, "perm.case.view");
+    return room;
   }
 
   // 指名候補と新規投稿で共通の、閲覧・参加の資格（DM は送信権限・相手の有効状態も）を確かめる
@@ -725,6 +726,7 @@ export function createMessageService(
       parentId: string,
       kind: RoomWriteKind,
     ) => requireReplyable(actor, parentId, kind),
+    requireRoomVisible,
     async edit(
       actor: MessageActor,
       messageId: string,
@@ -743,6 +745,7 @@ export function createMessageService(
         userId: actor.userId,
         body: storedBody,
         editedAt,
+        traceId: actor.traceId,
         roomId: message.roomId,
         parentMessageId: message.parentMessageId ?? messageId,
         mentions,
@@ -848,7 +851,7 @@ export function createMessageService(
       });
     },
     async list(actor: MessageActor, roomId: string, query: MessageListQuery) {
-      await requireVisible(roomId, actor);
+      await requireRoomVisible(roomId, actor);
       if ("after" in query)
         return repository.listAfter(
           roomId,

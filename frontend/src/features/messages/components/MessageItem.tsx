@@ -16,6 +16,7 @@ import { DeleteMessageDialog } from "./DeleteMessageDialog";
 import { MessageAttachments } from "./MessageAttachments";
 import { MessageBody } from "./MessageBody";
 import { MessageEditForm } from "./MessageEditForm";
+import { PendingMarks } from "./PendingMarks";
 import { ReactionBar } from "./ReactionBar";
 
 type MessageItemProps = {
@@ -233,6 +234,7 @@ export function MessageItem({
           onPickerOpenChange={onPickerOpenChange ?? setLocalPickerOpen}
         />
       )}
+      <PendingMarks message={message} />
       <MessageActions
         message={message}
         canModify={canModify}
@@ -245,14 +247,13 @@ export function MessageItem({
         !message.deleted &&
         moderation.selfId !== message.author.id && (
           <AnnouncementActions
-            onDelete={() =>
-              moderation.openDelete({
-                messageId: message.id,
-                roomId: message.roomId,
-                parentMessageId: message.parentMessageId,
-                authorName: message.author.displayName,
-              })
-            }
+            moderation={moderation}
+            target={{
+              messageId: message.id,
+              roomId: message.roomId,
+              parentMessageId: message.parentMessageId,
+              authorName: message.author.displayName,
+            }}
           />
         )}
       {canModify && !message.deleted && mode === "delete" && (

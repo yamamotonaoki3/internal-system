@@ -228,6 +228,7 @@ describe("#155 AC-3 D-14 reindexMessages（D-9：既存のメッセージの索�
     expect(
       await withMessages(env, (repo) =>
         repo.updateBodyIfModifiable({
+          traceId: "unit-481-edit",
           messageId: two,
           userId: V,
           body: `${TEST_TAG}競合中の編集後`,

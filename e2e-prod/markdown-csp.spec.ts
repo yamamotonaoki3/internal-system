@@ -121,6 +121,9 @@ async function mockApi(page: Page): Promise<void> {
   await page.route(`**/api/rooms/${CHANNEL_ID}/read-position`, (route) =>
     route.fulfill({ status: 204 }),
   );
+  await page.route(`**/api/rooms/${CHANNEL_ID}/change-request-marks`, (route) =>
+    json(route, { items: [], nextCursor: null }),
+  );
   await page.route(/\/api\/dms(\?.*)?$/, (route) =>
     json(route, { items: [], nextCursor: null }),
   );

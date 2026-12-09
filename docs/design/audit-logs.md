@@ -165,3 +165,7 @@
 - 決定記録：[C-180](../requirements/decision-register.md)、C-74（保持1年）・C-76（表示項目・絞り込み・閲覧の記録）
 - 関係するADR：[0020](../adr/0020-test-scope-mutation-e2e.md)（E2Eの範囲。セッションの権限の応答に1項目足すだけで、認証の判定は変えていないため(b)で実行した）。ADRの追加はない
 - 関係する設計書：[auth-session.md](auth-session.md)（セッションと`permissions`）、[app-shell.md](app-shell.md)（管理メニュー）
+
+## お知らせの依頼と対応の監査（Issue #481、C-236）
+
+依頼の作成は `message_change_request.edit_requested` または `message_change_request.delete_requested` で、投稿を対象に部屋と依頼の ID を記録する。依頼に対応した編集だけ `message.edit` を記録する。削除は既存の操作を使う。対応時に `resolvedRequestIds` を同じバッチで記録するため、時刻や並びが同じでも作成と対応を照合できる。保存する値は ID の昇順でカンマ区切りの文字列。監査 API は妥当な ULID を配列にして返し、S-25 の「対応した依頼」に表示する。

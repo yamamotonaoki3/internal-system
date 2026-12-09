@@ -8,7 +8,12 @@ import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
 import { useSession, useSignedInUserId } from "../../auth";
 import { StartDmButton } from "../../dms";
-import { AnnouncementModerationProvider, RoomMessages } from "../../messages";
+import {
+  AnnouncementModerationProvider,
+  ChangeRequestMarksNotice,
+  RoomChangeRequestsProvider,
+  RoomMessages,
+} from "../../messages";
 import { RegisterToPersonalSpaceButton } from "../../personal-space";
 import { ThreadLayout, useThreadParam } from "../../threads";
 import { useMarkRoomRead } from "../../unread";
@@ -48,95 +53,116 @@ export function ChannelDetailView({ channelId }: { channelId: string }) {
   const data = channel.data;
   if (data.caseId !== null)
     return <Navigate replace to={`/cases/${data.caseId}${location.search}`} />;
-  const canDirectDelete = data.moderation === "admin" && !data.readOnly;
+  const canModerate = data.moderation !== null && !data.readOnly;
+  const scopeKey = `${data.roomId}:${moderationSelfId ?? "anonymous"}`;
+  const marksNotice =
+    data.isAnnouncement === true ? <ChangeRequestMarksNotice /> : null;
   return (
-    <AnnouncementModerationProvider
-      key={
-        canDirectDelete
-          ? `${data.roomId}:${moderationSelfId ?? "anonymous"}`
-          : undefined
-      }
+    <RoomChangeRequestsProvider
+      roomId={data.roomId}
       selfId={moderationSelfId}
-      enabled={canDirectDelete}
+      parentMessageId={thread.parentMessageId}
     >
-      {({ notice, dialog }) => (
-        <ThreadLayout roomId={data.roomId} threadNotice={notice}>
-          <section className="mx-auto w-full min-w-0 max-w-3xl flex-1 rounded-lg bg-surface p-4 md:p-6">
-            <div className="mb-2 flex flex-wrap items-start justify-between gap-2">
-              <h1 className="text-2xl font-bold">{data.name}</h1>
-              <div className="flex flex-wrap items-start gap-2">
-                <RegisterToPersonalSpaceButton
-                  key={data.id}
-                  targetType="channel"
-                  targetId={data.id}
-                  targetLabel={`チャンネル「${data.name}」`}
-                />
-                <ChannelManageMenu
-                  channel={data}
-                  onArchived={() =>
-                    void navigate("/channels", {
-                      state: CHANNEL_ARCHIVED_STATE,
-                    })
-                  }
-                />
-              </div>
-            </div>
-            {thread.parentMessageId === null && notice}
-            {dialog}
-            <p className="mb-4 text-sm text-text-muted">
-              {data.visibility === "private"
-                ? "非公開のチャンネル"
-                : "公開チャンネル"}
-            </p>
-            {data.description !== "" && (
-              <p className="mb-4">{data.description}</p>
-            )}
-            {!data.joined && (
-              <div className="mb-4">
-                <Button
-                  disabled={join.isPending}
-                  onClick={() => join.mutate(data.id)}
-                >
-                  参加する
-                </Button>
-                {join.isError && (
-                  <div className="mt-2">
-                    <Alert tone="error" role="alert">
-                      {describeError(join.error)}
-                    </Alert>
-                  </div>
-                )}
-              </div>
-            )}
-            <RoomMessages
-              roomId={data.roomId}
-              canPost={data.canPost}
-              joined={data.joined}
-              // 自分の投稿の編集・削除は、投稿の権限（お知らせ専用など）とは別。参加中で、読み取り専用でなければ出す
-              canModifyOwn={data.joined && !data.readOnly}
-              // 参加中のときだけ既読にする（公開チャンネルを未参加で読んでいるだけでは、未読の対象ではない）
-              onLatestMessageIdChange={data.joined ? read.markRead : undefined}
-              onOpenThread={thread.open}
-              renderAuthorProfileActions={(author) =>
-                // 自分には出さない。セッションが届くまでは自分か判別できないため出さない（#243 AC-2・C-216。CaseTodoPerson と同じ）。
-                selfId === undefined || author.id === selfId ? null : (
-                  <StartDmButton
-                    partnerUserId={author.id}
-                    partnerDisplayName={author.displayName}
+      <AnnouncementModerationProvider
+        key={canModerate ? scopeKey : undefined}
+        selfId={moderationSelfId}
+        enabled={canModerate}
+        role={data.moderation}
+      >
+        {({ notice, dialog }) => (
+          <ThreadLayout
+            roomId={data.roomId}
+            threadNotice={
+              <>
+                {notice}
+                {marksNotice}
+              </>
+            }
+          >
+            <section className="mx-auto w-full min-w-0 max-w-3xl flex-1 rounded-lg bg-surface p-4 md:p-6">
+              <div className="mb-2 flex flex-wrap items-start justify-between gap-2">
+                <h1 className="text-2xl font-bold">{data.name}</h1>
+                <div className="flex flex-wrap items-start gap-2">
+                  <RegisterToPersonalSpaceButton
+                    key={data.id}
+                    targetType="channel"
+                    targetId={data.id}
+                    targetLabel={`チャンネル「${data.name}」`}
                   />
-                )
-              }
-            />
-            {read.error !== null && (
-              <Alert tone="error" role="alert">
-                既読の状態を更新できませんでした。{describeError(read.error)}
-              </Alert>
-            )}
-            {data.joined && <ChannelMembers channel={data} selfId={selfId} />}
-          </section>
-        </ThreadLayout>
-      )}
-    </AnnouncementModerationProvider>
+                  <ChannelManageMenu
+                    channel={data}
+                    onArchived={() =>
+                      void navigate("/channels", {
+                        state: CHANNEL_ARCHIVED_STATE,
+                      })
+                    }
+                  />
+                </div>
+              </div>
+              {thread.parentMessageId === null && (
+                <>
+                  {notice}
+                  {marksNotice}
+                </>
+              )}
+              {dialog}
+              <p className="mb-4 text-sm text-text-muted">
+                {data.visibility === "private"
+                  ? "非公開のチャンネル"
+                  : "公開チャンネル"}
+              </p>
+              {data.description !== "" && (
+                <p className="mb-4">{data.description}</p>
+              )}
+              {!data.joined && (
+                <div className="mb-4">
+                  <Button
+                    disabled={join.isPending}
+                    onClick={() => join.mutate(data.id)}
+                  >
+                    参加する
+                  </Button>
+                  {join.isError && (
+                    <div className="mt-2">
+                      <Alert tone="error" role="alert">
+                        {describeError(join.error)}
+                      </Alert>
+                    </div>
+                  )}
+                </div>
+              )}
+              <RoomMessages
+                roomId={data.roomId}
+                canPost={data.canPost}
+                joined={data.joined}
+                // 自分の投稿の編集・削除は、投稿の権限（お知らせ専用など）とは別。参加中で、読み取り専用でなければ出す
+                canModifyOwn={data.joined && !data.readOnly}
+                // 参加中のときだけ既読にする（公開チャンネルを未参加で読んでいるだけでは、未読の対象ではない）
+                onLatestMessageIdChange={
+                  data.joined ? read.markRead : undefined
+                }
+                onOpenThread={thread.open}
+                renderAuthorProfileActions={(author) =>
+                  // 自分には出さない。セッションが届くまでは自分か判別できないため出さない（#243 AC-2・C-216。CaseTodoPerson と同じ）。
+                  selfId === undefined || author.id === selfId ? null : (
+                    <StartDmButton
+                      partnerUserId={author.id}
+                      partnerDisplayName={author.displayName}
+                    />
+                  )
+                }
+              />
+              {read.error !== null && (
+                <Alert tone="error" role="alert">
+                  既読の状態を更新できませんでした。{describeError(read.error)}
+                </Alert>
+              )}
+              {data.joined && <ChannelMembers channel={data} selfId={selfId} />}
+            </section>
+          </ThreadLayout>
+        )}
+      </AnnouncementModerationProvider>
+    </RoomChangeRequestsProvider>
   );
 }
 

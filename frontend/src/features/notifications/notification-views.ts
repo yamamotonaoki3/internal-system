@@ -15,6 +15,11 @@ export type NotificationView = {
 const caseLink = (item: NotificationItem) =>
   item.targetId === null ? null : `/cases/${encodeURIComponent(item.targetId)}`;
 
+const changeRequestLink = ({ roomId, targetId }: NotificationItem) =>
+  roomId === null || targetId === null
+    ? null
+    : `/channels/${encodeURIComponent(roomId)}?thread=${encodeURIComponent(targetId)}`;
+
 export const NOTIFICATION_VIEWS: Readonly<
   Record<NotificationKind, NotificationView>
 > = {
@@ -84,6 +89,14 @@ export const NOTIFICATION_VIEWS: Readonly<
     suffix: (item) =>
       item.reason === null ? null : `（理由：${item.reason}）`,
     to: (item) => (item.roomId === null ? null : `/channels/${item.roomId}`),
+  },
+  "message_change.edit_requested": {
+    label: "お知らせの投稿に編集の依頼が届きました",
+    to: changeRequestLink,
+  },
+  "message_change.delete_requested": {
+    label: "お知らせの投稿に削除の依頼が届きました",
+    to: changeRequestLink,
   },
   // 案件の終了・再開（#150）。通知の行に件名を保存しないため、固定の文にする。終了は「アーカイブ」と呼ばない
   "case.closed": {

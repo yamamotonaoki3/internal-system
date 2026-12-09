@@ -65,6 +65,7 @@ export type ChannelDetail = {
   manage: ChannelManageView;
   /** お知らせ専用の投稿に出す操作の表示用。 */
   moderation: "admin" | "owner" | null;
+  isAnnouncement: boolean;
   /** 参加者にだけ返す */
   memberCount?: number;
   members?: ChannelMember[];
@@ -272,6 +273,7 @@ export function createChannelService(
       // 案件専用チャンネルは非公開なので、ここまで来るのは参加者だけ（非参加者は 404 で、案件の存在を明かさない）
       const { caseId } = channel;
       if (caseId !== null) await authorizeCompany(actor, "perm.case.view");
+      const isAnnouncement = channel.purpose === "announcement";
       const [manage, moderation] = await Promise.all([
         manageOf(actor, channel),
         moderationOf(actor, channel),
@@ -289,13 +291,14 @@ export function createChannelService(
         version: channel.version,
         manage,
         moderation,
+        isAnnouncement,
       } as const;
       if (channel.joinedAt === null)
         return { ...base, joined: false, canPost: false };
       const [memberCount, members, canPostByRole] = await Promise.all([
         repository.countMembers(roomId, actor.userId),
         repository.listMembers(roomId, MEMBERS_PREVIEW_LIMIT, actor.userId),
-        channel.purpose === "announcement"
+        isAnnouncement
           ? canPostAnnouncement(actor, channel.departmentId)
           : Promise.resolve(false),
       ]);

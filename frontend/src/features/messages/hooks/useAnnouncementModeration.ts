@@ -1,13 +1,19 @@
 import { createContext, useContext } from "react";
 import type { AnnouncementTarget } from "./announcement-cache";
+import type { ChangeRequestKind } from "../../../../../shared/announcement-rules";
 
 export type AnnouncementActionTarget = AnnouncementTarget & {
   authorName: string;
 };
 
-type AnnouncementModeration = {
+export type AnnouncementModeration = {
   selfId: string;
+  role: "admin" | "owner";
   openDelete: (target: AnnouncementActionTarget) => void;
+  openChangeRequest: (
+    target: AnnouncementActionTarget,
+    kind: ChangeRequestKind,
+  ) => void;
 };
 
 export const AnnouncementModerationContext =

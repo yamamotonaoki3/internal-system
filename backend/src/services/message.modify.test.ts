@@ -231,6 +231,7 @@ describe("#134 AC-1 成功（⑦の書き込みまで進む）", () => {
         userId: AUTHOR,
         body: BODY,
         editedAt: NOW.toISOString(),
+        traceId: TRACE,
       }),
     ]);
   });

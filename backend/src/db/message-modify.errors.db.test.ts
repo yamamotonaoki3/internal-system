@@ -14,6 +14,7 @@ const input = () => ({
   roomId: testId("ROOM"),
   body: "[UNIT_TEST]本文",
   editedAt: "2026-11-16T00:00:00.000Z",
+  traceId: "unit-481-edit",
   mentions: [],
 });
 

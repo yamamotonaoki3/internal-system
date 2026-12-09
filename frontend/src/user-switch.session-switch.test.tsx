@@ -583,6 +583,75 @@ describe("#284 AC-1（T10）: スレッドを開いたチャンネルで、A か
   );
 });
 
+describe("#481 AC-3: 利用者を切り替えた画面の依頼", () => {
+  it.each([false, true])(
+    "#481 AC-3: 詳細の取得中=%s でも別の利用者には印と中身を出さない",
+    async (pending) => {
+      const world = respondWorld(USER_A);
+      const oldRequest = deferred();
+      const switched = deferred();
+      const mark = "編集が依頼されています";
+      const reason = "[UNIT_TEST_481]切り替え前の依頼の理由";
+      const requester = "testuser_481_before_switch";
+      let reads = 0;
+      server.use(
+        http.get(`/api/rooms/${CHANNEL_ID}/change-request-marks`, () =>
+          HttpResponse.json({
+            items:
+              world.user === USER_A
+                ? [{ messageId: PARENT_ID, kind: "edit" }]
+                : [],
+            nextCursor: null,
+          }),
+        ),
+        http.get(`/api/messages/${PARENT_ID}/change-requests`, async () => {
+          reads += 1;
+          if (pending) await oldRequest.promise;
+          return HttpResponse.json({
+            items: [
+              {
+                id: "01JTEST0000000000000000481",
+                kind: "edit",
+                reason,
+                requestedBy: { id: USER_A.id, displayName: requester },
+                createdAt: "2026-12-09T00:00:00.000Z",
+              },
+            ],
+          });
+        }),
+      );
+      const app = renderUserSwitchApp(
+        `/channels/${CHANNEL_ID}?thread=${PARENT_ID}`,
+        { needles: [reason, requester, mark] },
+      );
+      try {
+        const pane = within(
+          await screen.findByRole("region", { name: "スレッド" }),
+        );
+        await app.user.click(await pane.findByRole("button", { name: mark }));
+        await waitFor(() => expect(reads).toBe(1));
+        if (!pending) await pane.findByText(reason);
+        app.watch.arm();
+        await switchToB(app, world, "direct", switched);
+        await act(async () => {
+          oldRequest.release();
+          switched.release();
+        });
+        await findMainWith(`${B_MARK}の返信`);
+        expect(app.watch.hits).toEqual([]);
+        expect(
+          app.client.getQueryCache().findAll({
+            queryKey: ["change-request-detail", CHANNEL_ID, PARENT_ID],
+          }),
+        ).toEqual([]);
+      } finally {
+        oldRequest.release();
+        switched.release();
+      }
+    },
+  );
+});
+
 describe("#284 AC-1（T25）: 遅れた通知が届く前の描画", () => {
   it("#284 AC-1（T25）: セッションを B で上書きした同じ同期の区間の確定で、A の枠（A の名前）のまま子だけが B になる確定がなく、A の表示もない", async () => {
     const world = respondWorld(USER_A);

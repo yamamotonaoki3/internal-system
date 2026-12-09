@@ -19,6 +19,10 @@ import {
 import { USER_STATUS_KINDS } from "../../shared/profile-rules";
 import { FOLDER_NAME_MAX_LENGTH } from "../../shared/folder-name-rules";
 import { PERSONAL_TARGET_TYPES } from "../../shared/personal-space-rules";
+import {
+  ANNOUNCEMENT_REASON_MAX,
+  CHANGE_REQUEST_KINDS,
+} from "../../shared/announcement-rules";
 
 export const sampleUsers = sqliteTable("sample_users", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -733,6 +737,56 @@ export const announcementDeletions = sqliteTable(
     check(
       "announcement_deletions_reason_length_check",
       sql`length(${t.reason}) between 1 and 500`,
+    ),
+  ],
+);
+
+// 対応済みと無効の行も、依頼した本人かどうかを判断するために保持する。
+export const PENDING_CHANGE_REQUEST_INDEX =
+  "message_change_requests_pending_unique";
+export const messageChangeRequests = sqliteTable(
+  "message_change_requests",
+  {
+    id: text("id").primaryKey(),
+    messageId: text("message_id")
+      .notNull()
+      .references(() => messages.id),
+    requestedBy: text("requested_by")
+      .notNull()
+      .references(() => users.id),
+    kind: text("kind", { enum: CHANGE_REQUEST_KINDS }).notNull(),
+    reason: text("reason"),
+    status: text("status", { enum: ["pending", "resolved", "void"] }).notNull(),
+    createdAt: text("created_at").notNull(),
+    resolvedAt: text("resolved_at"),
+    closedAt: text("closed_at"),
+  },
+  (t) => [
+    check(
+      "message_change_requests_kind_check",
+      sql`${t.kind} IN (${sql.raw(CHANGE_REQUEST_KINDS.map((kind) => `'${kind}'`).join(", "))})`,
+    ),
+    check(
+      "message_change_requests_reason_check",
+      sql`${t.reason} IS NULL OR length(${t.reason}) BETWEEN 1 AND ${sql.raw(String(ANNOUNCEMENT_REASON_MAX))}`,
+    ),
+    check(
+      "message_change_requests_status_check",
+      sql`${t.status} IN ('pending', 'resolved', 'void')`,
+    ),
+    check(
+      "message_change_requests_dates_check",
+      sql`
+      (${t.status} = 'pending' AND ${t.resolvedAt} IS NULL AND ${t.closedAt} IS NULL)
+      OR (${t.status} = 'resolved' AND ${t.resolvedAt} IS NOT NULL AND ${t.closedAt} IS NULL)
+      OR (${t.status} = 'void' AND ${t.resolvedAt} IS NULL AND ${t.closedAt} IS NOT NULL)`,
+    ),
+    uniqueIndex(PENDING_CHANGE_REQUEST_INDEX)
+      .on(t.messageId, t.kind)
+      .where(sql`${t.status} = 'pending'`),
+    index("message_change_requests_message_requester_idx").on(
+      t.messageId,
+      t.requestedBy,
     ),
   ],
 );

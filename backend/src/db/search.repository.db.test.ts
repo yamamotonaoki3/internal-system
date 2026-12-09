@@ -598,6 +598,7 @@ describe("#155 AC-3 D-15 並びとカーソル（同じ時刻・ページの間�
     expect(
       await withMessages(env, (repo) =>
         repo.updateBodyIfModifiable({
+          traceId: "unit-481-edit",
           messageId: target,
           userId: V,
           body: `${TEST_TAG}同時刻の語句・改`,

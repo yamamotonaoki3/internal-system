@@ -169,6 +169,7 @@ const WRITES: WriteCase[] = [
     run: (actorId) =>
       withMessages(env, (repository) =>
         repository.updateBodyIfModifiable({
+          traceId: "unit-481-edit",
           messageId: OWN_ID,
           userId: actorId,
           body: "@テスト太郎 [UNIT_TEST]編集後",

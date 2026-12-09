@@ -1494,9 +1494,18 @@
         "responses": {
           "204": {
             "description": "保存した（本文なし）",
-            "headers": { "Cache-Control": { "schema": { "type": "string", "const": "no-store" } } }
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            }
           },
-          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
           "403": {
             "description": "権限不足（FORBIDDEN）、送信元不正（FORBIDDEN_ORIGIN）、再認証が必要（REAUTH_REQUIRED）",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
@@ -3913,6 +3922,122 @@
         }
       }
     },
+    "/api/rooms/{roomId}/change-request-marks": {
+      "get": {
+        "operationId": "listRoomChangeRequestMarks",
+        "summary": "部屋で閲覧できる未処理の依頼の印を取得する",
+        "description": "閲覧権限は部屋の一覧と同じ。お知らせ専用以外の閲覧できる部屋では空を返す。投稿 ID と種類だけを返す。種類と投稿 ID の降順で、カーソルもこの組から作る。",
+        "parameters": [
+          {
+            "name": "roomId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 1024
+            },
+            "description": "次ページのカーソル。種類が edit または delete でないときも fields: [\"cursor\"] を返す"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 100
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "閲覧できる未処理の依頼の印",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "items",
+                    "nextCursor"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "messageId",
+                          "kind"
+                        ],
+                        "properties": {
+                          "messageId": {
+                            "type": "string",
+                            "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                          },
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "edit",
+                              "delete"
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    "nextCursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "DM または案件の部屋を閲覧する権限がない（FORBIDDEN）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "対象がない、または閲覧できない（NOT_FOUND）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "$ref": "#/components/responses/SessionUserMismatch"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          }
+        }
+      }
+    },
     "/api/dms": {
       "post": {
         "operationId": "startDm",
@@ -4719,7 +4844,7 @@
       "patch": {
         "operationId": "updateMessage",
         "summary": "自分の投稿の本文を編集する",
-        "description": "投稿した本人だけが編集できる（他人の投稿は、全体管理者・部署のオーナーでも 403）。今その部屋に参加している必要がある（公開チャンネルを抜けていれば 403。お知らせ専用の投稿権限は問わない）。本文は投稿と同じ規則（1〜4,000文字、空白・改行だけは不可）。再認証は求めない。部署が無効のチャンネル・相手が無効な DM は 409、削除済みも 409。同じ内容でも送られた編集は editedAt を更新する。過去の本文は返さない。編集の監査ログは残さない。",
+        "description": "投稿した本人だけが編集できる（他人の投稿は、全体管理者・部署のオーナーでも 403）。今その部屋に参加している必要がある（公開チャンネルを抜けていれば 403。お知らせ専用の投稿権限は問わない）。本文は投稿と同じ規則（1〜4,000文字、空白・改行だけは不可）。再認証は求めない。部署が無効のチャンネル・相手が無効な DM は 409、削除済みも 409。同じ内容でも送られた編集は editedAt を更新する。過去の本文は返さない。お知らせ専用チャンネルで未処理の依頼に対応した本人の編集だけ、message.edit の監査に部屋と依頼の ID を記録する。",
         "parameters": [
           {
             "name": "messageId",
@@ -4794,7 +4919,7 @@
       "delete": {
         "operationId": "deleteMessage",
         "summary": "投稿を削除する",
-        "description": "投稿者本人は理由を指定せずに削除する。お知らせ専用チャンネルでは、全体管理者も参加の有無にかかわらず他人の投稿と返信を理由つきで削除できる。まず要求本文の構文と型を検証（422）し、投稿と部屋の可視性（404）、本人か全体管理者かの認可（403）、理由の有無と長さ（422）、削除済み・部屋の状態（409 または 403）、再認証（5 分以内）の順に判定する。投稿の本文は DB に残し、API の表示対象から外す。本人の削除は message.delete、直接削除は announcement.message_delete の監査を記録し、投稿者本人に理由つきの通知を送る。",
+        "description": "投稿者本人は理由を指定せずに削除する。お知らせ専用チャンネルでは、全体管理者も参加の有無にかかわらず他人の投稿と返信を理由つきで削除できる。まず要求本文の構文と型を検証（422）し、投稿と部屋の可視性（404）、本人か全体管理者かの認可（403）、理由の有無と長さ（422）、削除済み・部屋の状態（409 または 403）、再認証（5 分以内）の順に判定する。投稿の本文は DB に残し、API の表示対象から外す。本人の削除は message.delete、直接削除は announcement.message_delete の監査を記録し、投稿者本人に理由つきの通知を送る。 削除した投稿に未処理の依頼があれば、同じ処理で対応済みになる。削除の監査から依頼の ID を照合できる。",
         "parameters": [
           {
             "name": "messageId",
@@ -4870,6 +4995,258 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/api/messages/{messageId}/change-requests": {
+      "post": {
+        "operationId": "createMessageChangeRequest",
+        "summary": "お知らせの投稿に編集または削除を依頼する",
+        "description": "本文の形、投稿と部屋の可視性、お知らせ専用か、自分の投稿か、役割と種類、削除済み、部署の有効性の順に確かめる。担当部署のオーナーは編集と削除を依頼でき、全体管理者は編集を依頼できる。参加と再認証は不要。投稿者に通知し、依頼と監査を同時に記録する。",
+        "parameters": [
+          {
+            "name": "messageId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "edit",
+                      "delete"
+                    ]
+                  },
+                  "reason": {
+                    "type": "string",
+                    "description": "任意。前後の空白を除いて最大500文字。空なら null で保存する。NUL は使用不可"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "依頼を受け付けた",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "id",
+                    "messageId",
+                    "kind",
+                    "status",
+                    "createdAt"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                    },
+                    "messageId": {
+                      "type": "string",
+                      "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "edit",
+                        "delete"
+                      ]
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "pending"
+                      ]
+                    },
+                    "createdAt": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "他人のお知らせに依頼できる資格がない（FORBIDDEN）、送信元が許可されていない（FORBIDDEN_ORIGIN）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "対象がない、または閲覧できない（NOT_FOUND）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "未処理の同種の依頼、削除済み、無効な部署、確定直前の状態の変更（CONFLICT）。Cookie の利用者が想定と異なる場合は SESSION_USER_MISMATCH",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "入力が不正（VALIDATION_ERROR）。壊れた JSON やお知らせ専用以外の投稿は fields: []、種類の誤りは [\"kind\"]、理由の誤りは [\"reason\"]、両方の誤りは [\"kind\", \"reason\"]、余分な項目やオブジェクト以外は [\"\"]",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "operationId": "listMessageChangeRequests",
+        "summary": "投稿に届いた未処理の依頼を取得する",
+        "description": "投稿と部屋を閲覧できなければ 404。お知らせ専用以外や閲覧資格がなければ 403。全体管理者、担当部署の現オーナー、投稿者には未処理の全件、依頼者には現在の役割を問わず自分の未処理だけを返す。資格と行は同じ時点で読み、作成日時と ID の昇順とする。",
+        "parameters": [
+          {
+            "name": "messageId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "閲覧できる未処理の依頼",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "id",
+                          "kind",
+                          "reason",
+                          "requestedBy",
+                          "createdAt"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                          },
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "edit",
+                              "delete"
+                            ]
+                          },
+                          "reason": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "requestedBy": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "id",
+                              "displayName"
+                            ],
+                            "properties": {
+                              "id": {
+                                "type": "string",
+                                "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                              },
+                              "displayName": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "createdAt": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "依頼の内容を見る資格がない（FORBIDDEN）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "対象がない、または閲覧できない（NOT_FOUND）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "$ref": "#/components/responses/SessionUserMismatch"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
           }
         }
       }
@@ -11396,6 +11773,10 @@
             "type": "boolean",
             "description": "案件専用チャンネルか（#148）。画面は真のとき、案件の画面（/cases/{caseId}）へ移る"
           },
+          "isAnnouncement": {
+            "type": "boolean",
+            "description": "お知らせ専用チャンネルか。閲覧者の役割にかかわらず返す表示用の値で、依頼の印の取得失敗を知らせるときに使う。項目がない応答では種別不明として扱う"
+          },
           "caseId": {
             "type": [
               "string",
@@ -11613,7 +11994,7 @@
           },
           "kind": {
             "type": "string",
-            "description": "通知の種類（shared/notification-kinds.tsの定義元。message.mentionedはメッセージ本文を含む）"
+            "description": "通知の種類（shared/notification-kinds.tsの定義元。message.mentionedはメッセージ本文を含む）。message_change.edit_requested と message_change.delete_requested は投稿者にだけ届く依頼の通知"
           },
           "roomId": {
             "type": [
@@ -11636,7 +12017,7 @@
               "null"
             ],
             "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$",
-            "description": "種類で参照先が決まるID。指名通知ではスレッドの親メッセージID（通常投稿ならmessageIdと同じ）"
+            "description": "種類で参照先が決まるID。指名通知ではスレッドの親メッセージID（通常投稿ならmessageIdと同じ）。お知らせの依頼の通知でもスレッドの親を指す"
           },
           "createdAt": {
             "type": "string"
@@ -15954,6 +16335,9 @@
               "case.edit",
               "case.attachment.visibility.change",
               "message.delete",
+              "message.edit",
+              "message_change_request.edit_requested",
+              "message_change_request.delete_requested",
               "announcement.message_delete",
               "attachment.delete",
               "audit_log.view",
@@ -16083,6 +16467,9 @@
               "case.edit",
               "case.attachment.visibility.change",
               "message.delete",
+              "message.edit",
+              "message_change_request.edit_requested",
+              "message_change_request.delete_requested",
               "announcement.message_delete",
               "attachment.delete",
               "audit_log.view",
@@ -16200,6 +16587,19 @@
           "reason": {
             "type": "string",
             "description": "理由の分類（あるときだけ）。announcement.message_delete では「理由あり」だけを返す"
+          },
+          "changeRequestId": {
+            "type": "string",
+            "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "description": "編集または削除の依頼を作成した記録に含まれる依頼の ID"
+          },
+          "resolvedChangeRequestIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+            },
+            "description": "この編集または削除と同時に対応済みにした依頼の ID"
           }
         }
       },

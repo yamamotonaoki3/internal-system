@@ -79,6 +79,7 @@ const reply = (roomId: string, parentMessageId: string, senderId: string) => {
 const edit = (roomId: string, messageId: string, userId: string) =>
   withMessages(env, (r) =>
     r.updateBodyIfModifiable({
+      traceId: "unit-481-edit",
       messageId,
       userId,
       roomId,

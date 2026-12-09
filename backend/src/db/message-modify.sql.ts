@@ -25,6 +25,11 @@ import { activeChannelMember } from "./channel-member.sql";
 import { announcementDeletionAllowed } from "./announcement-moderation.sql";
 import { caseRoomOpen } from "./case-room.sql";
 import {
+  pendingAnnouncementRequests,
+  resolvePendingChangeRequests,
+  resolvedRequestIdsDetail,
+} from "./change-request.sql";
+import {
   removeStaleAttachmentIndexStatements,
   removeStaleMessageIndexStatements,
   syncMessageIndexStatements,
@@ -82,77 +87,103 @@ export async function visibleAttachmentCountIfModifiable(
   return n;
 }
 
-/**
- * 本文と編集日時を更新し、更新した行数（1 か 0）を返す。
- * 本文が目印（本文なし）のときは、見える添付があることも条件にする（#270。本文も添付もない投稿を作らない）
- */
+type EditInput = {
+  messageId: string;
+  userId: string;
+  body: string;
+  editedAt: string;
+  traceId: string;
+  roomId?: string;
+  parentMessageId?: string;
+  mentions?: readonly Mention[];
+};
+
+function buildEditStatements(db: Database, input: EditInput, allowed: SQL) {
+  const { roomId } = input;
+  // 既存の呼出しは roomId を省ける。API では指名も同じ batch で確定する。
+  if (roomId === undefined) return [] as const;
+  return [
+    db
+      .update(messages)
+      .set({
+        body: sql`CASE WHEN ${allowed} THEN ${messages.body} ELSE NULL END`,
+      })
+      .where(sql`${messages.id} = ${input.messageId}`),
+    insertMentionNotifications(db, {
+      messageId: input.messageId,
+      roomId,
+      senderId: input.userId,
+      parentMessageId: input.parentMessageId,
+      mentions: input.mentions ?? [],
+      onlyNew: true,
+      allowed,
+    }),
+    db
+      .delete(messageMentions)
+      .where(
+        sql`${messageMentions.messageId} = ${input.messageId} AND ${allowed}`,
+      ),
+    insertMessageMentions(db, {
+      messageId: input.messageId,
+      roomId,
+      mentions: input.mentions ?? [],
+      allowed,
+    }),
+  ] as const;
+}
+
+/** 本文が空のときは見える添付も要求し、本文を更新した行数を返す。 */
 export async function updateBodyIfModifiable(
   db: Database,
-  input: {
-    messageId: string;
-    userId: string;
-    body: string;
-    editedAt: string;
-    roomId?: string;
-    parentMessageId?: string;
-    mentions?: readonly Mention[];
-  },
+  input: EditInput,
 ): Promise<number> {
-  const allowed = isStoredEmptyBody(input.body)
-    ? sql`(${modifiable(input.messageId, input.userId)} AND ${hasVisibleAttachment(input.messageId)})`
-    : modifiable(input.messageId, input.userId);
-  // 既存のRepository呼出しの互換経路。新しいAPIはroomIdを渡し、指名も同一batchで確定する。
-  // 索引の組（#155）は同じ batch の末尾に置く。拒否で0件でも、いまの行と一致する写しは消さない
-  const indexStatements = syncMessageIndexStatements(db, {
-    messageId: input.messageId,
-    sourceBody: input.body,
-  });
-  if (input.roomId === undefined) {
-    const [result] = await db.batch([
-      db
-        .update(messages)
-        .set({ body: input.body, editedAt: input.editedAt })
-        .where(sql`${messages.id} = ${input.messageId} AND ${allowed}`),
-      ...indexStatements,
-    ]);
-    return result.meta.changes;
-  }
+  const { messageId, userId, body, editedAt, traceId } = input;
+  const modifiableMessage = modifiable(messageId, userId);
+  const allowed = isStoredEmptyBody(body)
+    ? sql`(${modifiableMessage} AND ${hasVisibleAttachment(messageId)})`
+    : modifiableMessage;
+  const announcementRequests = pendingAnnouncementRequests(messageId);
+  // 部屋の ID は互換の呼出しでも、対象の投稿と同じ行から読める。
+  const detail = sql`json_object('roomId', (SELECT room_id FROM messages WHERE id = ${messageId}))`;
+  const beforeUpdate = [
+    ...buildEditStatements(db, input, allowed),
+    auditLogInsert(
+      db,
+      {
+        actorId: userId,
+        action: "message.edit",
+        targetType: "message",
+        targetId: messageId,
+        result: "success",
+        traceId,
+      },
+      {
+        onlyWhen: sql`${allowed} AND ${announcementRequests}`,
+        detailSql: resolvedRequestIdsDetail(messageId, detail),
+      },
+    ),
+    resolvePendingChangeRequests(db, {
+      messageId,
+      resolvedAt: editedAt,
+      onlyWhen: sql`${allowed} AND ${announcementRequests}`,
+    }),
+  ] as const;
+  const updateAt = beforeUpdate.length;
   try {
-    const [, , , , updated] = await db.batch([
+    const results = await db.batch([
+      ...beforeUpdate,
       db
         .update(messages)
-        .set({
-          body: sql`CASE WHEN ${allowed} THEN ${messages.body} ELSE NULL END`,
-        })
-        .where(sql`${messages.id} = ${input.messageId}`),
-      insertMentionNotifications(db, {
-        messageId: input.messageId,
-        roomId: input.roomId,
-        senderId: input.userId,
-        parentMessageId: input.parentMessageId,
-        mentions: input.mentions ?? [],
-        onlyNew: true,
-        allowed,
-      }),
-      db
-        .delete(messageMentions)
-        .where(
-          sql`${messageMentions.messageId} = ${input.messageId} AND ${allowed}`,
-        ),
-      insertMessageMentions(db, {
-        messageId: input.messageId,
-        roomId: input.roomId,
-        mentions: input.mentions ?? [],
-        allowed,
-      }),
-      db
-        .update(messages)
-        .set({ body: input.body, editedAt: input.editedAt })
-        .where(sql`${messages.id} = ${input.messageId} AND ${allowed}`),
-      ...indexStatements,
+        .set({ body, editedAt })
+        .where(sql`${messages.id} = ${messageId} AND ${allowed}`),
+      ...syncMessageIndexStatements(db, { messageId, sourceBody: body }),
     ]);
+    const updated = results[updateAt];
+    if (updated === undefined)
+      throw new Error("メッセージの編集の結果を読めませんでした");
     return updated.meta.changes;
   } catch (error) {
+    if (input.roomId === undefined) throw error;
     let current: unknown = error;
     for (let depth = 0; depth < 5 && current instanceof Error; depth += 1) {
       if (/NOT NULL constraint failed: messages\.body/i.test(current.message))
@@ -185,10 +216,20 @@ export async function deleteIfModifiable(
         traceId: input.traceId,
         detail: { roomId: input.roomId },
       },
-      { onlyWhen: allowed },
+      {
+        onlyWhen: allowed,
+        detailSql: resolvedRequestIdsDetail(input.messageId, {
+          roomId: input.roomId,
+        }),
+      },
     ),
     // 添付の削除の印（#270）。メッセージの UPDATE の後は条件が偽になるため、その前に置く。既に印のある添付は書き換えない
     markMessageAttachmentsDeleted(db, input, allowed),
+    resolvePendingChangeRequests(db, {
+      messageId: input.messageId,
+      resolvedAt: input.deletedAt,
+      onlyWhen: allowed,
+    }),
   ] as const;
   // 戻り値はメッセージの UPDATE の結果。末尾に索引の文があるので、積んだ時点の位置を保持して読む
   const updateAt = statements.length;
@@ -251,6 +292,28 @@ export async function deleteByGlobalAdmin(
       deletedAt: input.deletedAt,
     }),
     markMessageAttachmentsDeleted(db, input, sql`1 = 1`),
+    auditLogInsert(
+      db,
+      {
+        actorId: input.userId,
+        action: "announcement.message_delete",
+        targetType: "message",
+        targetId: input.messageId,
+        result: "success",
+        traceId: input.traceId,
+      },
+      {
+        detailSql: resolvedRequestIdsDetail(input.messageId, {
+          roomId: input.roomId,
+          reason: input.reason,
+        }),
+      },
+    ),
+    resolvePendingChangeRequests(db, {
+      messageId: input.messageId,
+      resolvedAt: input.deletedAt,
+      onlyWhen: sql`1 = 1`,
+    }),
   ] as const;
   const updateAt = beforeUpdate.length;
   const results = await db.batch([
@@ -263,15 +326,6 @@ export async function deleteByGlobalAdmin(
       SELECT ${notificationId}, m.sender_id, 'announcement.message_deleted', ${input.roomId},
         m.id, ${deletionId}, ${input.deletedAt}, NULL
       FROM messages m WHERE m.id = ${input.messageId}`),
-    auditLogInsert(db, {
-      actorId: input.userId,
-      action: "announcement.message_delete",
-      targetType: "message",
-      targetId: input.messageId,
-      result: "success",
-      traceId: input.traceId,
-      detail: { roomId: input.roomId, reason: input.reason },
-    }),
     ...removeDeletedMessageIndexes(db, input.messageId),
   ]);
   if (results[updateAt]?.meta.changes !== 1)

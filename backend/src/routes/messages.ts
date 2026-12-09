@@ -27,6 +27,11 @@ import {
   REACTION_KINDS,
 } from "../../../shared/reaction-rules";
 import { searchKeywordSchema } from "../../../shared/search-rules";
+import {
+  changeRequestBodySchema,
+  CHANGE_REQUEST_KINDS,
+} from "../../../shared/announcement-rules";
+import { withChangeRequestService } from "../services/change-request.service";
 
 const roomParamSchema = z.object({ roomId: z.string().min(1).max(64) });
 
@@ -54,6 +59,14 @@ const latestQuerySchema = cursorQuerySchema({
   defaultLimit: PAGE_LIMIT.message,
 }).strict();
 const afterQuerySchema = afterIdQuerySchema.strict();
+const marksQuerySchema = cursorQuerySchema({ defaultLimit: PAGE_LIMIT.max })
+  .strict()
+  .refine(
+    ({ cursor }) =>
+      cursor === undefined ||
+      CHANGE_REQUEST_KINDS.some((kind) => kind === cursor.v),
+    { path: ["cursor"] },
+  );
 
 // after があれば「最後のID以降」（ID昇順）、なければ新しい順。同時指定は受け付けない
 const listQuerySchema = z
@@ -140,6 +153,33 @@ function actorOf(c: Context<{ Bindings: Env }>): MessageActor {
 /** メッセージ 1 件の編集・削除（#134）と、スレッドの返信の取得・投稿（#137）。/api/messages/:messageId */
 export function messageItemRoutes() {
   return new Hono<{ Bindings: Env }>()
+    .post(
+      "/:messageId/change-requests",
+      validate("param", messageParamSchema),
+      validate("json", changeRequestBodySchema),
+      async (c) => {
+        const actor = actorOf(c);
+        const result = await withChangeRequestService(c.env, actor, (service) =>
+          service.create(
+            actor,
+            c.req.valid("param").messageId,
+            c.req.valid("json"),
+          ),
+        );
+        return c.json(result, 201);
+      },
+    )
+    .get(
+      "/:messageId/change-requests",
+      validate("param", messageParamSchema),
+      async (c) => {
+        const actor = actorOf(c);
+        const result = await withChangeRequestService(c.env, actor, (service) =>
+          service.list(actor, c.req.valid("param").messageId),
+        );
+        return c.json(result);
+      },
+    )
     .patch(
       "/:messageId",
       validate("param", messageParamSchema),
@@ -241,6 +281,22 @@ export function messageItemRoutes() {
 
 export function messageRoutes() {
   return new Hono<{ Bindings: Env }>()
+    .get(
+      "/:roomId/change-request-marks",
+      validate("param", roomParamSchema),
+      validate("query", marksQuerySchema),
+      async (c) => {
+        const actor = actorOf(c);
+        const result = await withChangeRequestService(c.env, actor, (service) =>
+          service.roomMarks(
+            actor,
+            c.req.valid("param").roomId,
+            c.req.valid("query"),
+          ),
+        );
+        return c.json(result);
+      },
+    )
     .get(
       "/:roomId/mention-candidates",
       validate("param", roomParamSchema),

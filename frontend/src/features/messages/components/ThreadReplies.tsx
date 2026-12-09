@@ -2,7 +2,7 @@
 // 4つの状態：読み込み中・取得に失敗（404 は「スレッドが見つかりません」）・0件・あり。取得に失敗しても、取得済みの返信は残して上にエラーを出す。
 // 返信できない理由（replyBlockedReason）があるときは、入力欄の代わりに案内を出す。表示の制御だけで、認可は投稿のときにサーバーが行う。
 // 親は表示だけ（編集・削除は出さない）。自分の返信の編集・削除は、参加していて（joined）部屋に書き込めるとき（roomWritable）だけ出す。返信できない理由（replyBlockedReason）には頼らない（優先順で部屋の理由が隠れるため）。
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
 import {
@@ -17,6 +17,10 @@ import {
 } from "../hooks/useThreadReplies";
 import type { RoomMessage } from "../api/message-api";
 import { useLoadOlderReplies } from "../hooks/useLoadOlderReplies";
+import {
+  ChangeRequestSurfaceContext,
+  useRoomChangeRequestContext,
+} from "../hooks/useRoomChangeRequests";
 import { isRetiredAuthor } from "../retired-author";
 import type { AttachmentPublicationConfig } from "./AttachmentList";
 import { MessageComposer } from "./MessageComposer";
@@ -103,6 +107,10 @@ export function ThreadReplies({
   const userId = useSignedInUserId();
   const data = thread.data;
   const notFound = isNotFound(thread.error, data, roomId);
+  const detailsStore = useRoomChangeRequestContext()?.store;
+  useLayoutEffect(() => {
+    if (notFound) detailsStore?.expireSurface(`thread:${parentMessageId}`);
+  }, [detailsStore, notFound, parentMessageId]);
   const older = useLoadOlderReplies(parentMessageId);
   const reason = data?.replyBlockedReason ?? null;
   // 見つからない・参加していない（公開チャンネルを読んでいるだけ。親が削除済みでも同じ）ときは、既読の対象にしない
@@ -126,47 +134,49 @@ export function ThreadReplies({
   const canModifyOwn = data.joined && data.roomWritable;
   // リアクションの付け外しも同じ条件（親が削除済みでも、書き込める部屋なら未削除の返信には付けられる）
   return (
-    <div>
-      <ul className="mb-4">
-        <MessageItem
-          message={data.parent}
-          retired={isRetiredAuthor(data.parent.author, retiredAuthorIds)}
-          canModify={false}
-          canReact={canModifyOwn}
-          pickerOpen={pickerOpenId === data.parent.id}
-          onPickerOpenChange={(open) =>
-            setPickerOpenId(open ? data.parent.id : null)
-          }
+    <ChangeRequestSurfaceContext value={`thread:${parentMessageId}`}>
+      <div>
+        <ul className="mb-4">
+          <MessageItem
+            message={data.parent}
+            retired={isRetiredAuthor(data.parent.author, retiredAuthorIds)}
+            canModify={false}
+            canReact={canModifyOwn}
+            pickerOpen={pickerOpenId === data.parent.id}
+            onPickerOpenChange={(open) =>
+              setPickerOpenId(open ? data.parent.id : null)
+            }
+          />
+        </ul>
+        <OlderRepliesControls
+          threadError={thread.isError}
+          olderCursor={data.olderCursor}
+          older={older}
         />
-      </ul>
-      <OlderRepliesControls
-        threadError={thread.isError}
-        olderCursor={data.olderCursor}
-        older={older}
-      />
-      <MessageList
-        messages={data.replies}
-        isPending={false}
-        error={thread.error}
-        emptyText="まだ返信はありません"
-        label="返信一覧"
-        retiredAuthorIds={retiredAuthorIds}
-        currentUserId={userId}
-        canModifyOwn={canModifyOwn}
-        canReact={canModifyOwn}
-        pickerOpenId={pickerOpenId}
-        onPickerOpenIdChange={setPickerOpenId}
-        onDeleted={onDeleted}
-      />
-      <ReplyArea
-        parent={data.parent}
-        reason={reason}
-        userId={userId}
-        onReplied={onReplied}
-        // 案件でない部屋のスレッドでは、渡されても出さない（スレッド一覧からは、どの部屋のスレッドも同じ部品で開く）
-        publication={data.caseRoom ? publication : undefined}
-      />
-    </div>
+        <MessageList
+          messages={data.replies}
+          isPending={false}
+          error={thread.error}
+          emptyText="まだ返信はありません"
+          label="返信一覧"
+          retiredAuthorIds={retiredAuthorIds}
+          currentUserId={userId}
+          canModifyOwn={canModifyOwn}
+          canReact={canModifyOwn}
+          pickerOpenId={pickerOpenId}
+          onPickerOpenIdChange={setPickerOpenId}
+          onDeleted={onDeleted}
+        />
+        <ReplyArea
+          parent={data.parent}
+          reason={reason}
+          userId={userId}
+          onReplied={onReplied}
+          // 案件でない部屋のスレッドでは、渡されても出さない（スレッド一覧からは、どの部屋のスレッドも同じ部品で開く）
+          publication={data.caseRoom ? publication : undefined}
+        />
+      </div>
+    </ChangeRequestSurfaceContext>
   );
 }
 
