@@ -1,6 +1,7 @@
 // 通知の種類ごとの文言と移動先の対応表。文言は保存せず、ここで組み立てる（対応表を直せば過去の通知にも反映される）。
 // 種類を足す Issue は、shared/notification-kinds.ts と、この表の両方に 1 件足す。
 import type { NotificationKind } from "../../../../shared/notification-kinds";
+import { threadPostHref } from "../threads";
 import type { NotificationItem } from "./api/notification-api";
 
 export type NotificationView = {
@@ -15,10 +16,19 @@ export type NotificationView = {
 const caseLink = (item: NotificationItem) =>
   item.targetId === null ? null : `/cases/${encodeURIComponent(item.targetId)}`;
 
-const changeRequestLink = ({ roomId, targetId }: NotificationItem) =>
+const changeRequestLink = ({
+  roomId,
+  targetId,
+  messageId,
+}: NotificationItem) =>
   roomId === null || targetId === null
     ? null
-    : `/channels/${encodeURIComponent(roomId)}?thread=${encodeURIComponent(targetId)}`;
+    : threadPostHref({
+        roomId,
+        parentMessageId:
+          messageId === null || messageId === targetId ? null : targetId,
+        messageId: messageId ?? targetId,
+      });
 
 export const NOTIFICATION_VIEWS: Readonly<
   Record<NotificationKind, NotificationView>
@@ -97,6 +107,14 @@ export const NOTIFICATION_VIEWS: Readonly<
   "message_change.delete_requested": {
     label: "お知らせの投稿に削除の依頼が届きました",
     to: changeRequestLink,
+  },
+  "emergency_deletion.submitted": {
+    label: "お知らせの投稿に緊急削除の申請が届きました",
+    to: () => null,
+  },
+  "emergency_deletion.cancelled": {
+    label: "緊急削除の申請が取り消されました",
+    to: () => null,
   },
   // 案件の終了・再開（#150）。通知の行に件名を保存しないため、固定の文にする。終了は「アーカイブ」と呼ばない
   "case.closed": {

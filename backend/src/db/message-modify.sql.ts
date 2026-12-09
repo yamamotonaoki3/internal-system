@@ -29,6 +29,7 @@ import {
   resolvePendingChangeRequests,
   resolvedRequestIdsDetail,
 } from "./change-request.sql";
+import { voidPendingEmergencyRequests } from "./emergency-deletion.sql";
 import {
   removeStaleAttachmentIndexStatements,
   removeStaleMessageIndexStatements,
@@ -230,6 +231,11 @@ export async function deleteIfModifiable(
       resolvedAt: input.deletedAt,
       onlyWhen: allowed,
     }),
+    voidPendingEmergencyRequests(db, {
+      messageId: input.messageId,
+      closedAt: input.deletedAt,
+      onlyWhen: allowed,
+    }),
   ] as const;
   // 戻り値はメッセージの UPDATE の結果。末尾に索引の文があるので、積んだ時点の位置を保持して読む
   const updateAt = statements.length;
@@ -312,6 +318,11 @@ export async function deleteByGlobalAdmin(
     resolvePendingChangeRequests(db, {
       messageId: input.messageId,
       resolvedAt: input.deletedAt,
+      onlyWhen: sql`1 = 1`,
+    }),
+    voidPendingEmergencyRequests(db, {
+      messageId: input.messageId,
+      closedAt: input.deletedAt,
       onlyWhen: sql`1 = 1`,
     }),
   ] as const;

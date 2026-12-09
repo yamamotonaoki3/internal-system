@@ -169,3 +169,7 @@
 ## お知らせの依頼と対応の監査（Issue #481、C-236）
 
 依頼の作成は `message_change_request.edit_requested` または `message_change_request.delete_requested` で、投稿を対象に部屋と依頼の ID を記録する。依頼に対応した編集だけ `message.edit` を記録する。削除は既存の操作を使う。対応時に `resolvedRequestIds` を同じバッチで記録するため、時刻や並びが同じでも作成と対応を照合できる。保存する値は ID の昇順でカンマ区切りの文字列。監査 API は妥当な ULID を配列にして返し、S-25 の「対応した依頼」に表示する。
+
+## 緊急削除の申請と取消の監査（#482 c1、C-237）
+
+`emergency_deletion_request.create` と `emergency_deletion_request.cancel` は対象を `message` とし、投稿ID・結果を記録する。保存する `detail` には照合用の部屋IDと申請IDを残す。`audit-log.service.ts` は、両操作の公開応答から申請IDと理由を外す。S-25では操作名と対象の投稿を表示する。投稿削除に伴う自動無効は、削除の記録で確認する。

@@ -38,6 +38,7 @@ import { channelRoutes } from "./routes/channels";
 import { adminClientRoutes, clientRoutes } from "./routes/clients";
 import { adminDepartmentRoutes, departmentRoutes } from "./routes/departments";
 import { dmRoutes } from "./routes/dms";
+import { emergencyDeletionRequestRoutes } from "./routes/emergency-deletion-requests";
 import { meRoutes } from "./routes/me";
 import { messageItemRoutes, messageRoutes } from "./routes/messages";
 import { notificationRoutes } from "./routes/notifications";
@@ -108,6 +109,10 @@ const app = createApp({
     { path: "/api/dms", app: dmRoutes() },
     // #134：メッセージの編集・削除（EP-1-03・EP-1-04）。index.ts と同じパスに組み込む
     { path: "/api/messages", app: messageItemRoutes() },
+    {
+      path: "/api/emergency-deletion-requests",
+      app: emergencyDeletionRequestRoutes(),
+    },
     // #137：スレッドの既読（EP-3-09）。返信の取得・投稿（EP-1-07・EP-1-08）は messageItemRoutes に入る。index.ts と同じパスに組み込む
     { path: "/api/messages", app: threadReadPositionRoutes() },
     // #140：添付のアップロード（通常の投稿用・返信用）と配信。index.ts と同じパスに組み込む
@@ -160,6 +165,8 @@ const LENGTH_ONLY_PATH_PARAMETERS = new Set([
   "/api/messages/{messageId}/reactions/{kind}/{value}|messageId",
   "/api/messages/{messageId}/replies|messageId",
   "/api/messages/{messageId}/change-requests|messageId",
+  "/api/messages/{messageId}/emergency-deletion-requests|messageId",
+  "/api/emergency-deletion-requests/{requestId}/cancel|requestId",
   "/api/me/notifications/{notificationId}/read|notificationId",
   "/api/case-requests/{requestId}/withdraw|requestId",
   "/api/case-requests/{requestId}/approve|requestId",
@@ -1846,8 +1853,8 @@ describe("#298 AC-9 API の仕様書：利用者の食い違い（SESSION_USER_M
     ).toContain("X-Expected-User-Id");
   });
 
-  it("#298 AC-9・#418 2-7 AC-1・#420 2-8 AC-4・#221 AC-1・#141 AC-6・#127 AC-1・#481 AC-1: 全136操作に 409 があり、SESSION_USER_MISMATCH を説明している", () => {
-    expect(operations).toHaveLength(136);
+  it("#298 AC-9・#418 2-7 AC-1・#420 2-8 AC-4・#221 AC-1・#141 AC-6・#127 AC-1・#481 AC-1・#482 AC-1: 全139操作に 409 があり、SESSION_USER_MISMATCH を説明している", () => {
+    expect(operations).toHaveLength(139);
     const missing = operations
       .filter(({ name }) => !text409(name).includes("SESSION_USER_MISMATCH"))
       .map(({ name }) => name);

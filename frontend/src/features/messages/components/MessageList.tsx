@@ -1,6 +1,6 @@
 // メッセージの一覧（4つの状態：読み込み中・エラー・0件・あり）。1件ごとの表示は MessageItem、本文は MessageBody が出す。
 // 一覧は role="log"・aria-live="polite"（新着を読み上げる。名前は label で替えられる）。取得に失敗しても、取得済みの一覧は残して上にエラーを出す。
-import { useState, type ReactNode } from "react";
+import { useState, type ReactNode, type Ref } from "react";
 import { Alert } from "../../../components/Alert";
 import type { RoomMessage } from "../api/message-api";
 import { describeError } from "../describe-error";
@@ -30,6 +30,8 @@ type MessageListProps = {
   onPickerOpenIdChange?: (messageId: string | null) => void;
   /** 削除が成功したあとに呼ぶ（画面ごとの取り直しのため。省略できる） */
   onDeleted?: () => void;
+  targetMessageId?: string;
+  targetRef?: Ref<HTMLLIElement>;
 };
 
 export function MessageList({
@@ -47,6 +49,8 @@ export function MessageList({
   pickerOpenId: controlledOpenId,
   onPickerOpenIdChange,
   onDeleted,
+  targetMessageId,
+  targetRef,
 }: MessageListProps) {
   const [localOpenId, setLocalOpenId] = useState<string | null>(null);
   const pickerOpenId =
@@ -78,6 +82,10 @@ export function MessageList({
               <MessageItem
                 key={message.id}
                 message={message}
+                target={message.id === targetMessageId}
+                targetRef={
+                  message.id === targetMessageId ? targetRef : undefined
+                }
                 retired={isRetiredAuthor(message.author, retiredAuthorIds)}
                 renderAuthorProfileActions={renderAuthorProfileActions}
                 canModify={

@@ -21,6 +21,8 @@ export const MODERATION_TEST_BODY = "[UNIT_TEST_480]お知らせの投稿";
 export const MODERATION_TEST_REASON = "掲示内容を差し替えるため";
 export const CHANGE_REQUEST_TEST_BODY = "[UNIT_TEST_481]お知らせの投稿";
 export const CHANGE_REQUEST_TEST_REASON = "掲示期間が終わったため";
+export const EMERGENCY_DELETION_TEST_REASON =
+  "[UNIT_TEST_482] 掲示内容を確認するため";
 
 export async function seedAnnouncementChangeRequests() {
   const department = await insertDepartmentWithChannels("依頼481A");

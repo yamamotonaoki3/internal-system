@@ -22,6 +22,7 @@ import { PERSONAL_TARGET_TYPES } from "../../shared/personal-space-rules";
 import {
   ANNOUNCEMENT_REASON_MAX,
   CHANGE_REQUEST_KINDS,
+  EMERGENCY_DELETION_STATUSES,
 } from "../../shared/announcement-rules";
 
 export const sampleUsers = sqliteTable("sample_users", {
@@ -787,6 +788,61 @@ export const messageChangeRequests = sqliteTable(
     index("message_change_requests_message_requester_idx").on(
       t.messageId,
       t.requestedBy,
+    ),
+  ],
+);
+
+export const PENDING_EMERGENCY_DELETION_INDEX =
+  "emergency_deletion_requests_pending_unique";
+export const emergencyDeletionRequests = sqliteTable(
+  "emergency_deletion_requests",
+  {
+    id: text("id").primaryKey(),
+    messageId: text("message_id")
+      .notNull()
+      .references(() => messages.id),
+    requestedBy: text("requested_by")
+      .notNull()
+      .references(() => users.id),
+    reason: text("reason").notNull(),
+    status: text("status", { enum: EMERGENCY_DELETION_STATUSES }).notNull(),
+    decidedBy: text("decided_by").references(() => users.id),
+    decidedAt: text("decided_at"),
+    rejectReason: text("reject_reason"),
+    closedAt: text("closed_at"),
+    createdAt: text("created_at").notNull(),
+  },
+  (t) => [
+    check(
+      "emergency_deletion_requests_reason_check",
+      sql`length(${t.reason}) BETWEEN 1 AND ${sql.raw(String(ANNOUNCEMENT_REASON_MAX))}`,
+    ),
+    check(
+      "emergency_deletion_requests_reject_reason_check",
+      sql`${t.rejectReason} IS NULL OR length(${t.rejectReason}) BETWEEN 1 AND ${sql.raw(String(ANNOUNCEMENT_REASON_MAX))}`,
+    ),
+    check(
+      "emergency_deletion_requests_status_check",
+      sql`${t.status} IN (${sql.raw(EMERGENCY_DELETION_STATUSES.map((status) => `'${status}'`).join(", "))})`,
+    ),
+    check(
+      "emergency_deletion_requests_dates_check",
+      sql`
+      (${t.status} = 'pending' AND ${t.decidedBy} IS NULL AND ${t.decidedAt} IS NULL
+        AND ${t.closedAt} IS NULL AND ${t.rejectReason} IS NULL)
+      OR (${t.status} IN ('approved', 'rejected') AND ${t.decidedBy} IS NOT NULL
+        AND ${t.decidedAt} IS NOT NULL AND ${t.closedAt} IS NULL
+        AND (${t.status} = 'rejected' OR ${t.rejectReason} IS NULL))
+      OR (${t.status} IN ('cancelled', 'void') AND ${t.decidedBy} IS NULL
+        AND ${t.decidedAt} IS NULL AND ${t.closedAt} IS NOT NULL AND ${t.rejectReason} IS NULL)`,
+    ),
+    uniqueIndex(PENDING_EMERGENCY_DELETION_INDEX)
+      .on(t.messageId)
+      .where(sql`${t.status} = 'pending'`),
+    index("emergency_deletion_requests_status_created_idx").on(
+      t.status,
+      t.createdAt,
+      t.id,
     ),
   ],
 );

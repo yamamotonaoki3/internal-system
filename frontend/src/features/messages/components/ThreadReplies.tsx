@@ -2,7 +2,13 @@
 // 4つの状態：読み込み中・取得に失敗（404 は「スレッドが見つかりません」）・0件・あり。取得に失敗しても、取得済みの返信は残して上にエラーを出す。
 // 返信できない理由（replyBlockedReason）があるときは、入力欄の代わりに案内を出す。表示の制御だけで、認可は投稿のときにサーバーが行う。
 // 親は表示だけ（編集・削除は出さない）。自分の返信の編集・削除は、参加していて（joined）部屋に書き込めるとき（roomWritable）だけ出す。返信できない理由（replyBlockedReason）には頼らない（優先順で部屋の理由が隠れるため）。
-import { useEffect, useLayoutEffect, useState } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+} from "react";
 import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
 import {
@@ -17,6 +23,7 @@ import {
 } from "../hooks/useThreadReplies";
 import type { RoomMessage } from "../api/message-api";
 import { useLoadOlderReplies } from "../hooks/useLoadOlderReplies";
+import { useTargetReply } from "../hooks/useTargetReply";
 import {
   ChangeRequestSurfaceContext,
   useRoomChangeRequestContext,
@@ -40,6 +47,8 @@ const BLOCKED_TEXT = {
 
 type ThreadRepliesProps = {
   parentMessageId: string;
+  targetReplyId?: string;
+  onTargetSettled?: (element: HTMLLIElement) => void;
   /** 今開いている部屋。親がこの部屋のものでなければ、見つからないスレッドとして扱う（別の部屋のスレッドを、この部屋のものとして開かない） */
   roomId?: string;
   /** 表示名に「退職者」を併記する投稿者の利用者ID */
@@ -92,8 +101,53 @@ function isNotFound(
   );
 }
 
+function ThreadReplyList({
+  parentMessageId,
+  targetReplyId,
+  onTargetSettled,
+  ...list
+}: Pick<
+  ThreadRepliesProps,
+  "parentMessageId" | "targetReplyId" | "onTargetSettled"
+> &
+  ComponentProps<typeof MessageList>) {
+  const target = useTargetReply({
+    parentMessageId,
+    targetReplyId,
+    userId: list.currentUserId,
+    ready: list.error === null,
+    replies: list.messages,
+  });
+  const targetRef = useRef<HTMLLIElement>(null);
+  useEffect(() => {
+    if (target === "found" && targetRef.current !== null)
+      onTargetSettled?.(targetRef.current);
+  }, [target, targetReplyId, list.currentUserId, onTargetSettled]);
+
+  return (
+    <>
+      {target === "searching" && <p role="status">対象の返信を探しています</p>}
+      {target === "failed" && (
+        <Alert tone="error" role="alert">
+          対象の返信を表示できませんでした。「以前の返信を表示」で探してください
+        </Alert>
+      )}
+      {target === "missing" && (
+        <p role="status">対象の返信は見つかりませんでした</p>
+      )}
+      <MessageList
+        {...list}
+        targetMessageId={target === "found" ? targetReplyId : undefined}
+        targetRef={targetRef}
+      />
+    </>
+  );
+}
+
 export function ThreadReplies({
   parentMessageId,
+  targetReplyId,
+  onTargetSettled,
   roomId,
   retiredAuthorIds = [],
   onLatestReplyIdChange,
@@ -153,7 +207,10 @@ export function ThreadReplies({
           olderCursor={data.olderCursor}
           older={older}
         />
-        <MessageList
+        <ThreadReplyList
+          parentMessageId={parentMessageId}
+          targetReplyId={targetReplyId}
+          onTargetSettled={onTargetSettled}
           messages={data.replies}
           isPending={false}
           error={thread.error}

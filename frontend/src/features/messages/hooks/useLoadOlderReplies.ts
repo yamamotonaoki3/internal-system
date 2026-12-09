@@ -57,23 +57,25 @@ async function handleReadFailure(
 
 /** 古い返信を1ページだけ取得し、最新の返信と取得状態を保って足す。 */
 export function useLoadOlderReplies(parentMessageId: string): {
-  load: () => Promise<boolean>;
+  load: (signal?: AbortSignal) => Promise<boolean>;
   loading: boolean;
   errorMessage: string | undefined;
 } {
   const queryClient = useQueryClient();
   const detailStore = useRoomChangeRequestContext()?.store;
+  const controllers = useRef(new Set<AbortController>());
   const active = useRef<{
     controller: AbortController;
     promise: Promise<boolean>;
   } | null>(null);
-  useEffect(
-    () => () => {
-      active.current?.controller.abort();
+  useEffect(() => {
+    const pending = controllers.current;
+    return () => {
+      for (const controller of pending) controller.abort();
+      pending.clear();
       active.current = null;
-    },
-    [parentMessageId],
-  );
+    };
+  }, [parentMessageId]);
 
   const { mutateAsync, isPending, error } = useMutation({
     retry: false,
@@ -125,21 +127,33 @@ export function useLoadOlderReplies(parentMessageId: string): {
     },
   });
 
-  const load = useCallback(() => {
-    if (active.current !== null) return active.current.promise;
-    const controller = new AbortController();
-    // エラーは Mutation の状態から画面に出す。
-    const promise = mutateAsync(controller.signal)
-      .then(
-        (written) => written,
-        () => false,
-      )
-      .finally(() => {
-        if (active.current?.controller === controller) active.current = null;
-      });
-    active.current = { controller, promise };
-    return promise;
-  }, [mutateAsync]);
+  const load = useCallback(
+    (externalSignal?: AbortSignal) => {
+      if (externalSignal === undefined && active.current !== null)
+        return active.current.promise;
+      const controller = new AbortController();
+      const pending = controllers.current;
+      pending.add(controller);
+      const signal =
+        externalSignal === undefined
+          ? controller.signal
+          : AbortSignal.any([controller.signal, externalSignal]);
+      // エラーは Mutation の状態から画面に出す。
+      const promise = mutateAsync(signal)
+        .then(
+          (written) => written,
+          () => false,
+        )
+        .finally(() => {
+          pending.delete(controller);
+          if (active.current?.controller === controller) active.current = null;
+        });
+      if (externalSignal === undefined)
+        active.current = { controller, promise };
+      return promise;
+    },
+    [mutateAsync],
+  );
 
   return { load, loading: isPending, errorMessage: error?.message };
 }

@@ -5,7 +5,11 @@ import {
   type QueryKey,
 } from "@tanstack/react-query";
 import { useLayoutEffect, useMemo, type ReactNode } from "react";
-import { changeRequestKeys, messageKeys } from "../api/query-keys";
+import {
+  changeRequestKeys,
+  emergencyDeletionDetailKeys,
+  messageKeys,
+} from "../api/query-keys";
 import { ChangeRequestDetailStore } from "../hooks/change-request-detail-store";
 import { refreshChangeRequestMarks } from "../hooks/refresh-change-request-marks";
 import {
@@ -32,7 +36,8 @@ function updateOpenDetail(
   const [prefix, detailRoomId, messageId, openId] = key;
   if (
     key.length !== 4 ||
-    prefix !== changeRequestKeys.details(roomId)[0] ||
+    (prefix !== changeRequestKeys.details(roomId)[0] &&
+      prefix !== emergencyDeletionDetailKeys.details(roomId)[0]) ||
     detailRoomId !== roomId ||
     typeof openId !== "number" ||
     typeof messageId !== "string"

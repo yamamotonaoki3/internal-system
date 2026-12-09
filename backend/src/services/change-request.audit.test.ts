@@ -67,3 +67,40 @@ describe("#481 7-2 AC-6: 監査で公開する依頼の ID", () => {
     }
   });
 });
+
+it.each([
+  "emergency_deletion_request.create",
+  "emergency_deletion_request.cancel",
+])("#482 AC-1: %s の公開応答から申請の ID と理由を外す", (action) => {
+  const reason = "[UNIT_TEST_482] 公開範囲を確かめる理由";
+  const entry = toAuditLogItem(
+    audit(action, JSON.stringify({ requestId, reason })),
+  );
+  expect(entry).toMatchObject({ action, target: { type: "message" } });
+  expect(JSON.stringify(entry)).not.toContain(requestId);
+  expect(JSON.stringify(entry)).not.toContain(reason);
+});
+
+it("#482 AC-1: 記録に別形式の照合IDが混じっても緊急削除だけは公開しない", () => {
+  const reason = "[UNIT_TEST_482] 監査の理由";
+  const detail = JSON.stringify({
+    requestId,
+    resolvedRequestIds: requestId,
+    reason,
+  });
+  for (const action of [
+    "emergency_deletion_request.create",
+    "emergency_deletion_request.cancel",
+  ]) {
+    const entry = toAuditLogItem(audit(action, detail));
+    expect(entry).not.toHaveProperty("changeRequestId");
+    expect(entry).not.toHaveProperty("resolvedChangeRequestIds");
+    expect(entry).not.toHaveProperty("reason");
+  }
+  expect(
+    toAuditLogItem(audit("announcement.message_delete", detail)),
+  ).toMatchObject({
+    reason: "理由あり",
+    resolvedChangeRequestIds: [requestId],
+  });
+});

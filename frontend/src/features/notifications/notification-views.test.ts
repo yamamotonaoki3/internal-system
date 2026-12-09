@@ -113,3 +113,28 @@ describe("#139 3-2 AC-1 指名通知の導線", () => {
     });
   });
 });
+
+describe("#482 緊急削除と返信への通知", () => {
+  it.each([
+    [
+      "emergency_deletion.submitted",
+      "お知らせの投稿に緊急削除の申請が届きました",
+    ],
+    ["emergency_deletion.cancelled", "緊急削除の申請が取り消されました"],
+  ])("#482 3-4 AC-4: %s には固定の文を出す", (kind, label) => {
+    expect(describeNotification({ ...item(kind, null), roomId: null })).toEqual(
+      { label, to: null },
+    );
+  });
+
+  it("#482 AC-1: 返信への依頼では親のスレッドと返信の位置を指定する", () => {
+    const parent = item("message_change.edit_requested");
+    const replyId = "01JTESTREPLY00000000000001";
+    expect(
+      describeNotification({ ...parent, messageId: parent.targetId }).to,
+    ).toBe(`/channels/${parent.roomId}?thread=${parent.targetId}`);
+    expect(describeNotification({ ...parent, messageId: replyId }).to).toBe(
+      `/channels/${parent.roomId}?thread=${parent.targetId}&reply=${replyId}`,
+    );
+  });
+});

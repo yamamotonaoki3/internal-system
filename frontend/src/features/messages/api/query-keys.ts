@@ -20,3 +20,9 @@ export const changeRequestKeys = {
   detailOpen: (roomId: string, messageId: string, openId: number) =>
     ["change-request-detail", roomId, messageId, openId] as const,
 };
+
+export const emergencyDeletionDetailKeys = {
+  details: (roomId: string) => ["emergency-deletion-detail", roomId] as const,
+  detailOpen: (roomId: string, messageId: string, openId: number) =>
+    ["emergency-deletion-detail", roomId, messageId, openId] as const,
+};

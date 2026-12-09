@@ -2,7 +2,13 @@
 // 見出し「スレッド」は、読み込み中・失敗でも出し、開いたときにフォーカスする。離脱の確認で留まると閉じるボタンへ戻し、閉じると開いた要素へ戻す。
 // 参加者として最新の返信が表示されたら、スレッドの既読を送る（参加していない公開チャンネルでは ThreadReplies が知らせない）。
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, type ReactNode, type RefObject } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { useLocation } from "react-router";
 import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
@@ -41,13 +47,25 @@ function OpenThreadPane({
   notice,
   openerRef,
 }: ThreadPaneProps & { openerRef: RefObject<HTMLElement | null> }) {
-  const { close } = useThreadParam();
+  const { close, parentMessageId: urlParentId, replyId } = useThreadParam();
   const location = useLocation();
   const takeOpener = useQueryNavigationOpener();
   const queryClient = useQueryClient();
   const read = useMarkThreadRead(parentMessageId);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const opened = useRef(false);
+  const pendingTarget = useRef<HTMLLIElement | null>(null);
+
+  const focusTarget = useCallback((element: HTMLLIElement) => {
+    if (!opened.current) {
+      pendingTarget.current = element;
+      return;
+    }
+    if (document.activeElement !== headingRef.current || !element.isConnected)
+      return;
+    element.focus();
+    element.scrollIntoView?.({ block: "nearest" });
+  }, []);
 
   // 開いた要素を覚えて、見出しへフォーカスを移す（外部の DOM のフォーカスとの同期）
   useEffect(() => {
@@ -57,7 +75,10 @@ function OpenThreadPane({
     openerRef.current =
       active instanceof HTMLElement && active !== document.body ? active : null;
     headingRef.current?.focus();
-  }, [location, openerRef, takeOpener]);
+    const target = pendingTarget.current;
+    pendingTarget.current = null;
+    if (target !== null) focusTarget(target);
+  }, [focusTarget, location, openerRef, takeOpener]);
 
   function handleClose() {
     // ルーターは同期で離脱を判定する。止めた場合は閉じるボタンを覚える。
@@ -85,6 +106,10 @@ function OpenThreadPane({
       {notice}
       <ThreadReplies
         parentMessageId={parentMessageId}
+        targetReplyId={
+          urlParentId === parentMessageId ? (replyId ?? undefined) : undefined
+        }
+        onTargetSettled={focusTarget}
         roomId={roomId}
         retiredAuthorIds={retiredAuthorIds}
         onLatestReplyIdChange={read.markRead}

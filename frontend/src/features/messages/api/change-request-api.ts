@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   CHANGE_REQUEST_KINDS,
+  MARK_KINDS,
   type ChangeRequestKind,
 } from "../../../../../shared/announcement-rules";
 import { apiClient } from "../../../services/api-client";
@@ -20,9 +21,7 @@ const detailSchema = requestedChange.extend({
 });
 const detailListSchema = z.object({ items: z.array(detailSchema) });
 const marksSchema = z.object({
-  items: z.array(
-    z.object({ messageId: z.string(), kind: z.enum(CHANGE_REQUEST_KINDS) }),
-  ),
+  items: z.array(z.object({ messageId: z.string(), kind: z.enum(MARK_KINDS) })),
   nextCursor: z.string().nullable(),
 });
 

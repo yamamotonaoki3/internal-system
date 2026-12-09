@@ -3925,8 +3925,8 @@
     "/api/rooms/{roomId}/change-request-marks": {
       "get": {
         "operationId": "listRoomChangeRequestMarks",
-        "summary": "部屋で閲覧できる未処理の依頼の印を取得する",
-        "description": "閲覧権限は部屋の一覧と同じ。お知らせ専用以外の閲覧できる部屋では空を返す。投稿 ID と種類だけを返す。種類と投稿 ID の降順で、カーソルもこの組から作る。",
+        "summary": "部屋で閲覧できる未処理の依頼と申請の印を取得する",
+        "description": "閲覧権限は部屋の一覧と同じ。担当部署の現在のオーナー・全体管理者・投稿者・各操作を行った本人に、対象の投稿IDと印の種類だけを返す。お知らせ専用以外の閲覧できる部屋では空を返す。種類と投稿IDの降順で、カーソルもこの組から作る。",
         "parameters": [
           {
             "name": "roomId",
@@ -3945,7 +3945,7 @@
               "type": "string",
               "maxLength": 1024
             },
-            "description": "次ページのカーソル。種類が edit または delete でないときも fields: [\"cursor\"] を返す"
+            "description": "次ページのカーソル。種類が edit、delete、emergency_deletion のいずれでもない場合は fields: [\"cursor\"]"
           },
           {
             "name": "limit",
@@ -3960,7 +3960,7 @@
         ],
         "responses": {
           "200": {
-            "description": "閲覧できる未処理の依頼の印",
+            "description": "閲覧できる未処理の依頼と申請の印",
             "content": {
               "application/json": {
                 "schema": {
@@ -3989,7 +3989,8 @@
                             "type": "string",
                             "enum": [
                               "edit",
-                              "delete"
+                              "delete",
+                              "emergency_deletion"
                             ]
                           }
                         }
@@ -4995,6 +4996,479 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/api/messages/{messageId}/emergency-deletion-requests": {
+      "post": {
+        "operationId": "createEmergencyDeletionRequest",
+        "summary": "お知らせの投稿の緊急削除を申請する",
+        "description": "担当部署のオーナーが、他人のお知らせの投稿・返信に理由を添えて申請する。部屋への参加と再認証は不要。申請・全体管理者への通知・監査を同時に記録する。投稿は申請時には削除されない。",
+        "parameters": [
+          {
+            "name": "messageId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "reason"
+                ],
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "description": "必須。前後の空白を除いて1〜500文字。NULは使用不可"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "申請を受け付けた",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "id",
+                    "messageId",
+                    "status",
+                    "createdAt"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                    },
+                    "messageId": {
+                      "type": "string",
+                      "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "pending"
+                      ]
+                    },
+                    "createdAt": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "自分の投稿、会社範囲の全体管理者、担当部署のオーナー以外（FORBIDDEN）、または送信元不正（FORBIDDEN_ORIGIN）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "投稿が存在しない、または部屋を閲覧できない（NOT_FOUND）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "申請中、削除済み、無効な部署、確定直前の状態の変更（CONFLICT）。画面とCookieの利用者が異なる場合は SESSION_USER_MISMATCH",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "入力が不正（VALIDATION_ERROR）。理由の誤りは fields: [\"reason\"]。お知らせ専用以外の投稿は fields: []",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/emergency-deletion-requests": {
+      "get": {
+        "operationId": "listEmergencyDeletionRequests",
+        "summary": "閲覧できる緊急削除の申請を取得する",
+        "description": "閲覧できる部屋を対象に、全体管理者には全件、ほかの利用者には本人の申請だけを返す。作成日時と申請IDの降順。削除済みの投稿本文は返さない。",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "pending",
+                "approved",
+                "rejected",
+                "cancelled",
+                "void"
+              ],
+              "default": "pending"
+            }
+          },
+          {
+            "name": "messageId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 1024
+            },
+            "description": "次ページのカーソル。作成日時と申請IDの組"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "閲覧できる申請の一覧",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "items",
+                    "nextCursor"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "id",
+                          "status",
+                          "reason",
+                          "rejectReason",
+                          "requestedBy",
+                          "message",
+                          "decidedBy",
+                          "decidedAt",
+                          "closedAt",
+                          "createdAt"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                          },
+                          "status": {
+                            "type": "string",
+                            "enum": [
+                              "pending",
+                              "approved",
+                              "rejected",
+                              "cancelled",
+                              "void"
+                            ]
+                          },
+                          "reason": {
+                            "type": "string"
+                          },
+                          "rejectReason": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "requestedBy": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "id",
+                              "displayName"
+                            ],
+                            "properties": {
+                              "id": {
+                                "type": "string",
+                                "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                              },
+                              "displayName": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "message": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "id",
+                              "channelId",
+                              "channelName",
+                              "parentMessageId",
+                              "author",
+                              "body",
+                              "deleted",
+                              "createdAt"
+                            ],
+                            "properties": {
+                              "id": {
+                                "type": "string",
+                                "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                              },
+                              "channelId": {
+                                "type": "string",
+                                "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                              },
+                              "channelName": {
+                                "type": "string"
+                              },
+                              "parentMessageId": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ],
+                                "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                              },
+                              "author": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": [
+                                  "id",
+                                  "displayName"
+                                ],
+                                "properties": {
+                                  "id": {
+                                    "type": "string",
+                                    "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                                  },
+                                  "displayName": {
+                                    "type": "string"
+                                  }
+                                }
+                              },
+                              "body": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ],
+                                "description": "削除済みなら null"
+                              },
+                              "deleted": {
+                                "type": "boolean"
+                              },
+                              "createdAt": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "decidedBy": {
+                            "type": [
+                              "object",
+                              "null"
+                            ],
+                            "additionalProperties": false,
+                            "required": [
+                              "id",
+                              "displayName"
+                            ],
+                            "properties": {
+                              "id": {
+                                "type": "string",
+                                "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                              },
+                              "displayName": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "decidedAt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "closedAt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "createdAt": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    },
+                    "nextCursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "409": {
+            "$ref": "#/components/responses/SessionUserMismatch"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          }
+        }
+      }
+    },
+    "/api/emergency-deletion-requests/{requestId}/cancel": {
+      "post": {
+        "operationId": "cancelEmergencyDeletionRequest",
+        "summary": "自分の緊急削除の申請を取り消す",
+        "description": "申請者本人が申請中の申請を取り消す。現在の役割を問わず、再認証は不要。取消と全体管理者への通知・監査を同時に記録する。",
+        "parameters": [
+          {
+            "name": "requestId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "申請を取り消した",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "id",
+                    "status"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "cancelled"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "申請者本人ではない（FORBIDDEN）、または送信元不正（FORBIDDEN_ORIGIN）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "申請が存在しない（NOT_FOUND）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "処理済みまたは確定直前の状態の変更（CONFLICT）。画面とCookieの利用者が異なる場合は SESSION_USER_MISMATCH",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
           }
         }
       }
@@ -11994,7 +12468,7 @@
           },
           "kind": {
             "type": "string",
-            "description": "通知の種類（shared/notification-kinds.tsの定義元。message.mentionedはメッセージ本文を含む）。message_change.edit_requested と message_change.delete_requested は投稿者にだけ届く依頼の通知"
+            "description": "通知の種類（shared/notification-kinds.tsの定義元。message.mentionedはメッセージ本文を含む）。message_change.edit_requested と message_change.delete_requested は投稿者にだけ届く依頼の通知。emergency_deletion.submitted と emergency_deletion.cancelled は有効な全体管理者への固定文の通知で、部屋・投稿・申請のIDを返さない"
           },
           "roomId": {
             "type": [
@@ -16338,6 +16812,8 @@
               "message.edit",
               "message_change_request.edit_requested",
               "message_change_request.delete_requested",
+              "emergency_deletion_request.create",
+              "emergency_deletion_request.cancel",
               "announcement.message_delete",
               "attachment.delete",
               "audit_log.view",
@@ -16470,6 +16946,8 @@
               "message.edit",
               "message_change_request.edit_requested",
               "message_change_request.delete_requested",
+              "emergency_deletion_request.create",
+              "emergency_deletion_request.cancel",
               "announcement.message_delete",
               "attachment.delete",
               "audit_log.view",

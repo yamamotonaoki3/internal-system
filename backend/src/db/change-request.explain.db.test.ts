@@ -12,6 +12,7 @@ import {
   readChangeRequestsForViewer,
 } from "./change-request.sql";
 import { withDatabase } from "./database";
+import { listEmergencyDeletions } from "./emergency-deletion.sql";
 
 type Statement = { sql: string; params: unknown[] };
 
@@ -98,4 +99,59 @@ it("#481 AC-3: 印の取得は1回で、未処理の行と依頼者の判定に�
       );
     },
   );
+});
+
+it("#482 AC-1: 申請の印と一覧は各1文で、未処理の索引と状態・日時の索引を使う", async () => {
+  const { department, author, owner } = await seedAnnouncementChangeRequests();
+  const roomId = department.announcementChannelId;
+  const messageId = await insertMessage({
+    roomId,
+    senderId: author.userId,
+    body: CHANGE_REQUEST_TEST_BODY,
+  });
+  const requestId = newUlid();
+  await env.DB.prepare(
+    `INSERT INTO emergency_deletion_requests
+    (id, message_id, requested_by, status, reason, created_at) VALUES (?, ?, ?, 'pending', ?, ?)`,
+  )
+    .bind(
+      requestId,
+      messageId,
+      owner.userId,
+      "[UNIT_TEST_482] 理由",
+      "2026-12-09T00:00:00.000Z",
+    )
+    .run();
+  try {
+    const statements: Statement[] = [];
+    await withDatabase(
+      { ...env, DB: recordStatements(statements) },
+      async (db) => {
+        const marks = await listRoomChangeRequestMarks(db, {
+          roomId,
+          viewerId: author.userId,
+          limit: 100,
+        });
+        expect(marks.items).toEqual([
+          { messageId, kind: "emergency_deletion" },
+        ]);
+        const page = await listEmergencyDeletions(db, owner.userId, {
+          status: "pending",
+          limit: 20,
+        });
+        expect(page.items.map(({ id }) => id)).toEqual([requestId]);
+        expect(statements).toHaveLength(2);
+        expect(await planOf(statements[0])).toContain(
+          "emergency_deletion_requests_pending_unique",
+        );
+        expect(await planOf(statements[1])).toContain(
+          "emergency_deletion_requests_status_created_idx",
+        );
+      },
+    );
+  } finally {
+    await env.DB.prepare("DELETE FROM emergency_deletion_requests WHERE id = ?")
+      .bind(requestId)
+      .run();
+  }
 });

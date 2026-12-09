@@ -110,7 +110,12 @@ function publicReason(action: string, reason: unknown): string | undefined {
 
 /** 一覧の行を、操作ごとに公開する項目と型を確かめて整形する。 */
 export function toAuditLogItem(row: AuditLogRow): AuditLogItem {
-  const detail = parseDetail(row.detail);
+  // 緊急削除の監査は詳細全体を内部での照合に限る。
+  const detail =
+    row.action === "emergency_deletion_request.create" ||
+    row.action === "emergency_deletion_request.cancel"
+      ? {}
+      : parseDetail(row.detail);
   // アカウント登録の失敗は、対象の社員を示さず、エラーの分類と対象件数を出す（0-6 AC-2）
   const isRegistrationFailure =
     row.action === "account.create" && row.result === "failure";
