@@ -5,17 +5,16 @@
 // それ以外の DB エラーは変えずに再送出する（docs/project-rules.md「複数の文の db.batch で前提を確認する書き方」）。
 import { and, desc, eq, inArray, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
-import {
-  departments,
-  retirementRequests,
-  userRoleAssignments,
-  users,
-} from "../../db/schema";
+import { departments, retirementRequests, users } from "../../db/schema";
 import { afterCursor, toPage, type CursorPayload } from "../lib/cursor";
 import { ROLE_IDS } from "../lib/permissions";
 import { isUlid, newUlid } from "../lib/ulid";
 import { auditLogInsert } from "./audit-log.repository";
 import { withDatabase, type Database } from "./database";
+import {
+  findGlobalAdminIds,
+  globalAdminRecipientsUnchanged,
+} from "./global-admin-recipients.sql";
 import { notificationInserts } from "./notification.repository";
 import {
   createRoleAssignmentRepository,
@@ -169,26 +168,6 @@ function isActiveUser(userId: string): SQL {
   return sql`EXISTS (SELECT 1 FROM users u WHERE u.id = ${userId} AND u.is_active = 1)`;
 }
 
-/** 有効な、会社範囲の全体管理者（通知の宛先の読み取りと、batch の時点の確認で同じ条件を使う） */
-const activeGlobalAdmins = sql`SELECT DISTINCT r.user_id FROM user_role_assignments r
-  JOIN users u ON u.id = r.user_id
-  WHERE r.role_id = ${ROLE_IDS.globalAdmin} AND r.scope_type = 'company' AND u.is_active = 1`;
-
-/** 通知の宛先（申請者を除く全体管理者）が、読んだときと同じ顔ぶれであること */
-function reviewersUnchanged(
-  actorId: string,
-  reviewerIds: readonly string[],
-): SQL {
-  const ids = [...new Set(reviewerIds)];
-  const total = sql`(SELECT COUNT(*) FROM (${activeGlobalAdmins}) a WHERE a.user_id <> ${actorId}) = ${ids.length}`;
-  if (ids.length === 0) return total;
-  return sql`${total} AND (SELECT COUNT(*) FROM (${activeGlobalAdmins}) a
-    WHERE a.user_id IN (${sql.join(
-      ids.map((id) => sql`${id}`),
-      sql`, `,
-    )})) = ${ids.length}`;
-}
-
 /**
  * 条件が崩れていたら NOT NULL 違反で batch 全体を失敗させる文（login_id を、そのままか NULL にする）。
  * 指定した利用者の行（操作者と、対象または申請者）に当てる：どちらかの行がなくても、残った行で崩れを検出する。
@@ -323,20 +302,8 @@ export function createRetirementRequestRepository(db: Database) {
     },
 
     /** 申請が届いたことを知らせる宛先：有効な、会社範囲の全体管理者 */
-    async findGlobalAdminIds(): Promise<string[]> {
-      const rows = await db
-        .selectDistinct({ userId: userRoleAssignments.userId })
-        .from(userRoleAssignments)
-        .innerJoin(users, eq(users.id, userRoleAssignments.userId))
-        .where(
-          and(
-            eq(userRoleAssignments.roleId, ROLE_IDS.globalAdmin),
-            eq(userRoleAssignments.scopeType, "company"),
-            eq(users.isActive, true),
-          ),
-        )
-        .orderBy(userRoleAssignments.userId);
-      return rows.map((row) => row.userId);
+    findGlobalAdminIds(): Promise<string[]> {
+      return findGlobalAdminIds(db);
     },
 
     /** 却下・取り下げの前に、申請の事実を読む。存在しなければ null */
@@ -372,7 +339,7 @@ export function createRetirementRequestRepository(db: Database) {
         AND EXISTS (SELECT 1 FROM user_role_assignments r
           WHERE r.user_id = ${input.actorId} AND r.role_id = ${ROLE_IDS.owner}
             AND r.scope_type = 'department' AND r.department_id = ${input.departmentId})
-        AND ${reviewersUnchanged(input.actorId, input.reviewerIds)}`;
+        AND ${globalAdminRecipientsUnchanged(input.actorId, input.reviewerIds)}`;
       await runBatch(() =>
         db.batch([
           assertRequestState(

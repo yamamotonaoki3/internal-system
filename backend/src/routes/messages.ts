@@ -10,6 +10,7 @@ import {
   PAGE_LIMIT,
 } from "../lib/cursor";
 import { traceIdOf } from "../lib/trace-id";
+import { noStore } from "../lib/security";
 import { validate } from "../lib/validation";
 import {
   withMessageService,
@@ -29,9 +30,11 @@ import {
 import { searchKeywordSchema } from "../../../shared/search-rules";
 import {
   changeRequestBodySchema,
-  CHANGE_REQUEST_KINDS,
+  emergencyDeletionBodySchema,
+  MARK_KINDS,
 } from "../../../shared/announcement-rules";
 import { withChangeRequestService } from "../services/change-request.service";
+import { withEmergencyDeletionService } from "../services/emergency-deletion.service";
 
 const roomParamSchema = z.object({ roomId: z.string().min(1).max(64) });
 
@@ -63,8 +66,7 @@ const marksQuerySchema = cursorQuerySchema({ defaultLimit: PAGE_LIMIT.max })
   .strict()
   .refine(
     ({ cursor }) =>
-      cursor === undefined ||
-      CHANGE_REQUEST_KINDS.some((kind) => kind === cursor.v),
+      cursor === undefined || MARK_KINDS.some((kind) => kind === cursor.v),
     { path: ["cursor"] },
   );
 
@@ -153,6 +155,26 @@ function actorOf(c: Context<{ Bindings: Env }>): MessageActor {
 /** メッセージ 1 件の編集・削除（#134）と、スレッドの返信の取得・投稿（#137）。/api/messages/:messageId */
 export function messageItemRoutes() {
   return new Hono<{ Bindings: Env }>()
+    .post(
+      "/:messageId/emergency-deletion-requests",
+      noStore,
+      validate("param", messageParamSchema),
+      validate("json", emergencyDeletionBodySchema),
+      async (c) => {
+        const actor = actorOf(c);
+        const result = await withEmergencyDeletionService(
+          c.env,
+          actor,
+          (service) =>
+            service.create(
+              actor,
+              c.req.valid("param").messageId,
+              c.req.valid("json").reason,
+            ),
+        );
+        return c.json(result, 201);
+      },
+    )
     .post(
       "/:messageId/change-requests",
       validate("param", messageParamSchema),

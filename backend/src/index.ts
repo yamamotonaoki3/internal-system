@@ -29,6 +29,7 @@ import {
 import { adminClientRoutes, clientRoutes } from "./routes/clients";
 import { adminDepartmentRoutes, departmentRoutes } from "./routes/departments";
 import { dmRoutes } from "./routes/dms";
+import { emergencyDeletionRequestRoutes } from "./routes/emergency-deletion-requests";
 import { meRoutes } from "./routes/me";
 import { messageItemRoutes, messageRoutes } from "./routes/messages";
 import { notificationRoutes } from "./routes/notifications";
@@ -96,6 +97,10 @@ export const app = createApp({
     { path: "/api/rooms", app: messageRoutes() },
     { path: "/api/rooms", app: roomAttachmentRoutes() },
     { path: "/api/messages", app: messageItemRoutes() },
+    {
+      path: "/api/emergency-deletion-requests",
+      app: emergencyDeletionRequestRoutes(),
+    },
     { path: "/api/messages", app: replyAttachmentRoutes() },
     { path: "/api/attachments", app: attachmentRoutes() },
     { path: "/api/messages", app: threadReadPositionRoutes() },

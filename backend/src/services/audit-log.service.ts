@@ -80,6 +80,9 @@ function changeRequestAuditFields(
     case "message_change_request.edit_requested":
     case "message_change_request.delete_requested":
       return isUlid(requestId) ? { changeRequestId: requestId } : {};
+    case "emergency_deletion_request.create":
+    case "emergency_deletion_request.cancel":
+      return {};
     case "message.edit":
     case "message.delete":
     case "announcement.message_delete": {
@@ -99,6 +102,8 @@ function publicReason(action: string, reason: unknown): string | undefined {
   switch (action) {
     case "message_change_request.edit_requested":
     case "message_change_request.delete_requested":
+    case "emergency_deletion_request.create":
+    case "emergency_deletion_request.cancel":
     case "message.edit":
       return undefined;
     case "announcement.message_delete":

@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { createContext, useContext } from "react";
-import type { ChangeRequestKind } from "../../../../../shared/announcement-rules";
+import type { MarkKind } from "../../../../../shared/announcement-rules";
 import { fetchRoomChangeRequestMarks } from "../api/change-request-api";
 import { changeRequestKeys } from "../api/query-keys";
 import { isApiError } from "../describe-error";
@@ -14,7 +14,7 @@ async function readAllMarks(
   roomId: string,
   signal: AbortSignal,
 ): Promise<Marks> {
-  const grouped = new Map<string, ChangeRequestKind[]>();
+  const grouped = new Map<string, MarkKind[]>();
   const followed = new Set<string>();
   let cursor: string | null = null;
   do {
@@ -58,7 +58,7 @@ type RoomChangeRequests = {
   roomId: string;
   store: ChangeRequestDetailStore;
   marks: ReturnType<typeof useRoomChangeRequests>;
-  kindsOf: (messageId: string) => readonly ChangeRequestKind[];
+  kindsOf: (messageId: string) => readonly MarkKind[];
 };
 
 export const RoomChangeRequestsContext =

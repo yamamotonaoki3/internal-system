@@ -37,6 +37,8 @@ const KINDS = {
   "announcement.message_deleted": { containsRoomContent: false },
   "message_change.edit_requested": { containsRoomContent: true },
   "message_change.delete_requested": { containsRoomContent: true },
+  "emergency_deletion.submitted": { containsRoomContent: false },
+  "emergency_deletion.cancelled": { containsRoomContent: false },
   // 案件の終了・再開（#150）：部屋の内容を含まない（概要は全員に見えるため、参加から外された後も残す）。target_id は案件
   "case.closed": { containsRoomContent: false },
   "case.reopened": { containsRoomContent: false },

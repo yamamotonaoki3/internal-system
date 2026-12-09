@@ -3,21 +3,25 @@
 import { useSearchParams } from "react-router";
 
 const THREAD_PARAM = "thread";
+const REPLY_PARAM = "reply";
 
 export function useThreadParam() {
   const [params, setParams] = useSearchParams();
   const raw = params.get(THREAD_PARAM);
+  const reply = params.get(REPLY_PARAM);
   const withThread = (id: string | null) => {
     const next = new URLSearchParams(params);
+    next.delete(REPLY_PARAM);
     if (id === null) next.delete(THREAD_PARAM);
     else next.set(THREAD_PARAM, id);
     return next;
   };
   return {
     parentMessageId: raw === null || raw === "" ? null : raw,
+    replyId: raw && reply ? reply : null,
     /** そのスレッドを開く（履歴に積む） */
     open: (parentMessageId: string) => setParams(withThread(parentMessageId)),
-    /** スレッドを閉じる（thread だけを外す。履歴に積む） */
+    /** スレッドを閉じる（thread と reply を外す。履歴に積む） */
     close: () => setParams(withThread(null)),
     /** そのスレッドを開くリンクの search（現在のパスとほかのクエリは変えない） */
     searchFor: (parentMessageId: string) =>

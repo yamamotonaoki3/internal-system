@@ -30,3 +30,27 @@ export function changeRequestNoticeText(
       return directDeleteNotice[status];
   }
 }
+
+export function emergencyDeletionNoticeText(
+  operation: "create" | "cancel",
+  status: "done" | "checking" | "present" | "absent" | "failed",
+): string {
+  switch (status) {
+    case "done":
+      return operation === "create"
+        ? "緊急削除を申請しました"
+        : "緊急削除の申請を取り消しました";
+    case "present":
+      return operation === "create"
+        ? "この投稿には申請中の緊急削除があります"
+        : "この投稿には申請中の緊急削除があります。印を押して確かめてください";
+    case "absent":
+      return operation === "create"
+        ? "申請中の緊急削除は見つかりませんでした。必要ならもう一度申請してください"
+        : "申請中の緊急削除はありません";
+    case "checking":
+      return directDeleteNotice.checking;
+    case "failed":
+      return "今の状態を確かめられませんでした";
+  }
+}

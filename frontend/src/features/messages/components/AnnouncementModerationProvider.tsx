@@ -1,8 +1,16 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import type { ChangeRequestKind } from "../../../../../shared/announcement-rules";
+import {
+  EMERGENCY_DELETION_MARK,
+  type ChangeRequestKind,
+  type MarkKind,
+} from "../../../../../shared/announcement-rules";
+import { Alert } from "../../../components/Alert";
 import { changeRequestKeys } from "../api/query-keys";
-import { changeRequestNoticeText } from "../hooks/announcement-notice-text";
+import {
+  changeRequestNoticeText,
+  emergencyDeletionNoticeText,
+} from "../hooks/announcement-notice-text";
 import type { AnnouncementOutcome } from "../hooks/announcement-outcome";
 import { refetchTargetMessage } from "../hooks/refetch-target-message";
 import { refreshChangeRequestMarks } from "../hooks/refresh-change-request-marks";
@@ -13,6 +21,7 @@ import {
 import {
   AnnouncementModerationContext,
   type AnnouncementActionTarget,
+  type EmergencyOutcome,
 } from "../hooks/useAnnouncementModeration";
 import { useRoomChangeRequestContext } from "../hooks/useRoomChangeRequests";
 import {
@@ -21,6 +30,7 @@ import {
 } from "./AnnouncementActionNotice";
 import { DirectDeleteDialog } from "./DirectDeleteDialog";
 import { ChangeRequestDialog } from "./ChangeRequestDialog";
+import { EmergencyDeletionRequestDialog } from "./EmergencyDeletionRequestDialog";
 
 type Notice = {
   target: AnnouncementActionTarget;
@@ -30,7 +40,9 @@ type Notice = {
 };
 
 type Operation =
-  { type: "delete" } | { type: "changeRequest"; kind: ChangeRequestKind };
+  | { type: "delete" }
+  | { type: "changeRequest"; kind: ChangeRequestKind }
+  | { type: "emergency" };
 type Dialog = {
   id: number;
   target: AnnouncementActionTarget;
@@ -39,8 +51,10 @@ type Dialog = {
 type RequestNotice = {
   id: number;
   target: AnnouncementActionTarget;
-  kind: ChangeRequestKind;
+  kind: MarkKind;
+  operation: "create" | "cancel";
   session: SessionSnapshot;
+  error?: string;
   check?: {
     id: number;
     dataUpdateCount: number;
@@ -65,6 +79,86 @@ function checkedStatus(
       state.errorUpdateCount > check.errorUpdateCount);
   if (!settled || room?.marks.status !== "success") return "failed";
   return room.kindsOf(target.messageId).includes(kind) ? "present" : "absent";
+}
+
+function RequestOutcomeNotice({
+  client,
+  room,
+  request,
+  onRetry,
+}: {
+  client: QueryClient;
+  room: ReturnType<typeof useRoomChangeRequestContext>;
+  request: RequestNotice;
+  onRetry: () => void;
+}) {
+  if (
+    request.target.roomId !== room?.roomId ||
+    !isSameSession(client, request.session)
+  )
+    return null;
+  if (request.error !== undefined)
+    return (
+      <Alert tone="error" role="alert">
+        {request.error}
+      </Alert>
+    );
+  const status = checkedStatus(
+    request,
+    room,
+    client.getQueryState(changeRequestKeys.marks(request.target.roomId)),
+  );
+  const text =
+    request.kind === EMERGENCY_DELETION_MARK
+      ? emergencyDeletionNoticeText(request.operation, status)
+      : changeRequestNoticeText(request.kind, status);
+  return (
+    <AnnouncementActionNotice
+      status={status === "absent" ? "present" : status}
+      text={text}
+      message={status === "checking" ? request.check?.message : undefined}
+      onRetry={onRetry}
+    />
+  );
+}
+
+function ModerationDialog({
+  dialog,
+  onClose,
+  onOutcome,
+}: {
+  dialog: Dialog;
+  onClose: () => void;
+  onOutcome: (result: AnnouncementOutcome) => void;
+}) {
+  const { target, operation } = dialog;
+  switch (operation.type) {
+    case "delete":
+      return (
+        <DirectDeleteDialog
+          target={target}
+          onClose={onClose}
+          onOutcome={onOutcome}
+        />
+      );
+    case "changeRequest":
+      return (
+        <ChangeRequestDialog
+          target={target}
+          kind={operation.kind}
+          onClose={onClose}
+          onOutcome={onOutcome}
+        />
+      );
+    case "emergency":
+      return (
+        <EmergencyDeletionRequestDialog
+          target={target}
+          onClose={onClose}
+          onOutcome={onOutcome}
+        />
+      );
+  }
 }
 
 export function AnnouncementModerationProvider({
@@ -137,7 +231,7 @@ export function AnnouncementModerationProvider({
       setNotice({ ...request, status });
   }
 
-  async function checkRequest(request: RequestNotice, message?: string) {
+  function beginCheckRequest(request: RequestNotice, message?: string) {
     if (!isSameSession(client, request.session)) return;
     const id = ++nextId.current;
     const state = client.getQueryState(
@@ -151,17 +245,45 @@ export function AnnouncementModerationProvider({
       message,
     };
     setRequestNotice({ ...request, check });
-    await refreshChangeRequestMarks(client, request.target.roomId);
-    if (isSameSession(client, request.session)) {
-      setRequestNotice((current) =>
-        current?.id === request.id && current.check?.id === id
-          ? {
-              ...request,
-              check: { ...check, running: false, message: undefined },
-            }
-          : current,
-      );
-    }
+    return async () => {
+      await refreshChangeRequestMarks(client, request.target.roomId);
+      if (isSameSession(client, request.session))
+        setRequestNotice((current) =>
+          current?.id === request.id && current.check?.id === id
+            ? {
+                ...request,
+                check: { ...check, running: false, message: undefined },
+              }
+            : current,
+        );
+    };
+  }
+
+  function reportEmergencyOutcome(
+    target: AnnouncementActionTarget,
+    operation: "create" | "cancel",
+    result: EmergencyOutcome,
+  ) {
+    if (
+      target.roomId !== room?.roomId ||
+      !isSameSession(client, result.session)
+    )
+      return undefined;
+    if (result.kind === "dismiss") return undefined;
+    setNotice(null);
+    const request: RequestNotice = {
+      id: ++nextId.current,
+      target,
+      kind: EMERGENCY_DELETION_MARK,
+      operation,
+      session: result.session,
+    };
+    if (result.kind === "check")
+      return beginCheckRequest(request, result.message);
+    setRequestNotice(
+      result.kind === "error" ? { ...request, error: result.message } : request,
+    );
+    return undefined;
   }
 
   function handleOutcome(dialog: Dialog, result: AnnouncementOutcome) {
@@ -172,15 +294,21 @@ export function AnnouncementModerationProvider({
       return;
     close(dialog.id);
     const { target, operation } = dialog;
+    if (operation.type === "emergency") {
+      void reportEmergencyOutcome(target, "create", result)?.();
+      return;
+    }
     if (operation.type === "changeRequest") {
       const request = {
         id: dialog.id,
         target,
         kind: operation.kind,
+        operation: "create" as const,
         session: result.session,
       };
       if (result.kind === "done") setRequestNotice(request);
-      if (result.kind === "check") void checkRequest(request, result.message);
+      if (result.kind === "check")
+        void beginCheckRequest(request, result.message)?.();
       return;
     }
     if (result.kind === "done")
@@ -194,43 +322,33 @@ export function AnnouncementModerationProvider({
       });
   }
 
-  const requestStatus =
-    requestNotice !== null && isSameSession(client, requestNotice.session)
-      ? checkedStatus(
-          requestNotice,
-          room,
-          client.getQueryState(
-            changeRequestKeys.marks(requestNotice.target.roomId),
-          ),
-        )
-      : null;
-
   return (
     <AnnouncementModerationContext
       value={
-        enabled && selfId !== undefined && role !== null
+        selfId !== undefined
           ? {
               selfId,
-              role,
+              role: enabled ? role : null,
               openDelete: (target) => open(target, { type: "delete" }),
               openChangeRequest: (target, kind) =>
                 open(target, { type: "changeRequest", kind }),
+              openEmergencyRequest: (target) => {
+                if (enabled && role === "owner")
+                  open(target, { type: "emergency" });
+              },
+              reportEmergencyOutcome,
             }
           : null
       }
     >
       {children({
         notice:
-          requestNotice !== null && requestStatus !== null ? (
-            <AnnouncementActionNotice
-              status={requestStatus === "absent" ? "present" : requestStatus}
-              text={changeRequestNoticeText(requestNotice.kind, requestStatus)}
-              message={
-                requestStatus === "checking"
-                  ? requestNotice.check?.message
-                  : undefined
-              }
-              onRetry={() => void checkRequest(requestNotice)}
+          requestNotice !== null ? (
+            <RequestOutcomeNotice
+              client={client}
+              room={room}
+              request={requestNotice}
+              onRetry={() => void beginCheckRequest(requestNotice)?.()}
             />
           ) : (
             notice && (
@@ -241,24 +359,14 @@ export function AnnouncementModerationProvider({
               />
             )
           ),
-        dialog:
-          dialog &&
-          (dialog.operation.type === "delete" ? (
-            <DirectDeleteDialog
-              key={dialog.id}
-              target={dialog.target}
-              onClose={() => close(dialog.id)}
-              onOutcome={(result) => handleOutcome(dialog, result)}
-            />
-          ) : (
-            <ChangeRequestDialog
-              key={dialog.id}
-              target={dialog.target}
-              kind={dialog.operation.kind}
-              onClose={() => close(dialog.id)}
-              onOutcome={(result) => handleOutcome(dialog, result)}
-            />
-          )),
+        dialog: dialog && (
+          <ModerationDialog
+            key={dialog.id}
+            dialog={dialog}
+            onClose={() => close(dialog.id)}
+            onOutcome={(result) => handleOutcome(dialog, result)}
+          />
+        ),
       })}
     </AnnouncementModerationContext>
   );

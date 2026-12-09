@@ -10,9 +10,10 @@ import {
 } from "../../db/schema";
 import {
   CHANGE_REQUEST_KINDS,
+  MARK_KINDS,
   type ChangeRequestKind,
 } from "../../../shared/announcement-rules";
-import { afterCursor, toPage, type CursorPayload } from "../lib/cursor";
+import { toPage, type CursorPayload } from "../lib/cursor";
 import { redact } from "../lib/logger/logger";
 import { isUlid, type Ulid } from "../lib/ulid";
 import {
@@ -21,6 +22,7 @@ import {
 } from "./announcement-moderation.sql";
 import type { AuditDetail } from "./audit-log.repository";
 import type { Database } from "./database";
+import { emergencyDeletionMarksSql } from "./emergency-deletion.sql";
 import { roomViewableBy } from "./room-visibility.sql";
 
 export function changeRequestCreatable(input: {
@@ -128,7 +130,7 @@ export async function readChangeRequestsForViewer(
 
 const markSchema = z.object({
   messageId: z.custom<Ulid>(isUlid),
-  kind: z.enum(CHANGE_REQUEST_KINDS),
+  kind: z.enum(MARK_KINDS),
 });
 
 export async function listRoomChangeRequestMarks(
@@ -148,14 +150,18 @@ export async function listRoomChangeRequestMarks(
   const boundary =
     cursor === undefined
       ? sql``
-      : sql`AND ${afterCursor({ sort: request.kind, id: request.messageId }, cursor, "desc")}`;
+      : sql`WHERE (kind, messageId) < (${cursor.v}, ${cursor.id})`;
   // 未処理の行を探すときは、対応済みも含む依頼者の索引から読まない。
   const rows = await db.all(sql`
-    SELECT r.message_id AS messageId, r.kind FROM messages m
-    JOIN message_change_requests r INDEXED BY ${sql.identifier(PENDING_CHANGE_REQUEST_INDEX)} ON r.message_id = m.id
-    JOIN channels c ON c.room_id = m.room_id
-    WHERE m.room_id = ${roomId} AND ${changeRequestAudienceSql(viewerId)} ${boundary}
-    ORDER BY r.kind DESC, r.message_id DESC LIMIT ${limit + 1}`);
+    SELECT messageId, kind FROM (
+      SELECT r.message_id AS messageId, r.kind FROM messages m
+      JOIN message_change_requests r INDEXED BY ${sql.identifier(PENDING_CHANGE_REQUEST_INDEX)} ON r.message_id = m.id
+      JOIN channels c ON c.room_id = m.room_id
+      WHERE m.room_id = ${roomId} AND ${changeRequestAudienceSql(viewerId)}
+      UNION ALL
+      ${emergencyDeletionMarksSql(roomId, viewerId, fullAudienceSql(viewerId))}
+    ) ${boundary}
+    ORDER BY kind DESC, messageId DESC LIMIT ${limit + 1}`);
   return toPage(
     z.array(markSchema).parse(rows),
     limit,

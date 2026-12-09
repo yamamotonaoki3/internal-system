@@ -1,15 +1,26 @@
 import type { QueryClient } from "@tanstack/react-query";
-import type { ChangeRequestKind } from "../../../../../shared/announcement-rules";
-import { changeRequestKeys } from "../api/query-keys";
+import {
+  EMERGENCY_DELETION_MARK,
+  type ChangeRequestKind,
+  type MarkKind,
+} from "../../../../../shared/announcement-rules";
+import {
+  changeRequestKeys,
+  emergencyDeletionDetailKeys,
+} from "../api/query-keys";
 
 export type ChangeRequestSurface = "room" | `thread:${string}`;
-export type Marks = ReadonlyMap<string, readonly ChangeRequestKind[]>;
+export type Marks = ReadonlyMap<string, readonly MarkKind[]>;
+type DetailSubject = "change" | "emergency";
 export type DetailOpen = {
   id: number;
   surface: ChangeRequestSurface;
   messageId: string;
+  subject: DetailSubject;
   openedSeq: number;
-  key: ReturnType<typeof changeRequestKeys.detailOpen>;
+  key:
+    | ReturnType<typeof changeRequestKeys.detailOpen>
+    | ReturnType<typeof emergencyDeletionDetailKeys.detailOpen>;
 };
 
 type DeletionState = {
@@ -88,9 +99,13 @@ export class ChangeRequestDetailStore {
   current(
     surface: ChangeRequestSurface,
     messageId: string,
+    subject: DetailSubject = "change",
   ): DetailOpen | undefined {
     return [...this.opens.values()].find(
-      (open) => open.surface === surface && open.messageId === messageId,
+      (open) =>
+        open.surface === surface &&
+        open.messageId === messageId &&
+        open.subject === subject,
     );
   }
 
@@ -98,6 +113,19 @@ export class ChangeRequestDetailStore {
     surface: ChangeRequestSurface,
     messageId: string,
     kinds: readonly ChangeRequestKind[],
+  ): void {
+    this.openDetail(surface, messageId, "change", kinds);
+  }
+
+  openEmergency(surface: ChangeRequestSurface, messageId: string): void {
+    this.openDetail(surface, messageId, "emergency", [EMERGENCY_DELETION_MARK]);
+  }
+
+  private openDetail(
+    surface: ChangeRequestSurface,
+    messageId: string,
+    subject: DetailSubject,
+    kinds: readonly MarkKind[],
   ): void {
     if (!this.canOpen(messageId)) return;
     const marks = this.client.getQueryState<Marks>(
@@ -108,15 +136,19 @@ export class ChangeRequestDetailStore {
       !kinds.every((kind) => marks.data?.get(messageId)?.includes(kind))
     )
       return;
-    const previous = this.current(surface, messageId);
+    const previous = this.current(surface, messageId, subject);
     if (previous !== undefined) this.expire(previous.id);
     const id = ++this.nextOpenId;
     this.opens.set(id, {
       id,
       surface,
       messageId,
+      subject,
       openedSeq: this.sequence,
-      key: changeRequestKeys.detailOpen(this.roomId, messageId, id),
+      key:
+        subject === "change"
+          ? changeRequestKeys.detailOpen(this.roomId, messageId, id)
+          : emergencyDeletionDetailKeys.detailOpen(this.roomId, messageId, id),
     });
     this.publish();
   }
@@ -172,7 +204,10 @@ export class ChangeRequestDetailStore {
     if (
       open !== undefined &&
       this.expireWhere(
-        (previous) => previous.messageId === open.messageId && previous.id < id,
+        (previous) =>
+          previous.subject === open.subject &&
+          previous.messageId === open.messageId &&
+          previous.id < id,
       )
     )
       this.publish();
@@ -180,6 +215,21 @@ export class ChangeRequestDetailStore {
 
   expireSurface(surface: ChangeRequestSurface): void {
     if (this.expireWhere((open) => open.surface === surface)) this.publish();
+  }
+
+  expireEmergency(messageId: string): void {
+    // 取消の応答前に部屋へ戻った場合も、現在の詳細を閉じる。
+    const stores = new Set(deletionState(this.client).stores).add(this);
+    for (const store of stores) {
+      if (
+        store.roomId === this.roomId &&
+        store.expireWhere(
+          (open) =>
+            open.subject === "emergency" && open.messageId === messageId,
+        )
+      )
+        store.publish();
+    }
   }
 
   keepThread(parentMessageId: string | null): void {

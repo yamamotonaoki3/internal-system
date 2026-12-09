@@ -5,12 +5,13 @@
 // 本文のない投稿（添付だけ。API の body が空文字。#270）は、本文の段を出さない。
 // 添付（#140）は本文の下に出す。削除済みには出さない。自分の投稿（canModify）の添付には、1件ずつの削除を付ける（#270）。
 // 呼び出し側が renderAuthorProfileActions を渡したときだけ、有効な投稿者の名前からカードを開く（#243。チャンネルだけ）。カードは div を含むため、そのときは行の頭を p ではなく div で包む。
-import { useState, type ReactNode } from "react";
+import { useState, type ReactNode, type Ref } from "react";
 import { Button } from "../../../components/Button";
 import { ProfileCardTrigger } from "../../profile";
 import type { RoomMessage } from "../api/message-api";
 import { formatMessageTime } from "../format-time";
 import { useAnnouncementModeration } from "../hooks/useAnnouncementModeration";
+import type { AnnouncementActionTarget } from "../hooks/useAnnouncementModeration";
 import { AnnouncementActions } from "./AnnouncementActions";
 import { DeleteMessageDialog } from "./DeleteMessageDialog";
 import { MessageAttachments } from "./MessageAttachments";
@@ -36,6 +37,8 @@ type MessageItemProps = {
   onPickerOpenChange?: (open: boolean) => void;
   /** 削除が成功したあとに呼ぶ（画面ごとの取り直しのため。省略できる） */
   onDeleted?: () => void;
+  target?: boolean;
+  targetRef?: Ref<HTMLLIElement>;
 };
 
 function MessageAuthor({
@@ -182,6 +185,23 @@ function MessageHeader({
   );
 }
 
+function ModerationActions({
+  message,
+  target,
+}: {
+  message: RoomMessage;
+  target: AnnouncementActionTarget;
+}) {
+  const moderation = useAnnouncementModeration();
+  if (
+    moderation?.role == null ||
+    message.deleted ||
+    moderation.selfId === message.author.id
+  )
+    return null;
+  return <AnnouncementActions moderation={moderation} target={target} />;
+}
+
 export function MessageItem({
   message,
   retired,
@@ -192,13 +212,25 @@ export function MessageItem({
   pickerOpen,
   onPickerOpenChange,
   onDeleted,
+  target,
+  targetRef,
 }: MessageItemProps) {
   const [mode, setMode] = useState<"view" | "edit" | "delete">("view");
   const [localPickerOpen, setLocalPickerOpen] = useState(false);
-  const moderation = useAnnouncementModeration();
+  const targetOfAction = {
+    messageId: message.id,
+    roomId: message.roomId,
+    parentMessageId: message.parentMessageId,
+    authorName: message.author.displayName,
+  };
   const close = () => setMode("view");
   return (
-    <li className="mb-3">
+    <li
+      ref={targetRef}
+      className={target ? "mb-3 rounded-md bg-info-bg" : "mb-3"}
+      aria-current={target ? "true" : undefined}
+      tabIndex={target ? -1 : undefined}
+    >
       <MessageHeader
         message={message}
         retired={retired}
@@ -234,7 +266,7 @@ export function MessageItem({
           onPickerOpenChange={onPickerOpenChange ?? setLocalPickerOpen}
         />
       )}
-      <PendingMarks message={message} />
+      <PendingMarks message={message} target={targetOfAction} />
       <MessageActions
         message={message}
         canModify={canModify}
@@ -243,19 +275,7 @@ export function MessageItem({
         onEdit={() => setMode("edit")}
         onDelete={() => setMode("delete")}
       />
-      {moderation !== null &&
-        !message.deleted &&
-        moderation.selfId !== message.author.id && (
-          <AnnouncementActions
-            moderation={moderation}
-            target={{
-              messageId: message.id,
-              roomId: message.roomId,
-              parentMessageId: message.parentMessageId,
-              authorName: message.author.displayName,
-            }}
-          />
-        )}
+      <ModerationActions message={message} target={targetOfAction} />
       {canModify && !message.deleted && mode === "delete" && (
         <DeleteMessageDialog
           roomId={message.roomId}

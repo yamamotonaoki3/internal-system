@@ -26,13 +26,22 @@ export function AnnouncementActions({
         編集を依頼
       </Button>
       {moderation.role === "owner" && (
-        <Button
-          variant="ghost"
-          aria-label={`${target.authorName}さんの投稿の削除を依頼`}
-          onClick={() => moderation.openChangeRequest(target, "delete")}
-        >
-          削除を依頼
-        </Button>
+        <>
+          <Button
+            variant="ghost"
+            aria-label={`${target.authorName}さんの投稿の削除を依頼`}
+            onClick={() => moderation.openChangeRequest(target, "delete")}
+          >
+            削除を依頼
+          </Button>
+          <Button
+            variant="ghost"
+            aria-label={`${target.authorName}さんの投稿の緊急削除を申請`}
+            onClick={() => moderation.openEmergencyRequest(target)}
+          >
+            緊急削除を申請
+          </Button>
+        </>
       )}
     </div>
   );
