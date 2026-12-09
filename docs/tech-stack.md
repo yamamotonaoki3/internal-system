@@ -132,6 +132,7 @@
 - @cloudflare/vitest-pool-workers は Vitest 4系にだけ対応する（5系は不可）
 - このアプリはD1のみ（ADR-0005）のため、Workers の結合テストも `@cloudflare/vitest-pool-workers` の中でD1に対して行う。pg（PostgreSQLのドライバ）はこのアプリでは使わない（ひな形の注意書きは Drizzle ORM の節の末尾を参照）
 - msw はバージョンを明示する（指定しないと古い版が入ることがある）
+- MSW の依存 `@mswjs/interceptors` は、要求の取り消し後に接続を再利用するとモックをすり抜ける不具合を避けるため、`package.json` の `overrides` で修正版の `0.45.12` に固定する（Issue #491）。[上流のリリースノート](https://github.com/mswjs/interceptors/releases/tag/v0.45.12)
 - jsdom の画面の場所と、テストで呼ぶAPIのドメインをそろえる（別のドメインだと通信の制限で失敗する）
 - k6 と OWASP ZAP は npm ではなく、手順書（docs/testing/）に沿って導入する
 
