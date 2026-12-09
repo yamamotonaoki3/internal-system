@@ -60,6 +60,22 @@ afterEach(async () => {
 });
 
 describe("#201 AC-5 詳細の canPost", () => {
+  it("#481 7-2 AC-6: 一般の閲覧者もチャンネルの詳細からお知らせ専用かを確認できる", async () => {
+    for (const [roomId, isAnnouncement] of [
+      [deptA.announcementChannelId, true],
+      [deptA.dedicatedChannelId, false],
+    ] as const) {
+      const response = await apiRequest("GET", `/api/channels/${roomId}`, {
+        token: member.token,
+      });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        isAnnouncement,
+        moderation: null,
+      });
+    }
+  });
+
   it.each([
     ["自部署のオーナー", true, () => ownerA],
     ["全体管理者", true, () => admin],

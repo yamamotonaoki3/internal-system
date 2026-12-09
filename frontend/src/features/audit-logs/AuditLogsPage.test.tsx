@@ -82,6 +82,36 @@ describe("#156 0-6 AC-2: 一覧の表示", () => {
     expect(screen.getByText("理由：[UNIT_TEST_480] 整理")).toBeTruthy();
   });
 
+  it("#481 7-2 AC-6: S-25 の作成と対応の行だけに、それぞれの依頼の ID が出る", async () => {
+    const editId = "01JTEST0000000000000000481";
+    const deleteId = "01JTEST0000000000000000482";
+    const created = {
+      ...auditItem(1, { action: "message_change_request.edit_requested" }),
+      changeRequestId: editId,
+    };
+    const resolved = {
+      ...auditItem(2, { action: "message.edit" }),
+      resolvedChangeRequestIds: [editId, deleteId],
+    };
+    await openPage([created, resolved, auditItem(3)]);
+    const createdRow = within(
+      await screen.findByRole("row", { name: /お知らせの投稿の編集の依頼/ }),
+    );
+    const resolvedRow = within(
+      screen.getByRole("row", { name: /メッセージの編集（依頼に対応）/ }),
+    );
+    const ordinaryRow = within(
+      screen.getByRole("row", { name: /アカウント無効化/ }),
+    );
+    expect(createdRow.getByText(`依頼の ID：${editId}`)).toBeTruthy();
+    expect(createdRow.queryByText(/対応した依頼/)).toBeNull();
+    expect(
+      resolvedRow.getByText(`対応した依頼：${editId}、${deleteId}`),
+    ).toBeTruthy();
+    expect(resolvedRow.queryByText(/依頼の ID/)).toBeNull();
+    expect(ordinaryRow.queryByText(/依頼の ID|対応した依頼/)).toBeNull();
+  });
+
   it("#156 0-6 AC-2: 表は、日時・操作した人・操作の種類・対象・結果の列見出しを持つ", async () => {
     await openPage();
     const table = await screen.findByRole("table");
