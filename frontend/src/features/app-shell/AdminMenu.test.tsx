@@ -4,7 +4,7 @@ import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it } from "vitest";
 import { AdminMenu } from "./AdminMenu";
-import type { AdminNavGroup } from "./navigation";
+import { adminNavGroups, type AdminNavGroup } from "./navigation";
 
 const groups: AdminNavGroup[] = [
   {
@@ -43,6 +43,39 @@ function renderMenu(permissions: ReadonlySet<string>) {
 }
 
 describe("#121 AC-1 AdminMenu", () => {
+  it.each([
+    ["", "緊急削除の申請", "自分の緊急削除の申請"],
+    ["?view=mine&status=approved", "自分の緊急削除の申請", "緊急削除の申請"],
+    ["?status=rejected", "緊急削除の申請", "自分の緊急削除の申請"],
+  ])(
+    "#482 AC-3: 両方の権限があっても %s では該当する項目だけが現在地になる",
+    (search, current, other) => {
+      render(
+        <MemoryRouter
+          initialEntries={[`/emergency-deletion-requests${search}`]}
+        >
+          <AdminMenu
+            groups={adminNavGroups}
+            permissions={
+              new Set([
+                "perm.announcement.edit_delete",
+                "perm.workspace.manage",
+              ])
+            }
+          />
+        </MemoryRouter>,
+      );
+      expect(
+        screen
+          .getByRole("link", { name: current })
+          .getAttribute("aria-current"),
+      ).toBe("page");
+      expect(
+        screen.getByRole("link", { name: other }).getAttribute("aria-current"),
+      ).not.toBe("page");
+    },
+  );
+
   it("#121 AC-1: 権限が空なら何も描画しない（「管理」の見出しも出さない）", () => {
     const { container } = renderMenu(new Set());
     expect(container.childElementCount).toBe(0);
