@@ -1,6 +1,7 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { StrictMode } from "react";
+import { useMatch, useNavigate } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { apiClient } from "../../services/api-client";
 import {
@@ -50,22 +51,46 @@ function gate() {
   return { done, release };
 }
 
+function SwitchableChannel({ nextRoom }: { nextRoom: string }) {
+  const navigate = useNavigate();
+  const channelId =
+    useMatch("/channels/:channelId")?.params.channelId ?? ROOM_ID;
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => void navigate(`/channels/${nextRoom}`)}
+      >
+        別の部屋を開く
+      </button>
+      <ChannelDetailView channelId={channelId} />
+    </>
+  );
+}
+
 function showChannel({
   moderation = null,
   own = false,
+  deleted = false,
   isAnnouncement,
   withThread = true,
   client = newClient(),
+  nextRoom,
 }: {
   moderation?: "admin" | "owner" | null;
   own?: boolean;
+  deleted?: boolean;
   isAnnouncement?: boolean;
   withThread?: boolean;
   client?: ReturnType<typeof newClient>;
+  nextRoom?: string;
 } = {}) {
-  const post = own
+  const authorPost = own
     ? { ...parent, author: { ...SELF, isActive: true } }
     : parent;
+  const post = deleted
+    ? { ...authorPost, deleted: true, body: null }
+    : authorPost;
   respondMessages([post]);
   respondReplies({ parent: post, replies: [] });
   server.use(
@@ -97,7 +122,11 @@ function showChannel({
   respondThreadReadOnly();
   return renderInApp(
     <StrictMode>
-      <ChannelDetailView channelId={ROOM_ID} />
+      {nextRoom === undefined ? (
+        <ChannelDetailView channelId={ROOM_ID} />
+      ) : (
+        <SwitchableChannel nextRoom={nextRoom} />
+      )}
     </StrictMode>,
     {
       path: `/channels/${ROOM_ID}${withThread ? `?thread=${parent.id}` : ""}`,
@@ -117,6 +146,232 @@ const emergencyKind = "emergency_deletion";
 const emergencyMark = "緊急削除が申請中です";
 const emergencyReason = "[UNIT_TEST_482] 掲示内容を確認するため";
 const emergencyId = "01JTEST0000000000000000482";
+
+const emergencyAction = /投稿の緊急削除を申請$/;
+
+it.each([
+  {
+    label: "全体管理者（オーナー兼務を含む）",
+    roles: { moderation: "admin" as const },
+  },
+  { label: "一般社員または他部署のオーナー", roles: { moderation: null } },
+  { label: "本人の投稿", roles: { moderation: "owner" as const, own: true } },
+  {
+    label: "削除済みの投稿",
+    roles: { moderation: "owner" as const, deleted: true },
+  },
+])("#482 7-2 AC-7: $label には緊急削除の申請を出さない", async ({ roles }) => {
+  showChannel({ ...roles, isAnnouncement: true, withThread: false });
+  const room = within(
+    await screen.findByRole("log", { name: "メッセージ一覧" }),
+  );
+  expect(room.queryByRole("button", { name: emergencyAction })).toBeNull();
+});
+
+it("#482 7-2 AC-7: 利用者IDの取得前は緊急削除の申請を出さない", async () => {
+  const session = gate();
+  server.use(
+    http.get("/api/auth/session", async () => {
+      await session.done;
+      return HttpResponse.json({
+        user: SELF,
+        permissions: [],
+        mustChangePassword: false,
+        reauthenticatedAt: null,
+      });
+    }),
+  );
+  showChannel({
+    client: newClient(false),
+    moderation: "owner",
+    isAnnouncement: true,
+    withThread: false,
+  });
+  try {
+    const room = within(
+      await screen.findByRole("log", { name: "メッセージ一覧" }),
+    );
+    expect(room.queryByRole("button", { name: emergencyAction })).toBeNull();
+  } finally {
+    session.release();
+  }
+  expect(
+    await screen.findByRole("button", { name: emergencyAction }),
+  ).toBeDefined();
+});
+
+function emergencyDetailResponse() {
+  return HttpResponse.json({
+    items: [
+      {
+        id: emergencyId,
+        status: "pending",
+        reason: emergencyReason,
+        rejectReason: null,
+        requestedBy: SELF,
+        message: {
+          id: parent.id,
+          channelId: ROOM_ID,
+          channelName: "[UNIT_TEST_482] お知らせ",
+          parentMessageId: null,
+          author: OTHER_AUTHOR,
+          body: parent.body,
+          deleted: false,
+          createdAt: parent.createdAt,
+        },
+        decidedBy: null,
+        decidedAt: null,
+        closedAt: null,
+        createdAt: parent.createdAt,
+      },
+    ],
+    nextCursor: null,
+  });
+}
+
+const emergencyMarksResponse = () =>
+  HttpResponse.json({
+    items: [{ kind: emergencyKind, messageId: parent.id }],
+    nextCursor: null,
+  });
+
+it.each(["競合", "応答なし"])(
+  "#482 7-2 AC-7: 取消が%sなら詳細を直ちに閉じて状態を確かめる",
+  async (failure) => {
+    const refresh = gate();
+    const refreshStarted = gate();
+    let attempted = false;
+    server.use(
+      http.get(`/api/rooms/${ROOM_ID}/change-request-marks`, async () => {
+        if (!attempted) return emergencyMarksResponse();
+        refreshStarted.release();
+        await refresh.done;
+        return HttpResponse.json({ items: [], nextCursor: null });
+      }),
+      http.get("/api/emergency-deletion-requests", emergencyDetailResponse),
+      http.post(
+        `/api/emergency-deletion-requests/${emergencyId}/cancel`,
+        () => {
+          attempted = true;
+          return failure === "競合"
+            ? HttpResponse.json(
+                { code: "CONFLICT", message: "申請は処理済みです" },
+                { status: 409 },
+              )
+            : HttpResponse.error();
+        },
+      ),
+    );
+    const { user, client } = showChannel({
+      isAnnouncement: true,
+      withThread: false,
+    });
+    try {
+      await user.click(
+        await screen.findByRole("button", { name: emergencyMark }),
+      );
+      expect(await screen.findByText(emergencyReason)).toBeDefined();
+      await user.click(screen.getByRole("button", { name: "申請を取り消す" }));
+      await user.click(screen.getByRole("button", { name: "取り消す" }));
+      await refreshStarted.done;
+      expect(await screen.findByText("今の状態を確かめています")).toBeDefined();
+      expect(screen.queryByText(emergencyReason)).toBeNull();
+      expect(screen.queryByText("この申請を取り消しますか？")).toBeNull();
+      expect(
+        client.getQueryCache().findAll({
+          queryKey: ["emergency-deletion-detail", ROOM_ID, parent.id],
+        }),
+      ).toHaveLength(0);
+    } finally {
+      refresh.release();
+    }
+    expect(
+      await screen.findByText("申請中の緊急削除はありません"),
+    ).toBeDefined();
+    expect(screen.queryByText("緊急削除の申請を取り消しました")).toBeNull();
+  },
+);
+
+it.each(["印を閉じる", "部屋を替える", "スレッドを閉じる", "削除を確定する"])(
+  "#482 AC-1: %s と取得中の申請詳細が後着しても表示しない",
+  async (action) => {
+    const started = gate();
+    const held = gate();
+    const returned = gate();
+    const nextRoom = "01JTESTROOM000000000000482";
+    const withThread = action === "スレッドを閉じる";
+    server.use(
+      http.get(
+        `/api/rooms/${ROOM_ID}/change-request-marks`,
+        emergencyMarksResponse,
+      ),
+      http.get("/api/emergency-deletion-requests", async () => {
+        started.release();
+        await held.done;
+        returned.release();
+        return emergencyDetailResponse();
+      }),
+      http.get(`/api/channels/${nextRoom}`, () =>
+        HttpResponse.json(
+          { code: "NOT_FOUND", message: "部屋がありません" },
+          { status: 404 },
+        ),
+      ),
+    );
+    const { user, client } = showChannel({
+      isAnnouncement: true,
+      withThread,
+      ...(action === "部屋を替える" ? { nextRoom } : {}),
+    });
+    const region = withThread
+      ? await screen.findByRole("region", { name: "スレッド" })
+      : await screen.findByRole("log", { name: "メッセージ一覧" });
+    const badge = await within(region).findByRole("button", {
+      name: emergencyMark,
+    });
+    try {
+      await user.click(badge);
+      await started.done;
+      expect(screen.queryByText(emergencyReason)).toBeNull();
+      if (action === "印を閉じる") await user.click(badge);
+      if (action === "部屋を替える") {
+        await user.click(
+          screen.getByRole("button", { name: "別の部屋を開く" }),
+        );
+        await screen.findByText("チャンネルが見つかりません");
+      }
+      if (action === "スレッドを閉じる")
+        await user.click(
+          screen.getByRole("button", { name: "スレッドを閉じる" }),
+        );
+      if (action === "削除を確定する") {
+        await act(async () => {
+          client.setQueryData(
+            ["messages", "room", ROOM_ID],
+            [{ ...parent, deleted: true, body: null }],
+          );
+        });
+      }
+      await waitFor(() =>
+        expect(
+          client.getQueryCache().findAll({
+            queryKey: ["emergency-deletion-detail", ROOM_ID, parent.id],
+          }),
+        ).toHaveLength(0),
+      );
+      await act(async () => {
+        held.release();
+        await returned.done;
+      });
+      expect(screen.queryByText(emergencyReason)).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: "申請を取り消す" }),
+      ).toBeNull();
+    } finally {
+      held.release();
+    }
+  },
+);
 
 it("#482 7-2 AC-7: 理由欄に検証エラーを出し、競合で印を確かめ直して二重の申請を止める", async () => {
   let submissions = 0;

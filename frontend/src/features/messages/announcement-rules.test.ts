@@ -1,10 +1,10 @@
-import { expect, it } from "vitest";
-import {
-  announcementDeleteReasonSchema,
-  changeRequestBodySchema,
-  emergencyDeletionBodySchema,
-  MARK_KINDS,
-} from "../../../../shared/announcement-rules";
+import { expect, it, vi } from "vitest";
+
+async function readRules() {
+  // モジュール初期化時の検証規則も、テスト中に評価する。
+  vi.resetModules();
+  return import("../../../../shared/announcement-rules");
+}
 
 function messages(result: {
   success: boolean;
@@ -13,7 +13,9 @@ function messages(result: {
   return result.error?.issues.map(({ message }) => message);
 }
 
-it("#482 7-2 AC-7: 申請と直接削除の理由を前後の空白を除いて検証する", () => {
+it("#482 7-2 AC-7: 申請と直接削除の理由を前後の空白を除いて検証する", async () => {
+  const { announcementDeleteReasonSchema, emergencyDeletionBodySchema } =
+    await readRules();
   expect(emergencyDeletionBodySchema.parse({ reason: " 理由 " })).toEqual({
     reason: "理由",
   });
@@ -37,7 +39,35 @@ it("#482 7-2 AC-7: 申請と直接削除の理由を前後の空白を除いて�
   ).toEqual(["理由に使用できない文字があります"]);
 });
 
-it("#482 7-2 AC-7: 必須の申請と任意の依頼の理由の契約を保つ", () => {
+it("#482 7-2 AC-7: 申請の状態と理由の境界を保つ", async () => {
+  const {
+    announcementDeleteReasonSchema,
+    emergencyDeletionBodySchema,
+    EMERGENCY_DELETION_STATUSES,
+  } = await readRules();
+  expect(EMERGENCY_DELETION_STATUSES).toEqual([
+    "pending",
+    "approved",
+    "rejected",
+    "cancelled",
+    "void",
+  ]);
+  const reason = "字".repeat(500);
+  expect(emergencyDeletionBodySchema.parse({ reason: ` ${reason} ` })).toEqual({
+    reason,
+  });
+  expect(announcementDeleteReasonSchema.parse(reason)).toBe(reason);
+  expect(
+    messages(announcementDeleteReasonSchema.safeParse("削除\0理由")),
+  ).toEqual(["理由に使用できない文字があります"]);
+  expect(emergencyDeletionBodySchema.safeParse({ reason: 482 }).success).toBe(
+    false,
+  );
+});
+
+it("#482 7-2 AC-7: 必須の申請と任意の依頼の理由の契約を保つ", async () => {
+  const { changeRequestBodySchema, emergencyDeletionBodySchema, MARK_KINDS } =
+    await readRules();
   expect(MARK_KINDS).toEqual(["edit", "delete", "emergency_deletion"]);
   expect(emergencyDeletionBodySchema.safeParse({}).success).toBe(false);
   expect(

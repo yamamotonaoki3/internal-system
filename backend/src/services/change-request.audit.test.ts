@@ -80,3 +80,27 @@ it.each([
   expect(JSON.stringify(entry)).not.toContain(requestId);
   expect(JSON.stringify(entry)).not.toContain(reason);
 });
+
+it("#482 AC-1: 記録に別形式の照合IDが混じっても緊急削除だけは公開しない", () => {
+  const reason = "[UNIT_TEST_482] 監査の理由";
+  const detail = JSON.stringify({
+    requestId,
+    resolvedRequestIds: requestId,
+    reason,
+  });
+  for (const action of [
+    "emergency_deletion_request.create",
+    "emergency_deletion_request.cancel",
+  ]) {
+    const entry = toAuditLogItem(audit(action, detail));
+    expect(entry).not.toHaveProperty("changeRequestId");
+    expect(entry).not.toHaveProperty("resolvedChangeRequestIds");
+    expect(entry).not.toHaveProperty("reason");
+  }
+  expect(
+    toAuditLogItem(audit("announcement.message_delete", detail)),
+  ).toMatchObject({
+    reason: "理由あり",
+    resolvedChangeRequestIds: [requestId],
+  });
+});

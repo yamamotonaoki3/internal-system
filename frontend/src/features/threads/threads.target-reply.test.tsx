@@ -1,7 +1,8 @@
-import { screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { useSearchParams } from "react-router";
 import { beforeEach, expect, it } from "vitest";
+import { apiClient } from "../../services/api-client";
 import { message, reply } from "../../test/message-handlers";
 import { server } from "../../test/server";
 import { respondThreadReadOnly } from "../../test/thread-handlers";
@@ -10,7 +11,7 @@ import {
   renderPane,
   respondSelf,
 } from "../../test/thread-harness";
-import { ThreadPane } from "./index";
+import { ThreadPane, useThreadParam } from "./index";
 
 const parent = message(482, { replyCount: 3 });
 const latest = reply(parent, 3, { body: "[UNIT_TEST_482] 最新の返信" });
@@ -150,3 +151,133 @@ it("#482 AC-1: 先に始めた手動取得がカーソルを進めても対象�
     auto.resolve();
   }
 });
+
+it.each([
+  {
+    name: "末尾まで探して見つからない",
+    older: () => page([middle], null),
+    text: "対象の返信は見つかりませんでした",
+  },
+  {
+    name: "カーソルが進まない",
+    older: () => page([middle], firstCursor),
+    text: "対象の返信を表示できませんでした",
+  },
+  {
+    name: "取得が失敗する",
+    older: () => HttpResponse.json({}, { status: 500 }),
+    text: "対象の返信を表示できませんでした",
+  },
+])(
+  "#482 AC-1: $name ときは結果を知らせて見出しのフォーカスを保つ",
+  async ({ older, text }) => {
+    server.use(
+      http.get(endpoint, ({ request }) =>
+        new URL(request.url).searchParams.has("cursor")
+          ? older()
+          : page([latest], firstCursor),
+      ),
+    );
+    renderPane(parent.id, { path: `${path}&reply=${target.id}` });
+    expect(await screen.findByText(new RegExp(text))).toBeDefined();
+    expect(document.activeElement).toBe(
+      screen.getByRole("heading", { name: "スレッド" }),
+    );
+    expect(screen.queryByText("対象の返信を探しています")).toBeNull();
+  },
+);
+
+function ReplyRouteControls() {
+  const [params, setParams] = useSearchParams();
+  const { open } = useThreadParam();
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => {
+          const next = new URLSearchParams(params);
+          next.set("reply", middle.id);
+          setParams(next);
+        }}
+      >
+        返信を指定し直す
+      </button>
+      <button type="button" onClick={() => open(latest.id)}>
+        別のスレッドを開く
+      </button>
+      <ThreadPane parentMessageId={parent.id} />
+    </>
+  );
+}
+
+it("#482 AC-1: 同じ親で返信先を指定し直すと前の取得は後着しても表示やフォーカスを変えない", async () => {
+  const started = gate();
+  const held = gate();
+  const returned = gate();
+  let olderReads = 0;
+  let previousSignal: { aborted: boolean } | undefined;
+  const interceptor = apiClient.interceptors.request.use((config) => {
+    if (
+      config.url?.endsWith(`/messages/${parent.id}/replies`) &&
+      config.params?.cursor === firstCursor &&
+      previousSignal === undefined
+    )
+      previousSignal = config.signal;
+    return config;
+  });
+  server.use(
+    http.get(endpoint, async ({ request }) => {
+      if (!new URL(request.url).searchParams.has("cursor"))
+        return page([latest], firstCursor);
+      olderReads += 1;
+      if (olderReads !== 1) return page([middle], null);
+      started.resolve();
+      await held.promise;
+      returned.resolve();
+      return page([target], null);
+    }),
+  );
+  try {
+    const { user } = renderInApp(<ReplyRouteControls />, {
+      path: `${path}&reply=${target.id}`,
+    });
+    await started.promise;
+    await user.click(screen.getByRole("button", { name: "返信を指定し直す" }));
+    const row = (await screen.findByText(middle.body ?? "")).closest("li");
+    expect(olderReads).toBe(2);
+    expect(previousSignal?.aborted).toBe(true);
+    expect(row?.getAttribute("aria-current")).toBe("true");
+    row?.focus();
+    await act(async () => {
+      held.resolve();
+      await returned.promise;
+    });
+    expect(screen.queryByText(target.body ?? "")).toBeNull();
+    expect(row?.getAttribute("aria-current")).toBe("true");
+    expect(document.activeElement).toBe(row);
+  } finally {
+    held.resolve();
+    apiClient.interceptors.request.eject(interceptor);
+  }
+});
+
+it.each(["別のスレッドを開く", "スレッドを閉じる"])(
+  "#482 AC-1: %s と URL の返信指定を外す",
+  async (action) => {
+    server.use(http.get(endpoint, () => page([target], null)));
+    const { user } = renderInApp(<ReplyRouteControls />, {
+      path: `${path}&reply=${target.id}&keep=1`,
+    });
+    await screen.findByText(target.body ?? "");
+    await user.click(screen.getByRole("button", { name: action }));
+    const url = new URL(
+      screen.getByTestId("url").textContent ?? "",
+      "http://localhost",
+    );
+    expect(url.searchParams.get("keep")).toBe("1");
+    expect(url.searchParams.has("reply")).toBe(false);
+    expect(url.searchParams.get("thread")).toBe(
+      action === "別のスレッドを開く" ? latest.id : null,
+    );
+  },
+);

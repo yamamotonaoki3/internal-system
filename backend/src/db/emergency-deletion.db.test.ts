@@ -90,6 +90,60 @@ async function checkNoEffects() {
 }
 
 describe("#482 緊急削除の申請の書き込みと読み取り", () => {
+  it("#482 7-2 AC-7: 取消の対象行がなければ通知も監査も記録しない", async () => {
+    const write = input();
+    await expect(
+      withDatabase(env, (db) =>
+        createEmergencyDeletionRepository(db).cancel(write),
+      ),
+    ).rejects.toBeInstanceOf(EmergencyDeletionPreconditionError);
+    expect(await state()).toBeNull();
+    expect(
+      await env.DB.prepare(
+        "SELECT COUNT(*) AS count FROM notifications WHERE user_id = ? AND kind = 'emergency_deletion.cancelled'",
+      )
+        .bind(world.admin.userId)
+        .first("count"),
+    ).toBe(0);
+    expect(
+      await env.DB.prepare(
+        "SELECT COUNT(*) AS count FROM audit_logs WHERE target_id = ? AND action = 'emergency_deletion_request.cancel'",
+      )
+        .bind(postId)
+        .first("count"),
+    ).toBe(0);
+  });
+
+  it("#482 7-2 AC-7: 投稿者を改名しても申請一覧は投稿時の表示名を返す", async () => {
+    const originalName = "testuser_482_before";
+    await env.DB.batch([
+      env.DB.prepare(
+        "UPDATE messages SET sender_display_name = ? WHERE id = ?",
+      ).bind(originalName, postId),
+      env.DB.prepare("UPDATE users SET display_name = ? WHERE id = ?").bind(
+        "testuser_482_after",
+        world.author.userId,
+      ),
+    ]);
+    const write = input();
+    const page = await withDatabase(env, async (db) => {
+      const repository = createEmergencyDeletionRepository(db);
+      await repository.create(write);
+      return repository.list(world.owner.userId, {
+        status: "pending",
+        limit: 20,
+      });
+    });
+    expect(page.items).toMatchObject([
+      {
+        id: write.id,
+        message: {
+          author: { id: world.author.userId, displayName: originalName },
+        },
+      },
+    ]);
+  });
+
   it("#482 7-2 AC-7: 通知する全体管理者が0人でも申請を記録する", async () => {
     await env.DB.prepare("DELETE FROM user_role_assignments WHERE user_id = ?")
       .bind(world.admin.userId)
