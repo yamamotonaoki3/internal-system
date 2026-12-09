@@ -652,6 +652,67 @@ describe("#481 AC-3: 利用者を切り替えた画面の依頼", () => {
   );
 });
 
+it("#482 AC-1: 利用者が替わると緊急削除の理由・申請者・取消の確認を破棄する", async () => {
+  const world = respondWorld(USER_A);
+  const switched = deferred();
+  const mark = "緊急削除が申請中です";
+  const reason = "[UNIT_TEST_482] 切り替え前の申請の理由";
+  const requester = "testuser_482_before_switch";
+  const confirmation = "この申請を取り消しますか？";
+  server.use(
+    http.get(`/api/rooms/${CHANNEL_ID}/change-request-marks`, () =>
+      HttpResponse.json({
+        items:
+          world.user === USER_A
+            ? [{ messageId: PARENT_ID, kind: "emergency_deletion" }]
+            : [],
+        nextCursor: null,
+      }),
+    ),
+    http.get("/api/emergency-deletion-requests", () =>
+      HttpResponse.json({
+        items: [
+          {
+            id: "01JTEST0000000000000000482",
+            status: "pending",
+            reason,
+            requestedBy: { id: USER_A.id, displayName: requester },
+            createdAt: "2026-12-09T00:00:00.000Z",
+          },
+        ],
+        nextCursor: null,
+      }),
+    ),
+  );
+  const app = renderUserSwitchApp(
+    `/channels/${CHANNEL_ID}?thread=${PARENT_ID}`,
+    {
+      needles: [reason, requester, confirmation],
+    },
+  );
+  try {
+    const pane = within(
+      await screen.findByRole("region", { name: "スレッド" }),
+    );
+    await app.user.click(await pane.findByRole("button", { name: mark }));
+    await pane.findByText(reason);
+    await app.user.click(pane.getByRole("button", { name: "申請を取り消す" }));
+    expect(pane.getByText(confirmation)).toBeDefined();
+    app.watch.arm();
+    await switchToB(app, world, "direct", switched);
+    await act(() => switched.release());
+    await findMainWith(`${B_MARK}の返信`);
+    expect(app.watch.hits).toEqual([]);
+    expect(
+      app.client
+        .getQueryCache()
+        .findAll({ queryKey: ["emergency-deletion-detail"] }),
+    ).toEqual([]);
+  } finally {
+    switched.release();
+  }
+});
+
 describe("#284 AC-1（T25）: 遅れた通知が届く前の描画", () => {
   it("#284 AC-1（T25）: セッションを B で上書きした同じ同期の区間の確定で、A の枠（A の名前）のまま子だけが B になる確定がなく、A の表示もない", async () => {
     const world = respondWorld(USER_A);

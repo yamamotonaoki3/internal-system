@@ -113,6 +113,230 @@ const openKeys = (client: ReturnType<typeof newClient>) =>
 const marksKey = ["change-requests", ROOM_ID, "marks"];
 const threadKey = ["messages", "thread", parent.id];
 
+const emergencyKind = "emergency_deletion";
+const emergencyMark = "緊急削除が申請中です";
+const emergencyReason = "[UNIT_TEST_482] 掲示内容を確認するため";
+const emergencyId = "01JTEST0000000000000000482";
+
+it("#482 7-2 AC-7: 理由欄に検証エラーを出し、競合で印を確かめ直して二重の申請を止める", async () => {
+  let submissions = 0;
+  server.use(
+    http.get(`/api/rooms/${ROOM_ID}/change-request-marks`, () =>
+      HttpResponse.json({
+        items:
+          submissions < 2
+            ? []
+            : [{ messageId: parent.id, kind: emergencyKind }],
+        nextCursor: null,
+      }),
+    ),
+    http.post(`/api/messages/${parent.id}/emergency-deletion-requests`, () => {
+      submissions += 1;
+      if (submissions === 1)
+        return HttpResponse.json(
+          {
+            code: "VALIDATION_ERROR",
+            message: "理由を確認してください",
+            fields: ["reason"],
+          },
+          { status: 422 },
+        );
+      return HttpResponse.json(
+        { code: "CONFLICT", message: "すでに申請中です" },
+        { status: 409 },
+      );
+    }),
+  );
+  const { user } = showChannel({
+    moderation: "owner",
+    isAnnouncement: true,
+    withThread: false,
+  });
+  const action = await screen.findByRole("button", {
+    name: /投稿の緊急削除を申請$/,
+  });
+  await user.click(action);
+  const dialog = within(
+    screen.getByRole("dialog", { name: "お知らせの投稿の緊急削除を申請" }),
+  );
+  const field = dialog.getByRole("textbox", { name: "理由" });
+  expect(dialog.getByText(/個人名や機密は書かないでください/)).toBeDefined();
+  await user.type(field, emergencyReason);
+  await user.click(dialog.getByRole("button", { name: "申請する" }));
+  expect(await dialog.findByText("理由を確認してください")).toBeDefined();
+  expect(field.getAttribute("aria-invalid")).toBe("true");
+  await user.click(dialog.getByRole("button", { name: "申請する" }));
+  expect(
+    await screen.findByText("この投稿には申請中の緊急削除があります"),
+  ).toBeDefined();
+  await user.click(action);
+  const duplicate = within(
+    screen.getByRole("dialog", { name: "お知らせの投稿の緊急削除を申請" }),
+  );
+  expect(duplicate.getByText("すでに申請中です")).toBeDefined();
+  expect(duplicate.queryByRole("button", { name: "申請する" })).toBeNull();
+  expect(submissions).toBe(2);
+});
+
+it("#482 7-2 AC-7: 緊急削除の詳細の拒否で回を廃棄し、印を取り直す", async () => {
+  let marksReads = 0;
+  server.use(
+    http.get(`/api/rooms/${ROOM_ID}/change-request-marks`, () => {
+      marksReads += 1;
+      return HttpResponse.json({
+        items:
+          marksReads === 1
+            ? [{ messageId: parent.id, kind: emergencyKind }]
+            : [],
+        nextCursor: null,
+      });
+    }),
+    http.get("/api/emergency-deletion-requests", () => errorResponse(403)),
+  );
+  const { user, client } = showChannel({
+    isAnnouncement: true,
+    withThread: false,
+  });
+  await user.click(await screen.findByRole("button", { name: emergencyMark }));
+  await waitFor(() => expect(marksReads).toBe(2));
+  expect(
+    client
+      .getQueryCache()
+      .findAll({ queryKey: ["emergency-deletion-detail", ROOM_ID, parent.id] }),
+  ).toHaveLength(0);
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: emergencyMark })).toBeNull(),
+  );
+});
+
+it.each([
+  { label: "開いたまま", reopen: false },
+  { label: "応答待ちに開き直す", reopen: true },
+])(
+  "#482 7-2 AC-7: オーナーを外れた本人の取消で、要約の応答を待たず詳細と確認が消える（$label）",
+  async ({ reopen }) => {
+    const cancellationStarted = gate();
+    const cancellation = gate();
+    const refresh = gate();
+    let cancelled = false;
+    let detailReads = 0;
+    server.use(
+      http.get(`/api/rooms/${ROOM_ID}/change-request-marks`, async () => {
+        if (cancelled) {
+          await refresh.done;
+          return HttpResponse.json({ items: [], nextCursor: null });
+        }
+        return HttpResponse.json({
+          items: [{ messageId: parent.id, kind: emergencyKind }],
+          nextCursor: null,
+        });
+      }),
+      http.get("/api/emergency-deletion-requests", ({ request }) => {
+        expect(new URL(request.url).searchParams.get("messageId")).toBe(
+          parent.id,
+        );
+        detailReads += 1;
+        return HttpResponse.json({
+          items: cancelled
+            ? []
+            : [
+                {
+                  id: emergencyId,
+                  status: "pending",
+                  reason: emergencyReason,
+                  rejectReason: null,
+                  requestedBy: SELF,
+                  message: {
+                    id: parent.id,
+                    channelId: ROOM_ID,
+                    channelName: "[UNIT_TEST_482] お知らせ",
+                    parentMessageId: null,
+                    author: OTHER_AUTHOR,
+                    body: parent.body,
+                    deleted: false,
+                    createdAt: parent.createdAt,
+                  },
+                  decidedBy: null,
+                  decidedAt: null,
+                  closedAt: null,
+                  createdAt: parent.createdAt,
+                },
+              ],
+          nextCursor: null,
+        });
+      }),
+      http.post(
+        `/api/emergency-deletion-requests/${emergencyId}/cancel`,
+        async () => {
+          cancellationStarted.release();
+          await cancellation.done;
+          cancelled = true;
+          return HttpResponse.json({ id: emergencyId, status: "cancelled" });
+        },
+      ),
+    );
+    const { user, client } = showChannel({
+      isAnnouncement: true,
+      withThread: false,
+    });
+    try {
+      await user.click(
+        await screen.findByRole("button", { name: emergencyMark }),
+      );
+      expect(await screen.findByText(emergencyReason)).toBeDefined();
+      await user.click(screen.getByRole("button", { name: "申請を取り消す" }));
+      expect(screen.getByText("この申請を取り消しますか？")).toBeDefined();
+      await user.click(screen.getByRole("button", { name: "取り消す" }));
+      await cancellationStarted.done;
+      if (reopen) {
+        await user.click(screen.getByRole("button", { name: emergencyMark }));
+        expect(screen.queryByText(emergencyReason)).toBeNull();
+        await user.click(screen.getByRole("button", { name: emergencyMark }));
+        expect(await screen.findByText(emergencyReason)).toBeDefined();
+        await user.click(
+          screen.getByRole("button", { name: "申請を取り消す" }),
+        );
+        expect(screen.getByText("この申請を取り消しますか？")).toBeDefined();
+      }
+      cancellation.release();
+      expect(
+        await screen.findByText(
+          reopen
+            ? "今の状態を確かめています"
+            : "緊急削除の申請を取り消しました",
+        ),
+      ).toBeDefined();
+      expect(screen.queryByText(emergencyReason)).toBeNull();
+      expect(screen.queryByText("この申請を取り消しますか？")).toBeNull();
+      expect(
+        client
+          .getQueryCache()
+          .getAll()
+          .some((query) =>
+            JSON.stringify(query.state.data)?.includes(emergencyId),
+          ),
+      ).toBe(false);
+      await user.click(screen.getByRole("button", { name: emergencyMark }));
+      expect(await screen.findByText(/申請中の緊急削除はないか/)).toBeDefined();
+      expect(detailReads).toBe(reopen ? 3 : 2);
+    } finally {
+      cancellation.release();
+      refresh.release();
+    }
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: emergencyMark })).toBeNull(),
+    );
+    if (reopen) {
+      expect(
+        await screen.findByText("申請中の緊急削除はありません"),
+      ).toBeDefined();
+      expect(screen.queryByText("緊急削除の申請を取り消しました")).toBeNull();
+    } else {
+      expect(screen.getByText("緊急削除の申請を取り消しました")).toBeDefined();
+    }
+  },
+);
+
 beforeEach(() => {
   respondSelf();
   server.use(

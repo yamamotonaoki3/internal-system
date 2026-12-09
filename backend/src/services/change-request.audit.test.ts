@@ -67,3 +67,16 @@ describe("#481 7-2 AC-6: 監査で公開する依頼の ID", () => {
     }
   });
 });
+
+it.each([
+  "emergency_deletion_request.create",
+  "emergency_deletion_request.cancel",
+])("#482 AC-1: %s の公開応答から申請の ID と理由を外す", (action) => {
+  const reason = "[UNIT_TEST_482] 公開範囲を確かめる理由";
+  const entry = toAuditLogItem(
+    audit(action, JSON.stringify({ requestId, reason })),
+  );
+  expect(entry).toMatchObject({ action, target: { type: "message" } });
+  expect(JSON.stringify(entry)).not.toContain(requestId);
+  expect(JSON.stringify(entry)).not.toContain(reason);
+});

@@ -1,0 +1,361 @@
+import { env } from "cloudflare:workers";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  CHANGE_REQUEST_TEST_BODY,
+  cleanupAnnouncementChangeRequests,
+  EMERGENCY_DELETION_TEST_REASON,
+  seedAnnouncementChangeRequests,
+} from "../../test/announcement-moderation-fixtures";
+import { insertMessage } from "../../test/message-fixtures";
+import {
+  deactivateDepartment,
+  markDeleted,
+  modifyTraceId,
+} from "../../test/message-modify-fixtures";
+import { newUlid } from "../lib/ulid";
+import { listRoomChangeRequestMarks } from "./change-request.sql";
+import { withDatabase, type Database } from "./database";
+import {
+  createEmergencyDeletionRepository,
+  EmergencyDeletionDuplicateError,
+  EmergencyDeletionPreconditionError,
+} from "./emergency-deletion.repository";
+import { deleteByGlobalAdmin, deleteIfModifiable } from "./message-modify.sql";
+
+const now = "2026-12-09T00:00:00.000Z";
+let world: Awaited<ReturnType<typeof seedAnnouncementChangeRequests>>;
+let postId: string;
+
+beforeEach(async () => {
+  world = await seedAnnouncementChangeRequests();
+  postId = await insertMessage({
+    roomId: world.department.announcementChannelId,
+    senderId: world.author.userId,
+    body: CHANGE_REQUEST_TEST_BODY,
+  });
+});
+
+afterEach(async () => {
+  await env.DB.batch([
+    env.DB.prepare(
+      "DELETE FROM emergency_deletion_requests WHERE message_id = ?",
+    ).bind(postId),
+    env.DB.prepare(
+      "DELETE FROM notifications WHERE user_id = ? AND kind IN ('emergency_deletion.submitted', 'emergency_deletion.cancelled')",
+    ).bind(world.admin.userId),
+    env.DB.prepare(
+      "DELETE FROM audit_logs WHERE target_id = ? AND action IN ('emergency_deletion_request.create', 'emergency_deletion_request.cancel', 'message.delete')",
+    ).bind(postId),
+  ]);
+  await cleanupAnnouncementChangeRequests();
+});
+
+function input() {
+  return {
+    id: newUlid(),
+    messageId: postId,
+    roomId: world.department.announcementChannelId,
+    userId: world.owner.userId,
+    recipientIds: [world.admin.userId],
+    traceId: modifyTraceId(),
+    reason: EMERGENCY_DELETION_TEST_REASON,
+    now,
+  };
+}
+
+function state() {
+  return env.DB.prepare(
+    "SELECT status, closed_at FROM emergency_deletion_requests WHERE message_id = ?",
+  )
+    .bind(postId)
+    .first();
+}
+
+async function checkNoEffects() {
+  expect(await state()).toBeNull();
+  expect(
+    await env.DB.prepare(
+      "SELECT COUNT(*) AS count FROM notifications WHERE user_id = ? AND kind = 'emergency_deletion.submitted'",
+    )
+      .bind(world.admin.userId)
+      .first("count"),
+  ).toBe(0);
+  expect(
+    await env.DB.prepare(
+      "SELECT COUNT(*) AS count FROM audit_logs WHERE target_id = ? AND action = 'emergency_deletion_request.create'",
+    )
+      .bind(postId)
+      .first("count"),
+  ).toBe(0);
+}
+
+describe("#482 緊急削除の申請の書き込みと読み取り", () => {
+  it("#482 7-2 AC-7: 通知する全体管理者が0人でも申請を記録する", async () => {
+    await env.DB.prepare("DELETE FROM user_role_assignments WHERE user_id = ?")
+      .bind(world.admin.userId)
+      .run();
+    const write = { ...input(), recipientIds: [] };
+    await withDatabase(env, (db) =>
+      createEmergencyDeletionRepository(db).create(write),
+    );
+    expect(await state()).toEqual({ status: "pending", closed_at: null });
+  });
+
+  it.each([
+    ["投稿の削除", () => markDeleted(postId, world.author.userId)],
+    [
+      "オーナーの解任",
+      () =>
+        env.DB.prepare("DELETE FROM user_role_assignments WHERE user_id = ?")
+          .bind(world.owner.userId)
+          .run(),
+    ],
+    ["部署の無効化", () => deactivateDepartment(world.department.id)],
+    [
+      "通知先の交代",
+      () =>
+        env.DB.prepare(
+          "UPDATE user_role_assignments SET user_id = ? WHERE user_id = ?",
+        )
+          .bind(world.reader.userId, world.admin.userId)
+          .run(),
+    ],
+  ] as const)(
+    "#482 7-2 AC-7: %s が確定した後は申請と副作用を残さない",
+    async (_label, change) => {
+      const write = input();
+      await change();
+      await expect(
+        withDatabase(env, (db) =>
+          createEmergencyDeletionRepository(db).create(write),
+        ),
+      ).rejects.toBeInstanceOf(EmergencyDeletionPreconditionError);
+      await checkNoEffects();
+    },
+  );
+
+  it("#482 7-2 AC-7: 通知の失敗を伝え、申請を取り消す", async () => {
+    await env.DB.prepare(
+      `CREATE TRIGGER unit_482_notification_failure BEFORE INSERT ON notifications
+      WHEN NEW.kind = 'emergency_deletion.submitted'
+      BEGIN SELECT RAISE(ABORT, 'unit_482_notification_failure'); END`,
+    ).run();
+    try {
+      await expect(
+        withDatabase(env, (db) =>
+          createEmergencyDeletionRepository(db).create(input()),
+        ),
+      ).rejects.toHaveProperty("cause");
+      await checkNoEffects();
+    } finally {
+      await env.DB.prepare("DROP TRIGGER unit_482_notification_failure").run();
+    }
+  });
+
+  it("#482 7-2 AC-7: 終了済みの行は申請中の一意制約を占めない", async () => {
+    const write = input();
+    for (const status of ["cancelled", "void"])
+      await env.DB.prepare(
+        `INSERT INTO emergency_deletion_requests
+        (id, message_id, requested_by, reason, status, closed_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+        .bind(newUlid(), postId, write.userId, write.reason, status, now, now)
+        .run();
+    await withDatabase(env, async (db) => {
+      const repository = createEmergencyDeletionRepository(db);
+      await repository.create(write);
+      await expect(
+        repository.create({ ...write, id: newUlid() }),
+      ).rejects.toBeInstanceOf(EmergencyDeletionDuplicateError);
+    });
+  });
+
+  it("#482 7-2 AC-7: 管理権限と閲覧者の有効性を一覧と印の読み取り時に判定する", async () => {
+    const write = input();
+    await withDatabase(env, async (db) => {
+      const repository = createEmergencyDeletionRepository(db);
+      const options = { status: "pending" as const, limit: 20 };
+      await repository.create(write);
+      expect(
+        (await repository.list(world.admin.userId, options)).items.map(
+          ({ id }) => id,
+        ),
+      ).toEqual([write.id]);
+      await env.DB.prepare(
+        "DELETE FROM user_role_assignments WHERE user_id = ?",
+      )
+        .bind(world.admin.userId)
+        .run();
+      expect(
+        (await repository.list(world.admin.userId, options)).items,
+      ).toEqual([]);
+      expect(
+        (await repository.list(world.owner.userId, options)).items.map(
+          ({ id }) => id,
+        ),
+      ).toEqual([write.id]);
+      await env.DB.prepare("UPDATE users SET is_active = 0 WHERE id = ?")
+        .bind(world.owner.userId)
+        .run();
+      expect(
+        (await repository.list(world.owner.userId, options)).items,
+      ).toEqual([]);
+      expect(
+        (
+          await listRoomChangeRequestMarks(db, {
+            roomId: write.roomId,
+            viewerId: world.owner.userId,
+            limit: 100,
+          })
+        ).items,
+      ).toEqual([]);
+    });
+  });
+
+  it.each(["approved", "rejected"] as const)(
+    "#482 7-2 AC-7: %s の一覧に決裁者と投稿者の名前を返す",
+    async (status) => {
+      const write = input();
+      const rejectReason =
+        status === "rejected" ? "[UNIT_TEST_482] 却下理由" : null;
+      await env.DB.prepare(
+        `INSERT INTO emergency_deletion_requests
+      (id, message_id, requested_by, status, reason, created_at, decided_by, decided_at, reject_reason)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+        .bind(
+          write.id,
+          postId,
+          write.userId,
+          status,
+          write.reason,
+          now,
+          world.admin.userId,
+          now,
+          rejectReason,
+        )
+        .run();
+      const page = await withDatabase(env, (db) =>
+        createEmergencyDeletionRepository(db).list(world.owner.userId, {
+          status,
+          limit: 20,
+        }),
+      );
+      expect(page.items).toMatchObject([
+        {
+          id: write.id,
+          status,
+          rejectReason,
+          decidedBy: {
+            id: world.admin.userId,
+            displayName: expect.any(String),
+          },
+          decidedAt: now,
+          closedAt: null,
+          message: {
+            parentMessageId: null,
+            author: {
+              id: world.author.userId,
+              displayName: expect.any(String),
+            },
+          },
+        },
+      ]);
+    },
+  );
+
+  it.each([
+    [
+      "UNIQUE constraint failed: emergency_deletion_requests.message_id",
+      EmergencyDeletionDuplicateError,
+      "この投稿への緊急削除がすでに申請されています",
+    ],
+    [
+      "NOT NULL constraint failed: emergency_deletion_requests.message_id",
+      EmergencyDeletionPreconditionError,
+      "緊急削除の申請の前提が変わりました",
+    ],
+    [
+      "NOT NULL constraint failed: emergency_deletion_requests.status",
+      EmergencyDeletionPreconditionError,
+      "緊急削除の申請の前提が変わりました",
+    ],
+  ] as const)(
+    "#482 7-2 AC-7: バッチの既知の制約違反を識別する（%s）",
+    async (message, expected, text) => {
+      const cause = new Error(message);
+      const outer = new Error("[UNIT_TEST_482] バッチの失敗", { cause });
+      await withDatabase(env, async (db) => {
+        const repository = createEmergencyDeletionRepository(
+          failingBatch(db, outer),
+        );
+        const causeMatch = expect.objectContaining({
+          cause: outer,
+          message: text,
+          name: expected.name,
+        });
+        await expect(repository.create(input())).rejects.toBeInstanceOf(
+          expected,
+        );
+        await expect(repository.create(input())).rejects.toEqual(causeMatch);
+      });
+    },
+  );
+
+  it("#482 7-2 AC-7: 他の制約と未知のエラーを専用エラーに変えない", async () => {
+    const errors = [
+      new Error(
+        "NOT NULL constraint failed: emergency_deletion_requests.requested_by",
+      ),
+      new Error("UNIQUE constraint failed: emergency_deletion_requests.id"),
+      new Error("[UNIT_TEST_482] DB の失敗"),
+    ];
+    await withDatabase(env, async (db) => {
+      for (const error of errors)
+        await expect(
+          createEmergencyDeletionRepository(failingBatch(db, error)).create(
+            input(),
+          ),
+        ).rejects.toBe(error);
+    });
+  });
+
+  it("#482 7-2 AC-7: 拒否された本人の削除では保ち、直接削除と同じ更新で申請を無効にする", async () => {
+    const write = input();
+    await withDatabase(env, async (db) => {
+      const repository = createEmergencyDeletionRepository(db);
+      await repository.create(write);
+      const deletion = {
+        messageId: postId,
+        roomId: write.roomId,
+        traceId: write.traceId,
+        deletedAt: now,
+      };
+      expect(
+        await deleteIfModifiable(db, {
+          ...deletion,
+          userId: world.reader.userId,
+        }),
+      ).toBe(0);
+      expect(await state()).toEqual({ status: "pending", closed_at: null });
+      await deleteByGlobalAdmin(db, {
+        ...deletion,
+        userId: world.admin.userId,
+        reason: "[UNIT_TEST_482] 直接削除",
+      });
+      expect(await state()).toEqual({ status: "void", closed_at: now });
+      await expect(repository.cancel(write)).rejects.toBeInstanceOf(
+        EmergencyDeletionPreconditionError,
+      );
+    });
+  });
+});
+
+function failingBatch(db: Database, error: Error): Database {
+  return new Proxy(db, {
+    get(target, property, receiver) {
+      if (property === "batch") return () => Promise.reject(error);
+      return Reflect.get(target, property, receiver);
+    },
+  });
+}
