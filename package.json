@@ -55,6 +55,7 @@
     "db:cleanup:test": "node scripts/db-local.ts test cleanup"
   },
   "overrides": {
+    "@mswjs/interceptors": "0.45.12",
     "@typeschema/zod": {
       "zod": "$zod"
     },
