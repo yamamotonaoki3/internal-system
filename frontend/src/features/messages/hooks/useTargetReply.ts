@@ -58,9 +58,14 @@ export function useTargetReply({
       return "failed";
     }
 
-    void search().then((status) => {
-      if (isCurrent()) setSettled({ round, status });
-    });
+    void search()
+      .then((status) => {
+        if (isCurrent()) setSettled({ round, status });
+      })
+      .catch((error: unknown) => {
+        reportError(error);
+        if (!controller.signal.aborted) setSettled({ round, status: "failed" });
+      });
     return () => controller.abort();
   }, [client, load, ready, round]);
 

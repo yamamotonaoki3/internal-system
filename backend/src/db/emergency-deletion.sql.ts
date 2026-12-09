@@ -50,6 +50,33 @@ export function emergencyDeletionCancellable(input: {
     AND ${globalAdminRecipientsUnchanged(input.userId, input.recipientIds)}`;
 }
 
+/** 更新先が消えたときも、NOT NULL 違反で続く通知と監査を取り消す。 */
+export function assertEmergencyDeletionExists(
+  db: Database,
+  input: { id: string; messageId: string; userId: string; now: string },
+) {
+  const table = emergencyDeletionRequests;
+  return db.insert(table).select(
+    db
+      .select({
+        id: sql`${input.id}`.as(table.id.name),
+        messageId: sql`${input.messageId}`.as(table.messageId.name),
+        requestedBy: sql`${input.userId}`.as(table.requestedBy.name),
+        reason: sql`' '`.as(table.reason.name),
+        status: sql`NULL`.as(table.status.name),
+        decidedBy: sql`NULL`.as(table.decidedBy.name),
+        decidedAt: sql`NULL`.as(table.decidedAt.name),
+        rejectReason: sql`NULL`.as(table.rejectReason.name),
+        closedAt: sql`NULL`.as(table.closedAt.name),
+        createdAt: sql`${input.now}`.as(table.createdAt.name),
+      })
+      .from(sql`(SELECT 1)`)
+      .where(
+        sql`NOT EXISTS (SELECT 1 FROM ${table} WHERE ${table.id} = ${input.id})`,
+      ),
+  );
+}
+
 export function voidPendingEmergencyRequests(
   db: Database,
   {
@@ -124,8 +151,8 @@ export async function listEmergencyDeletions(
     SELECT e.id, e.status, e.reason, e.reject_reason AS rejectReason,
       requester.id AS requesterId, requester.display_name AS requesterName,
       m.id AS messageId, c.room_id AS channelId, c.name AS channelName,
-      m.parent_message_id AS parentMessageId, author.id AS authorId,
-      author.display_name AS authorName, m.created_at AS messageCreatedAt,
+      m.parent_message_id AS parentMessageId, m.sender_id AS authorId,
+      m.sender_display_name AS authorName, m.created_at AS messageCreatedAt,
       CASE WHEN m.deleted_at IS NULL THEN m.body END AS body,
       m.deleted_at IS NOT NULL AS deleted,
       decider.id AS deciderId, decider.display_name AS deciderName,
@@ -134,7 +161,6 @@ export async function listEmergencyDeletions(
     JOIN messages m ON m.id = e.message_id
     JOIN channels c ON c.room_id = m.room_id
     JOIN users requester ON requester.id = e.requested_by
-    JOIN users author ON author.id = m.sender_id
     LEFT JOIN users decider ON decider.id = e.decided_by
     WHERE e.status = ${status} ${byMessage} ${boundary}
       AND ${roomViewableBy(sql`m.room_id`, viewerId)}

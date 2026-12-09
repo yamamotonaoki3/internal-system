@@ -3,6 +3,7 @@ import { emergencyDeletionRequests, messages } from "../../db/schema";
 import { auditLogInsert } from "./audit-log.repository";
 import type { Database } from "./database";
 import {
+  assertEmergencyDeletionExists,
   emergencyDeletionCancellable,
   emergencyDeletionCreatable,
   listEmergencyDeletions,
@@ -99,6 +100,7 @@ export function createEmergencyDeletionRepository(db: Database) {
     async cancel(input: WriteInput) {
       await writeBatch(() =>
         db.batch([
+          assertEmergencyDeletionExists(db, input),
           db
             .update(emergencyDeletionRequests)
             .set({
