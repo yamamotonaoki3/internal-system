@@ -8,7 +8,8 @@ import {
   seedAnnouncementChangeRequests,
   seedModeratedAttachment,
 } from "../../test/announcement-moderation-fixtures";
-import { apiRequest } from "../../test/api-request";
+import { API_ORIGIN, apiRequest } from "../../test/api-request";
+import { SESSION_COOKIE, TEST_IP } from "../../test/auth-fixtures";
 import { makeOwner } from "../../test/department-fixtures";
 import { insertDm } from "../../test/dm-fixtures";
 import { insertMessage } from "../../test/message-fixtures";
@@ -17,6 +18,7 @@ import {
   failureAuditLines,
   newSessionFor,
 } from "../../test/message-modify-fixtures";
+import { app } from "../index";
 import { newUlid } from "../lib/ulid";
 import { encodeCursor } from "../lib/cursor";
 
@@ -93,6 +95,28 @@ function decide(
     body,
     ...(origin === undefined ? {} : { origin }),
   });
+}
+
+function rejectWithContentType(
+  token: string,
+  id: string,
+  contentType: string,
+  body: string,
+) {
+  return app.request(
+    `${REQUESTS}/${id}/reject`,
+    {
+      method: "POST",
+      headers: {
+        Origin: API_ORIGIN,
+        Cookie: `${SESSION_COOKIE}=${token}`,
+        "CF-Connecting-IP": TEST_IP,
+        "Content-Type": contentType,
+      },
+      body,
+    },
+    env,
+  );
 }
 
 function marks(token: string) {
@@ -717,6 +741,99 @@ describe("#482 緊急削除の決裁と本人用の一覧", () => {
       expect((await decide(operation, seed.admin.token, id, body)).status).toBe(
         409,
       );
+    },
+  );
+
+  it("#482 AC-2: 一覧を GET、決裁を POST のパスに限定し、決裁の申請IDを検証する", async () => {
+    const id = await createPending();
+    const token = await newSessionFor(seed.admin.userId, 0);
+    const page = await list(token, "?scope=review");
+    expect(page.status).toBe(200);
+    expect(page.headers.get("Cache-Control")).toBe("no-store");
+    expect(await page.json()).toMatchObject({
+      scope: "review",
+      items: [{ id, status: "pending" }],
+      nextCursor: null,
+    });
+    expect((await apiRequest("POST", REQUESTS, { token })).status).toBe(404);
+
+    for (const operation of ["approve", "reject"] as const) {
+      expect(
+        (await apiRequest("GET", `${REQUESTS}/${id}/${operation}`, { token }))
+          .status,
+      ).toBe(404);
+      const body = operation === "reject" ? {} : undefined;
+      for (const candidate of ["a", "a".repeat(64)])
+        expect((await decide(operation, token, candidate, body)).status).toBe(
+          404,
+        );
+      const invalid = await decide(operation, token, "a".repeat(65), body);
+      expect(invalid.status).toBe(422);
+      expect(await invalid.json()).toEqual({
+        code: "VALIDATION_ERROR",
+        message: "入力内容を確かめてください",
+        fields: ["requestId"],
+      });
+    }
+  });
+
+  it.each([
+    "application/vnd.example+json;charset=UTF-8",
+    "Application/JSON; charset=UTF-8; profile=example",
+  ])(
+    "#482 AC-2: %s の JSON 本文で却下理由を受け付ける",
+    async (contentType) => {
+      const id = await createPending();
+      const token = await newSessionFor(seed.admin.userId, 0);
+      const response = await rejectWithContentType(
+        token,
+        id,
+        contentType,
+        JSON.stringify({ reason: REASON }),
+      );
+      expect(response.status).toBe(200);
+      expect(response.headers.get("Cache-Control")).toBe("no-store");
+      expect(await response.json()).toEqual({
+        id,
+        status: "rejected",
+        decidedBy: seed.admin.userId,
+        decidedAt: expect.any(String),
+      });
+      const page = await list(seed.owner.token, "?scope=mine&status=rejected");
+      expect(await page.json()).toMatchObject({
+        items: [{ id, rejectReason: REASON }],
+      });
+    },
+  );
+
+  it.each([
+    ["x-application/json", "{}"],
+    ["application/json-extra", "{}"],
+    ["application/example1+json", "{}"],
+    ["application/json;example_name=value", "{}"],
+    ["application/json; charset=", "{}"],
+    ["application/json", "{"],
+  ])(
+    "#482 AC-2: %s のメディア型または本文が不正なら却下せず 422 を返す（%#）",
+    async (contentType, body) => {
+      const id = await createPending();
+      const token = await newSessionFor(seed.admin.userId, 0);
+      const response = await rejectWithContentType(
+        token,
+        id,
+        contentType,
+        body,
+      );
+      expect(response.status).toBe(422);
+      expect(await response.json()).toEqual({
+        code: "VALIDATION_ERROR",
+        message: "入力内容を確かめてください",
+        fields: [],
+      });
+      const page = await list(seed.owner.token, "?scope=mine");
+      expect(await page.json()).toMatchObject({
+        items: [{ id, status: "pending" }],
+      });
     },
   );
 
