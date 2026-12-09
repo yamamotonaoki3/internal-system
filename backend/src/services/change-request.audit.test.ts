@@ -1,0 +1,69 @@
+import { describe, expect, it } from "vitest";
+import type { AuditLogRow } from "../db/audit-log.repository";
+import { toAuditLogItem } from "./audit-log.service";
+
+const requestId = "01JTEST0000000000000000481";
+
+function audit(action: string, detail: string): AuditLogRow {
+  return {
+    id: "01JTEST0000000000000000482",
+    occurredAt: "2026-12-09T00:00:00.000Z",
+    action,
+    result: "success",
+    actorId: null,
+    actorName: null,
+    actorIsActive: null,
+    targetType: "message",
+    targetId: "01JTEST0000000000000000483",
+    targetName: null,
+    targetIsActive: null,
+    detail,
+  };
+}
+
+describe("#481 7-2 AC-6: 監査で公開する依頼の ID", () => {
+  it("#481 7-2 AC-6: 作成の記録では ULID だけを依頼の ID として返す", () => {
+    const action = "message_change_request.edit_requested";
+    expect(
+      toAuditLogItem(audit(action, JSON.stringify({ requestId }))),
+    ).toMatchObject({ changeRequestId: requestId });
+    const invalid = toAuditLogItem(
+      audit(action, JSON.stringify({ requestId: "不正な ID" })),
+    );
+    expect(invalid.action).toBe(action);
+    expect(invalid).not.toHaveProperty("changeRequestId");
+  });
+
+  it("#481 7-2 AC-6: 依頼の監査に予期しない理由が混じっても監査の応答には出さない", () => {
+    const detail = JSON.stringify({ requestId, reason: "依頼の理由" });
+    for (const action of [
+      "message_change_request.edit_requested",
+      "message_change_request.delete_requested",
+      "message.edit",
+    ]) {
+      expect(toAuditLogItem(audit(action, detail))).not.toHaveProperty(
+        "reason",
+      );
+    }
+  });
+
+  it("#481 7-2 AC-6: 不正な detail が混じっていても監査の行と正しい ID を返す", () => {
+    const action = "message.edit";
+    const partial = toAuditLogItem(
+      audit(
+        action,
+        JSON.stringify({ resolvedRequestIds: `${requestId},不正な ID` }),
+      ),
+    );
+    expect(partial.resolvedChangeRequestIds).toEqual([requestId]);
+    for (const detail of [
+      "読めない JSON",
+      '{"resolvedRequestIds": "不正な ID"}',
+    ]) {
+      const invalid = toAuditLogItem(audit(action, detail));
+      expect(invalid.action).toBe(action);
+      expect(invalid).not.toHaveProperty("resolvedChangeRequestIds");
+      expect(invalid).not.toHaveProperty("detail");
+    }
+  });
+});

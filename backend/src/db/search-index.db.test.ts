@@ -99,6 +99,7 @@ async function reply(
 const editCompat = (messageId: string, userId: string, text: string) =>
   withMessages(env, (repo) =>
     repo.updateBodyIfModifiable({
+      traceId: "unit-481-edit",
       messageId,
       userId,
       body: body(text),
@@ -110,6 +111,7 @@ const editCompat = (messageId: string, userId: string, text: string) =>
 const editBatch = (messageId: string, userId: string, text: string) =>
   withMessages(env, (repo) =>
     repo.updateBodyIfModifiable({
+      traceId: "unit-481-edit",
       messageId,
       userId,
       body: body(text),

@@ -153,11 +153,13 @@ const LENGTH_ONLY_PATH_PARAMETERS = new Set([
   "/api/rooms/{roomId}/attachments|roomId",
   "/api/rooms/{roomId}/mention-candidates|roomId",
   "/api/rooms/{roomId}/messages|roomId",
+  "/api/rooms/{roomId}/change-request-marks|roomId",
   "/api/messages/{messageId}/replies/attachments|messageId",
   "/api/messages/{messageId}|messageId",
   "/api/messages/{messageId}/reactions|messageId",
   "/api/messages/{messageId}/reactions/{kind}/{value}|messageId",
   "/api/messages/{messageId}/replies|messageId",
+  "/api/messages/{messageId}/change-requests|messageId",
   "/api/me/notifications/{notificationId}/read|notificationId",
   "/api/case-requests/{requestId}/withdraw|requestId",
   "/api/case-requests/{requestId}/approve|requestId",
@@ -1844,8 +1846,8 @@ describe("#298 AC-9 API の仕様書：利用者の食い違い（SESSION_USER_M
     ).toContain("X-Expected-User-Id");
   });
 
-  it("#298 AC-9・#418 2-7 AC-1・#420 2-8 AC-4・#221 AC-1・#141 AC-6・#127 AC-1: 全133操作に 409 があり、SESSION_USER_MISMATCH を説明している", () => {
-    expect(operations).toHaveLength(133);
+  it("#298 AC-9・#418 2-7 AC-1・#420 2-8 AC-4・#221 AC-1・#141 AC-6・#127 AC-1・#481 AC-1: 全136操作に 409 があり、SESSION_USER_MISMATCH を説明している", () => {
+    expect(operations).toHaveLength(136);
     const missing = operations
       .filter(({ name }) => !text409(name).includes("SESSION_USER_MISMATCH"))
       .map(({ name }) => name);

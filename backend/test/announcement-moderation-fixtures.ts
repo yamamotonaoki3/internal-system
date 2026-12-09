@@ -19,6 +19,57 @@ import { insertAttachmentRow } from "./attachment-fixtures";
 
 export const MODERATION_TEST_BODY = "[UNIT_TEST_480]お知らせの投稿";
 export const MODERATION_TEST_REASON = "掲示内容を差し替えるため";
+export const CHANGE_REQUEST_TEST_BODY = "[UNIT_TEST_481]お知らせの投稿";
+export const CHANGE_REQUEST_TEST_REASON = "掲示期間が終わったため";
+
+export async function seedAnnouncementChangeRequests() {
+  const department = await insertDepartmentWithChannels("依頼481A");
+  const otherDepartment = await insertDepartmentWithChannels("依頼481B");
+  const author = await insertModifyUser("testuser_481_author", department.id);
+  const owner = await insertModifyUser("testuser_481_owner", department.id);
+  const admin = await insertModifyUser(
+    "testuser_481_admin",
+    otherDepartment.id,
+  );
+  const reader = await insertModifyUser(
+    "testuser_481_reader",
+    otherDepartment.id,
+  );
+  await makeOwner(owner.userId, department.id);
+  await makeGlobalAdmin(admin.userId);
+  await insertMember(department.announcementChannelId, author.userId);
+  return { department, otherDepartment, author, owner, admin, reader };
+}
+
+export async function cleanupAnnouncementChangeRequests() {
+  const table = await env.DB.prepare(
+    "SELECT 1 FROM sqlite_schema WHERE name = 'message_change_requests' AND type = 'table'",
+  ).first();
+  const testUsers =
+    "SELECT id FROM users WHERE login_id LIKE 'testuser!_481!_%' ESCAPE '!'";
+  try {
+    await env.DB.batch([
+      ...(table === null
+        ? []
+        : [
+            env.DB.prepare(
+              `DELETE FROM message_change_requests WHERE requested_by IN (${testUsers})`,
+            ),
+          ]),
+      env.DB.prepare(
+        `DELETE FROM announcement_deletions WHERE deleted_by IN (${testUsers})`,
+      ),
+      env.DB.prepare(
+        `DELETE FROM notifications WHERE user_id IN (${testUsers}) AND kind IN ('message_change.edit_requested', 'message_change.delete_requested', 'announcement.message_deleted')`,
+      ),
+      env.DB.prepare(
+        `DELETE FROM audit_logs WHERE actor_id IN (${testUsers}) AND action IN ('message_change_request.edit_requested', 'message_change_request.delete_requested', 'message.edit', 'announcement.message_delete', 'audit_log.view')`,
+      ),
+    ]);
+  } finally {
+    await cleanupAnnouncementModeration();
+  }
+}
 
 export async function seedAnnouncementModeration() {
   const department = await insertDepartmentWithChannels("直接削除480A");

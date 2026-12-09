@@ -46,7 +46,13 @@ const DELETED_AT = "2026-11-14T02:00:00.000Z";
 
 const update = (messageId: string, userId = author.userId, body = EDITED) =>
   withMessages(env, (r) =>
-    r.updateBodyIfModifiable({ messageId, userId, body, editedAt: EDITED_AT }),
+    r.updateBodyIfModifiable({
+      messageId,
+      userId,
+      body,
+      editedAt: EDITED_AT,
+      traceId: modifyTraceId(),
+    }),
   );
 
 const remove = (messageId: string, roomId: string, userId = author.userId) =>

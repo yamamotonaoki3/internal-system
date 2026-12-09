@@ -357,6 +357,7 @@ async function postOn(
 const editOn = async (db: D1Database, messageId: string, text: string) =>
   expect(
     await repositoryOn(db).updateBodyIfModifiable({
+      traceId: "unit-481-edit",
       messageId,
       userId: V,
       body: `${TEST_TAG}${text}`,
