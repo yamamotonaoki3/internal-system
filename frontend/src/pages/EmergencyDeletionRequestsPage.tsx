@@ -26,6 +26,7 @@ import {
   EmergencyDeletionList,
   emergencyDeletionStatusLabels,
   RejectReasonDialog,
+  subscribeToEmergencyDeletionDecisions,
   useDecideEmergencyDeletion,
   type DecisionFeedback,
   type EmergencyDeletionDecisionTarget,
@@ -71,7 +72,6 @@ function EmergencyDeletionRequests({
   const heading = useRef<HTMLHeadingElement>(null);
   const trigger = useRef<HTMLButtonElement | null>(null);
   const focusAfterClose = useRef<HTMLButtonElement | null>(null);
-  const revision = useRef(0);
   const revoked = useRef(false);
   const [fellBack, setFellBack] = useState(false);
   const [focusRequest, setFocusRequest] = useState(0);
@@ -98,15 +98,29 @@ function EmergencyDeletionRequests({
       ),
     [instance, position, scope, userId],
   );
+  const activePageKey = useRef<typeof pageKey | null>(null);
+
+  useLayoutEffect(() => {
+    activePageKey.current = pageKey;
+    return () => {
+      activePageKey.current = null;
+    };
+  }, [pageKey]);
 
   const reopen = useCallback(
-    (cursor: string | null, status: EmergencyDeletionStatus) => {
-      discardEmergencyDeletionPage(client, pageKey);
-      revision.current += 1;
-      setPosition({ cursor, status, openId: revision.current });
+    (cursor: string | null, status?: EmergencyDeletionStatus) => {
+      // 決裁の送信後に操作していても、その時点の画面のページを破棄する。
+      const previous = activePageKey.current;
+      activePageKey.current = null;
+      if (previous !== null) discardEmergencyDeletionPage(client, previous);
+      setPosition((current) => ({
+        cursor,
+        status: status ?? current.status,
+        openId: current.openId + 1,
+      }));
       setLoadFailed(false);
     },
-    [client, pageKey],
+    [client],
   );
 
   const fallBack = useCallback(() => {
@@ -118,10 +132,15 @@ function EmergencyDeletionRequests({
     setDialogNotice(undefined);
     trigger.current = null;
     focusAfterClose.current = null;
-    reopen(null, position.status);
+    reopen(null);
     setFellBack(true);
     setNotice({ kind: "forbidden", text: lostAccess });
-  }, [abort, position.status, reopen]);
+  }, [abort, reopen]);
+
+  useLayoutEffect(
+    () => subscribeToEmergencyDeletionDecisions(client, () => reopen(null)),
+    [client, reopen],
+  );
 
   useLayoutEffect(() => {
     if (scope !== "review") return;
@@ -202,9 +221,8 @@ function EmergencyDeletionRequests({
     reason?: string | null,
   ) {
     if (pending || revoked.current || scope !== "review") return;
-    const started = revision.current;
     const result = await submit(action, target, reason);
-    if (revision.current !== started) return;
+    if (revoked.current) return;
     switch (result.kind) {
       case "notSent":
         restoreFocus(origin);
@@ -221,12 +239,13 @@ function EmergencyDeletionRequests({
         else setNotice({ kind: "error", text: result.message });
         return;
       case "success":
+        closeRejection();
         setNotice({
           kind: "success",
           text: action === "approve" ? "承認しました" : "却下しました",
         });
-        break;
-      case "conflict":
+        return;
+      case "refreshError":
         setNotice({ kind: "error", text: result.message });
         break;
       case "unknown":
@@ -234,7 +253,7 @@ function EmergencyDeletionRequests({
         break;
     }
     closeRejection();
-    reopen(null, position.status);
+    reopen(null);
   }
 
   function onDecide(
@@ -291,7 +310,7 @@ function EmergencyDeletionRequests({
             onClick={() => {
               if (notice?.kind === "checkFailed")
                 setNotice({ kind: "checking", text: checking });
-              reopen(null, position.status);
+              reopen(null);
             }}
           >
             もう一度読み込む
@@ -307,7 +326,7 @@ function EmergencyDeletionRequests({
           onError={onReadError}
           onReady={onPageReady}
           onDecide={onDecide}
-          onNavigate={(cursor) => reopen(cursor, position.status)}
+          onNavigate={reopen}
         />
       )}
       {scope === "review" && rejection !== null && (

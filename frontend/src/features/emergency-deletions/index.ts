@@ -8,6 +8,7 @@ export { EmergencyDeletionList } from "./components/EmergencyDeletionList";
 export { RejectReasonDialog } from "./components/RejectReasonDialog";
 export {
   canReviewEmergencyDeletions,
+  subscribeToEmergencyDeletionDecisions,
   useDecideEmergencyDeletion,
   type EmergencyDeletionDecisionTarget,
 } from "./hooks/useDecideEmergencyDeletion";

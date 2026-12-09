@@ -10,7 +10,10 @@ export type NavItem = {
   to: string;
 };
 
-export type AdminNavItem = NavItem & { requires: Permission };
+export type AdminNavItem = NavItem & {
+  requires: Permission;
+  matchesSearch?: (search: URLSearchParams) => boolean;
+};
 
 export type AdminNavGroup = {
   id: "approval" | "account" | "department" | "master-log";
@@ -76,12 +79,14 @@ export const adminNavGroups: AdminNavGroup[] = [
         label: "緊急削除の申請",
         to: "/emergency-deletion-requests",
         requires: "perm.announcement.edit_delete",
+        matchesSearch: (search) => search.get("view") !== "mine",
       },
       {
         id: "emergency-deletion-mine",
         label: "自分の緊急削除の申請",
         to: "/emergency-deletion-requests?view=mine",
         requires: "perm.workspace.manage",
+        matchesSearch: (search) => search.get("view") === "mine",
       },
     ],
   },

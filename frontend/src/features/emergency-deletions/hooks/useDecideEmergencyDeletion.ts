@@ -1,4 +1,4 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { authKeys, useReauth, type SessionInfo } from "../../auth";
 import {
@@ -20,7 +20,7 @@ export function canReviewEmergencyDeletions(session: SessionInfo | undefined) {
 
 export type DecisionOutcome =
   | { kind: "success" | "forbidden" | "unknown" | "notSent" }
-  | { kind: "conflict" | "field" | "reauth" | "error"; message: string };
+  | { kind: "refreshError" | "field" | "reauth" | "error"; message: string };
 
 export type EmergencyDeletionDecisionTarget = {
   id: string;
@@ -28,6 +28,20 @@ export type EmergencyDeletionDecisionTarget = {
   roomId: string;
   parentMessageId: string | null;
 };
+
+const decisionListeners = new WeakMap<QueryClient, Set<() => void>>();
+
+export function subscribeToEmergencyDeletionDecisions(
+  client: QueryClient,
+  onConfirmed: () => void,
+) {
+  const listeners = decisionListeners.get(client) ?? new Set<() => void>();
+  decisionListeners.set(client, listeners);
+  listeners.add(onConfirmed);
+  return () => {
+    listeners.delete(onConfirmed);
+  };
+}
 
 function describeDecisionFailure(error: unknown): DecisionOutcome {
   if (isSessionUserMismatchError(error)) return { kind: "notSent" };
@@ -42,8 +56,13 @@ function describeDecisionFailure(error: unknown): DecisionOutcome {
       if (failure.code === "REAUTH_REQUIRED")
         return { kind: "reauth", message: "再認証が必要です" };
       break;
+    case 404:
+      return {
+        kind: "refreshError",
+        message: "この申請は見つかりませんでした",
+      };
     case 409:
-      return { kind: "conflict", message: failure.message };
+      return { kind: "refreshError", message: failure.message };
     case 422:
       if (failure.fields?.includes("reason"))
         return { kind: "field", message: failure.message };
@@ -57,8 +76,11 @@ export function useDecideEmergencyDeletion() {
   const { withReauth } = useReauth();
   const active = useRef<AbortController | null>(null);
   const [pending, setPending] = useState(false);
-  const abort = useCallback(() => active.current?.abort(), []);
-  useLayoutEffect(() => abort, [abort]);
+  const abort = useCallback(() => {
+    active.current?.abort();
+    setPending(false);
+  }, []);
+  useLayoutEffect(() => () => active.current?.abort(), []);
 
   async function submit(
     action: "approve" | "reject",
@@ -90,13 +112,16 @@ export function useDecideEmergencyDeletion() {
         async () => {
           if (!current()) return;
           sent = true;
-          // 送信後は同じ利用者が画面を離れても、承認の確定を投稿に反映する。
+          // 同じセッションなら離脱後も確定した結果を反映するため、送信後は別の signal で管理する。
           await decideEmergencyDeletion(id, action, reason, request.signal);
         },
         operation.signal,
       );
-      if (sent && action === "approve" && isSameSession(client, session))
-        await confirmAnnouncementMessageDeleted(client, target, session);
+      if (sent && isSameSession(client, session)) {
+        decisionListeners.get(client)?.forEach((onConfirmed) => onConfirmed());
+        if (action === "approve")
+          await confirmAnnouncementMessageDeleted(client, target, session);
+      }
       return { kind: sent && current() ? "success" : "notSent" };
     } catch (error) {
       return sent && current()
