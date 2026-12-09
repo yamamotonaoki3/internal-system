@@ -111,6 +111,11 @@
 ### お知らせの依頼の通知（Issue #481、C-236）
 
 `message_change.edit_requested` と `message_change.delete_requested` は投稿者の通知一覧に出る。部屋が見えないときは一覧と未読から除外する。`message_id` は依頼された投稿、`target_id` は親の投稿。本文・理由・依頼者は通知に保持せず、固定の文と親スレッドへのリンクを画面で作る。
+【C-237 により追記】返信への依頼は `message_id` と `target_id` が異なる。画面の対応表は `threadPostHref` で親と返信を指定する。
+
+### 緊急削除の申請・取消の通知（#482 c1、C-237）
+
+`emergency_deletion.submitted` と `emergency_deletion.cancelled` は、有効な全体管理者へ操作した本人を除いて届ける。文言はそれぞれ「お知らせの投稿に緊急削除の申請が届きました」「緊急削除の申請が取り消されました」。部屋・投稿・対象のIDはすべて `null` で、`containsRoomContent` は偽。c1では固定文と既読の操作を表示する。
 
 ### お知らせの直接削除の通知（Issue #480、3-4 AC-4、C-235）
 
