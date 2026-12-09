@@ -87,6 +87,23 @@ function auditReasonLabel({ action, reason }: AuditLogItem): string | null {
     : `理由：${reason}`;
 }
 
+function ChangeRequestAuditIds({ item }: { item: AuditLogItem }) {
+  return (
+    <>
+      {item.changeRequestId !== undefined && (
+        <span className="block break-all">
+          依頼の ID：{item.changeRequestId}
+        </span>
+      )}
+      {item.resolvedChangeRequestIds !== undefined && (
+        <span className="block break-all">
+          対応した依頼：{item.resolvedChangeRequestIds.join("、")}
+        </span>
+      )}
+    </>
+  );
+}
+
 type RowProps = {
   item: AuditLogItem;
   onPickActor: (actor: NonNullable<FilterDraft["actor"]>) => void;
@@ -160,6 +177,7 @@ function AuditLogRow({ item, onPickActor, onPickTarget }: RowProps) {
         {item.affectedCount !== undefined && (
           <span className="block">件数：{item.affectedCount}</span>
         )}
+        <ChangeRequestAuditIds item={item} />
       </td>
       <td className="p-2 align-top max-md:block">
         <CellLabel>結果</CellLabel>

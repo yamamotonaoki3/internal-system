@@ -10,6 +10,14 @@ export function globalAdminSql(userId: string): SQL {
   )`;
 }
 
+export function departmentOwnerSql(userId: string, departmentId: SQL): SQL {
+  return sql`EXISTS (
+    SELECT 1 FROM user_role_assignments a JOIN users u ON u.id = a.user_id
+    WHERE a.user_id = ${userId} AND a.role_id = ${ROLE_IDS.owner}
+      AND a.scope_type = 'department' AND a.department_id = ${departmentId} AND u.is_active = 1
+  )`;
+}
+
 export function announcementDeletionAllowed(input: {
   messageId: string;
   roomId: string;

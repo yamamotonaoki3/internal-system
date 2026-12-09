@@ -14,3 +14,4 @@ export { formatMessageTime } from "./format-time";
 export { MESSAGE_POLL_INTERVAL_MS } from "./polling";
 export type { ThreadRepliesData } from "./hooks/useThreadReplies";
 export { AnnouncementModerationProvider } from "./components/AnnouncementModerationProvider";
+export { RoomChangeRequestsProvider } from "./components/RoomChangeRequestsProvider";

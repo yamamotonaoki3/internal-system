@@ -3,6 +3,7 @@ import type { Mention } from "../../../../../shared/message-rules";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { editMessage } from "../api/message-api";
 import { replaceCachedMessage } from "./replace-room-message";
+import { refreshChangeRequestMarks } from "./refresh-change-request-marks";
 
 export function useEditMessage(
   roomId: string,
@@ -15,8 +16,9 @@ export function useEditMessage(
       body: string;
       mentions: readonly Mention[];
     }) => editMessage(input.messageId, input.body, input.mentions),
-    onSuccess: (edited) =>
-      replaceCachedMessage(
+    onSuccess: (edited) => {
+      void refreshChangeRequestMarks(queryClient, roomId);
+      return replaceCachedMessage(
         queryClient,
         { roomId, parentMessageId },
         edited.id,
@@ -29,6 +31,7 @@ export function useEditMessage(
                 editedAt: edited.editedAt,
                 mentions: edited.mentions,
               },
-      ),
+      );
+    },
   });
 }

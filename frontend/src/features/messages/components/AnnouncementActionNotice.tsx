@@ -1,25 +1,19 @@
 import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
+import { directDeleteNotice } from "../hooks/announcement-notice-text";
 
-const MESSAGES = {
-  done: "削除しました",
-  checking: "今の状態を確かめています",
-  deleted: "この投稿は削除されています",
-  present: "この投稿は削除されていません。必要ならもう一度操作してください",
-  failed:
-    "今の状態を確かめられませんでした。画面を読み込み直して確かめてください",
-};
-
-export type AnnouncementNoticeStatus = keyof typeof MESSAGES;
+export type AnnouncementNoticeStatus = keyof typeof directDeleteNotice;
 
 export function AnnouncementActionNotice({
   status,
   message,
   onRetry,
+  text = directDeleteNotice[status],
 }: {
   status: AnnouncementNoticeStatus;
   message?: string;
   onRetry: () => void;
+  text?: string;
 }) {
   return (
     <div className="mb-4">
@@ -30,14 +24,14 @@ export function AnnouncementActionNotice({
       )}
       {status === "failed" ? (
         <Alert tone="error" role="alert">
-          <p>{MESSAGES.failed}</p>
+          <p>{text}</p>
           <Button variant="secondary" onClick={onRetry}>
             もう一度確かめる
           </Button>
         </Alert>
       ) : (
         <Alert tone="info" role="status">
-          {MESSAGES[status]}
+          {text}
         </Alert>
       )}
     </div>

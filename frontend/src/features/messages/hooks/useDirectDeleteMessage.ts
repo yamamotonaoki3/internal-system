@@ -1,56 +1,29 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useLayoutEffect, useRef } from "react";
-import {
-  isConflictError,
-  isSessionUserMismatchError,
-  readPostError,
-} from "../../../services/api-client";
 import { useReauth } from "../../auth";
 import { deleteMessage } from "../api/message-api";
-import { describeError, isApiError, NotSentError } from "../describe-error";
+import { NotSentError } from "../describe-error";
 import {
   markThreadParentDeletedForSession,
   replaceMessageForSession,
   toDeletedAnnouncementMessage,
   type AnnouncementTarget,
 } from "./announcement-cache";
+import { captureSession, isSameSession } from "./replace-message-reactions";
 import {
-  captureSession,
-  isSameSession,
-  type SessionSnapshot,
-} from "./replace-message-reactions";
+  readFailure,
+  type AnnouncementOutcome,
+  type AnnouncementSubmission,
+} from "./announcement-outcome";
+import { refreshChangeRequestMarks } from "./refresh-change-request-marks";
+import { confirmChangeRequestTargetDeleted } from "./change-request-detail-store";
 
-export type AnnouncementDeleteOutcome =
-  | { kind: "done"; session: SessionSnapshot }
-  | { kind: "check"; session: SessionSnapshot; message?: string }
-  | { kind: "dismiss"; session: SessionSnapshot };
-
-type DeleteResult =
-  | AnnouncementDeleteOutcome
-  | { kind: "notSent" }
-  | { kind: "field" | "error"; message: string };
-
-function readFailure(error: unknown, session: SessionSnapshot): DeleteResult {
-  const apiError = readPostError(error);
-  const status = isApiError(error) ? error.status : undefined;
-  if (status === 401 || isSessionUserMismatchError(error))
-    return { kind: "dismiss", session };
-  if (isConflictError(error))
-    return { kind: "check", message: describeError(error), session };
-  if (apiError?.status === 0 || (status !== undefined && status >= 500))
-    return { kind: "check", session };
-  if (
-    apiError?.code === "VALIDATION_ERROR" &&
-    apiError.fields?.includes("reason")
-  )
-    return { kind: "field", message: apiError.message };
-  return { kind: "error", message: describeError(error) };
-}
+export type AnnouncementDeleteOutcome = AnnouncementOutcome;
 
 export function useDirectDeleteMessage(): (
   target: AnnouncementTarget,
   reason: string,
-) => Promise<DeleteResult> {
+) => Promise<AnnouncementSubmission> {
   const client = useQueryClient();
   const { withReauth } = useReauth();
   const pending = useRef<AbortController | null>(null);
@@ -71,11 +44,18 @@ export function useDirectDeleteMessage(): (
       try {
         await withReauth(
           "お知らせの投稿の削除",
-          () => {
+          async () => {
             // 再認証を待っている間に利用者が替わると、古い画面からの DELETE を出さない。
             if (!isCurrent()) throw new NotSentError();
             sent = true;
-            return deleteMessage(target.messageId, reason);
+            await deleteMessage(target.messageId, reason);
+            confirmChangeRequestTargetDeleted(
+              client,
+              target.roomId,
+              target.messageId,
+            );
+            if (isSameSession(client, session))
+              void refreshChangeRequestMarks(client, target.roomId);
           },
           operation.signal,
         );

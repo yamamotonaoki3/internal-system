@@ -5,20 +5,26 @@ import { useReauth } from "../../auth";
 import { deleteMessage } from "../api/message-api";
 import { NotSentError } from "../describe-error";
 import { replaceCachedMessage } from "./replace-room-message";
+import { refreshChangeRequestMarks } from "./refresh-change-request-marks";
+import { useRoomChangeRequestContext } from "./useRoomChangeRequests";
+import { confirmChangeRequestTargetDeleted } from "./change-request-detail-store";
 
 export function useDeleteMessage(
   roomId: string,
   parentMessageId: string | null = null,
 ) {
   const queryClient = useQueryClient();
+  const tracksDetails = useRoomChangeRequestContext()?.roomId === roomId;
   const { withReauth } = useReauth();
   return useMutation({
     mutationFn: async (messageId: string) => {
       let sent = false;
       try {
-        await withReauth("メッセージの削除", () => {
+        await withReauth("メッセージの削除", async () => {
           sent = true;
-          return deleteMessage(messageId);
+          await deleteMessage(messageId);
+          if (tracksDetails)
+            confirmChangeRequestTargetDeleted(queryClient, roomId, messageId);
         });
       } catch (error) {
         if (sent) throw error;
@@ -26,8 +32,9 @@ export function useDeleteMessage(
       }
       return messageId;
     },
-    onSuccess: (messageId) =>
-      replaceCachedMessage(
+    onSuccess: (messageId) => {
+      void refreshChangeRequestMarks(queryClient, roomId);
+      return replaceCachedMessage(
         queryClient,
         { roomId, parentMessageId },
         messageId,
@@ -45,6 +52,7 @@ export function useDeleteMessage(
           reactions: [],
           attachments: [],
         }),
-      ),
+      );
+    },
   });
 }

@@ -2,6 +2,7 @@
 // 取得のたびにサーバーが閲覧の記録を残すため POST にしている。変更・削除・書き出しの通信は作らない（0-6 AC-4）。
 // 応答は、決めた項目だけを取り出す（detail・trace_id などが紛れても画面に渡さない）。
 import { z } from "zod";
+import { ULID_PATTERN } from "../../../../shared/ulid-rules";
 import { apiClient } from "../../services/api-client";
 
 const actorSchema = z.object({
@@ -25,6 +26,8 @@ const itemSchema = z.object({
   failureCategory: z.string().optional(),
   affectedCount: z.number().optional(),
   reason: z.string().optional(),
+  changeRequestId: z.string().regex(ULID_PATTERN).optional(),
+  resolvedChangeRequestIds: z.array(z.string().regex(ULID_PATTERN)).optional(),
 });
 const pageSchema = z.object({
   items: z.array(itemSchema),

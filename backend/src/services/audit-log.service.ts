@@ -21,6 +21,7 @@ import { AppError } from "../lib/app-error";
 import type { CursorPayload } from "../lib/cursor";
 import { createLogger } from "../lib/logger/logger";
 import { isSessionExpired } from "../lib/session-policy";
+import { isUlid } from "../lib/ulid";
 import { createAppAuthorizer } from "./authorizer";
 
 /** 閲覧する人。sessionId は、書き込みの条件（セッションが今も有効）に使うだけで、応答・ログには出さない */
@@ -51,6 +52,8 @@ export type AuditLogItem = {
   failureCategory?: string;
   affectedCount?: number;
   reason?: string;
+  changeRequestId?: string;
+  resolvedChangeRequestIds?: string[];
 };
 
 /**
@@ -69,13 +72,50 @@ function parseDetail(detail: string | null): Record<string, unknown> {
   }
 }
 
-/** 一覧の行を、返してよい項目だけに整形する。detail からは決めた3項目だけを、型を確かめて取り出す */
+function changeRequestAuditFields(
+  action: string,
+  { requestId, resolvedRequestIds }: Record<string, unknown>,
+) {
+  switch (action) {
+    case "message_change_request.edit_requested":
+    case "message_change_request.delete_requested":
+      return isUlid(requestId) ? { changeRequestId: requestId } : {};
+    case "message.edit":
+    case "message.delete":
+    case "announcement.message_delete": {
+      const ids =
+        typeof resolvedRequestIds === "string"
+          ? resolvedRequestIds.split(",").filter(isUlid)
+          : [];
+      return ids.length > 0 ? { resolvedChangeRequestIds: ids } : {};
+    }
+    default:
+      return {};
+  }
+}
+
+function publicReason(action: string, reason: unknown): string | undefined {
+  if (typeof reason !== "string") return undefined;
+  switch (action) {
+    case "message_change_request.edit_requested":
+    case "message_change_request.delete_requested":
+    case "message.edit":
+      return undefined;
+    case "announcement.message_delete":
+      return "理由あり";
+    default:
+      return reason;
+  }
+}
+
+/** 一覧の行を、操作ごとに公開する項目と型を確かめて整形する。 */
 export function toAuditLogItem(row: AuditLogRow): AuditLogItem {
   const detail = parseDetail(row.detail);
   // アカウント登録の失敗は、対象の社員を示さず、エラーの分類と対象件数を出す（0-6 AC-2）
   const isRegistrationFailure =
     row.action === "account.create" && row.result === "failure";
-  const { failureCategory, affectedCount, reason } = detail;
+  const { failureCategory, affectedCount } = detail;
+  const reason = publicReason(row.action, detail.reason);
   return {
     id: row.id,
     occurredAt: row.occurredAt,
@@ -104,12 +144,8 @@ export function toAuditLogItem(row: AuditLogRow): AuditLogItem {
     ...(isRegistrationFailure && typeof affectedCount === "number"
       ? { affectedCount }
       : {}),
-    ...(typeof reason === "string"
-      ? {
-          reason:
-            row.action === "announcement.message_delete" ? "理由あり" : reason,
-        }
-      : {}),
+    ...(reason === undefined ? {} : { reason }),
+    ...changeRequestAuditFields(row.action, detail),
   };
 }
 

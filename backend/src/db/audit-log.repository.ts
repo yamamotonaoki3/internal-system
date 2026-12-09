@@ -40,7 +40,7 @@ export type AuditLogInput<A extends string = AuditAction> = {
 export function auditLogInsert<A extends string = AuditAction>(
   db: Pick<DrizzleD1Database<Record<string, never>>, "insert">,
   input: AuditLogInput<A>,
-  deps: { newId?: () => Ulid; onlyWhen?: SQL } = {},
+  deps: { newId?: () => Ulid; onlyWhen?: SQL; detailSql?: SQL } = {},
 ) {
   const row = {
     id: (deps.newId ?? newUlid)(),
@@ -53,12 +53,15 @@ export function auditLogInsert<A extends string = AuditAction>(
     detail:
       input.detail === undefined ? null : JSON.stringify(redact(input.detail)),
   };
-  if (deps.onlyWhen === undefined) return db.insert(auditLogs).values(row);
+  if (deps.onlyWhen === undefined && deps.detailSql === undefined)
+    return db.insert(auditLogs).values(row);
+  const condition =
+    deps.onlyWhen === undefined ? sql`` : sql`WHERE ${deps.onlyWhen}`;
   return db.insert(auditLogs).select(sql`
     SELECT ${row.id}, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
       ${row.actorId}, ${row.action}, ${row.targetType}, ${row.targetId},
-      ${row.result}, ${row.traceId}, ${row.detail}
-    WHERE ${deps.onlyWhen}`);
+      ${row.result}, ${row.traceId}, ${deps.detailSql ?? row.detail}
+    ${condition}`);
 }
 
 /**
@@ -71,11 +74,8 @@ export function auditLogInsertWithDetailSql(
   input: Omit<AuditLogInput, "detail"> & { detail: SQL },
   deps: { newId?: () => Ulid } = {},
 ) {
-  // 列は audit_logs の定義の順（id, occurred_at, actor_id, action, target_type, target_id, result, trace_id, detail）
-  return db.insert(auditLogs).select(sql`
-    SELECT ${(deps.newId ?? newUlid)()}, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
-      ${input.actorId}, ${input.action}, ${input.targetType}, ${input.targetId},
-      ${input.result}, ${input.traceId}, ${input.detail}`);
+  const { detail, ...row } = input;
+  return auditLogInsert(db, row, { ...deps, detailSql: detail });
 }
 
 /**

@@ -12,3 +12,11 @@ export const messageKeys = {
   /** その部屋のすべてのメンションの候補（前方一致で使う） */
   roomMentionCandidates: (roomId: string) => mentionCandidatesOfRoom(roomId),
 };
+
+export const changeRequestKeys = {
+  room: (roomId: string) => ["change-requests", roomId] as const,
+  marks: (roomId: string) => ["change-requests", roomId, "marks"] as const,
+  details: (roomId: string) => ["change-request-detail", roomId] as const,
+  detailOpen: (roomId: string, messageId: string, openId: number) =>
+    ["change-request-detail", roomId, messageId, openId] as const,
+};
