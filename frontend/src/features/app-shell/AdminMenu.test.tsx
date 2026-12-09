@@ -65,16 +65,28 @@ describe("#121 AC-1 AdminMenu", () => {
           />
         </MemoryRouter>,
       );
-      expect(
-        screen
-          .getByRole("link", { name: current })
-          .getAttribute("aria-current"),
-      ).toBe("page");
-      expect(
-        screen.getByRole("link", { name: other }).getAttribute("aria-current"),
-      ).not.toBe("page");
+      const currentLink = screen.getByRole("link", { name: current });
+      const otherLink = screen.getByRole("link", { name: other });
+      expect(currentLink.getAttribute("aria-current")).toBe("page");
+      expect([null, "false"]).toContain(otherLink.getAttribute("aria-current"));
+      expect(currentLink.classList.contains("font-bold")).toBe(true);
+      expect(otherLink.classList.contains("font-bold")).toBe(false);
     },
   );
+
+  it("#482 AC-3: クエリで区別しない管理項目は従来どおりパスで現在地を示す", () => {
+    render(
+      <MemoryRouter initialEntries={["/test/accounts?status=active"]}>
+        <AdminMenu
+          groups={groups}
+          permissions={new Set(["perm.role.assign"])}
+        />
+      </MemoryRouter>,
+    );
+    const current = screen.getByRole("link", { name: "テストアカウント一覧" });
+    expect(current.getAttribute("aria-current")).toBe("page");
+    expect(current.classList.contains("font-bold")).toBe(true);
+  });
 
   it("#121 AC-1: 権限が空なら何も描画しない（「管理」の見出しも出さない）", () => {
     const { container } = renderMenu(new Set());
