@@ -27,6 +27,7 @@ import { DepartmentsPage } from "./pages/DepartmentsPage";
 import { DmNewPage } from "./pages/DmNewPage";
 import { DmPage } from "./pages/DmPage";
 import { DmsPage } from "./pages/DmsPage";
+import { EmergencyDeletionRequestsPage } from "./pages/EmergencyDeletionRequestsPage";
 import { LoginPage } from "./pages/LoginPage";
 import { MembersPage } from "./pages/MembersPage";
 import { MyRetirementRequestsPage } from "./pages/MyRetirementRequestsPage";
@@ -174,6 +175,10 @@ export function App() {
         <Route path="/case-requests" element={<CaseRequestPage />} />
         <Route path="/channel-approvals" element={<ChannelApprovalsRoute />} />
         <Route path="/case-approvals" element={<CaseApprovalsRoute />} />
+        <Route
+          path="/emergency-deletion-requests"
+          element={<EmergencyDeletionRequestsPage />}
+        />
         <Route path="/dms" element={<DmsPage />} />
         <Route path="/dms/new" element={<DmNewPage />} />
         <Route path="/dms/:roomId" element={<DmPage />} />

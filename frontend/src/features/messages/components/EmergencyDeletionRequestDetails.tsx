@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link } from "react-router";
 import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
 import { describeError } from "../describe-error";
@@ -59,6 +60,16 @@ export function EmergencyDeletionRequestDetails({
           {formatMessageTime(request.createdAt)}
         </time>
       </p>
+      {own && (
+        <p>
+          <Link
+            className="underline"
+            to="/emergency-deletion-requests?view=mine"
+          >
+            自分の申請の一覧
+          </Link>
+        </p>
+      )}
       {own &&
         (confirming ? (
           <>

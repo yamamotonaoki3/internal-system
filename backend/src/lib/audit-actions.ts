@@ -61,6 +61,8 @@ export const AUDIT_ACTIONS = [
   "message_change_request.delete_requested",
   "emergency_deletion_request.create",
   "emergency_deletion_request.cancel",
+  "emergency_deletion_request.approve",
+  "emergency_deletion_request.reject",
   "announcement.message_delete",
   "attachment.delete",
   "audit_log.view",

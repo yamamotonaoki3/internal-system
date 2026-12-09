@@ -1,14 +1,18 @@
-import { sql, type SQL } from "drizzle-orm";
+import { eq, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import { z } from "zod";
 import {
   EMERGENCY_DELETION_MARK,
   EMERGENCY_DELETION_STATUSES,
+  type EmergencyDeletionScope,
   type EmergencyDeletionStatus,
 } from "../../../shared/announcement-rules";
 import {
+  channels,
   emergencyDeletionRequests,
+  messages,
   PENDING_EMERGENCY_DELETION_INDEX,
+  users,
 } from "../../db/schema";
 import { afterCursor, toPage, type CursorPayload } from "../lib/cursor";
 import { isUlid, type Ulid } from "../lib/ulid";
@@ -48,6 +52,25 @@ export function emergencyDeletionCancellable(input: {
     AND ${emergencyDeletionRequests.requestedBy} = ${input.userId}
     AND EXISTS (SELECT 1 FROM users actor WHERE actor.id = ${input.userId} AND actor.is_active = 1)
     AND ${globalAdminRecipientsUnchanged(input.userId, input.recipientIds)}`;
+}
+
+export function emergencyDeletionRejectable(userId: string): SQL {
+  return sql`${emergencyDeletionRequests.status} = 'pending' AND ${globalAdminSql(userId)}`;
+}
+
+export function emergencyDeletionApprovable(input: {
+  messageId: string;
+  userId: string;
+}): SQL {
+  return sql`${emergencyDeletionRejectable(input.userId)}
+    AND ${emergencyDeletionRequests.messageId} = ${input.messageId}
+    AND EXISTS (
+      SELECT 1 FROM messages m
+      JOIN channels c ON c.room_id = m.room_id
+      JOIN departments d ON d.id = c.department_id
+      WHERE m.id = ${input.messageId} AND m.deleted_at IS NULL
+        AND c.purpose = 'announcement' AND c.deleted_at IS NULL AND d.is_active = 1
+    )`;
 }
 
 /** 更新先が消えたときも、NOT NULL 違反で続く通知と監査を取り消す。 */
@@ -106,6 +129,8 @@ export function emergencyDeletionMarksSql(
 }
 
 const request = alias(emergencyDeletionRequests, "e");
+const requester = alias(users, "requester");
+const decider = alias(users, "decider");
 const rowSchema = z.object({
   id: z.custom<Ulid>(isUlid),
   status: z.enum(EMERGENCY_DELETION_STATUSES),
@@ -134,44 +159,82 @@ export type EmergencyDeletionListQuery = {
   limit: number;
   messageId?: string | undefined;
   cursor?: CursorPayload | undefined;
+  scope?: EmergencyDeletionScope | undefined;
 };
 
 export async function listEmergencyDeletions(
   db: Database,
   viewerId: string,
-  { status, messageId, cursor, limit }: EmergencyDeletionListQuery,
+  { status, messageId, cursor, limit, scope }: EmergencyDeletionListQuery,
 ) {
   const byMessage =
-    messageId === undefined ? sql`` : sql`AND e.message_id = ${messageId}`;
+    messageId === undefined
+      ? sql``
+      : sql`AND ${request.messageId} = ${messageId}`;
   const boundary =
     cursor === undefined
       ? sql``
       : sql`AND ${afterCursor({ sort: request.createdAt, id: request.id }, cursor, "desc")}`;
-  const rows = await db.all(sql`
-    SELECT e.id, e.status, e.reason, e.reject_reason AS rejectReason,
-      requester.id AS requesterId, requester.display_name AS requesterName,
-      m.id AS messageId, c.room_id AS channelId, c.name AS channelName,
-      m.parent_message_id AS parentMessageId, m.sender_id AS authorId,
-      m.sender_display_name AS authorName, m.created_at AS messageCreatedAt,
-      CASE WHEN m.deleted_at IS NULL THEN m.body END AS body,
-      m.deleted_at IS NOT NULL AS deleted,
-      decider.id AS deciderId, decider.display_name AS deciderName,
-      e.decided_at AS decidedAt, e.closed_at AS closedAt, e.created_at AS createdAt
-    FROM emergency_deletion_requests e
-    JOIN messages m ON m.id = e.message_id
-    JOIN channels c ON c.room_id = m.room_id
-    JOIN users requester ON requester.id = e.requested_by
-    LEFT JOIN users decider ON decider.id = e.decided_by
-    WHERE e.status = ${status} ${byMessage} ${boundary}
-      AND ${roomViewableBy(sql`m.room_id`, viewerId)}
-      AND (${globalAdminSql(viewerId)} OR e.requested_by = ${viewerId})
-    ORDER BY e.created_at DESC, e.id DESC LIMIT ${limit + 1}`);
+  const admin = globalAdminSql(viewerId);
+  const own = sql`${request.requestedBy} = ${viewerId}`;
+  const audience =
+    scope === "review"
+      ? admin
+      : scope === "mine"
+        ? own
+        : sql`(${admin} OR ${own})`;
+  const readRows = db
+    .select({
+      id: sql`${request.id}`.as("request_id"),
+      status: request.status,
+      reason: request.reason,
+      rejectReason: request.rejectReason,
+      requesterId: sql`${requester.id}`.as("requester_id"),
+      requesterName: sql`${requester.displayName}`.as("requester_name"),
+      messageId: sql`${messages.id}`.as("message_id"),
+      channelId: channels.roomId,
+      channelName: channels.name,
+      parentMessageId: messages.parentMessageId,
+      authorId: messages.senderId,
+      authorName: messages.senderDisplayName,
+      messageCreatedAt: sql`${messages.createdAt}`.as("message_created_at"),
+      body: sql`CASE WHEN ${messages.deletedAt} IS NULL THEN ${messages.body} END`,
+      deleted: sql`${messages.deletedAt} IS NOT NULL`,
+      deciderId: sql`${decider.id}`.as("decider_id"),
+      deciderName: sql`${decider.displayName}`.as("decider_name"),
+      decidedAt: request.decidedAt,
+      closedAt: request.closedAt,
+      createdAt: request.createdAt,
+    })
+    .from(request)
+    .innerJoin(messages, eq(messages.id, request.messageId))
+    .innerJoin(channels, eq(channels.roomId, messages.roomId))
+    .innerJoin(requester, eq(requester.id, request.requestedBy))
+    .leftJoin(decider, eq(decider.id, request.decidedBy))
+    .where(
+      sql`${request.status} = ${status} ${byMessage} ${boundary}
+      AND ${roomViewableBy(sql`${messages.roomId}`, viewerId)} AND ${audience}`,
+    )
+    .orderBy(sql`${request.createdAt} DESC`, sql`${request.id} DESC`)
+    .limit(limit + 1);
+  const [qualification, rows] =
+    scope === "review"
+      ? await db.batch([
+          db.select({ allowed: admin }).from(sql`(SELECT 1)`),
+          readRows,
+        ])
+      : [undefined, await readRows];
+  const reviewAllowed =
+    qualification === undefined ||
+    z.object({ allowed: z.literal([0, 1]) }).parse(qualification[0]).allowed ===
+      1;
   const page = toPage(
     z.array(rowSchema).parse(rows),
     limit,
     ({ createdAt, id }) => ({ v: createdAt, id }),
   );
   return {
+    reviewAllowed,
     nextCursor: page.nextCursor,
     items: page.items.map((row) => ({
       id: row.id,

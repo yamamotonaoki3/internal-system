@@ -71,6 +71,18 @@ export const adminNavGroups: AdminNavGroup[] = [
         to: "/case-approvals",
         requires: "perm.case.request.approve",
       },
+      {
+        id: "emergency-deletion-review",
+        label: "緊急削除の申請",
+        to: "/emergency-deletion-requests",
+        requires: "perm.announcement.edit_delete",
+      },
+      {
+        id: "emergency-deletion-mine",
+        label: "自分の緊急削除の申請",
+        to: "/emergency-deletion-requests?view=mine",
+        requires: "perm.workspace.manage",
+      },
     ],
   },
   {
