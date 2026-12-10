@@ -9,7 +9,7 @@ import { channelNameKey } from "../../../shared/department-rules";
 import { toPage, type CursorPayload } from "../lib/cursor";
 import { isUlid } from "../lib/ulid";
 import { channelManagerSql } from "./channel-manage.sql";
-import { channelPurgingSql } from "./channel-purge.sql";
+import { channelPurgingSql, purgerSql } from "./channel-purge.sql";
 import { withDatabase, type Database } from "./database";
 
 export const ADMIN_CHANNEL_ROW_PURPOSES = [
@@ -37,6 +37,7 @@ const rowSchema = z.object({
   deleted_by: z.string().nullable(),
   deleted_by_name: z.string().nullable(),
   archive_reason: z.string().nullable(),
+  purge_allowed: z.union([z.literal(0), z.literal(1)]),
 });
 
 type RawRow = z.infer<typeof rowSchema>;
@@ -105,6 +106,7 @@ export function createChannelAdminRepository(db: Database) {
     actorId: string,
     conditions: SQL[],
     tail: SQL,
+    purgePermission: SQL = sql`0`,
   ): Promise<RawRow[]> {
     // JOIN で同じ列名（name・is_active）が重なるため、すべて別名を付ける
     const rows = await db.all(sql`
@@ -117,7 +119,8 @@ export function createChannelAdminRepository(db: Database) {
         c.deleted_at AS deleted_at, c.deleted_by AS deleted_by, du.display_name AS deleted_by_name,
         (SELECT e.reason FROM channel_archive_events e
           WHERE e.channel_id = c.room_id AND e.restored_at IS NULL
-          ORDER BY e.archived_at DESC, e.id DESC LIMIT 1) AS archive_reason
+          ORDER BY e.archived_at DESC, e.id DESC LIMIT 1) AS archive_reason,
+        ${purgePermission} AS purge_allowed
       FROM channels c
       LEFT JOIN departments d ON d.id = c.department_id
       LEFT JOIN users du ON du.id = c.deleted_by
@@ -179,7 +182,11 @@ export function createChannelAdminRepository(db: Database) {
     async listArchived(
       actorId: string,
       options: { limit: number; cursor?: CursorPayload },
-    ): Promise<{ items: AdminChannelRow[]; nextCursor: string | null }> {
+    ): Promise<{
+      items: AdminChannelRow[];
+      nextCursor: string | null;
+      canPurge: boolean;
+    }> {
       const conditions = [sql`c.deleted_at IS NOT NULL`];
       if (options.cursor !== undefined) {
         const v = String(options.cursor.v);
@@ -191,11 +198,17 @@ export function createChannelAdminRepository(db: Database) {
         actorId,
         conditions,
         sql`ORDER BY c.deleted_at DESC, c.room_id DESC LIMIT ${options.limit + 1}`,
+        purgerSql(actorId),
       );
       const page = toPage(rows, options.limit, (row) =>
         cursorOf(row.room_id, row.deleted_at),
       );
-      return { items: page.items.map(toRow), nextCursor: page.nextCursor };
+      return {
+        items: page.items.map(toRow),
+        nextCursor: page.nextCursor,
+        // 操作者の会社範囲の権限は行によらず同じ。一覧と同じ時点の値を使う。
+        canPurge: page.items[0]?.purge_allowed === 1,
+      };
     },
   };
 }

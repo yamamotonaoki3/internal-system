@@ -21,7 +21,6 @@ import type { CursorPayload } from "../lib/cursor";
 import { createLogger } from "../lib/logger/logger";
 import type { Permission } from "../lib/permissions";
 import { canInAnyScope, createAppAuthorizer } from "./authorizer";
-import { resolvePermissions } from "./permission-resolver";
 
 export type ChannelAdminActor = { userId: string; traceId: string };
 
@@ -219,14 +218,8 @@ export function createChannelAdminService(
     ): Promise<{ items: ArchivedItem[]; nextCursor: string | null }> {
       const page = await repository.listArchived(actor.userId, input);
       if (page.items.length === 0) await recheck(actor, "perm.channel.delete");
-      const found = await deps.roleAssignments.findByUserId(actor.userId);
-      const canPurge =
-        found !== null &&
-        resolvePermissions(found.user, found.assignments, {
-          type: "company",
-        }).has("perm.deleted.purge");
       return {
-        items: page.items.map((row) => toArchivedItem(row, canPurge)),
+        items: page.items.map((row) => toArchivedItem(row, page.canPurge)),
         nextCursor: page.nextCursor,
       };
     },
