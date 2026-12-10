@@ -42,6 +42,60 @@ const dataIds = (data: { id: string }[] | undefined) =>
   (data ?? []).map((m) => m.id);
 const ids = (...numbers: number[]) => numbers.map((n) => message(n).id);
 
+it.each([false, true])(
+  "#505 レビュー6: 部屋の切り替えで実行中の取得を中止し、新しい部屋を最新から取得する（after: %s）",
+  async (after) => {
+    const otherRoom = "01JTESTROOM00000000000R002";
+    const client = new QueryClient();
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    const held = deferred();
+    const calls: Array<{
+      room: string;
+      after: string | null;
+      signal: AbortSignal;
+    }> = [];
+    server.use(
+      http.get("/api/rooms/:roomId/messages", async ({ params, request }) => {
+        const room = String(params.roomId);
+        const cursor = new URL(request.url).searchParams.get("after");
+        calls.push({ room, after: cursor, signal: request.signal });
+        if (room === ROOM_ID && (cursor !== null || !after)) await held.promise;
+        return HttpResponse.json({
+          items: [message(room === ROOM_ID ? 1 : 2, { roomId: room })],
+          nextCursor: null,
+          hasMore: false,
+        });
+      }),
+    );
+    const { result, rerender } = renderHook(
+      ({ room }) => useRoomMessages(room),
+      {
+        wrapper,
+        initialProps: { room: ROOM_ID },
+      },
+    );
+    try {
+      if (after) {
+        await waitFor(() => expect(result.current.isSuccess).toBe(true));
+        await advance(2500);
+      }
+      const index = after ? 1 : 0;
+      await waitFor(() => expect(calls[index]?.room).toBe(ROOM_ID));
+      expect(calls[index]?.after).toBe(after ? message(1).id : null);
+      rerender({ room: otherRoom });
+      await waitFor(() => expect(calls[index]?.signal.aborted).toBe(true));
+      await waitFor(() =>
+        expect(result.current.data?.[0]?.roomId).toBe(otherRoom),
+      );
+      expect(calls.at(-1)).toMatchObject({ room: otherRoom, after: null });
+    } finally {
+      held.release();
+    }
+  },
+);
+
 function setVisibility(state: "visible" | "hidden") {
   Object.defineProperty(document, "visibilityState", {
     configurable: true,
@@ -230,7 +284,8 @@ describe("#201 AC-4 失敗したとき", () => {
       if (
         requested ||
         event.type !== "updated" ||
-        event.action.type !== "error" ||
+        event.action.type !== "setState" ||
+        event.action.state.status !== "error" ||
         event.query !== client.getQueryCache().find(filter)
       )
         return;

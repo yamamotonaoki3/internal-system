@@ -5,6 +5,25 @@ import { renderInApp } from "../test/thread-harness";
 import { respondMyThreads, threadItem } from "../test/thread-handlers";
 import { ThreadsPage } from "./ThreadsPage";
 
+it.each([403, 404])(
+  "#505 レビュー8: 一覧の取り直しが %i のときは親の抜粋を隠す",
+  async (status) => {
+    const excerpt = "[UNIT_TEST_505]取得済みの親";
+    const world = respondMyThreads([
+      threadItem(1, { parent: { body: excerpt } }),
+    ]);
+    const { client } = renderInApp(<ThreadsPage />, { path: "/threads" });
+    await screen.findByText(excerpt);
+    world.failList = { status, times: 1 };
+    await act(() => client.refetchQueries({ queryKey: ["threads", "list"] }));
+    await screen.findByRole("alert");
+    expect(screen.queryByText(excerpt)).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "もう一度読み込む" }),
+    ).toBeNull();
+  },
+);
+
 it("#505 C-240-2: S-35 の取り直しが失敗したら親の抜粋を描かず、手で先頭のページだけを取り直せる", async () => {
   const original = "[UNIT_TEST_505]これまでの親";
   const fresh = "[UNIT_TEST_505]新しい親";

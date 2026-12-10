@@ -11,6 +11,11 @@ import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { uploadedId } from "../../test/attachment-handlers";
 import { caseId, outsiderSummary } from "../../test/case-handlers";
 import {
+  continueEditing,
+  leaveLink,
+  renderLeaveGuard,
+} from "../../test/leave-guard-harness";
+import {
   apiErrorResponse,
   message,
   reply,
@@ -19,11 +24,18 @@ import {
 import { reaction } from "../../test/reaction-handlers";
 import { deferred } from "../../test/search-handlers";
 import { server } from "../../test/server";
-import { newClient, renderInApp, respondSelf } from "../../test/thread-harness";
+import {
+  newClient,
+  renderInApp,
+  respondSelf,
+  SELF,
+} from "../../test/thread-harness";
 import { installCaseAccessLossMonitor } from "../cases";
+import { authKeys } from "../auth";
 import type { RoomMessage } from "./api/message-api";
 import { RoomMessages } from "./components/RoomMessages";
 import { ThreadReplies } from "./components/ThreadReplies";
+import { replaceRoomMessage } from "./hooks/replace-room-message";
 import { useDeleteAttachment } from "./hooks/useDeleteAttachment";
 import { useEditMessage } from "./hooks/useEditMessage";
 import { usePostMessage } from "./hooks/usePostMessage";
@@ -367,6 +379,231 @@ beforeEach(() =>
   }),
 );
 afterEach(() => vi.useRealTimers());
+
+it("#505 レビュー1: 取得の失敗と編集完了が重なっても、旧本文と添付を戻さず最新から取り直す", async () => {
+  const { client, reads } = await setup("editRoom", ["room"]);
+  const filter = { queryKey: KEYS.room, exact: true };
+  const query = client.getQueryCache().find(filter);
+  const afters: (string | null)[] = [];
+  const fresh = message(433);
+  server.use(
+    http.get(ROOM_PATH, ({ request }) => {
+      afters.push(new URL(request.url).searchParams.get("after"));
+      return reads.room.status === 500
+        ? apiErrorResponse(500, "TEST_ERROR", ERROR_TEXT)
+        : HttpResponse.json({
+            items: [fresh],
+            nextCursor: null,
+            hasMore: false,
+          });
+    }),
+  );
+  let edit: Promise<void> | undefined;
+  const cacheAfterDiscard: unknown[] = [];
+  const stop = client.getQueryCache().subscribe((event) => {
+    if (event.type !== "updated" || event.query !== query) return;
+    const data = event.query.state.data;
+    if (edit !== undefined || cacheAfterDiscard.length > 0) {
+      if (data !== undefined) cacheAfterDiscard.push(data);
+      return;
+    }
+    if (data !== undefined) return;
+    // 完了した編集の処理を、失敗した取得が初めてデータを捨てた通知に重ねる。
+    cacheAfterDiscard.push(data);
+    edit = replaceRoomMessage(client, ROOM_ID, PARENT.id, (post) => ({
+      ...post,
+      body: EDITED,
+    }));
+  });
+  try {
+    reads.room.status = 500;
+    await act(() => client.refetchQueries(filter));
+    await act(async () => edit);
+    expect(edit).toBeDefined();
+    expect(cacheAfterDiscard).toEqual([undefined]);
+    await expectReadError(client, "room", 500);
+    expect(area("room").queryByText(PARENT.body)).toBeNull();
+    expect(area("room").queryByText(EDITED)).toBeNull();
+    expect(
+      area("room").queryByRole("link", { name: ATTACHMENT.name }),
+    ).toBeNull();
+  } finally {
+    stop();
+  }
+  reads.room.status = 200;
+  await act(() => client.refetchQueries(filter));
+  await area("room").findByText(fresh.body);
+  expect(afters).toEqual([OTHER_POST.id, null]);
+});
+
+it.each([
+  ["部屋", "room", "拒否"],
+  ["スレッド", "thread", "利用者の切り替え"],
+] as const)(
+  "#505 レビュー3: %s の本人の編集は 500 と回復の間も残り、%s の %s で破棄される",
+  async (_view, destination, closeBy) => {
+    const reads = respondToReads(null);
+    const isRoom = destination === "room";
+    const { client, user, router } = renderLeaveGuard(
+      isRoom ? (
+        <RoomMessages roomId={ROOM_ID} canPost joined canModifyOwn />
+      ) : (
+        <ThreadReplies parentMessageId={PARENT.id} />
+      ),
+      isRoom ? "/form" : `/form?thread=${PARENT.id}`,
+    );
+    act(() => {
+      client.setQueryData(authKeys.session, {
+        user: SELF,
+        permissions: [],
+        mustChangePassword: false,
+      });
+    });
+    const original = isRoom ? PARENT.body : REPLY_BODY;
+    const editing = () =>
+      screen.queryByRole("textbox", { name: "メッセージの編集" });
+    const editPost = async () => {
+      const row = (await screen.findByText(original)).closest("li");
+      if (row === null) throw new Error("投稿の行がありません");
+      await user.click(within(row).getByRole("button", { name: "編集" }));
+      return screen.getByRole("textbox", { name: "メッセージの編集" });
+    };
+    const draft = await editPost();
+    fireEvent.change(draft, { target: { value: EDITED } });
+    const refresh = () =>
+      client.refetchQueries({ queryKey: KEYS[destination], exact: true });
+    reads[destination].status = 500;
+    await act(refresh);
+    await screen.findByText(ERROR_TEXT);
+    expect(screen.queryByText(original)).toBeNull();
+    expect(screen.queryByRole("link", { name: ATTACHMENT.name })).toBeNull();
+    expect(editing()).toBe(draft);
+    expect(draft).toHaveProperty("value", EDITED);
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", { name: "保存" }).disabled,
+    ).toBe(true);
+    await user.click(leaveLink());
+    await user.click(await continueEditing());
+    expect(editing()).toBe(draft);
+    expect(router.state.location.pathname).toBe("/form");
+
+    reads[destination].status = 200;
+    await act(refresh);
+    await screen.findByRole("log");
+    expect(editing()).toBe(draft);
+    expect(draft).toHaveProperty("value", EDITED);
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", { name: "保存" }).disabled,
+    ).toBe(false);
+
+    reads[destination].status = 500;
+    await act(refresh);
+    await screen.findByText(ERROR_TEXT);
+    if (closeBy === "拒否") {
+      reads[destination].status = 404;
+      await act(refresh);
+      await screen.findByText(VIEWS[destination].hidden);
+    } else {
+      act(() => {
+        client.setQueryData(authKeys.session, {
+          user: { ...SELF, id: "01JTESTUSER000000000000002" },
+          permissions: [],
+          mustChangePassword: false,
+        });
+      });
+    }
+    await waitFor(() => expect(editing()).toBeNull());
+    expect(screen.queryByDisplayValue(EDITED)).toBeNull();
+  },
+);
+
+it("#505 レビュー3: 編集を開いただけの本文は取得が失敗したときに表示しない", async () => {
+  const reads = respondToReads(null);
+  const { client, user } = renderInApp(
+    <RoomMessages roomId={ROOM_ID} joined canPost canModifyOwn />,
+    { fakeTimers: true },
+  );
+  const row = (await screen.findByText(PARENT.body)).closest("li");
+  if (row === null) throw new Error("投稿の行がありません");
+  await user.click(within(row).getByRole("button", { name: "編集" }));
+  expect(screen.getByDisplayValue(PARENT.body)).toBeTruthy();
+  reads.room.status = 500;
+  await act(() => client.refetchQueries({ queryKey: KEYS.room }));
+  await screen.findByText(ERROR_TEXT);
+  expect(screen.queryByDisplayValue(PARENT.body)).toBeNull();
+  expect(screen.queryByText(PARENT.body)).toBeNull();
+  const updated = "[UNIT_TEST]取り直した本人の投稿";
+  server.use(
+    http.get(ROOM_PATH, () =>
+      HttpResponse.json({
+        items: [{ ...PARENT, body: updated }],
+        nextCursor: null,
+        hasMore: false,
+      }),
+    ),
+  );
+  await act(() => client.refetchQueries({ queryKey: KEYS.room }));
+  await screen.findByText(updated);
+  expect(screen.queryByDisplayValue(PARENT.body)).toBeNull();
+});
+
+it("#505 レビュー3: 初めて利用者が確定しても既存の投稿の行を作り直さない", async () => {
+  respondToReads(null);
+  const client = newClient(false);
+  renderInApp(<RoomMessages roomId={ROOM_ID} joined canPost canModifyOwn />, {
+    client,
+    fakeTimers: true,
+  });
+  const row = (await screen.findByText(PARENT.body)).closest("li");
+  if (row === null) throw new Error("投稿の行がありません");
+  expect(within(row).queryByRole("button", { name: "編集" })).toBeNull();
+  act(() => {
+    client.setQueryData(authKeys.session, {
+      user: SELF,
+      permissions: [],
+      mustChangePassword: false,
+    });
+  });
+  const current = (await screen.findByText(PARENT.body)).closest("li");
+  expect(current).toBe(row);
+  expect(within(row).getByRole("button", { name: "編集" })).toBeTruthy();
+});
+
+it("#505 レビュー3: 同じ投稿 ID の行が別の利用者の表示に替わっても入力を引き継がない", async () => {
+  respondToReads(null);
+  const { client, user } = renderInApp(
+    <RoomMessages roomId={ROOM_ID} joined canPost canModifyOwn />,
+    { fakeTimers: true },
+  );
+  const row = (await screen.findByText(PARENT.body)).closest("li");
+  if (row === null) throw new Error("投稿の行がありません");
+  await user.click(within(row).getByRole("button", { name: "編集" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "メッセージの編集" }), {
+    target: { value: EDITED },
+  });
+  const nextUser = { ...SELF, id: "01JTESTUSER000000000000002" };
+  const nextBody = "[UNIT_TEST_505]切り替え先の本文";
+  act(() => {
+    client.setQueryData(authKeys.session, {
+      user: nextUser,
+      permissions: [],
+      mustChangePassword: false,
+    });
+    client.setQueryData(KEYS.room, [
+      {
+        ...PARENT,
+        body: nextBody,
+        author: { ...PARENT.author, ...nextUser },
+        attachments: [],
+      },
+    ]);
+  });
+  await screen.findByText(nextBody);
+  expect(
+    screen.queryByRole("textbox", { name: "メッセージの編集" }),
+  ).toBeNull();
+  expect(screen.queryByRole("link", { name: ATTACHMENT.name })).toBeNull();
+});
 
 it("#431 AC-3: 返信先の部屋の問い合わせにデータがなければ、返信成功後に件数を作らない", async () => {
   const client = newClient();

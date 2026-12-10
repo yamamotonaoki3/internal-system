@@ -6,12 +6,14 @@ import {
   within,
 } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
+import { useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   apiErrorResponse,
   message,
   reply,
   respondReplies,
+  ROOM_ID,
 } from "../../test/message-handlers";
 import { createRenderWatch } from "../../test/render-watch";
 import { deferred } from "../../test/search-handlers";
@@ -196,4 +198,36 @@ it("#505 C-240-2: S-07 の取得に失敗しても返信を一度だけ送れ、
   await within(screen.getByRole("log")).findByText(sent);
   expect(world.posts).toEqual([sent]);
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("#505 レビュー3: 取得失敗の間に別の部屋へ移ったら同じ親の編集内容も持ち越さない", async () => {
+  respondReplies({ parent, replies: [child] });
+  function RoomThread() {
+    const [roomId, setRoomId] = useState(ROOM_ID);
+    return (
+      <>
+        <button
+          type="button"
+          onClick={() => setRoomId("01JTESTROOM00000000000R002")}
+        >
+          別の部屋へ移る
+        </button>
+        <ThreadPane parentMessageId={parent.id} roomId={roomId} />
+      </>
+    );
+  }
+  const { client, user } = renderInApp(<RoomThread />);
+  const row = (await screen.findByText(childBody)).closest("li");
+  if (row === null) throw new Error("返信の行がありません");
+  await user.click(within(row).getByRole("button", { name: "編集" }));
+  const draft = "[UNIT_TEST_505]編集途中の返信";
+  fireEvent.change(screen.getByRole("textbox", { name: "メッセージの編集" }), {
+    target: { value: draft },
+  });
+  server.use(http.get(url, () => apiErrorResponse(500, "INTERNAL")));
+  await act(() => client.refetchQueries({ queryKey: key }));
+  await screen.findByRole("alert");
+  expect(screen.getByDisplayValue(draft)).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "別の部屋へ移る" }));
+  expect(screen.queryByDisplayValue(draft)).toBeNull();
 });

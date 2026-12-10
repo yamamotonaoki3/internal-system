@@ -9,7 +9,13 @@
 // 枠（user-switch-harness）は main.tsx と同じく、切り替えの読み込み直しの入口 requestUserSwitchReload（test/setup.ts で vi.fn に差し替え）を見張りに渡す。
 // T11・T13・T22・T25 に「別の利用者に替わった時点で、読み込み直しが1回求められる」を足した（計画 plan-298 の 8-2・既定の方針2）。
 // 「A の内容がどの確定にも出ない」の確かめは、読み込み直すまでの二重の守りとして、そのまま残す。
-import { act, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { http, HttpResponse, type HttpResponseResolver } from "msw";
 import { useState, useSyncExternalStore, memo } from "react";
 import { render } from "@testing-library/react";
@@ -19,6 +25,7 @@ import { authKeys } from "./features/auth";
 import { fetchSession } from "./features/auth/api/auth-api";
 import { forgetUnreadRoomRow, unreadKeys } from "./features/unread";
 import { installDomStubs, type DomStubs } from "./test/app-shell-harness";
+import { uploadedId } from "./test/attachment-handlers";
 import { TEST_PASSWORD, respondPublicStatus } from "./test/auth-handlers";
 import {
   FOLDER_DEPARTMENT,
@@ -902,6 +909,85 @@ it("#505 C-240-2: S-35 で取得に失敗した後に利用者を切り替えて
     gate.release();
   }
 });
+
+it.each(["取得済み", "失敗中"] as const)(
+  "#505 レビュー3: %s の S-05 で利用者が替わっても前の編集・本文・添付を描かない",
+  async (phase) => {
+    const world = respondWorld(USER_A);
+    const attachment = `${A_MARK}添付.pdf`;
+    const original = roomMessage(USER_A);
+    const draft = `${A_MARK}編集の入力`;
+    let fail = false;
+    server.use(
+      http.get(`/api/rooms/${CHANNEL_ID}/messages`, () => {
+        if (world.user !== USER_A) return undefined;
+        if (fail)
+          return HttpResponse.json(
+            { code: "TEST_ERROR", message: "[UNIT_TEST_505]本文取得に失敗" },
+            { status: 500 },
+          );
+        return HttpResponse.json({
+          items: [
+            {
+              ...original,
+              attachments: [
+                {
+                  id: uploadedId(505),
+                  name: attachment,
+                  kind: "document",
+                  contentType: "application/pdf",
+                  size: 10,
+                },
+              ],
+            },
+          ],
+          nextCursor: null,
+          hasMore: false,
+        });
+      }),
+    );
+    const app = renderUserSwitchApp(`/channels/${CHANNEL_ID}`, {
+      needles: [A_MARK],
+    });
+    const row = (await screen.findByText(original.body ?? "")).closest("li");
+    if (row === null) throw new Error("投稿の行がありません");
+    expect(within(row).getByRole("link", { name: attachment })).toBeTruthy();
+    await app.user.click(
+      await within(row).findByRole("button", { name: "編集" }),
+    );
+    fireEvent.change(
+      screen.getByRole("textbox", { name: "メッセージの編集" }),
+      { target: { value: draft } },
+    );
+    if (phase === "失敗中") {
+      fail = true;
+      await act(() =>
+        app.client.refetchQueries({
+          queryKey: ["messages", "room", CHANNEL_ID],
+          exact: true,
+        }),
+      );
+      await screen.findByText("[UNIT_TEST_505]本文取得に失敗");
+    }
+    expect(screen.getByDisplayValue(draft)).toBeTruthy();
+    const gate = deferred();
+    app.watch.arm();
+    try {
+      await switchToB(app, world, "direct", gate);
+      expect(screen.queryByDisplayValue(draft)).toBeNull();
+      expect(screen.queryByRole("link", { name: attachment })).toBeNull();
+      gate.release();
+      await screen.findByText(`${B_MARK}の本文`);
+      expect(
+        screen.queryByRole("textbox", { name: "メッセージの編集" }),
+      ).toBeNull();
+      expect(app.watch.commits()).toBeGreaterThan(0);
+      expect(app.watch.hits).toEqual([]);
+    } finally {
+      gate.release();
+    }
+  },
+);
 
 /** 通常の API を 401 にして、401 の共通の処理で /login へ移す */
 async function expireSession(app: App, world: World) {

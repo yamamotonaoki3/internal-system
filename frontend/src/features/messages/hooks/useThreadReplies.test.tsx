@@ -17,6 +17,7 @@ import {
   respondReplies,
 } from "../../../test/message-handlers";
 import { server } from "../../../test/server";
+import { deferred } from "../../../test/search-handlers";
 import { requestAccessLossReload } from "../../access-loss";
 import { installCaseAccessLossMonitor } from "../../cases";
 import { messageKeys } from "../api/query-keys";
@@ -45,6 +46,58 @@ const advance = (ms: number) =>
 const replyIds = (data: { replies: { id: string }[] } | undefined): string[] =>
   (data?.replies ?? []).map((m) => m.id);
 const ids = (...numbers: number[]) => numbers.map((n) => rep(n).id);
+
+it.each([false, true])(
+  "#505 レビュー6: スレッドを閉じたら実行中の返信取得を中止し、定期取得も止める（after: %s）",
+  async (after) => {
+    const held = deferred();
+    const calls: { after: string | null; signal: AbortSignal }[] = [];
+    server.use(
+      http.get(`/api/messages/${PARENT.id}/replies`, async ({ request }) => {
+        const cursor = new URL(request.url).searchParams.get("after");
+        calls.push({ after: cursor, signal: request.signal });
+        if (cursor !== null || !after) await held.promise;
+        return HttpResponse.json({
+          parent: PARENT,
+          items: [rep(1)],
+          joined: true,
+          roomWritable: true,
+          caseId: null,
+          caseRoom: false,
+          replyBlockedReason: null,
+          nextCursor: null,
+          hasMore: false,
+        });
+      }),
+    );
+    const clearInterval = vi.spyOn(window, "clearInterval");
+    try {
+      const { result, unmount } = setup();
+      if (after) {
+        await waitFor(() => expect(result.current.isSuccess).toBe(true));
+        await advance(2000);
+      }
+      const index = after ? 1 : 0;
+      await waitFor(() => expect(calls).toHaveLength(index + 1));
+      expect(calls[index]?.after).toBe(after ? rep(1).id : null);
+      if (after) {
+        // 取得中にもう一度周期が来ても、開始済みの通信は取り消さない。
+        await advance(2000);
+        expect(calls).toHaveLength(2);
+        expect(calls[index]?.signal.aborted).toBe(false);
+      }
+      clearInterval.mockClear();
+      unmount();
+      expect(clearInterval).toHaveBeenCalled();
+      await waitFor(() => expect(calls[index]?.signal.aborted).toBe(true));
+      await advance(4000);
+      expect(calls).toHaveLength(index + 1);
+    } finally {
+      clearInterval.mockRestore();
+      held.release();
+    }
+  },
+);
 
 function setVisibility(state: "visible" | "hidden") {
   Object.defineProperty(document, "visibilityState", {
