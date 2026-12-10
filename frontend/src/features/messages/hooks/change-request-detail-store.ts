@@ -8,8 +8,10 @@ import {
   changeRequestKeys,
   emergencyDeletionDetailKeys,
 } from "../api/query-keys";
+import type { AnnouncementActionTarget } from "./useAnnouncementModeration";
 
-export type ChangeRequestSurface = "room" | `thread:${string}`;
+type ThreadSurface = `thread:${string}`;
+export type ChangeRequestSurface = "room" | ThreadSurface;
 export type Marks = ReadonlyMap<string, readonly MarkKind[]>;
 type DetailSubject = "change" | "emergency";
 export type DetailOpen = {
@@ -17,6 +19,7 @@ export type DetailOpen = {
   surface: ChangeRequestSurface;
   messageId: string;
   subject: DetailSubject;
+  target?: AnnouncementActionTarget;
   openedSeq: number;
   key:
     | ReturnType<typeof changeRequestKeys.detailOpen>
@@ -56,6 +59,7 @@ export class ChangeRequestDetailStore {
   private nextOpenId = 0;
   private version = 0;
   private roomDenied = false;
+  private deniedThread: ThreadSurface | null = null;
   private readonly messageDenials = new Map<string, number>();
   private readonly opens = new Map<number, DetailOpen>();
   private readonly listeners = new Set<() => void>();
@@ -88,10 +92,11 @@ export class ChangeRequestDetailStore {
     for (const listener of this.listeners) listener();
   }
 
-  canOpen(messageId: string): boolean {
+  canOpen(messageId: string, surface: ChangeRequestSurface = "room"): boolean {
     return (
       this.selfId !== undefined &&
       !this.roomDenied &&
+      surface !== this.deniedThread &&
       !deletionStates.get(this.client)?.ids.has(messageId)
     );
   }
@@ -109,6 +114,16 @@ export class ChangeRequestDetailStore {
     );
   }
 
+  openMessageIds(surface: ChangeRequestSurface): string[] {
+    return [
+      ...new Set(
+        [...this.opens.values()]
+          .filter((open) => open.surface === surface)
+          .map((open) => open.messageId),
+      ),
+    ];
+  }
+
   open(
     surface: ChangeRequestSurface,
     messageId: string,
@@ -117,8 +132,18 @@ export class ChangeRequestDetailStore {
     this.openDetail(surface, messageId, "change", kinds);
   }
 
-  openEmergency(surface: ChangeRequestSurface, messageId: string): void {
-    this.openDetail(surface, messageId, "emergency", [EMERGENCY_DELETION_MARK]);
+  openEmergency(
+    surface: ChangeRequestSurface,
+    messageId: string,
+    target?: AnnouncementActionTarget,
+  ): void {
+    this.openDetail(
+      surface,
+      messageId,
+      "emergency",
+      [EMERGENCY_DELETION_MARK],
+      target,
+    );
   }
 
   private openDetail(
@@ -126,8 +151,9 @@ export class ChangeRequestDetailStore {
     messageId: string,
     subject: DetailSubject,
     kinds: readonly MarkKind[],
+    target?: AnnouncementActionTarget,
   ): void {
-    if (!this.canOpen(messageId)) return;
+    if (!this.canOpen(messageId, surface)) return;
     const marks = this.client.getQueryState<Marks>(
       changeRequestKeys.marks(this.roomId),
     );
@@ -144,6 +170,7 @@ export class ChangeRequestDetailStore {
       surface,
       messageId,
       subject,
+      target,
       openedSeq: this.sequence,
       key:
         subject === "change"
@@ -197,6 +224,13 @@ export class ChangeRequestDetailStore {
     this.roomDenied = denied;
     if (denied) this.deny({ room: true });
     else this.publish();
+  }
+
+  setDeniedThread(surface: ThreadSurface | null): void {
+    if (this.deniedThread === surface) return;
+    this.deniedThread = surface;
+    if (surface !== null) this.expireWhere((open) => open.surface === surface);
+    this.publish();
   }
 
   confirmDetailLoaded(id: number): void {

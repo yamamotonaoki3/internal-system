@@ -77,6 +77,8 @@ export function CaseConversation({
         )}
         <RoomMessages
           roomId={roomId}
+          // #510 で案件の参加資格を確かめる取得実績と合わせて見直す。
+          keepLoadedOnFailure
           joined
           canPost={!closed}
           canModifyOwn={!closed}

@@ -102,7 +102,7 @@ describe("#238 AC-1 無効な投稿者に「退職者」を併記する", () => 
     expect(screen.queryByText("[E2E_TEST]契約違反の応答")).toBeNull();
   });
 
-  it("#238 AC-1（契約）: ポーリング（after）の応答で isActive が欠けたら、取得済みの行を残したままエラーを出す", async () => {
+  it("#238 AC-1（契約）・#505 C-240-2: ポーリング（after）の応答で isActive が欠けたら、取得済みの行を隠してエラーを出す", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const state = respondMessages([
       message(1, { author: ACTIVE, body: "[E2E_TEST]取得済みの行" }),
@@ -135,9 +135,7 @@ describe("#238 AC-1 無効な投稿者に「退職者」を併記する", () => 
       await vi.advanceTimersByTimeAsync(2500);
     });
     expect(await screen.findByRole("alert")).toBeDefined();
-    expect(
-      within(screen.getByRole("log")).getByText("[E2E_TEST]取得済みの行"),
-    ).toBeDefined();
+    expect(screen.queryByText("[E2E_TEST]取得済みの行")).toBeNull();
     expect(screen.queryByText("[E2E_TEST]契約違反の新着")).toBeNull();
   });
 });

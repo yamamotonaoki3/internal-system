@@ -10,6 +10,7 @@ import {
   emergencyDeletionDetailKeys,
   messageKeys,
 } from "../api/query-keys";
+import { isApiError } from "../describe-error";
 import { ChangeRequestDetailStore } from "../hooks/change-request-detail-store";
 import { refreshChangeRequestMarks } from "../hooks/refresh-change-request-marks";
 import {
@@ -24,6 +25,30 @@ function keyMatches(key: QueryKey, expected: QueryKey) {
     key.length === expected.length &&
     expected.every((part, index) => part === key[index])
   );
+}
+
+function messageReadDenial(error: unknown): 401 | 403 | 404 | undefined {
+  if (isApiError(error) && error.status === 401) return 401;
+  return deniedStatus(error);
+}
+
+type QueryUpdate = Extract<
+  QueryCacheNotifyEvent,
+  { type: "updated" }
+>["action"];
+
+function updateRoomRead(
+  client: QueryClient,
+  store: ChangeRequestDetailStore,
+  roomId: string,
+  action: QueryUpdate,
+): void {
+  if (action.type === "success") store.setRoomDenied(false);
+  if (action.type !== "error") return;
+  const status = messageReadDenial(action.error);
+  if (status === undefined) return;
+  store.setRoomDenied(true);
+  if (status !== 401) void refreshChangeRequestMarks(client, roomId);
 }
 
 function updateOpenDetail(
@@ -92,10 +117,21 @@ export function RoomChangeRequestsProvider({
     const cache = client.getQueryCache();
     const roomKey = messageKeys.room(roomId);
     const marksKey = changeRequestKeys.marks(roomId);
-    const threadKey =
-      parentMessageId === null ? null : messageKeys.thread(parentMessageId);
+    const thread =
+      parentMessageId === null
+        ? null
+        : {
+            key: messageKeys.thread(parentMessageId),
+            surface: `thread:${parentMessageId}` as const,
+          };
     store.setRoomDenied(
-      deniedStatus(client.getQueryState(roomKey)?.error) !== undefined,
+      messageReadDenial(client.getQueryState(roomKey)?.error) !== undefined,
+    );
+    store.setDeniedThread(
+      thread !== null &&
+        messageReadDenial(client.getQueryState(thread.key)?.error) !== undefined
+        ? thread.surface
+        : null,
     );
 
     return cache.subscribe((event) => {
@@ -109,25 +145,17 @@ export function RoomChangeRequestsProvider({
         return;
       }
       if (keyMatches(query.queryKey, roomKey)) {
-        if (action.type === "success") store.setRoomDenied(false);
-        if (
-          action.type === "error" &&
-          deniedStatus(action.error) !== undefined
-        ) {
-          store.setRoomDenied(true);
-          void refreshChangeRequestMarks(client, roomId);
-        }
+        updateRoomRead(client, store, roomId, action);
         return;
       }
+      if (thread === null || !keyMatches(query.queryKey, thread.key)) return;
+      if (action.type === "success") store.setDeniedThread(null);
+      // 本体の取得拒否を受けた通知の中で、親・返信の詳細をまとめて破棄する。
       if (
-        parentMessageId !== null &&
-        threadKey !== null &&
         action.type === "error" &&
-        deniedStatus(action.error) === 404 &&
-        keyMatches(query.queryKey, threadKey)
-      ) {
-        store.expireSurface(`thread:${parentMessageId}`);
-      }
+        messageReadDenial(action.error) !== undefined
+      )
+        store.setDeniedThread(thread.surface);
     });
   }, [client, parentMessageId, roomId, store]);
 

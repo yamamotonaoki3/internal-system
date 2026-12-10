@@ -7,6 +7,7 @@ import { useCallback, useEffect, useRef } from "react";
 import {
   findQueryWriteBlock,
   setQueryDataUnlessBlocked,
+  trackReadGeneration,
   type QueryWriteBlock,
 } from "../../../lib/query-write-guard";
 import { fetchOlderReplies } from "../api/message-api";
@@ -21,6 +22,8 @@ const LOAD_FAILURE =
   "以前の返信を読み込めませんでした。「以前の返信を表示」でもう一度お試しください";
 const REFRESH_FAILURE =
   "最新の状態を確かめられないため、以前の返信を表示できませんでした。しばらくしてからもう一度お試しください";
+
+class OlderRepliesDiscarded extends Error {}
 
 function isAccessError(error: unknown): boolean {
   return isApiError(error) && [401, 403, 404].includes(error.status);
@@ -60,6 +63,7 @@ export function useLoadOlderReplies(parentMessageId: string): {
   load: (signal?: AbortSignal) => Promise<boolean>;
   loading: boolean;
   errorMessage: string | undefined;
+  discardedAfterReadFailure?: boolean;
 } {
   const queryClient = useQueryClient();
   const detailStore = useRoomChangeRequestContext()?.store;
@@ -91,8 +95,10 @@ export function useLoadOlderReplies(parentMessageId: string): {
       if (before !== null || cursor == null || signal.aborted) return false;
 
       const session = captureSession(queryClient);
-      const isCurrent = () =>
+      const isSameRead = trackReadGeneration(queryClient, key);
+      const belongsToSession = () =>
         !signal.aborted && isSameSession(queryClient, session);
+      const isCurrent = () => belongsToSession() && isSameRead();
       if (!isCurrent()) return false;
 
       let page;
@@ -103,7 +109,13 @@ export function useLoadOlderReplies(parentMessageId: string): {
           detailStore?.expireSurface(`thread:${parentMessageId}`),
         );
       }
-      if (!isCurrent()) return false;
+      if (!belongsToSession()) return false;
+      if (!isSameRead()) {
+        const failure = queryClient.getQueryState(key)?.error;
+        if (failure != null && !isAccessError(failure))
+          throw new OlderRepliesDiscarded(REFRESH_FAILURE, { cause: failure });
+        return false;
+      }
 
       // 古い返信を足す前の一覧で上書きされるのを防ぐ。
       await queryClient.cancelQueries(filter);
@@ -155,5 +167,10 @@ export function useLoadOlderReplies(parentMessageId: string): {
     [mutateAsync],
   );
 
-  return { load, loading: isPending, errorMessage: error?.message };
+  return {
+    load,
+    loading: isPending,
+    errorMessage: error?.message,
+    discardedAfterReadFailure: error instanceof OlderRepliesDiscarded,
+  };
 }

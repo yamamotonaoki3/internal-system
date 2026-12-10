@@ -9,6 +9,7 @@ import type {
   QueryCacheNotifyEvent,
   QueryClient,
 } from "@tanstack/react-query";
+import { isTransientReadFailure } from "../../lib/read-failure";
 import {
   announceCaseAccessLoss,
   isUserSwitchReloadRequested,
@@ -436,12 +437,11 @@ export function installCaseAccessLossMonitor(
 
 function subscribe(queryClient: QueryClient, state: MonitorState): () => void {
   const cache = queryClient.getQueryCache();
-  // 行の比較の元：スレッド一覧の Query ごとの、その取得を始めた時点の一覧の行（ID だけ）と、そのときの利用者の世代。
-  // 取得の成功で比べて捨てる。手での書き換え（片付けを含む）・取得の失敗・Query の削除・利用者の切り替え・購読の解除でも捨てる
-  const snapshots = new WeakMap<
-    Query,
-    { generation: number; rows: ThreadListRow[] }
-  >();
+  type ListSnapshot = { generation: number; rows: ThreadListRow[] };
+  const snapshots = new WeakMap<Query, ListSnapshot>();
+  // 一時エラーで本文を含むキャッシュを失っても、回復後に行を比べられるよう ID だけを覚える。
+  let lastLoaded = new WeakMap<Query, ListSnapshot>();
+  let listUserId = sessionUserId(queryClient);
 
   const onListFetched = (query: Query) => {
     const snapshot = snapshots.get(query);
@@ -453,10 +453,9 @@ function subscribe(queryClient: QueryClient, state: MonitorState): () => void {
       snapshot.generation !== state.generation
     )
       return;
-    for (const [caseId, roomId] of rowsLost(
-      snapshot.rows,
-      threadListRows(query.state.data),
-    ))
+    const rows = threadListRows(query.state.data);
+    lastLoaded.set(query, { generation: snapshot.generation, rows });
+    for (const [caseId, roomId] of rowsLost(snapshot.rows, rows))
       dispatchCandidate(
         queryClient,
         state,
@@ -475,20 +474,32 @@ function subscribe(queryClient: QueryClient, state: MonitorState): () => void {
   };
 
   const onListAction = (query: Query, action: ListAction) => {
-    if (action.type === "fetch")
+    if (action.type === "fetch") {
+      const previous = lastLoaded.get(query);
       snapshots.set(query, {
         generation: state.generation,
-        rows: threadListRows(query.state.data),
+        rows:
+          query.state.data === undefined &&
+          previous?.generation === state.generation
+            ? previous.rows
+            : threadListRows(query.state.data),
       });
-    else if (action.type === "success" && action.manual !== true)
+    } else if (action.type === "success" && action.manual !== true) {
       onListFetched(query);
-    else if (action.type === "success" || action.type === "error")
+    } else if (action.type === "success" || action.type === "error") {
       snapshots.delete(query);
+      if (action.type === "success" || !isTransientReadFailure(action.error))
+        lastLoaded.delete(query);
+    }
   };
 
   /** 別の利用者に替わったら、世代を進める（切り替えの見張りがキャッシュを捨てるのと同じ区切り。比較の元は世代で無効になる） */
   const followUser = () => {
     const next = sessionUserId(queryClient);
+    if (next !== listUserId) {
+      listUserId = next;
+      lastLoaded = new WeakMap();
+    }
     if (next === undefined || next === state.knownUserId) return;
     if (state.knownUserId !== undefined) state.generation += 1;
     state.knownUserId = next;
@@ -526,6 +537,7 @@ function subscribe(queryClient: QueryClient, state: MonitorState): () => void {
     followUser();
     if (event.type === "removed") {
       snapshots.delete(event.query);
+      lastLoaded.delete(event.query);
       return;
     }
     if (event.type !== "updated") return;

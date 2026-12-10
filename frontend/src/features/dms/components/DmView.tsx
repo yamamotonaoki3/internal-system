@@ -3,6 +3,8 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Alert } from "../../../components/Alert";
+import { Button } from "../../../components/Button";
+import { isTransientReadFailure } from "../../../lib/read-failure";
 import { RoomMessages } from "../../messages";
 import { RegisterToPersonalSpaceButton } from "../../personal-space";
 import {
@@ -18,12 +20,25 @@ import { describeError, isApiError } from "../describe-error";
 import { useDm } from "../hooks/useDm";
 import { isConflictError } from "../../../services/api-client";
 
-function DmLoadError({ error }: { error: unknown }) {
+function DmLoadError({
+  error,
+  onRetry,
+}: {
+  error: unknown;
+  onRetry: () => void;
+}) {
   if (isApiError(error) && error.status === 404)
     return <p>この DM は見つかりません</p>;
   return (
     <Alert tone="error" role="alert">
-      {describeError(error)}
+      <p>
+        DM を読み込めませんでした。<span>{describeError(error)}</span>
+      </p>
+      {isTransientReadFailure(error) && (
+        <Button variant="secondary" onClick={onRetry}>
+          もう一度読み込む
+        </Button>
+      )}
     </Alert>
   );
 }
@@ -34,11 +49,12 @@ export function DmView({ roomId }: { roomId: string }) {
   const [postNotice, setPostNotice] = useState<string | null>(null);
   const read = useMarkRoomRead(roomId);
   const thread = useThreadParam();
+  const retryDetail = () => void dm.refetch({ cancelRefetch: false });
 
   if (dm.isPending) return <p role="status">読み込み中です</p>;
   const refreshFailed = isTemporaryRefreshError(dm.error);
   if (dm.data === undefined || (dm.isError && !refreshFailed))
-    return <DmLoadError error={dm.error} />;
+    return <DmLoadError error={dm.error} onRetry={retryDetail} />;
 
   const { partner, canPost } = dm.data;
 
@@ -61,7 +77,16 @@ export function DmView({ roomId }: { roomId: string }) {
       retiredAuthorIds={partner.isActive ? [] : [partner.id]}
     >
       <section className="mx-auto w-full min-w-0 max-w-3xl flex-1 rounded-lg bg-surface p-4 md:p-6">
-        {refreshFailed && <StatusRefreshNotice />}
+        {refreshFailed && (
+          <div className="mb-4">
+            <StatusRefreshNotice />
+            {isTransientReadFailure(dm.error) && (
+              <Button variant="secondary" onClick={retryDetail}>
+                もう一度読み込む
+              </Button>
+            )}
+          </div>
+        )}
         <header className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-1">
           <h1 className="text-xl font-bold">
             {partner.isActive ? (
