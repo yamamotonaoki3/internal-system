@@ -244,3 +244,7 @@
 - Issue #124：本Issue。親Issue #109。後続は#131・#146・#128・#153・#142・#143・#151・#133・#139・#150
 - [ADR-0004](../adr/0004-realtime-polling-then-websocket.md)：2秒ポーリング／[ADR-0006](../adr/0006-id-cursor-unread.md)：IDとカーソル・未読／[ADR-0012](../adr/0012-zero-trust-principle.md)：サーバー側で毎回認可する／[ADR-0020](../adr/0020-test-scope-mutation-e2e.md)：ミューテーション・E2Eの実行範囲（共通レイアウトを変えるためE2Eは全件）／[ADR-0024](../adr/0024-add-column-rewrite-for-table-rebuild.md)：列の追加で作り直しが生成されたとき（後続の`reason`列）
 - 要件：3-4 AC-1〜5（土台）、3-1 AC-3・3-2・3-3（参考）、S-14。決定記録[C-166](../requirements/decision-register.md)
+
+## チャンネルの物理削除の完了（#498-a）
+
+`channel.purge_completed` は削除を確定した全体管理者に届く。`purgeFinalStatements` が、完了時刻の更新と同じ D1 バッチに通知を入れる。`room_id` と `message_id` は空で、`target_id` は削除した部屋の ID。`containsRoomContent` は偽。文言は「アーカイブしたチャンネルの削除が完了しました」で、移動先はない。[チャンネルの物理削除](channels.md)

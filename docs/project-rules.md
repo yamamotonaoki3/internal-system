@@ -38,6 +38,7 @@
 | Skill「security」の「公開するAPIすべてにレート制限を設ける」 | アカウント一覧 API（Issue #463）のレート上限は X-8 の値を決める回に扱う。取得できるのは全体管理者。利用者承認済み（2026-12-06） | [0045](adr/0045-hold-rate-limit-for-account-list-api.md)（#463） |
 | Skill「security」の「公開するAPIすべてにレート制限を設ける」 | パスワード再発行 API（Issue #127）のレート上限は X-8 の値を決める回に扱う。再認証済みの全体管理者が実行できる。利用者承認済み（2026-12-07） | [0046](adr/0046-hold-rate-limit-for-password-reissue-api.md)（#127） |
 | Skill「security」の「公開するAPIすべてにレート制限を設ける」 | お知らせの直接削除（#480、EP-1-04）、編集・削除の依頼の作成・詳細・印の要約（#481、EP-1-16・EP-1-17・EP-1-24）、緊急削除の申請・一覧・取消（#482 c1、EP-1-18・EP-1-19・EP-1-22）、承認・却下（#482 c2、EP-1-20・EP-1-21）のレート上限は X-8 の値を決める回に扱う。直接削除・承認・却下は再認証を求める。利用者承認済み（#142 D-4、C-237・C-238） | [0047](adr/0047-hold-rate-limit-for-announcement-moderation-api.md)（#480・#481・#482） |
+| Skill「security」の「公開するAPIすべてにレート制限を設ける」 | EP-2-39 のレート上限は X-8 の値を決める回に扱う。会社の範囲の全体管理者の権限と再認証を求める。利用者承認済み（2026-12-10、C-241） | [0048](adr/0048-hold-rate-limit-for-channel-purge-api.md)（#498） |
 
 ## このプロジェクトのルール
 
@@ -47,6 +48,7 @@
 - Issueは、実装する機能の単位で立てる。フロントエンド・バックエンド・DBなどの作業領域では分けない（ADR 0002）。Skill「実装の進め方」の『作業領域ごとに子Issueに分ける』『対象の作業領域を書く』は適用しない。
 - 一覧APIのページ送りは、`backend/src/lib/cursor.ts`（`cursorQuerySchema`・`afterCursor`・`toPage`）を使う。OFFSETは使わず、件数は`PAGE_LIMIT`に従う（メッセージ50・その他20・最大100）
 - 監査ログは、`auditLogInsert`が返す文を、業務の更新と同じ`db.batch([...])`に入れて書く（単独で実行しない）。`detail`には、件数・変更前後の識別子や状態・失敗の分類などの概要だけを入れ、入れ子にしない。本文・氏名・メール・電話・CSVの行の値・秘密情報は入れない
+- `channel.purge` の監査には削除を確定した時点のチャンネル名と4種類の件数、理由の原文を記録する。C-181 D-4 と C-241 の利用者承認に基づく。S-25 で理由として表示するのは「理由あり」。
 - 本番の権限IDの一覧とResolverは、`createAuthorizer`を呼ぶ1か所で組む。認可の拒否は、`createAuthorizer`の`authorize`が`logger.audit`で必ず記録する（`logger`は必須）。拒否の記録を省く書き方をしない
 - 開発・テスト用の使い捨ての秘密の値（ADR 0014）：AIが書いてよいのは、乱数で作った値を`.env.development`・`.env.test`に入れる場合だけ。本番（`wrangler secret put`・GitHub Secrets）と実在の認証情報は利用者が入れる。値を画面・会話・ログに出さず、ファイルを読まない（項目名だけを`npm run env:check`で確認する）。動作確認で使った値は確認後に作り直す（開発・テスト用の鍵だけ。本番と実データの鍵を入れ替えない規則は`docs/secrets.md`のとおり変わらない）。安全装置に止められたら回避せず、利用者に依頼する
 - 画面のスタイル（ADR 0015）：色・文字・余白などの基準値は `frontend/src/styles/index.css` の `@theme` の1か所だけで定義し、色は用途で名付ける（色を足すときは `tokens.test.ts` の組み合わせにも足す）。画面で素の `button`・`input` にクラスを書かず、`frontend/src/components/` の共通部品を使う（部品は `className` を受け取らない）。クラス名は動的に作らず、任意の値（`[...]`）は使わない。`style` 属性と `<style>` は使わない（本番のCSPは `style-src 'self'`）。フォーカスの輪郭は `index.css` の1か所で決める。詳しくは `docs/design/style-foundation.md`
