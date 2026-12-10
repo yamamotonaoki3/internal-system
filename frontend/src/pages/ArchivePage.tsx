@@ -1,12 +1,13 @@
 // S-38 アーカイブ（#143-b。全体管理者は全件、部署のオーナーは自部署の範囲。表示の制御であり、認可はサーバーが毎回行う）。
 // 小見出し「アーカイブしたチャンネル」。並びはアーカイブした日時の新しい順（サーバーが決める）。絞り込みはない。
 // 復元のダイアログと対象はページの状態に持ち、表の外に描画する（一覧の取り直しで行が消えても、完了の表示が出るように）。
-// 「アーカイブした案件」は #151、物理削除は #143-c。
-import { useState } from "react";
+// 「アーカイブした案件」は #151。
+import { useRef, useState } from "react";
 import { Alert } from "../components/Alert";
 import { Button } from "../components/Button";
 import {
   ArchivedChannelTable,
+  ChannelPurgeDialog,
   ChannelRestoreDialog,
   describeError,
   useArchivedChannels,
@@ -15,7 +16,15 @@ import {
 
 export function ArchivePage() {
   const [target, setTarget] = useState<ArchivedChannel | null>(null);
+  const [purgeTarget, setPurgeTarget] = useState<{
+    channel: ArchivedChannel;
+    opener: HTMLButtonElement;
+  } | null>(null);
+  const [purgedIds, setPurgedIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const [notice, setNotice] = useState<string | null>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
   const channels = useArchivedChannels();
 
   /** 完了せずに閉じた（409 などの後を含む）：最新の一覧を取り直す */
@@ -42,7 +51,9 @@ export function ArchivePage() {
         </Alert>
       );
     if (channels.data === undefined) return <p role="status">読み込み中です</p>;
-    const items = channels.data.pages.flatMap((page) => page.items);
+    const items = channels.data.pages
+      .flatMap((page) => page.items)
+      .filter(({ id }) => !purgedIds.has(id));
     if (items.length === 0) return <p>アーカイブしたチャンネルはありません</p>;
     return (
       <>
@@ -51,6 +62,10 @@ export function ArchivePage() {
           onRestore={(channel) => {
             setNotice(null);
             setTarget(channel);
+          }}
+          onPurge={(channel, opener) => {
+            setNotice(null);
+            setPurgeTarget({ channel, opener });
           }}
         />
         {channels.hasNextPage && (
@@ -74,7 +89,9 @@ export function ArchivePage() {
           {notice}
         </Alert>
       )}
-      <h2 className="mb-2 text-xl font-bold">アーカイブしたチャンネル</h2>
+      <h2 ref={heading} tabIndex={-1} className="mb-2 text-xl font-bold">
+        アーカイブしたチャンネル
+      </h2>
       {listContent()}
       {target !== null && (
         <ChannelRestoreDialog
@@ -85,6 +102,28 @@ export function ArchivePage() {
           onRestored={() => {
             setNotice(`チャンネル「${target.name}」を復元しました`);
             setTarget(null);
+          }}
+        />
+      )}
+      {purgeTarget !== null && (
+        <ChannelPurgeDialog
+          channelId={purgeTarget.channel.id}
+          channelName={purgeTarget.channel.name}
+          version={purgeTarget.channel.version}
+          opener={purgeTarget.opener}
+          focusFallback={heading}
+          onClose={() => {
+            setPurgeTarget(null);
+            void channels.refetch();
+          }}
+          onPurged={() => {
+            setPurgedIds(
+              (previous) => new Set([...previous, purgeTarget.channel.id]),
+            );
+            setNotice(
+              `チャンネル「${purgeTarget.channel.name}」の削除を始めました。終わったら通知でお知らせします`,
+            );
+            setPurgeTarget(null);
           }}
         />
       )}

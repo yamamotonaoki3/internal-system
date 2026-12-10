@@ -30,6 +30,7 @@ export const ACTION_LABELS: ReadonlyMap<string, string> = new Map([
   ["channel.update", "チャンネルの名前・説明の変更"],
   ["channel.archive", "チャンネルのアーカイブ"],
   ["channel.restore", "チャンネルの復元"],
+  ["channel.purge", "チャンネルの物理削除"],
   ["channel_folder.create", "共通フォルダの作成"],
   ["channel_folder.rename", "共通フォルダの名前変更"],
   ["channel_folder.delete", "共通フォルダの削除"],

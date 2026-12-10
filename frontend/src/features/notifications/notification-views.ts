@@ -94,6 +94,10 @@ export const NOTIFICATION_VIEWS: Readonly<
     label: "参加しているチャンネルが復元されました",
     to: (item) => (item.roomId === null ? null : `/channels/${item.roomId}`),
   },
+  "channel.purge_completed": {
+    label: "アーカイブしたチャンネルの削除が完了しました",
+    to: () => null,
+  },
   "announcement.message_deleted": {
     label: "お知らせの投稿が全体管理者に削除されました",
     suffix: (item) =>

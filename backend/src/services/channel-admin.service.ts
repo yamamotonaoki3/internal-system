@@ -21,6 +21,7 @@ import type { CursorPayload } from "../lib/cursor";
 import { createLogger } from "../lib/logger/logger";
 import type { Permission } from "../lib/permissions";
 import { canInAnyScope, createAppAuthorizer } from "./authorizer";
+import { resolvePermissions } from "./permission-resolver";
 
 export type ChannelAdminActor = { userId: string; traceId: string };
 
@@ -63,6 +64,7 @@ export type ArchivedItem = {
   version: number;
   department: Department;
   canRestore: boolean;
+  canPurge: boolean;
 };
 
 type Authorizer = Pick<ReturnType<typeof createAppAuthorizer>, "authorize">;
@@ -126,7 +128,7 @@ function toAdminChannel(row: AdminChannelRow): AdminChannel {
   };
 }
 
-function toArchivedItem(row: AdminChannelRow): ArchivedItem {
+function toArchivedItem(row: AdminChannelRow, canPurge: boolean): ArchivedItem {
   const { deletedAt } = row;
   if (deletedAt === null) throw new Error("アーカイブされていない行です");
   return {
@@ -140,6 +142,7 @@ function toArchivedItem(row: AdminChannelRow): ArchivedItem {
     version: row.version,
     department: departmentOf(row),
     canRestore: channelManageActions(row).restore,
+    canPurge: canPurge && row.purpose === "normal",
   };
 }
 
@@ -216,8 +219,14 @@ export function createChannelAdminService(
     ): Promise<{ items: ArchivedItem[]; nextCursor: string | null }> {
       const page = await repository.listArchived(actor.userId, input);
       if (page.items.length === 0) await recheck(actor, "perm.channel.delete");
+      const found = await deps.roleAssignments.findByUserId(actor.userId);
+      const canPurge =
+        found !== null &&
+        resolvePermissions(found.user, found.assignments, {
+          type: "company",
+        }).has("perm.deleted.purge");
       return {
-        items: page.items.map(toArchivedItem),
+        items: page.items.map((row) => toArchivedItem(row, canPurge)),
         nextCursor: page.nextCursor,
       };
     },

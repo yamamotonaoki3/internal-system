@@ -40,10 +40,10 @@ export function useThreadReplies(parentMessageId: string) {
   useRefetchWhenVisible(queryKey);
   const thread = useQuery({
     queryKey,
-    queryFn: async (): Promise<ThreadRepliesData> => {
+    queryFn: async ({ signal }): Promise<ThreadRepliesData> => {
       const current = queryClient.getQueryData<ThreadRepliesData>(queryKey);
       if (current === undefined || current.replies.length === 0) {
-        const latest = await fetchLatestReplies(parentMessageId);
+        const latest = await fetchLatestReplies(parentMessageId, { signal });
         return {
           parent: latest.parent,
           replies: latest.items,
@@ -57,7 +57,7 @@ export function useThreadReplies(parentMessageId: string) {
       }
       const { messages, lastPage } = await catchUpMessages(
         current.replies,
-        (after) => fetchRepliesAfter(parentMessageId, after),
+        (after) => fetchRepliesAfter(parentMessageId, after, signal),
       );
       return {
         parent: lastPage?.parent ?? current.parent,

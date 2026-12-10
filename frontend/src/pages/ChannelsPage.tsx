@@ -5,6 +5,7 @@ import { Alert } from "../components/Alert";
 import { FolderedChannelList } from "../features/channel-folders";
 import {
   CHANNEL_ARCHIVED_STATE,
+  ChannelAccessDeniedNotice,
   ChannelList,
   DepartmentFilter,
 } from "../features/channels";
@@ -24,6 +25,7 @@ export function ChannelsPage() {
   return (
     <section className="mx-auto max-w-3xl rounded-lg bg-surface p-4 md:p-6">
       <h1 className="mb-4 text-2xl font-bold">チャンネルを探す</h1>
+      <ChannelAccessDeniedNotice />
       {archived && (
         <Alert tone="info" role="status">
           アーカイブしました

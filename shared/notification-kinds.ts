@@ -34,6 +34,7 @@ const KINDS = {
   // チャンネルのアーカイブ・復元（#143）：権限を失っても残す（3-4 AC-5）。target_id はその回のアーカイブの記録
   "channel.archived": { containsRoomContent: false },
   "channel.restored": { containsRoomContent: false },
+  "channel.purge_completed": { containsRoomContent: false },
   "announcement.message_deleted": { containsRoomContent: false },
   "message_change.edit_requested": { containsRoomContent: true },
   "message_change.delete_requested": { containsRoomContent: true },

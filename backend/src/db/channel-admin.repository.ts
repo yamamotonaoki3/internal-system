@@ -9,6 +9,7 @@ import { channelNameKey } from "../../../shared/department-rules";
 import { toPage, type CursorPayload } from "../lib/cursor";
 import { isUlid } from "../lib/ulid";
 import { channelManagerSql } from "./channel-manage.sql";
+import { channelPurgingSql } from "./channel-purge.sql";
 import { withDatabase, type Database } from "./database";
 
 export const ADMIN_CHANNEL_ROW_PURPOSES = [
@@ -120,7 +121,7 @@ export function createChannelAdminRepository(db: Database) {
       FROM channels c
       LEFT JOIN departments d ON d.id = c.department_id
       LEFT JOIN users du ON du.id = c.deleted_by
-      WHERE c.purpose <> 'case' AND ${channelManagerSql(actorId)}
+      WHERE c.purpose <> 'case' AND ${channelManagerSql(actorId)} AND NOT ${channelPurgingSql(sql`c.room_id`)}
         ${sql.join(
           conditions.map((condition) => sql` AND ${condition}`),
           sql``,

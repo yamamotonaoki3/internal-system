@@ -1,5 +1,9 @@
 // メッセージの機能の公開部分。ほかの機能（channels・threads など）は、ここだけを通して使う。
-export { messageKeys } from "./api/query-keys";
+export {
+  changeRequestKeys,
+  emergencyDeletionDetailKeys,
+  messageKeys,
+} from "./api/query-keys";
 export {
   attachmentUrl,
   roomMessageSchema,

@@ -22,15 +22,19 @@ export function createScheduledHandler(
     if (jobs.length > 0 && targets.length === 0)
       logger.warn("該当するCronジョブがない", { cron: controller.cron });
 
+    const failures: unknown[] = [];
     for (const job of targets) {
       logger.info("Cronジョブを開始", { job: job.name });
       try {
         await job.run(env);
+        logger.info("Cronジョブが完了", { job: job.name });
       } catch (error) {
         logger.error("Cronジョブが失敗", { job: job.name, error });
-        throw error;
+        failures.push(error);
       }
-      logger.info("Cronジョブが完了", { job: job.name });
     }
+    if (failures.length === 1) throw failures[0];
+    if (failures.length > 1)
+      throw new AggregateError(failures, "複数のCronジョブが失敗しました");
   };
 }

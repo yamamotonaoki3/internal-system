@@ -22,11 +22,11 @@ export function useRoomMessages(roomId: string) {
   useRefetchWhenVisible(queryKey);
   return useQuery({
     queryKey,
-    queryFn: async (): Promise<RoomMessage[]> => {
+    queryFn: async ({ signal }): Promise<RoomMessage[]> => {
       const current = queryClient.getQueryData<RoomMessage[]>(queryKey) ?? [];
-      if (current.length === 0) return fetchLatestMessages(roomId);
+      if (current.length === 0) return fetchLatestMessages(roomId, signal);
       const { messages } = await catchUpMessages(current, (after) =>
-        fetchMessagesAfter(roomId, after),
+        fetchMessagesAfter(roomId, after, signal),
       );
       return messages;
     },

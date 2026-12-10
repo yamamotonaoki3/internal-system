@@ -16,6 +16,33 @@ const searchFts = sqliteTable("search_fts", {
   text: text("text").notNull(),
 });
 
+export function nextRoomIndexIdsSql(roomId: string, limit: number) {
+  return sql`SELECT id FROM search_documents WHERE room_id = ${roomId}
+    ORDER BY created_at, id LIMIT ${limit}`;
+}
+
+export function roomIndexExistsSql(roomId: string) {
+  return sql`EXISTS (SELECT 1 FROM search_documents WHERE room_id = ${roomId})`;
+}
+
+export function removeIndexDocumentsStatements(
+  db: Database,
+  roomId: string,
+  ids: number[],
+  onlyWhen: SQL,
+) {
+  const matching = sql`SELECT id FROM search_documents WHERE room_id = ${roomId}
+    AND id IN (SELECT value FROM json_each(${JSON.stringify(ids)}))`;
+  return [
+    db
+      .delete(searchFts)
+      .where(sql`${searchFts.rowid} IN (${matching}) AND ${onlyWhen}`),
+    db
+      .delete(searchDocuments)
+      .where(sql`${searchDocuments.id} IN (${matching}) AND ${onlyWhen}`),
+  ] as const;
+}
+
 /** 索引の対象：未削除で、部屋のあるメッセージ */
 const indexedMessage = (messageId: SQL) =>
   sql`m.id = ${messageId} AND m.deleted_at IS NULL AND m.room_id IS NOT NULL`;

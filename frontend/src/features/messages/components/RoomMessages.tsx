@@ -32,6 +32,8 @@ type RoomMessagesProps = {
   onDeleted?: () => void;
   /** 投稿が失敗したときに、エラーのまま呼ぶ */
   onPostError?: (error: unknown) => void;
+  /** この画面で閲覧できなくなったら詳細側も閉じる */
+  onAccessDenied?: () => void;
   /** 表示している最新のメッセージの ID が変わったときに呼ぶ（既読のため）。0件・取得失敗では呼ばない */
   onLatestMessageIdChange?: (messageId: string) => void;
   /** スレッドを開く。あれば、各メッセージに「返信 n 件」のボタンを出す */
@@ -53,19 +55,25 @@ export function RoomMessages({
   onPosted,
   onDeleted,
   onPostError,
+  onAccessDenied,
   onLatestMessageIdChange,
   onOpenThread,
   publication,
 }: RoomMessagesProps) {
   const messages = useRoomMessages(roomId);
   const userId = useSignedInUserId();
-  const latestId = messages.data?.at(-1)?.id;
+  const status = isApiError(messages.error) ? messages.error.status : undefined;
+  const accessDenied = status === 404 || status === 403;
+  const latestId = accessDenied ? undefined : messages.data?.at(-1)?.id;
   // 表示している最新の ID を、外部（既読の送信）へ知らせる同期
   useEffect(() => {
     if (latestId !== undefined) onLatestMessageIdChange?.(latestId);
   }, [latestId, onLatestMessageIdChange]);
+  useEffect(() => {
+    if (accessDenied) onAccessDenied?.();
+  }, [accessDenied, onAccessDenied]);
   // 見えなくなった（非公開にされた・アーカイブされた等）。一覧も入力欄も出さない
-  if (isApiError(messages.error) && messages.error.status === 404)
+  if (status === 404 || (accessDenied && onAccessDenied !== undefined))
     return <p>{notFoundText}</p>;
   return (
     <div className="mb-6">

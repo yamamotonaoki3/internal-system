@@ -2,7 +2,7 @@
 // 管理できる人には、ヘッダーの「⋯」から名前・説明の編集とアーカイブを出す（#143）。アーカイブしたら、チャンネルの一覧へ移る。
 // 案件専用チャンネル（#148）は、案件の画面（S-17）へ置き換えて移る（?thread= は引き継ぐ）。通知・スレッドの一覧・未読のリンクなど、
 // /channels/<部屋> を作るどの入口からでも案件の画面で開くため。案件の ID は応答の値で受け取り、features/cases を参照しない。
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router";
 import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
@@ -20,14 +20,67 @@ import { useMarkRoomRead } from "../../unread";
 import type { ChannelDetail } from "../api/channel-api";
 import { describeError, isApiError } from "../describe-error";
 import { useChannelDetail } from "../hooks/useChannelDetail";
+import { useForgetDeletedChannel } from "../hooks/useForgetDeletedChannel";
 import { useJoinChannel } from "../hooks/useJoinChannel";
 import { ChannelInviteDialog } from "./ChannelInviteDialog";
 import { ChannelManageMenu } from "./ChannelManageMenu";
 
 /** アーカイブの後に移る一覧へ渡す、完了の表示の印（pages/ChannelsPage.tsx が読む） */
 export const CHANNEL_ARCHIVED_STATE = { channelArchived: true } as const;
+export const CHANNEL_ACCESS_DENIED_STATE = {
+  channelAccessDenied: true,
+} as const;
+
+export function ChannelAccessDeniedNotice() {
+  const state: unknown = useLocation().state;
+  if (
+    typeof state !== "object" ||
+    state === null ||
+    !("channelAccessDenied" in state) ||
+    state.channelAccessDenied !==
+      CHANNEL_ACCESS_DENIED_STATE.channelAccessDenied
+  )
+    return null;
+  return (
+    <Alert tone="warning" role="alert">
+      チャンネルが見つかりません
+    </Alert>
+  );
+}
 
 export function ChannelDetailView({ channelId }: { channelId: string }) {
+  return <ChannelDetailAccess key={channelId} channelId={channelId} />;
+}
+
+function ChannelDetailAccess({ channelId }: { channelId: string }) {
+  const [denied, setDenied] = useState(false);
+  const { parentMessageId } = useThreadParam();
+  const navigate = useNavigate();
+  const onAccessDenied = useCallback(() => setDenied(true), []);
+  useForgetDeletedChannel(channelId, parentMessageId, denied);
+  useEffect(() => {
+    if (denied)
+      void navigate("/channels", {
+        replace: true,
+        state: CHANNEL_ACCESS_DENIED_STATE,
+      });
+  }, [denied, navigate]);
+  if (denied) return null;
+  return (
+    <ChannelDetailContent
+      channelId={channelId}
+      onAccessDenied={onAccessDenied}
+    />
+  );
+}
+
+function ChannelDetailContent({
+  channelId,
+  onAccessDenied,
+}: {
+  channelId: string;
+  onAccessDenied: () => void;
+}) {
   const channel = useChannelDetail(channelId);
   const join = useJoinChannel();
   const session = useSession();
@@ -37,12 +90,24 @@ export function ChannelDetailView({ channelId }: { channelId: string }) {
   const thread = useThreadParam();
   const navigate = useNavigate();
   const location = useLocation();
+  const detailStatus = isApiError(channel.error)
+    ? channel.error.status
+    : undefined;
+  const detailDenial =
+    detailStatus === 404
+      ? "チャンネルが見つかりません"
+      : detailStatus === 403
+        ? describeError(channel.error)
+        : null;
+  const lostAccess = detailDenial !== null && channel.data !== undefined;
+  useEffect(() => {
+    if (lostAccess) onAccessDenied();
+  }, [lostAccess, onAccessDenied]);
 
   if (channel.isPending) return <p role="status">読み込み中です</p>;
   if (channel.isError) {
     // 非公開で未参加・アーカイブ済み・存在しないものは、区別せず 404 になる
-    if (isApiError(channel.error) && channel.error.status === 404)
-      return <p>チャンネルが見つかりません</p>;
+    if (detailDenial !== null) return lostAccess ? null : <p>{detailDenial}</p>;
     return (
       <Alert tone="error" role="alert">
         {describeError(channel.error)}
@@ -133,6 +198,7 @@ export function ChannelDetailView({ channelId }: { channelId: string }) {
               )}
               <RoomMessages
                 roomId={data.roomId}
+                onAccessDenied={onAccessDenied}
                 canPost={data.canPost}
                 joined={data.joined}
                 // 自分の投稿の編集・削除は、投稿の権限（お知らせ専用など）とは別。参加中で、読み取り専用でなければ出す

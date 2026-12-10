@@ -6,8 +6,12 @@
 // 0件で取り消されたときの原因（404・409・422）は、Service が findForBinding で読み直して分ける。
 // 未投稿の行の登録（insertPending）は、保存の時点の資格を条件にした INSERT … SELECT … WHERE にする（#148）。
 //   Service の確認の後、ファイルの受信中に資格を失った人の行を残さないため。0行の原因は Service が読み直して分ける。
-import { and, asc, eq, inArray, isNull, lt, sql } from "drizzle-orm";
-import { messageAttachments, messages } from "../../db/schema";
+import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
+import {
+  attachmentStorageOperations,
+  messageAttachments,
+  messages,
+} from "../../db/schema";
 import {
   MAX_ATTACHMENTS_PER_MESSAGE,
   MAX_ATTACHMENT_TOTAL_BYTES,
@@ -27,6 +31,12 @@ import {
   type PurgeCursor,
 } from "./attachment-delete.sql";
 import { attachmentVisible } from "./attachment-visibility.sql";
+import {
+  finishAttachmentUpload,
+  reserveAttachmentStorage,
+  stageFailedAttachmentUpload,
+  stagePendingCleanupStatements,
+} from "./attachment-storage.sql";
 import { caseRoomOpen } from "./case-room.sql";
 import {
   activeChannelMember,
@@ -75,13 +85,22 @@ export type AttachmentBinding = {
  *   返信への添付なら、親が同じ部屋のトップレベルの投稿で、削除されていない
  *   参加者限定でない公開範囲は、案件専用チャンネルだけ（Service の 422 と同じ範囲の二重の守り）
  */
-function pendingInsertable(input: PendingAttachmentInsert) {
+type AttachmentStorageInput = Pick<
+  PendingAttachmentInsert,
+  | "roomId"
+  | "threadParentId"
+  | "uploaderId"
+  | "storageKey"
+  | "publicationVisibility"
+>;
+
+function pendingInsertable(input: AttachmentStorageInput) {
   const publication = sql`(${input.publicationVisibility} = ${DEFAULT_PUBLICATION_VISIBILITY}
     OR EXISTS (SELECT 1 FROM cases pk WHERE pk.channel_id = ${input.roomId}))`;
   return sql`${roomInsertable(input)} AND ${publication}`;
 }
 
-function roomInsertable(input: PendingAttachmentInsert) {
+function roomInsertable(input: AttachmentStorageInput) {
   const context =
     input.threadParentId === null
       ? announcementPostable(
@@ -291,30 +310,79 @@ export function createAttachmentRepository(db: Database) {
       deletePurgedRow(db, attachmentId),
     markPurgeFailed: (attachmentId: string, failedAt: string) =>
       markPurgeFailed(db, attachmentId, failedAt),
-    /** 資格（pendingInsertable）を満たすときだけ1行を登録し、登録した行数（1 か 0）を返す */
-    async insertPending(input: PendingAttachmentInsert): Promise<number> {
-      // 列は名前で指定する（表に列が加わっても、値の位置がずれないように）。
-      // message_id は未投稿なので NULL、created_at は表の既定と同じ形の現在時刻
-      const result = await db.run(sql`
-        INSERT INTO message_attachments (id, room_id, thread_parent_id, message_id, uploader_id, storage_key,
-          original_name, kind, content_type, size_bytes, created_at, publication_visibility)
-        SELECT ${input.id}, ${input.roomId}, ${input.threadParentId}, NULL, ${input.uploaderId}, ${input.storageKey},
-          ${input.originalName}, ${input.kind}, ${input.contentType}, ${input.sizeBytes}, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
-          ${input.publicationVisibility}
-        WHERE ${pendingInsertable(input)}`);
-      return result.meta.changes;
+    async reserveStorage(input: AttachmentStorageInput) {
+      const row = await reserveAttachmentStorage(
+        db,
+        input,
+        pendingInsertable(input),
+      ).get();
+      return row !== undefined;
     },
-    /** 境界より前に作られた未投稿の行を消し、消した行の保存先のキーを返す（結び付いた行は条件で消さない） */
-    async deletePendingBefore(boundary: string): Promise<string[]> {
+    async stageFailedStorage(storageKey: string) {
+      const row = await stageFailedAttachmentUpload(db, storageKey).get();
+      return row !== undefined;
+    },
+    async listStorageCleanup(limit: number) {
       const rows = await db
-        .delete(messageAttachments)
+        .select({ storageKey: attachmentStorageOperations.storageKey })
+        .from(attachmentStorageOperations)
+        .where(eq(attachmentStorageOperations.state, "cleanup"))
+        .orderBy(
+          attachmentStorageOperations.createdAt,
+          attachmentStorageOperations.storageKey,
+        )
+        .limit(limit);
+      return rows.map(({ storageKey }) => storageKey);
+    },
+    async finishStorageCleanup(storageKey: string) {
+      await db
+        .delete(attachmentStorageOperations)
         .where(
           and(
-            isNull(messageAttachments.messageId),
-            lt(messageAttachments.createdAt, boundary),
+            eq(attachmentStorageOperations.storageKey, storageKey),
+            eq(attachmentStorageOperations.state, "cleanup"),
           ),
+        );
+    },
+    async delayStorageCleanup(storageKey: string) {
+      await db
+        .update(attachmentStorageOperations)
+        .set({ createdAt: sql`strftime('%Y-%m-%dT%H:%M:%fZ', 'now')` })
+        .where(
+          and(
+            eq(attachmentStorageOperations.storageKey, storageKey),
+            eq(attachmentStorageOperations.state, "cleanup"),
+          ),
+        );
+    },
+    /** 資格（pendingInsertable）を満たすときだけ1行を登録し、登録した行数（1 か 0）を返す */
+    async insertPending(input: PendingAttachmentInsert): Promise<number> {
+      // Drizzle の INSERT ... SELECT は表定義の列順を使う。
+      // 添付行への登録と保存中の記録の終了を同じバッチで行う。
+      const insert = db
+        .insert(messageAttachments)
+        .select(
+          sql`
+        SELECT ${input.id}, ${input.roomId}, ${input.threadParentId}, NULL, ${input.uploaderId}, ${input.storageKey},
+          ${input.originalName}, ${input.kind}, ${input.contentType}, ${input.sizeBytes}, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+          ${input.publicationVisibility}, NULL, NULL, NULL
+        WHERE ${pendingInsertable(input)}`,
         )
-        .returning({ storageKey: messageAttachments.storageKey });
+        .returning({ id: messageAttachments.id });
+      const [rows] = await db.batch([
+        insert,
+        finishAttachmentUpload(db, input.storageKey),
+      ]);
+      return rows.length;
+    },
+    /** 行を外すのと同じバッチで、R2 の削除に必要な部屋とキーを記録する */
+    async deletePendingBefore(
+      boundary: string,
+      limit = 100,
+    ): Promise<string[]> {
+      const [, rows] = await db.batch([
+        ...stagePendingCleanupStatements(db, boundary, limit),
+      ]);
       return rows.map((row) => row.storageKey);
     },
   };
