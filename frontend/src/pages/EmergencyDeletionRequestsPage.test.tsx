@@ -16,6 +16,7 @@ import { authKeys, type SessionInfo } from "../features/auth";
 import { ReauthProvider } from "../features/auth/ReauthProvider";
 import { useDecideEmergencyDeletion } from "../features/emergency-deletions";
 import { messageKeys, type ThreadRepliesData } from "../features/messages";
+import { observeLateEmergencyDeletionPage } from "../test/emergency-deletion-harness";
 import { message, reply } from "../test/message-handlers";
 import { server } from "../test/server";
 import {
@@ -110,33 +111,23 @@ afterEach(async () => {
 describe("#482 S-37 緊急削除の申請", () => {
   it("#482 7-2 AC-7: 絞り込みで保留中の取得を中止し、後着した申請を残さない", async () => {
     const gate = deferred();
-    const processed = deferred();
-    const abort = vi.fn();
-    const list = vi.fn(
-      async ({
-        request,
-      }: {
-        request: { url: string; signal: AbortSignal };
-      }) => {
-        const query = new URL(request.url).searchParams;
-        if (query.get("cursor") !== null) {
-          request.signal.addEventListener("abort", abort, { once: true });
-          await gate.promise;
-          const response = HttpResponse.json({
-            scope: "review",
-            items: [{ ...row, reason: "[UNIT_TEST_482] 後着の理由" }],
-            nextCursor: null,
-          });
-          processed.release();
-          return response;
-        }
+    const late = observeLateEmergencyDeletionPage(cursor);
+    const list = vi.fn(async ({ request }: { request: { url: string } }) => {
+      const query = new URL(request.url).searchParams;
+      if (query.get("cursor") !== null) {
+        await gate.promise;
         return HttpResponse.json({
           scope: "review",
-          items: query.get("status") === "pending" ? [row] : [],
-          nextCursor: query.get("status") === "pending" ? cursor : null,
+          items: [{ ...row, reason: "[UNIT_TEST_482] 後着の理由" }],
+          nextCursor: null,
         });
-      },
-    );
+      }
+      return HttpResponse.json({
+        scope: "review",
+        items: query.get("status") === "pending" ? [row] : [],
+        nextCursor: query.get("status") === "pending" ? cursor : null,
+      });
+    });
     server.use(http.get("*/api/emergency-deletion-requests", list));
     const { client, user } = open();
     try {
@@ -144,20 +135,23 @@ describe("#482 S-37 緊急削除の申請", () => {
         await screen.findByRole("button", { name: "次のページ" }),
       );
       await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+      const response = late.response();
       await user.selectOptions(
         screen.getByRole("combobox", { name: "状態" }),
         "rejected",
       );
-      await waitFor(() => expect(abort).toHaveBeenCalledOnce());
+      await waitFor(() => expect(late.abort).toHaveBeenCalledOnce());
       await screen.findByText("処理待ちの申請はありません");
       await act(async () => {
         gate.release();
-        await processed.promise;
+        const page = await response;
+        expect(page.items[0]?.reason).toBe("[UNIT_TEST_482] 後着の理由");
       });
       expect(queryFor(client, cursor)).toHaveLength(0);
       expect(screen.queryByText("[UNIT_TEST_482] 後着の理由")).toBeNull();
     } finally {
       gate.release();
+      late.restore();
     }
   });
 
@@ -360,6 +354,146 @@ describe("#482 S-37 緊急削除の申請", () => {
       }
     },
   );
+
+  it.each(["approve", "reject"] as const)(
+    "#482 AC-2: %s の確定で、開き直した一覧の却下対象と入力中の理由も捨てる",
+    async (action) => {
+      const commit = deferred();
+      const freshRead = deferred();
+      const draft = "検証用の却下理由";
+      let decided = false;
+      const list = vi.fn(async () => {
+        if (decided) await freshRead.promise;
+        return HttpResponse.json({
+          scope: "review",
+          items: decided ? [] : [row],
+          nextCursor: null,
+        });
+      });
+      const send = vi.fn(async () => {
+        await commit.promise;
+        decided = true;
+        return HttpResponse.json({
+          id: row.id,
+          status: action === "approve" ? "approved" : "rejected",
+          decidedBy: session.user.id,
+          decidedAt: createdAt,
+        });
+      });
+      server.use(
+        http.get("*/api/emergency-deletion-requests", list),
+        http.post("*/api/emergency-deletion-requests/:id/:action", send),
+      );
+      const { client, router, user } = openReauthenticated();
+      try {
+        await startDecision(action);
+        await waitFor(() => expect(send).toHaveBeenCalledOnce());
+        await act(async () => {
+          await router.navigate("/");
+        });
+        await act(async () => {
+          await router.navigate(url);
+        });
+        await user.click(
+          await screen.findByRole("button", {
+            name: /却下.*testuser_482_requester/,
+          }),
+        );
+        const dialog = screen.getByRole("dialog", { name: "却下の理由" });
+        const textbox = within(dialog).getByRole("textbox");
+        await user.type(textbox, draft);
+        const submit = within(dialog).getByRole("button", { name: "却下する" });
+        const oldKey = queryFor(client, "review")[0]?.queryKey;
+        if (oldKey === undefined)
+          throw new Error("確定前の一覧が見つかりません");
+        commit.release();
+        await waitFor(() => expect(list).toHaveBeenCalledTimes(3));
+        expect(screen.queryByText(reason)).toBeNull();
+        expect(client.getQueryState(oldKey)).toBeUndefined();
+        expect(screen.queryByRole("dialog", { name: "却下の理由" })).toBeNull();
+        expect(screen.queryByDisplayValue(draft)).toBeNull();
+        expect(screen.queryByRole("button", { name: "却下する" })).toBeNull();
+        fireEvent.click(submit);
+        freshRead.release();
+        await screen.findByText("処理待ちの申請はありません");
+        expect(send).toHaveBeenCalledOnce();
+      } finally {
+        commit.release();
+        freshRead.release();
+      }
+    },
+  );
+
+  it("#482 AC-3: 決裁権限を拒否された場合は URL を置き換え、本人用を現在地として示す", async () => {
+    server.use(
+      http.get("*/api/emergency-deletion-requests", ({ request }) => {
+        if (new URL(request.url).searchParams.get("scope") === "review")
+          return HttpResponse.json(
+            { code: "FORBIDDEN", message: "決裁できません" },
+            { status: 403 },
+          );
+        return HttpResponse.json({
+          scope: "mine",
+          items: [],
+          nextCursor: null,
+        });
+      }),
+    );
+    const { router } = open(`${url}?status=rejected&source=notification`, {
+      ...session,
+      permissions: [...session.permissions, "perm.workspace.manage"],
+    });
+    const heading = await screen.findByRole("heading", {
+      name: "自分の緊急削除の申請",
+      level: 1,
+    });
+    await screen.findByText("該当する申請はありません");
+    const params = new URLSearchParams(router.state.location.search);
+    expect(params.get("view")).toBe("mine");
+    expect(params.get("status")).toBe("rejected");
+    expect(params.get("source")).toBe("notification");
+    expect(router.state.historyAction).toBe("REPLACE");
+    expect(document.activeElement).toBe(heading);
+    const review = screen.getByRole("link", {
+      name: "緊急削除の申請",
+    });
+    const mine = screen.getByRole("link", {
+      name: "自分の緊急削除の申請",
+    });
+    expect(review.getAttribute("aria-current")).not.toBe("page");
+    expect(mine.getAttribute("aria-current")).toBe("page");
+    expect(screen.getByText(/決裁する権限がありません/)).toBeDefined();
+  });
+
+  it("#482 AC-3: 絞り込みの直後に決裁用の取得を拒否されても、本人用の URL にその状態を保つ", async () => {
+    const list = vi.fn(({ request }: { request: { url: string } }) => {
+      const params = new URL(request.url).searchParams;
+      const scope = params.get("scope");
+      if (scope === "review" && params.get("status") === "rejected")
+        return HttpResponse.json(
+          { code: "FORBIDDEN", message: "決裁できません" },
+          { status: 403 },
+        );
+      return HttpResponse.json({ scope, items: [], nextCursor: null });
+    });
+    server.use(http.get("*/api/emergency-deletion-requests", list));
+    const { router, user } = open(url);
+    await screen.findByText("処理待ちの申請はありません");
+    expect(screen.queryByText(/決裁する権限がありません/)).toBeNull();
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "状態" }),
+      "rejected",
+    );
+    await screen.findByText("該当する申請はありません");
+    const params = new URLSearchParams(router.state.location.search);
+    expect(params.get("view")).toBe("mine");
+    expect(params.get("status")).toBe("rejected");
+    const request = list.mock.lastCall?.[0].request;
+    if (request === undefined)
+      throw new Error("本人用の一覧の要求がありません");
+    expect(new URL(request.url).searchParams.get("status")).toBe("rejected");
+    expect(list).toHaveBeenCalledTimes(3);
+  });
 
   it("#482 AC-2: セッションの応答が届くまで一覧を要求しない", async () => {
     const gate = deferred();
