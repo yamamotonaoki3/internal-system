@@ -616,6 +616,173 @@ it("#431 AC-3: 返信先の部屋の問い合わせにデータがなければ�
   expect(client.getQueryState(KEYS.room)).toBe(before);
 });
 
+it("#505 レビュー2回目・2: 同じ投稿の保存の後着で新しい編集の入力と離脱確認を消さない", async () => {
+  const reads = respondToReads(null);
+  const saving = deferred();
+  let patchCount = 0;
+  server.use(
+    http.patch(`/api/messages/${PARENT.id}`, async () => {
+      patchCount += 1;
+      await saving.promise;
+      return HttpResponse.json({
+        id: PARENT.id,
+        body: EDITED,
+        editedAt: PARENT.createdAt,
+        mentions: [],
+      });
+    }),
+  );
+  const { client, user } = renderLeaveGuard(
+    <RoomMessages roomId={ROOM_ID} canPost joined canModifyOwn />,
+  );
+  act(() => {
+    client.setQueryData(authKeys.session, {
+      user: SELF,
+      permissions: [],
+      mustChangePassword: false,
+    });
+  });
+  const edit = async () => {
+    const row = (await screen.findByText(PARENT.body)).closest("li");
+    if (row === null) throw new Error("投稿の行がありません");
+    await user.click(within(row).getByRole("button", { name: "編集" }));
+    return screen.getByRole("textbox", { name: "メッセージの編集" });
+  };
+  try {
+    fireEvent.change(await edit(), { target: { value: EDITED } });
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(patchCount).toBe(1));
+    await user.click(screen.getByRole("button", { name: "キャンセル" }));
+    const editor = await edit();
+    const draft = "[UNIT_TEST_505]開き直した編集の入力";
+    fireEvent.change(editor, { target: { value: draft } });
+    const [previous] = client.getMutationCache().getAll();
+    await act(async () => {
+      saving.release();
+      await vi.waitFor(() => expect(previous?.state.status).toBe("success"));
+    });
+    expect(screen.getByDisplayValue(draft)).toBe(editor);
+    reads.room.status = 500;
+    await act(() => client.refetchQueries({ queryKey: KEYS.room }));
+    await screen.findByText(ERROR_TEXT);
+    expect(screen.getByDisplayValue(draft)).toBe(editor);
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", { name: "保存" }).disabled,
+    ).toBe(true);
+    await user.click(leaveLink());
+    await user.click(await continueEditing());
+    expect(screen.getByDisplayValue(draft)).toBe(editor);
+    expect(patchCount).toBe(1);
+  } finally {
+    saving.release();
+  }
+});
+
+it.each(["キャンセル", "元の入力に戻す", "取得の拒否"] as const)(
+  "#505 レビュー2回目・2: 編集を終えた後は欠けた投稿の行を残さない（%s）",
+  async (outcome) => {
+    const reads = respondToReads(null);
+    const { client, user } = renderLeaveGuard(
+      <RoomMessages roomId={ROOM_ID} canPost joined canModifyOwn />,
+    );
+    act(() => {
+      client.setQueryData(authKeys.session, {
+        user: SELF,
+        permissions: [],
+        mustChangePassword: false,
+      });
+    });
+    const row = (await screen.findByText(PARENT.body)).closest("li");
+    if (row === null) throw new Error("投稿の行がありません");
+    await user.click(within(row).getByRole("button", { name: "編集" }));
+    const editor = screen.getByRole("textbox", { name: "メッセージの編集" });
+    fireEvent.change(editor, { target: { value: EDITED } });
+    if (outcome === "元の入力に戻す")
+      fireEvent.change(editor, { target: { value: PARENT.body } });
+
+    const refetch = () => client.refetchQueries({ queryKey: KEYS.room });
+    reads.room.status = 500;
+    await act(refetch);
+    await screen.findByText(ERROR_TEXT);
+    expect(screen.queryByRole("log", { name: "メッセージ一覧" })).toBeNull();
+    if (outcome === "キャンセル") {
+      expect(screen.getByDisplayValue(EDITED)).toBe(editor);
+      await user.click(screen.getByRole("button", { name: "キャンセル" }));
+    } else if (outcome === "取得の拒否") {
+      expect(screen.getByDisplayValue(EDITED)).toBe(editor);
+      reads.room.status = 403;
+      await act(refetch);
+    }
+    expect(
+      screen.queryByRole("textbox", { name: "メッセージの編集" }),
+    ).toBeNull();
+    expect(screen.queryByRole("listitem")).toBeNull();
+  },
+);
+
+it.each([false, true])(
+  "#505 レビュー2回目: 部屋の最新の表示を既読へ伝え、復旧要求を重ねない（取得済みを保つ: %s）",
+  async (keepLoadedOnFailure) => {
+    const recovered = message(433);
+    const release = deferred();
+    const onLatestMessageIdChange = vi.fn<(id: string) => void>();
+    let phase: "initial" | "failure" | "recovery" = "initial";
+    const recoveryRequests: AbortSignal[] = [];
+    server.use(
+      http.get(ROOM_PATH, async ({ request }) => {
+        if (phase === "failure")
+          return apiErrorResponse(500, "TEST_ERROR", ERROR_TEXT);
+        if (phase === "recovery") {
+          recoveryRequests.push(request.signal);
+          await release.promise;
+        }
+        return HttpResponse.json({
+          items: phase === "recovery" ? [recovered] : [OTHER_POST, PARENT],
+          nextCursor: null,
+          hasMore: false,
+        });
+      }),
+    );
+    const { client, user } = renderInApp(
+      <RoomMessages
+        roomId={ROOM_ID}
+        canPost={false}
+        joined
+        keepLoadedOnFailure={keepLoadedOnFailure}
+        onLatestMessageIdChange={onLatestMessageIdChange}
+      />,
+    );
+    const refetch = () => client.refetchQueries({ queryKey: KEYS.room });
+    try {
+      await screen.findByText(OTHER_POST.body);
+      expect(onLatestMessageIdChange.mock.calls).toEqual([[OTHER_POST.id]]);
+      phase = "failure";
+      await act(refetch);
+      await screen.findByText(ERROR_TEXT);
+      expect(onLatestMessageIdChange.mock.calls).toEqual([[OTHER_POST.id]]);
+      expect(screen.queryByText(OTHER_POST.body) !== null).toBe(
+        keepLoadedOnFailure,
+      );
+
+      phase = "recovery";
+      const retry = screen.getByRole("button", { name: "もう一度読み込む" });
+      await user.click(retry);
+      await waitFor(() => expect(recoveryRequests).toHaveLength(1));
+      await user.click(retry);
+      expect(recoveryRequests.map((signal) => signal.aborted)).toEqual([false]);
+      release.release();
+      await screen.findByText(recovered.body);
+      expect(onLatestMessageIdChange.mock.calls).toEqual([
+        [OTHER_POST.id],
+        [recovered.id],
+      ]);
+      expect(recoveryRequests).toHaveLength(1);
+    } finally {
+      release.release();
+    }
+  },
+);
+
 it.each(CASES)(
   "#431 AC-3: $title は取り消し直後に次の取得が始まっても、正常なデータに反映する",
   async ({ operation, destination }) => {

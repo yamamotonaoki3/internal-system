@@ -43,36 +43,36 @@ const roomKey = ["messages", "room", ROOM_ID];
 const roomUrl = `/api/rooms/${ROOM_ID}/messages`;
 const retry = () => screen.getByRole("button", { name: "もう一度読み込む" });
 const input = () => screen.getByRole("textbox", { name: "メッセージ" });
+const channelUrl = `/api/channels/${ROOM_ID}`;
+const announcement = {
+  id: ROOM_ID,
+  roomId: ROOM_ID,
+  name: "[UNIT_TEST_505]お知らせ",
+  description: "",
+  visibility: "public",
+  departmentId: "dept505",
+  isCaseChannel: false,
+  caseId: null,
+  moderation: "owner",
+  isAnnouncement: true,
+  joined: true,
+  canPost: true,
+  readOnly: false,
+  version: 1,
+  manage: {
+    canRename: false,
+    canEditDescription: false,
+    canArchive: false,
+  },
+  memberCount: 1,
+  members: [SELF],
+};
 
 beforeEach(() => {
   respondSelf();
   respondMessages([post]);
   server.use(
-    http.get(`/api/channels/${ROOM_ID}`, () =>
-      HttpResponse.json({
-        id: ROOM_ID,
-        roomId: ROOM_ID,
-        name: "[UNIT_TEST_505]お知らせ",
-        description: "",
-        visibility: "public",
-        departmentId: "dept505",
-        isCaseChannel: false,
-        caseId: null,
-        moderation: "owner",
-        isAnnouncement: true,
-        joined: true,
-        canPost: true,
-        readOnly: false,
-        version: 1,
-        manage: {
-          canRename: false,
-          canEditDescription: false,
-          canArchive: false,
-        },
-        memberCount: 1,
-        members: [SELF],
-      }),
-    ),
+    http.get(channelUrl, () => HttpResponse.json(announcement)),
     http.put(
       "/api/rooms/:roomId/read-position",
       () => new HttpResponse(null, { status: 204 }),
@@ -318,6 +318,32 @@ it("#505 C-240-2（AC-3）: S-05 の開いた依頼と緊急削除の詳細は�
   }
 });
 
+it("#505 レビュー2回目・1: 書き込みできない部屋で一覧が失敗しても開いた依頼の詳細を保つ", async () => {
+  server.use(
+    http.get(channelUrl, () =>
+      HttpResponse.json({ ...announcement, canPost: false, readOnly: true }),
+    ),
+  );
+  const { editReason, pending } = respondOpenDetails(post);
+  const { client, user } = renderInApp(
+    <ChannelDetailView channelId={ROOM_ID} />,
+  );
+  try {
+    await user.click(
+      await screen.findByRole("button", { name: "編集が依頼されています" }),
+    );
+    const detail = await screen.findByText(editReason);
+    expect(screen.queryByRole("button", { name: "編集" })).toBeNull();
+    server.use(http.get(roomUrl, () => apiErrorResponse(500, "TEST_ERROR")));
+    await act(() => client.refetchQueries({ queryKey: roomKey, exact: true }));
+    expect(await screen.findByText(editReason)).toBe(detail);
+    expect(screen.queryByText(post.body)).toBeNull();
+    expect(screen.queryByRole("link", { name: attached })).toBeNull();
+  } finally {
+    pending.release();
+  }
+});
+
 it("#505 レビュー2: S-07 の親と返信の開いた詳細は 500 と回復をまたいで残り、404 と後着で閉じたままになる", async () => {
   const child = { ...reply(post, 2), body: "[UNIT_TEST_505]詳細を開く返信" };
   const { editReason, emergencyReason, pending, detailRequests } =
@@ -393,3 +419,148 @@ it("#505 レビュー2: S-07 の親と返信の開いた詳細は 500 と回復�
     pending.release();
   }
 });
+
+it.each(["取得", "削除", "書き込み不可"] as const)(
+  "#505 レビュー2回目・1: 回復の最新ページに無い古い返信の詳細と編集を保ち、読み足しで状態を確かめる（%s）",
+  async (outcome) => {
+    const olderAttachment = "test_505_older_reply.pdf";
+    const older = {
+      ...reply(post, 1, {
+        attachments: [
+          {
+            id: uploadedId(2),
+            name: olderAttachment,
+            kind: "document",
+            contentType: "application/pdf",
+            size: 10,
+          },
+        ],
+      }),
+      body: "[UNIT_TEST_505]古い返信",
+    };
+    const latest = { ...reply(post, 2), body: "[UNIT_TEST_505]最新の返信" };
+    const draft = "[UNIT_TEST_505]古い返信への書きかけ";
+    const { editReason, emergencyReason, detailRequests, pending } =
+      respondOpenDetails(older);
+    respondThreadReadOnly();
+    let fail = false;
+    let recovery = false;
+    const cursors: (string | null)[] = [];
+    server.use(
+      http.get(`/api/messages/${post.id}/replies`, ({ request }) => {
+        const params = new URL(request.url).searchParams;
+        const cursor = params.get("cursor");
+        cursors.push(cursor);
+        if (fail) return apiErrorResponse(500, "TEST_ERROR");
+        const oldRow =
+          recovery && outcome === "削除"
+            ? { ...older, body: null, deleted: true, attachments: [] }
+            : older;
+        return HttpResponse.json({
+          items:
+            cursor === null ? (params.has("after") ? [] : [latest]) : [oldRow],
+          nextCursor: cursor === null ? "older-505" : null,
+          hasMore: false,
+          parent: post,
+          replyBlockedReason: null,
+          joined: true,
+          roomWritable: !(recovery && outcome === "書き込み不可"),
+          caseRoom: false,
+          caseId: null,
+        });
+      }),
+    );
+    const { client, user } = renderInApp(
+      <ChannelDetailView channelId={ROOM_ID} />,
+      {
+        path: `/channels/${ROOM_ID}?thread=${post.id}`,
+      },
+    );
+    const pane = within(
+      await screen.findByRole("region", { name: "スレッド" }),
+    );
+    const more = () => pane.findByRole("button", { name: "以前の返信を表示" });
+    const threadKey = ["messages", "thread", post.id];
+    const detailQuery = ["change-request-detail", ROOM_ID, older.id];
+    const refetch = () =>
+      client.refetchQueries({ queryKey: threadKey, exact: true });
+    try {
+      await user.click(await more());
+      const row = (await pane.findByText(older.body)).closest("li");
+      if (row === null) throw new Error("以前の返信の行がありません");
+      await user.click(
+        within(row).getByRole("button", { name: "編集が依頼されています" }),
+      );
+      await user.click(
+        within(row).getByRole("button", { name: "緊急削除が申請中です" }),
+      );
+      const detail = await pane.findByText(editReason);
+      const emergency = await pane.findByText(emergencyReason);
+      const [query] = client.getQueryCache().findAll({ queryKey: detailQuery });
+      expect(query).toBeDefined();
+      await user.click(within(row).getByRole("button", { name: "編集" }));
+      const editor = pane.getByRole("textbox", { name: "メッセージの編集" });
+      fireEvent.change(editor, { target: { value: draft } });
+      fail = true;
+      await act(refetch);
+      await pane.findByText(/スレッドを読み込めませんでした/);
+      expect(pane.getByText(editReason)).toBe(detail);
+      expect(pane.getByDisplayValue(draft)).toBe(editor);
+
+      fail = false;
+      recovery = true;
+      await act(refetch);
+      await pane.findByText(latest.body);
+      expect(pane.queryByText(older.body)).toBeNull();
+      expect(pane.queryByRole("link", { name: olderAttachment })).toBeNull();
+      expect(pane.getByText(editReason)).toBe(detail);
+      expect(pane.getByText(emergencyReason)).toBe(emergency);
+      expect(client.getQueryCache().findAll({ queryKey: detailQuery })).toEqual(
+        [query],
+      );
+      if (outcome === "書き込み不可") {
+        expect(pane.queryByDisplayValue(draft)).toBeNull();
+        expect(pane.queryByRole("button", { name: "保存" })).toBeNull();
+      } else {
+        expect(pane.getByDisplayValue(draft)).toBe(editor);
+        expect(
+          pane.getByRole<HTMLButtonElement>("button", { name: "保存" })
+            .disabled,
+        ).toBe(true);
+      }
+
+      await user.click(await more());
+      if (outcome === "削除") {
+        await pane.findByText("このメッセージは削除されました");
+        expect(pane.queryByDisplayValue(draft)).toBeNull();
+        expect(pane.queryByText(editReason)).toBeNull();
+        expect(pane.queryByText(emergencyReason)).toBeNull();
+        fail = true;
+        await act(refetch);
+        await pane.findByText(/スレッドを読み込めませんでした/);
+        expect(pane.queryByRole("listitem")).toBeNull();
+      } else if (outcome === "書き込み不可") {
+        await pane.findByText(older.body);
+        expect(pane.queryByDisplayValue(draft)).toBeNull();
+        expect(pane.getByText(editReason)).toBe(detail);
+        expect(pane.getByText(emergencyReason)).toBe(emergency);
+      } else {
+        await pane.findByRole("link", { name: olderAttachment });
+        expect(pane.getByText(editReason)).toBe(detail);
+        expect(pane.getByText(emergencyReason)).toBe(emergency);
+        expect(pane.getByDisplayValue(draft)).toBe(editor);
+        expect(
+          pane.getByRole<HTMLButtonElement>("button", { name: "保存" })
+            .disabled,
+        ).toBe(false);
+      }
+      expect(cursors.filter((cursor) => cursor !== null)).toEqual([
+        "older-505",
+        "older-505",
+      ]);
+      expect(detailRequests()).toBe(1);
+    } finally {
+      pending.release();
+    }
+  },
+);
