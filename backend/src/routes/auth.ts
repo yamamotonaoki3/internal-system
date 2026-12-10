@@ -23,6 +23,7 @@ import {
   type WithAuth,
 } from "../services/auth.service";
 import { canViewAuditLogs } from "../services/audit-log.service";
+import { canDecideEmergencyDeletions } from "../services/emergency-deletion.service";
 import {
   canManageAccounts,
   canManageClients,
@@ -184,6 +185,11 @@ export function authRoutes(
         principal.userId,
         traceIdOf(c),
       );
+      const canDecideDeletion = await canDecideEmergencyDeletions(
+        c.env,
+        principal.userId,
+        traceIdOf(c),
+      );
       const canEditChannels = await canManageAnyChannel(
         c.env,
         principal.userId,
@@ -218,6 +224,7 @@ export function authRoutes(
           ...(canReview ? ["perm.case.request.approve"] : []),
           // 監査ログの閲覧（#156：全体管理者だけ。管理メニュー・画面の表示用）
           ...(canViewAudit ? ["perm.audit_log.view"] : []),
+          ...(canDecideDeletion ? ["perm.announcement.edit_delete"] : []),
           // チャンネル管理（S-39）とアーカイブ（S-38）の入口（#143-b：全体管理者か、いずれかの部署のオーナー。表示用）
           ...(canEditChannels ? ["perm.channel.edit"] : []),
           ...(canDeleteChannels ? ["perm.channel.delete"] : []),

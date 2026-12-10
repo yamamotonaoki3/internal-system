@@ -262,7 +262,7 @@ type DeleteInput = {
   traceId: string;
 };
 
-function markMessageAttachmentsDeleted(
+export function markMessageAttachmentsDeleted(
   db: Database,
   input: DeleteInput,
   allowed: SQL,
@@ -275,7 +275,7 @@ function markMessageAttachmentsDeleted(
     );
 }
 
-function removeDeletedMessageIndexes(db: Database, messageId: string) {
+export function removeDeletedMessageIndexes(db: Database, messageId: string) {
   return [
     ...removeStaleMessageIndexStatements(db, messageId),
     ...removeStaleAttachmentIndexStatements(db, messageId),

@@ -28,6 +28,7 @@
     "backend/src/db/change-request.repository.ts",
     "backend/src/db/emergency-deletion.sql.ts",
     "backend/src/db/emergency-deletion.repository.ts",
+    "backend/src/routes/emergency-deletion-requests.ts",
     "backend/src/db/global-admin-recipients.sql.ts",
     "backend/src/services/change-request.service.ts",
     "shared/announcement-rules.ts",

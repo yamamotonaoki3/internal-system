@@ -64,6 +64,8 @@ export const ACTION_LABELS: ReadonlyMap<string, string> = new Map([
   ["message_change_request.delete_requested", "お知らせの投稿の削除の依頼"],
   ["emergency_deletion_request.create", "お知らせの投稿の緊急削除の申請"],
   ["emergency_deletion_request.cancel", "お知らせの投稿の緊急削除の申請の取消"],
+  ["emergency_deletion_request.approve", "お知らせの投稿の緊急削除の承認"],
+  ["emergency_deletion_request.reject", "お知らせの投稿の緊急削除の却下"],
   ["announcement.message_delete", "お知らせの投稿の削除（全体管理者）"],
   ["attachment.delete", "添付の削除"],
   ["audit_log.view", "監査ログの閲覧"],

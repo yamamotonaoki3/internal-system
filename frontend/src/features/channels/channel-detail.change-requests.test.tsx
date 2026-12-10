@@ -201,6 +201,10 @@ it("#482 7-2 AC-7: 利用者IDの取得前は緊急削除の申請を出さな�
 });
 
 function emergencyDetailResponse() {
+  return emergencyDetailOf(SELF);
+}
+
+function emergencyDetailOf(requestedBy: { id: string; displayName: string }) {
   return HttpResponse.json({
     items: [
       {
@@ -208,7 +212,7 @@ function emergencyDetailResponse() {
         status: "pending",
         reason: emergencyReason,
         rejectReason: null,
-        requestedBy: SELF,
+        requestedBy,
         message: {
           id: parent.id,
           channelId: ROOM_ID,
@@ -234,6 +238,52 @@ const emergencyMarksResponse = () =>
     items: [{ kind: emergencyKind, messageId: parent.id }],
     nextCursor: null,
   });
+
+it.each(["本人", "他人", "空", "失敗"] as const)(
+  "#482 U-10 B: %s の詳細でも読み込み中は本人用一覧の入口を隠し、取得後は本人の申請にだけ出す",
+  async (result) => {
+    const held = gate();
+    server.use(
+      http.get(
+        `/api/rooms/${ROOM_ID}/change-request-marks`,
+        emergencyMarksResponse,
+      ),
+      http.get("/api/emergency-deletion-requests", async () => {
+        await held.done;
+        if (result === "失敗") return errorResponse(500);
+        if (result === "空")
+          return HttpResponse.json({ items: [], nextCursor: null });
+        return emergencyDetailOf(result === "本人" ? SELF : OTHER_AUTHOR);
+      }),
+    );
+    const { user } = showChannel({
+      moderation: result === "他人" ? "admin" : "owner",
+      isAnnouncement: true,
+      withThread: false,
+    });
+    try {
+      await user.click(
+        await screen.findByRole("button", { name: emergencyMark }),
+      );
+      await screen.findByText("読み込み中です");
+      expect(
+        screen.queryByRole("link", { name: "自分の申請の一覧" }),
+      ).toBeNull();
+    } finally {
+      held.release();
+    }
+    if (result === "空") await screen.findByText(/申請中の緊急削除はないか/);
+    else if (result === "失敗")
+      await screen.findByText("依頼の詳細を取得できません");
+    else await screen.findByText(emergencyReason);
+    const link = screen.queryByRole("link", { name: "自分の申請の一覧" });
+    if (result === "本人")
+      expect(link?.getAttribute("href")).toBe(
+        "/emergency-deletion-requests?view=mine",
+      );
+    else expect(link).toBeNull();
+  },
+);
 
 it.each(["競合", "応答なし"])(
   "#482 7-2 AC-7: 取消が%sなら詳細を直ちに閉じて状態を確かめる",

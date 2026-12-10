@@ -621,6 +621,10 @@
 | EP-1-23 | パス：`attachmentId`（文字列）。本文：`publicationVisibility`（`participants_only`／`public_archive`・必須） | `200`：`id`、`publicationVisibility` | `401：UNAUTHENTICATED`<br>`403：FORBIDDEN`（添付した本人でも、担当部署のオーナー・全体管理者でもない参加者）<br>`403：FORBIDDEN_ORIGIN`<br>`404：NOT_FOUND`（存在しない・見えない）<br>`409：CONFLICT`（案件の終了後、公開申請の審査中・承認済み）<br>`422：VALIDATION_ERROR`（`fields`。値が不正、案件の添付でない）<br>`429：RATE_LIMITED`【#148（148-B-2）で実装した（2026-11-20。C-195。元の記述は残す）：`200`は`{ id, publicationVisibility }`で`Cache-Control: no-store`。判定の順は 404（見えない・存在しない・未投稿の添付）→ 422（案件の添付でない。`fields: ["attachmentId"]`）→ 404（有効な参加者でない。同じ本文）→ 403（`perm.*`）→ 403（本人でも管理の資格でもない）→ 422（本文。`fields: ["publicationVisibility"]`）→ 409（案件が終了）。今と同じ値は書かずに`200`。判定の後に状態が変わって書き込めなければ、読み直して同じ判定をし、どれにも当たらなければ`409`。監査は`case.attachment.visibility.change`（対象の種類`attachment`。`detail`は`caseId`・`before`・`after`）。再認証は求めない。**公開申請の審査中・承認済みの`409`は、5-5 が未実装のため、まだ返さない**】 |
 | EP-1-24 | パス `roomId`。クエリ `limit`（1〜100、既定100）と `cursor` | 200。`{ items: [{ messageId, kind }], nextCursor }` を、種類と投稿 ID の降順で返す | 401・403・404（EP-1-01 と同じ）、409（SESSION_USER_MISMATCH）、422（不正なクエリ。カーソルの種類が edit と delete のいずれでもなければ fields: ["cursor"]） 【C-237 により追記】`emergency_deletion` を印の種類とカーソルに加える。種類は `emergency_deletion`、`edit`、`delete` の降順。申請の印に理由・申請者・申請IDは含めない。 |
 
+【C-238 により追記】EP-1-19 の決裁用は `scope=review` を指定する。会社の範囲の全体管理者だけが部屋の閲覧資格を満たす行を取得でき、決裁資格がなければ `403 FORBIDDEN`。本人用の `scope=mine` は現在の役割にかかわらず、閲覧できる部屋の本人の申請だけを返す。`messageId` と `scope` の併用は `422`（`fields: ["scope"]`）。応答には要求で有効な `scope` を指定した場合だけ同じ値を返す。省略時は c1 の応答形式と閲覧範囲を保つ。
+
+【C-238 により追記】EP-1-20 は、会社の権限、申請の存在、申請中、投稿と部屋の状態、再認証の順で確かめる。EP-1-21 は JSON の本文を先に検証し、会社の権限、申請の存在、申請中、再認証の順で確かめる。JSON オブジェクトを必須とし、空のオブジェクトと空白だけの理由は理由なしとして扱う。壊れた JSON や本文なしは `fields: []`、理由・余分な項目の検証エラーは `fields: ["reason"]`。両 API の確定と通知・監査は同じバッチで行い、回数上限は ADR-0047 で保留する。
+
 ### 5.4 この機能の入力の規則
 
 | 項目 | 適用する規則 | 使う EP |

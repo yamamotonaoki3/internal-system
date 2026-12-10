@@ -104,3 +104,23 @@ it("#482 AC-1: 記録に別形式の照合IDが混じっても緊急削除だけ
     resolvedChangeRequestIds: [requestId],
   });
 });
+
+it.each([
+  "emergency_deletion_request.approve",
+  "emergency_deletion_request.reject",
+])("#482 AC-2: %s の公開応答は申請の詳細を返さない", (action) => {
+  const detail = JSON.stringify({
+    requestId,
+    resolvedRequestIds: requestId,
+    reason: "[UNIT_TEST_482] 決裁の理由",
+  });
+  const entry = toAuditLogItem(audit(action, detail));
+  expect(entry).toMatchObject({
+    action,
+    target: { type: "message" },
+    result: "success",
+  });
+  expect(entry).not.toHaveProperty("detail");
+  expect(entry).not.toHaveProperty("reason");
+  expect(JSON.stringify(entry)).not.toContain(requestId);
+});

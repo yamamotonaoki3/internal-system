@@ -1,7 +1,7 @@
 -- #482 の固定の部屋とタグ付きの投稿、専用の利用者だけを対象にする。
 DELETE FROM emergency_deletion_requests WHERE message_id IN (SELECT id FROM messages WHERE room_id = '01JTE2E0000000000048200003' AND substr(body, 1, 14) = '[E2E_TEST]#482');
 DELETE FROM message_change_requests WHERE message_id IN (SELECT id FROM messages WHERE room_id = '01JTE2E0000000000048200003' AND substr(body, 1, 14) = '[E2E_TEST]#482');
-DELETE FROM notifications WHERE user_id IN ('01JTE2E0000000000048200004', '01JTE2E0000000000048200005', '01JTE2E0000000000048200006', '01JTE2E0000000000048200007') AND (room_id = '01JTE2E0000000000048200003' OR kind IN ('emergency_deletion.submitted', 'emergency_deletion.cancelled'));
+DELETE FROM notifications WHERE user_id IN ('01JTE2E0000000000048200004', '01JTE2E0000000000048200005', '01JTE2E0000000000048200006', '01JTE2E0000000000048200007') AND (room_id = '01JTE2E0000000000048200003' OR kind IN ('emergency_deletion.submitted', 'emergency_deletion.cancelled', 'emergency_deletion.approved', 'emergency_deletion.rejected'));
 DELETE FROM audit_logs WHERE actor_id IN (SELECT id FROM users WHERE login_id LIKE 'e2euser!_482!_%' ESCAPE '!');
 DELETE FROM read_positions WHERE room_id = '01JTE2E0000000000048200003' AND user_id IN (SELECT id FROM users WHERE login_id LIKE 'e2euser!_482!_%' ESCAPE '!');
 DELETE FROM thread_read_positions WHERE parent_message_id IN (SELECT id FROM messages WHERE room_id = '01JTE2E0000000000048200003' AND substr(body, 1, 14) = '[E2E_TEST]#482') AND user_id IN (SELECT id FROM users WHERE login_id LIKE 'e2euser!_482!_%' ESCAPE '!');

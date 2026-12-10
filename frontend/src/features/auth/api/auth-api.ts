@@ -20,6 +20,7 @@ export type SessionInfo = {
     | "perm.channel.edit"
     | "perm.channel.delete"
     | "perm.channel.folder.manage"
+    | "perm.announcement.edit_delete"
   )[];
 };
 
@@ -54,6 +55,7 @@ const sessionWithPermissionsSchema = sessionInfoSchema.extend({
       "perm.channel.edit",
       "perm.channel.delete",
       "perm.channel.folder.manage",
+      "perm.announcement.edit_delete",
     ]),
   ),
 });

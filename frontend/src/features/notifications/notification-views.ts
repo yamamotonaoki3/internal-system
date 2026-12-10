@@ -110,11 +110,19 @@ export const NOTIFICATION_VIEWS: Readonly<
   },
   "emergency_deletion.submitted": {
     label: "お知らせの投稿に緊急削除の申請が届きました",
-    to: () => null,
+    to: () => "/emergency-deletion-requests",
   },
   "emergency_deletion.cancelled": {
     label: "緊急削除の申請が取り消されました",
-    to: () => null,
+    to: () => "/emergency-deletion-requests",
+  },
+  "emergency_deletion.approved": {
+    label: "緊急削除の申請が承認されました",
+    to: () => "/emergency-deletion-requests?view=mine&status=approved",
+  },
+  "emergency_deletion.rejected": {
+    label: "緊急削除の申請が却下されました",
+    to: () => "/emergency-deletion-requests?view=mine&status=rejected",
   },
   // 案件の終了・再開（#150）。通知の行に件名を保存しないため、固定の文にする。終了は「アーカイブ」と呼ばない
   "case.closed": {

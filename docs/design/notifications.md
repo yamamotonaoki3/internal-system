@@ -117,6 +117,10 @@
 
 `emergency_deletion.submitted` と `emergency_deletion.cancelled` は、有効な全体管理者へ操作した本人を除いて届ける。文言はそれぞれ「お知らせの投稿に緊急削除の申請が届きました」「緊急削除の申請が取り消されました」。部屋・投稿・対象のIDはすべて `null` で、`containsRoomContent` は偽。c1では固定文と既読の操作を表示する。
 
+### 緊急削除の決裁の通知（#482 c2、C-238）
+
+`emergency_deletion.approved` と `emergency_deletion.rejected` は申請者だけに届ける。部屋・投稿・対象のIDは `null` で、`containsRoomContent` は偽。決裁結果の通知は `view=mine` と `status` で本人用の一覧を開く。申請・取消は `/emergency-deletion-requests` を開く。4種類の移動先は `notification-views.ts` の固定の定義を使い、通知を既読にしてから移動する。
+
 ### お知らせの直接削除の通知（Issue #480、3-4 AC-4、C-235）
 
 `announcement.message_deleted` は投稿者本人に届ける。`target_id` が指す `announcement_deletions` の行から `archiveStatesFor` が理由を取得し、一覧と一件の既読で返す。画面は理由を添え、通知を押すとチャンネルを開く。[直接削除の設計](announcement-moderation.md)

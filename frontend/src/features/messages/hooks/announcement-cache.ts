@@ -7,6 +7,8 @@ import {
   type SessionSnapshot,
 } from "./replace-message-reactions";
 import type { ThreadRepliesData } from "./useThreadReplies";
+import { confirmChangeRequestTargetDeleted } from "./change-request-detail-store";
+import { refreshChangeRequestMarks } from "./refresh-change-request-marks";
 
 export type AnnouncementTarget = {
   messageId: string;
@@ -111,4 +113,24 @@ export function toDeletedAnnouncementMessage(
     reactions: [],
     attachments: [],
   };
+}
+
+export async function confirmAnnouncementMessageDeleted(
+  client: QueryClient,
+  target: AnnouncementTarget,
+  session: SessionSnapshot,
+): Promise<void> {
+  if (!isSameSession(client, session)) return;
+  confirmChangeRequestTargetDeleted(client, target.roomId, target.messageId);
+  if (target.parentMessageId === null)
+    await markThreadParentDeletedForSession(client, target, session);
+  else
+    await replaceMessageForSession(
+      client,
+      target,
+      session,
+      toDeletedAnnouncementMessage,
+    );
+  if (isSameSession(client, session))
+    void refreshChangeRequestMarks(client, target.roomId);
 }

@@ -46,6 +46,9 @@ export const EMERGENCY_DELETION_STATUSES = [
 export type EmergencyDeletionStatus =
   (typeof EMERGENCY_DELETION_STATUSES)[number];
 
+export const EMERGENCY_DELETION_SCOPES = ["review", "mine"] as const;
+export type EmergencyDeletionScope = (typeof EMERGENCY_DELETION_SCOPES)[number];
+
 export const emergencyDeletionBodySchema = z.strictObject({
   reason: requiredAnnouncementReasonSchema(
     "申請の理由を入力してください",

@@ -113,7 +113,9 @@ export function toAuditLogItem(row: AuditLogRow): AuditLogItem {
   // 緊急削除の監査は詳細全体を内部での照合に限る。
   const detail =
     row.action === "emergency_deletion_request.create" ||
-    row.action === "emergency_deletion_request.cancel"
+    row.action === "emergency_deletion_request.cancel" ||
+    row.action === "emergency_deletion_request.approve" ||
+    row.action === "emergency_deletion_request.reject"
       ? {}
       : parseDetail(row.detail);
   // アカウント登録の失敗は、対象の社員を示さず、エラーの分類と対象件数を出す（0-6 AC-2）

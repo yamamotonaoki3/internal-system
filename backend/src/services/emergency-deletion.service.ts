@@ -10,11 +10,16 @@ import {
   createMessageRepository,
   type MessageRepository,
 } from "../db/message.repository";
-import { createRoleAssignmentRepository } from "../db/role-assignment.repository";
+import {
+  createRoleAssignmentRepository,
+  withRoleAssignments,
+} from "../db/role-assignment.repository";
 import { AppError } from "../lib/app-error";
 import { createLogger } from "../lib/logger/logger";
 import { newUlid } from "../lib/ulid";
 import { createAppAuthorizer } from "./authorizer";
+import { purgeAttachmentsOfMessage } from "./attachment-purge";
+import { assertRecentReauth } from "./credentials.service";
 import { createMessageService, type MessageActor } from "./message.service";
 
 const permission = "perm.announcement.edit_delete";
@@ -51,12 +56,14 @@ export function createEmergencyDeletionService(
   {
     authorizer,
     now = () => new Date(),
+    purgeAttachmentsOf,
   }: {
     authorizer: Pick<
       ReturnType<typeof createAppAuthorizer>,
       "can" | "authorize"
     >;
     now?: () => Date;
+    purgeAttachmentsOf?: (messageId: string) => Promise<void>;
   },
 ) {
   async function requireCreatable(actor: MessageActor, messageId: string) {
@@ -127,6 +134,81 @@ export function createEmergencyDeletionService(
     );
   }
 
+  async function requireDecision(
+    actor: MessageActor,
+    requestId: string,
+    decision: "approve" | "reject",
+  ) {
+    await authorizer.authorize(actor, permission, { type: "company" });
+    const request = await repository.findForDecision(requestId);
+    if (request === null)
+      throw new AppError("NOT_FOUND", "申請が見つかりません");
+    if (request.status !== "pending")
+      throw new AppError("CONFLICT", "この申請はすでに処理されています");
+    if (decision === "approve") {
+      if (request.messageDeletedAt !== null)
+        throw new AppError(
+          "CONFLICT",
+          "投稿がすでに削除されているため承認できません",
+        );
+      if (
+        request.channelPurpose !== "announcement" ||
+        request.channelArchivedAt !== null ||
+        request.departmentIsActive !== true
+      )
+        throw new AppError("CONFLICT", "このチャンネルの投稿は承認できません");
+    }
+    return request;
+  }
+
+  async function decide(
+    actor: MessageActor,
+    requestId: string,
+    operation: "approve" | "reject",
+    reason: string | null,
+  ) {
+    const { id, messageId, roomId, requestedBy } = await requireDecision(
+      actor,
+      requestId,
+      operation,
+    );
+    const decidedAt = now();
+    assertRecentReauth(actor.reauthenticatedAt ?? null, decidedAt);
+    const input = {
+      ...actor,
+      id,
+      messageId,
+      roomId,
+      requestedBy,
+      now: decidedAt.toISOString(),
+    };
+    try {
+      if (operation === "approve") await repository.approve(input);
+      else await repository.reject({ ...input, reason });
+    } catch (error) {
+      if (!(error instanceof EmergencyDeletionPreconditionError)) throw error;
+      await requireDecision(actor, requestId, operation);
+      throw stateChanged(error);
+    }
+    if (operation === "approve" && purgeAttachmentsOf !== undefined) {
+      try {
+        await purgeAttachmentsOf(messageId);
+      } catch (error) {
+        createLogger({ traceId: actor.traceId, userId: actor.userId }).error(
+          "メッセージの添付の後始末に失敗した",
+          { error },
+        );
+      }
+    }
+    return {
+      id,
+      status:
+        operation === "approve" ? ("approved" as const) : ("rejected" as const),
+      decidedBy: actor.userId,
+      decidedAt: input.now,
+    };
+  }
+
   return {
     async create(actor: MessageActor, messageId: string, reason: string) {
       const { roomId } = await requireCreatable(actor, messageId);
@@ -157,9 +239,29 @@ export function createEmergencyDeletionService(
       }
       return { id, messageId, status: "pending" as const, createdAt };
     },
-    list(actor: MessageActor, query: EmergencyDeletionListQuery) {
-      return repository.list(actor.userId, query);
+    async list(actor: MessageActor, query: EmergencyDeletionListQuery) {
+      const { reviewAllowed, ...page } = await repository.list(
+        actor.userId,
+        query,
+      );
+      if (!reviewAllowed) {
+        createLogger({ traceId: actor.traceId, userId: actor.userId }).audit(
+          "emergency_deletion_request.review",
+          "company",
+          "failure",
+          { reason: "not_global_admin" },
+        );
+        throw new AppError(
+          "FORBIDDEN",
+          "緊急削除の申請を決裁する権限がありません",
+        );
+      }
+      return query.scope === undefined ? page : { ...page, scope: query.scope };
     },
+    approve: (actor: MessageActor, requestId: string) =>
+      decide(actor, requestId, "approve", null),
+    reject: (actor: MessageActor, requestId: string, reason: string | null) =>
+      decide(actor, requestId, "reject", reason),
     async cancel(actor: MessageActor, requestId: string) {
       const { id, messageId, roomId } = await requireCancellable(
         actor,
@@ -194,16 +296,38 @@ export function withEmergencyDeletionService<T>(
 ) {
   return withDatabase(env, (db) => {
     const messages = createMessageRepository(db);
+    const logger = createLogger({
+      traceId: actor.traceId,
+      userId: actor.userId,
+    });
     const authorizer = createAppAuthorizer(createRoleAssignmentRepository(db), {
-      logger: createLogger({ traceId: actor.traceId, userId: actor.userId }),
+      logger,
     });
     return run(
       createEmergencyDeletionService(
         createEmergencyDeletionRepository(db),
         messages,
         createMessageService(messages, { authorizer }),
-        { authorizer },
+        {
+          authorizer,
+          purgeAttachmentsOf: (messageId) =>
+            purgeAttachmentsOfMessage(env, messageId, logger),
+        },
       ),
     );
   });
+}
+
+export function canDecideEmergencyDeletions(
+  env: Env,
+  userId: string,
+  traceId: string,
+) {
+  return withRoleAssignments(env, (repository) =>
+    createAppAuthorizer(repository, { logger: createLogger({ traceId }) }).can(
+      { userId },
+      permission,
+      { type: "company" },
+    ),
+  );
 }
