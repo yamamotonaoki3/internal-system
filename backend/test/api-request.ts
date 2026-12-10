@@ -32,6 +32,7 @@ export async function apiRequest(
     /** 追加の要求ヘッダー（#298：X-Expected-User-Id など） */
     headers?: Record<string, string>;
     context?: ExecutionContext;
+    bindings?: Record<string, unknown>;
     application?: typeof app;
   } = {},
 ) {
@@ -56,6 +57,7 @@ export async function apiRequest(
       LOGIN_THROTTLE_KEY: throttleKey,
       SETUP_TOKEN: newSetupToken(),
       PII_ENCRYPTION_KEY: newPiiKey(),
+      ...options.bindings,
     } as unknown as Env,
     options.context,
   );

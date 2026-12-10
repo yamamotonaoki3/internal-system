@@ -47,7 +47,7 @@ it("#498 2-6 AC-7（AC-2）: 検索の塊は日時とIDの順で索引から読�
   });
 });
 
-it("#498 2-6 AC-7（AC-2）: 返信・親・添付・スレッドの既読は索引を使い、最後の部屋の既読は表を走査する", async () => {
+it("#498 2-6 AC-7（AC-2）: 返信・親・添付・スレッドと部屋の既読は索引を使う", async () => {
   await withDatabase(env, async (db) => {
     const detail = async (statement: ReturnType<typeof sql>) =>
       (await db.all<{ detail: string }>(sql`EXPLAIN QUERY PLAN ${statement}`))
@@ -67,8 +67,10 @@ it("#498 2-6 AC-7（AC-2）: 返信・親・添付・スレッドの既読は索
         sql`DELETE FROM thread_read_positions WHERE parent_message_id = ${ROOM}`,
       ),
     ).toContain("thread_read_positions_parent_message_id_idx");
-    expect(
-      await detail(sql`DELETE FROM read_positions WHERE room_id = ${ROOM}`),
-    ).toContain("SCAN read_positions");
+    const roomReadPlan = await detail(
+      sql`DELETE FROM read_positions WHERE room_id = ${ROOM}`,
+    );
+    expect(roomReadPlan).toContain("read_positions_room_id_idx");
+    expect(roomReadPlan).not.toContain("SCAN read_positions");
   });
 });

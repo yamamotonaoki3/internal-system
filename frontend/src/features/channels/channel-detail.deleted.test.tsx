@@ -1,12 +1,13 @@
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { Route, Routes } from "react-router";
-import { expect, it } from "vitest";
+import { Profiler } from "react";
+import { Link, Route, Routes, useLocation } from "react-router";
+import { expect, it, vi } from "vitest";
 import { deferred } from "../../test/channel-admin-handlers";
 import { message } from "../../test/message-handlers";
 import { server } from "../../test/server";
 import { newClient, renderInApp, respondSelf } from "../../test/thread-harness";
-import { messageKeys } from "../messages";
+import { messageKeys, type ThreadRepliesData } from "../messages";
 import { channelKeys } from "./api/query-keys";
 import { ChannelAccessDeniedNotice, ChannelDetailView } from "./index";
 
@@ -14,115 +15,374 @@ const ROOM = "01JTESTROOM00000000000R498";
 const OTHER_ROOM = "01JTESTROOM00000000000R497";
 const NAME = "[UNIT_TEST]#498 閲覧中のチャンネル";
 const DESCRIPTION = "[UNIT_TEST]#498 閲覧中の説明";
+const MEMBER = "testuser_498_detail_member";
 const PARENT = message(1, {
   roomId: ROOM,
   body: "[UNIT_TEST]#498 閲覧中の投稿",
 });
+const REPLY = message(2, {
+  roomId: ROOM,
+  body: "[UNIT_TEST]#498 閲覧中の返信",
+  parentMessageId: PARENT.id,
+});
+const DETAIL = {
+  id: ROOM,
+  roomId: ROOM,
+  name: NAME,
+  description: DESCRIPTION,
+  visibility: "public",
+  departmentId: null,
+  isCaseChannel: false,
+  moderation: null,
+  caseId: null,
+  version: 1,
+  manage: { canRename: false, canEditDescription: false, canArchive: true },
+  readOnly: false,
+  joined: false,
+  canPost: false,
+};
 
-it("#498 2-6 AC-7（AC-2）: 普通の閲覧拒否で名前・本文・スレッドを外し、後着の応答を捨てる", async () => {
+it.each([403, 404])(
+  "#498 2-6 AC-7（AC-2）: 一覧の %s で最初の描画から名前・参加者・本文・スレッドを外す",
+  async (status) => {
+    respondSelf();
+    const threadStarted = deferred<AbortSignal>();
+    const threadResponse = deferred<Response>();
+    let canRead = true;
+    server.use(
+      http.get(`/api/channels/${ROOM}`, () =>
+        HttpResponse.json({
+          ...DETAIL,
+          joined: true,
+          memberCount: 1,
+          members: [{ id: MEMBER, displayName: MEMBER }],
+        }),
+      ),
+      http.put(
+        `/api/rooms/${ROOM}/read-position`,
+        () => new HttpResponse(null, { status: 204 }),
+      ),
+      http.get(`/api/rooms/${ROOM}/messages`, () =>
+        canRead
+          ? HttpResponse.json({ items: [PARENT], nextCursor: null })
+          : HttpResponse.json(
+              {
+                code: status === 404 ? "NOT_FOUND" : "FORBIDDEN",
+                message: "この操作はできません",
+              },
+              { status },
+            ),
+      ),
+      http.get(`/api/messages/${PARENT.id}/replies`, ({ request }) => {
+        threadStarted.release(request.signal);
+        return threadResponse.promise;
+      }),
+    );
+    const client = newClient();
+    const otherKey = messageKeys.room(OTHER_ROOM);
+    const otherMessages = [message(2, { roomId: OTHER_ROOM })];
+    client.setQueryData(otherKey, otherMessages);
+    client.setQueryData<ThreadRepliesData>(messageKeys.thread(PARENT.id), {
+      parent: { ...PARENT, body: "[UNIT_TEST]#498 取り直し前のスレッドの親" },
+      replies: [REPLY],
+      olderCursor: null,
+      replyBlockedReason: "not_joined",
+      joined: false,
+      roomWritable: false,
+      caseRoom: false,
+      caseId: null,
+    });
+    const denialCommits: boolean[] = [];
+    const pendingArchive = deferred<void>();
+    const unrelatedArchive = client
+      .getMutationCache()
+      .build(client, {
+        mutationKey: ["channels", "detail", OTHER_ROOM, "archive"],
+        mutationFn: () => pendingArchive.promise,
+      })
+      .execute(undefined);
+    const { unmount } = renderInApp(
+      <Routes>
+        <Route
+          path="/channels/:channelId"
+          element={
+            <Profiler
+              id="channel"
+              onRender={() => {
+                if (!canRead && screen.queryByText(PARENT.body) === null)
+                  denialCommits.push(
+                    screen.queryByText(NAME) !== null ||
+                      screen.queryByText(DESCRIPTION) !== null ||
+                      screen.queryByText(MEMBER) !== null ||
+                      screen.queryByText(REPLY.body) !== null ||
+                      screen.queryByRole("region", { name: "スレッド" }) !==
+                        null,
+                  );
+              }}
+            >
+              <ChannelDetailView channelId={ROOM} />
+            </Profiler>
+          }
+        />
+        <Route path="/channels" element={<ChannelAccessDeniedNotice />} />
+      </Routes>,
+      { path: `/channels/${ROOM}?thread=${PARENT.id}`, client },
+    );
+    try {
+      expect(await screen.findByText(PARENT.body)).toBeTruthy();
+      expect(screen.getByText(NAME)).toBeTruthy();
+      expect(screen.getByText(DESCRIPTION)).toBeTruthy();
+      expect(screen.getByText(MEMBER)).toBeTruthy();
+      expect(screen.getByText(REPLY.body)).toBeTruthy();
+      const pending = await threadStarted.promise;
+
+      canRead = false;
+      await act(async () => {
+        await client.refetchQueries({
+          queryKey: messageKeys.room(ROOM),
+          exact: true,
+        });
+      });
+      expect((await screen.findByRole("alert")).textContent).toBe(
+        "チャンネルが見つかりません",
+      );
+      expect(screen.getByTestId("url").textContent).toBe("/channels");
+      expect(screen.queryByText(NAME)).toBeNull();
+      expect(screen.queryByText(DESCRIPTION)).toBeNull();
+      expect(screen.queryByText(PARENT.body)).toBeNull();
+      expect(screen.queryByText(MEMBER)).toBeNull();
+      expect(screen.queryByText(REPLY.body)).toBeNull();
+      expect(screen.queryByRole("region", { name: "スレッド" })).toBeNull();
+      expect(denialCommits[0]).toBe(false);
+      expect(pending.aborted).toBe(true);
+
+      await act(async () => {
+        threadResponse.release(
+          HttpResponse.json({
+            parent: PARENT,
+            items: [],
+            nextCursor: null,
+            replyBlockedReason: "not_joined",
+            joined: false,
+            roomWritable: false,
+            caseRoom: false,
+            caseId: null,
+          }),
+        );
+      });
+      await waitFor(() => {
+        expect(client.getQueryState(channelKeys.detail(ROOM))).toBeUndefined();
+        expect(client.getQueryState(messageKeys.room(ROOM))).toBeUndefined();
+        expect(
+          client.getQueryState(messageKeys.thread(PARENT.id)),
+        ).toBeUndefined();
+      });
+      expect(screen.queryByText(PARENT.body)).toBeNull();
+      expect(client.getQueryData(otherKey)).toEqual(otherMessages);
+    } finally {
+      pendingArchive.release();
+      await unrelatedArchive;
+      threadResponse.release(new HttpResponse(null, { status: 404 }));
+      unmount();
+      client.clear();
+    }
+  },
+);
+
+function ChannelListNotice() {
+  const state: unknown = useLocation().state;
+  return (
+    <>
+      <ChannelAccessDeniedNotice />
+      {state !== null &&
+        typeof state === "object" &&
+        "channelArchived" in state &&
+        state.channelArchived === true && (
+          <p role="status">アーカイブしました</p>
+        )}
+    </>
+  );
+}
+
+it.each(["一覧で完了を知らせる", "別の画面に移った利用者を戻さない"])(
+  "#498 2-6 AC-7（レビュー4）: 自分のアーカイブ後の取り直し中に404が届いたら%s",
+  async (outcome) => {
+    respondSelf();
+    let archived = false;
+    server.use(
+      http.get(`/api/channels/${ROOM}`, () => HttpResponse.json(DETAIL)),
+      http.get(`/api/rooms/${ROOM}/messages`, () =>
+        archived
+          ? HttpResponse.json(
+              { code: "NOT_FOUND", message: "見つかりません" },
+              { status: 404 },
+            )
+          : HttpResponse.json({ items: [PARENT], nextCursor: null }),
+      ),
+      http.post(`/api/channels/${ROOM}/delete`, () => {
+        archived = true;
+        return HttpResponse.json({
+          id: ROOM,
+          version: 2,
+          deletedAt: "2026-12-10T00:00:00.000Z",
+        });
+      }),
+    );
+    const client = newClient();
+    const refreshStarted = deferred<void>();
+    const refresh = deferred<void>();
+    const invalidate = client.invalidateQueries.bind(client);
+    const spy = vi
+      .spyOn(client, "invalidateQueries")
+      .mockImplementation(async (filters, options) => {
+        if (filters?.queryKey === channelKeys.all) {
+          refreshStarted.release();
+          await refresh.promise;
+        }
+        await invalidate(filters, options);
+      });
+    const { user, unmount } = renderInApp(
+      <>
+        <Link to="/other">別の画面</Link>
+        <Routes>
+          <Route
+            path="/channels/:channelId"
+            element={<ChannelDetailView channelId={ROOM} />}
+          />
+          <Route path="/channels" element={<ChannelListNotice />} />
+          <Route path="/other" element={<p>別の画面を表示中</p>} />
+        </Routes>
+      </>,
+      { path: `/channels/${ROOM}`, client },
+    );
+    try {
+      await screen.findByText(PARENT.body);
+      await user.click(screen.getByRole("button", { name: `${NAME}の操作` }));
+      await user.click(screen.getByRole("menuitem", { name: "アーカイブ" }));
+      const dialog = screen.getByRole("dialog", { name: /アーカイブしますか/ });
+      await user.click(
+        within(dialog).getByRole("button", { name: "アーカイブ" }),
+      );
+      await waitFor(() =>
+        expect(spy).toHaveBeenCalledWith(
+          expect.objectContaining({ queryKey: channelKeys.all }),
+        ),
+      );
+      await refreshStarted.promise;
+      expect(
+        client.isMutating({
+          mutationKey: ["channels", "detail", ROOM, "archive"],
+          exact: true,
+        }),
+      ).toBe(1);
+
+      await act(async () => {
+        await client.refetchQueries({
+          queryKey: messageKeys.room(ROOM),
+          exact: true,
+        });
+      });
+      await waitFor(() => expect(screen.queryByText(NAME)).toBeNull());
+      expect(screen.getByTestId("url").textContent).toBe(`/channels/${ROOM}`);
+      if (outcome === "別の画面に移った利用者を戻さない")
+        await user.click(screen.getByRole("link", { name: "別の画面" }));
+      await act(async () => refresh.release());
+      await waitFor(() => expect(client.isMutating()).toBe(0));
+      if (outcome === "別の画面に移った利用者を戻さない") {
+        expect(screen.getByTestId("url").textContent).toBe("/other");
+        expect(screen.queryByText("アーカイブしました")).toBeNull();
+      } else {
+        expect(await screen.findAllByText("アーカイブしました")).toHaveLength(
+          1,
+        );
+      }
+      expect(screen.queryByText("チャンネルが見つかりません")).toBeNull();
+    } finally {
+      refresh.release();
+      spy.mockRestore();
+      unmount();
+      client.clear();
+    }
+  },
+);
+
+it("#498 2-6 AC-7（レビュー10）: 詳細を初めて開いて403なら警告に案内が出る", async () => {
   respondSelf();
-  const threadStarted = deferred<AbortSignal>();
-  const threadResponse = deferred<Response>();
-  let canRead = true;
   server.use(
     http.get(`/api/channels/${ROOM}`, () =>
-      HttpResponse.json({
-        id: ROOM,
-        roomId: ROOM,
-        name: NAME,
-        description: DESCRIPTION,
-        visibility: "public",
-        departmentId: null,
-        isCaseChannel: false,
-        moderation: null,
-        caseId: null,
-        version: 1,
-        manage: {
-          canRename: false,
-          canEditDescription: false,
-          canArchive: false,
-        },
-        readOnly: false,
-        joined: false,
-        canPost: false,
-      }),
+      HttpResponse.json(
+        { code: "FORBIDDEN", message: "この操作はできません" },
+        { status: 403 },
+      ),
     ),
-    http.get(`/api/rooms/${ROOM}/messages`, () =>
-      canRead
-        ? HttpResponse.json({ items: [PARENT], nextCursor: null })
-        : HttpResponse.json(
-            { code: "NOT_FOUND", message: "チャンネルが見つかりません" },
-            { status: 404 },
-          ),
-    ),
-    http.get(`/api/messages/${PARENT.id}/replies`, ({ request }) => {
-      threadStarted.release(request.signal);
-      return threadResponse.promise;
-    }),
   );
-  const client = newClient();
-  const otherKey = messageKeys.room(OTHER_ROOM);
-  const otherMessages = [message(2, { roomId: OTHER_ROOM })];
-  client.setQueryData(otherKey, otherMessages);
-  const { unmount } = renderInApp(
-    <Routes>
-      <Route
-        path="/channels/:channelId"
-        element={<ChannelDetailView channelId={ROOM} />}
-      />
-      <Route path="/channels" element={<ChannelAccessDeniedNotice />} />
-    </Routes>,
-    { path: `/channels/${ROOM}?thread=${PARENT.id}`, client },
+  const { client, unmount } = renderInApp(
+    <ChannelDetailView channelId={ROOM} />,
   );
   try {
-    expect(await screen.findByText(PARENT.body)).toBeTruthy();
-    expect(screen.getByText(NAME)).toBeTruthy();
-    expect(screen.getByText(DESCRIPTION)).toBeTruthy();
-    const pending = await threadStarted.promise;
-
-    canRead = false;
-    await act(async () => {
-      await client.refetchQueries({
-        queryKey: messageKeys.room(ROOM),
-        exact: true,
-      });
-    });
     expect((await screen.findByRole("alert")).textContent).toBe(
-      "チャンネルが見つかりません",
+      "この操作はできません",
     );
-    expect(screen.getByTestId("url").textContent).toBe("/channels");
     expect(screen.queryByText(NAME)).toBeNull();
-    expect(screen.queryByText(DESCRIPTION)).toBeNull();
-    expect(screen.queryByText(PARENT.body)).toBeNull();
-    expect(screen.queryByRole("region", { name: "スレッド" })).toBeNull();
-    expect(pending.aborted).toBe(true);
-
-    await act(async () => {
-      threadResponse.release(
-        HttpResponse.json({
-          parent: PARENT,
-          items: [],
-          nextCursor: null,
-          replyBlockedReason: "not_joined",
-          joined: false,
-          roomWritable: false,
-          caseRoom: false,
-          caseId: null,
-        }),
-      );
-    });
-    await waitFor(() => {
-      expect(client.getQueryState(channelKeys.detail(ROOM))).toBeUndefined();
-      expect(client.getQueryState(messageKeys.room(ROOM))).toBeUndefined();
-      expect(
-        client.getQueryState(messageKeys.thread(PARENT.id)),
-      ).toBeUndefined();
-    });
-    expect(screen.queryByText(PARENT.body)).toBeNull();
-    expect(client.getQueryData(otherKey)).toEqual(otherMessages);
   } finally {
-    threadResponse.release(new HttpResponse(null, { status: 404 }));
     unmount();
     client.clear();
   }
 });
+
+it.each([403, 404, 500])(
+  "#498 2-6 AC-7（レビュー3）: 詳細を取り直した時の %s に応じて一覧への移動を決める",
+  async (status) => {
+    respondSelf();
+    let canRead = true;
+    server.use(
+      http.get(`/api/channels/${ROOM}`, () =>
+        canRead
+          ? HttpResponse.json(DETAIL)
+          : HttpResponse.json(
+              { code: "TEST_ERROR", message: "詳細を取得できません" },
+              { status },
+            ),
+      ),
+      http.get(`/api/rooms/${ROOM}/messages`, () =>
+        HttpResponse.json({ items: [PARENT], nextCursor: null }),
+      ),
+    );
+    const { client, unmount } = renderInApp(
+      <Routes>
+        <Route
+          path="/channels/:channelId"
+          element={<ChannelDetailView channelId={ROOM} />}
+        />
+        <Route path="/channels" element={<ChannelAccessDeniedNotice />} />
+      </Routes>,
+      { path: `/channels/${ROOM}` },
+    );
+    try {
+      await screen.findByText(PARENT.body);
+      canRead = false;
+      await act(async () => {
+        await client.refetchQueries({
+          queryKey: channelKeys.detail(ROOM),
+          exact: true,
+        });
+      });
+      const alert = await screen.findByRole("alert");
+      if (status === 500) {
+        expect(alert.textContent).toBe("詳細を取得できません");
+        expect(screen.getByTestId("url").textContent).toBe(`/channels/${ROOM}`);
+        expect(client.getQueryData(channelKeys.detail(ROOM))).toMatchObject({
+          name: NAME,
+        });
+      } else {
+        expect(alert.textContent).toBe("チャンネルが見つかりません");
+        expect(screen.getByTestId("url").textContent).toBe("/channels");
+        expect(client.getQueryState(channelKeys.detail(ROOM))).toBeUndefined();
+      }
+      expect(screen.queryByText(NAME)).toBeNull();
+    } finally {
+      unmount();
+      client.clear();
+    }
+  },
+);

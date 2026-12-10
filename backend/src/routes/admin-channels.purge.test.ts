@@ -5,6 +5,7 @@ import {
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { apiRequest, testApplication } from "../../test/api-request";
+import { requestEnv } from "../../test/attachment-fixtures";
 import {
   insertManagedChannel,
   manageAudits,
@@ -29,6 +30,7 @@ import {
   type ModifyUser,
 } from "../../test/message-modify-fixtures";
 import { testId } from "../../test/role-fixtures";
+import { channelPurgeJob } from "../services/channel-purge-runner";
 import { adminChannelRoutes } from "./admin-channels";
 
 const path = (roomId: string) => `/api/admin/channels/${roomId}/purge`;
@@ -70,6 +72,57 @@ const post = (
   context = createExecutionContext(),
   origin?: string,
 ) => apiRequest("POST", path(target), { token, body, context, origin });
+
+it.each([undefined, "false", "TRUE", true])(
+  "#498 2-6 AC-7（レビュー2）: 設定 %s では新しい削除の受付を閉じ、確定済みの削除を続ける",
+  async (value) => {
+    const confirmed = await insertManagedChannel("#498 受付を閉じる前に確定", {
+      departmentId,
+    });
+    roomIds.add(confirmed);
+    await markArchived(confirmed, admin.userId);
+    await markPurging(confirmed, admin.userId);
+    const bindings = { CHANNEL_PURGE_ENABLED: value };
+    const context = createExecutionContext();
+    const rejected = await apiRequest("POST", path(roomId), {
+      token: admin.token,
+      body: payload,
+      context,
+      bindings,
+    });
+    expect(rejected.status).toBe(503);
+    expect(await rejected.json()).toEqual({
+      code: "SERVICE_UNAVAILABLE",
+      message: "チャンネルの物理削除の受け付けを一時停止しています",
+    });
+    const invalidForAdmin = await apiRequest("POST", path("invalid"), {
+      token: admin.token,
+      body: {},
+      bindings,
+    });
+    expect(invalidForAdmin.status).toBe(503);
+    await waitOnExecutionContext(context);
+    expect(await purgeRecord(roomId)).toBeNull();
+    expect(await manageAudits(roomId, "channel.purge")).toEqual([]);
+    const invalid = await apiRequest("POST", path("invalid"), {
+      token: owner.token,
+      body: {},
+      bindings,
+    });
+    expect(invalid.status).toBe(403);
+    const list = await apiRequest("GET", "/api/admin/deleted-items", {
+      token: admin.token,
+      bindings,
+    });
+    expect(list.status).toBe(200);
+    expect(await list.json()).toMatchObject({
+      items: [{ id: roomId, canPurge: false, canRestore: true }],
+    });
+    await channelPurgeJob().run(requestEnv(bindings));
+    expect(await completionRecipients(confirmed)).toEqual([admin.userId]);
+    expect(await completionRecipients(roomId)).toEqual([]);
+  },
+);
 
 it("#498 2-6 AC-7（AC-1）: 一般社員と部署のオーナーへの拒否は ID や本文に依存しない", async () => {
   const logs: string[] = [];
@@ -227,6 +280,41 @@ it("#498 2-6 AC-8（AC-3）: 先に復元されていた場合は内容を消さ
   });
   expect(await purgeRecord(roomId)).toBeNull();
   expect(await manageAudits(roomId, "channel.purge")).toEqual([]);
+});
+
+it("#498 2-6 AC-8（レビュー8）: 非公開の削除中のチャンネルは範囲外の利用者には見つからない", async () => {
+  const otherDept = await insertDepartmentWithChannels("#498 範囲外の部署");
+  const outsider = await insertModifyUser(
+    "testuser_498_other_owner",
+    otherDept.id,
+    1000,
+  );
+  const employee = await insertModifyUser(
+    "testuser_498_other_employee",
+    otherDept.id,
+    1000,
+  );
+  await makeOwner(outsider.userId, otherDept.id);
+  await markPurging(roomId, admin.userId, "2099-01-01T00:00:00.000Z");
+  const before = await purgeRecord(roomId);
+  const absent = testId("MISSING");
+  for (const { token } of [outsider, employee]) {
+    for (const [method, suffix, body] of [
+      ["PATCH", "", { version: 2, name: "テスト" }],
+      ["POST", "/restore", { version: 2 }],
+      ["POST", "/delete", { version: 2 }],
+    ] as const) {
+      const [existing, missing] = await Promise.all(
+        [roomId, absent].map((id) =>
+          apiRequest(method, `/api/channels/${id}${suffix}`, { token, body }),
+        ),
+      );
+      expect(existing.status).toBe(404);
+      expect(missing.status).toBe(404);
+      expect(await existing.json()).toEqual(await missing.json());
+    }
+  }
+  expect(await purgeRecord(roomId)).toEqual(before);
 });
 
 it("#498 2-6 AC-7・AC-8（AC-1・AC-2）: 202 を返し、物理削除と通知はそれぞれ一度だけ確定する", async () => {

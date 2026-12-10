@@ -1,4 +1,5 @@
 import { env } from "cloudflare:workers";
+import { DrizzleQueryError } from "drizzle-orm";
 import { expect, it, vi } from "vitest";
 import { requestEnv } from "../../test/attachment-fixtures";
 import type { ChannelPurgeRepository } from "../db/channel-purge.repository";
@@ -118,11 +119,19 @@ it("#498 2-6 AC-7（AC-3）: 理由が特定できない競合では元のエラ
 
 it("#498 2-6 AC-8（AC-2）: 確定後の再開処理を一度だけ予約し、失敗を部屋の ID で記録する", async () => {
   const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  const storageKey = "attachments/test_498_database_private_key";
+  const body = "[UNIT_TEST]#498 ログに出さない本文";
+  const query = "SELECT id FROM message_attachments WHERE storage_key = ?";
+  const failure = new DrizzleQueryError(
+    query,
+    [storageKey, body],
+    new Error(body),
+  );
   const unavailable = new Proxy(env.DB, {
     get(target, property, receiver) {
       if (property === "prepare")
         return () => {
-          throw new Error("[UNIT_TEST]#498 D1 の失敗");
+          throw failure;
         };
       const value: unknown = Reflect.get(target, property, receiver);
       return typeof value === "function" ? value.bind(target) : value;
@@ -138,13 +147,32 @@ it("#498 2-6 AC-8（AC-2）: 確定後の再開処理を一度だけ予約し、
     expect(log.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([
       expect.objectContaining({
         body: "channel-purge：裏の削除が途中で止まった",
-        attributes: { roomId: ROOM, step: "lease", classification: "database" },
+        attributes: {
+          roomId: ROOM,
+          step: "lease",
+          classification: "database",
+          error: {
+            name: failure.name,
+            message:
+              "データベースの処理に失敗した（SQL・パラメータは出力しない）",
+          },
+        },
       }),
       expect.objectContaining({
         body: "channel-purge：確定後の処理に失敗した",
-        attributes: { roomId: ROOM },
+        attributes: {
+          roomId: ROOM,
+          error: {
+            name: "Error",
+            message: "チャンネルの削除に失敗しました (lease, database)",
+          },
+        },
       }),
     ]);
+    const output = log.mock.calls.flat().join("\n");
+    expect(output).not.toContain(storageKey);
+    expect(output).not.toContain(body);
+    expect(output).not.toContain(query);
   } finally {
     log.mockRestore();
   }

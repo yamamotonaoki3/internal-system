@@ -1796,7 +1796,11 @@ describe("API の仕様書：チャンネル管理・アーカイブの一覧（
       "404",
       "409",
       "422",
+      "503",
     ]);
+    expect(entry?.operation.responses?.["503"]).toMatchObject({
+      $ref: "#/components/responses/ServiceUnavailable",
+    });
     const request = schema("ChannelPurge");
     sameSet(request?.required, ["reason", "version"]);
     expect(resolve(request?.properties?.reason)).toMatchObject({

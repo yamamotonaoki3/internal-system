@@ -107,3 +107,87 @@ it("#498 2-6 AC-7（AC-1・AC-2）: 202 で削除行をすぐ外し、再取得�
     client.clear();
   }
 });
+
+it.each(["対象行が消える", "削除の資格だけを失う", "一覧で403になる"])(
+  "#498 2-6 AC-7（レビュー5）: %s と確認と入力を捨て、再認証を中止する",
+  async (lost) => {
+    respondChannelAdminSession();
+    const recorded = respondManageWrites({});
+    let lostAccess = false;
+    const otherPurgeable = { ...OTHER, canPurge: true };
+    respondArchivedItems(() => {
+      if (lostAccess && lost === "一覧で403になる")
+        return HttpResponse.json(
+          { code: "FORBIDDEN", message: "一覧の権限がありません" },
+          { status: 403 },
+        );
+      return {
+        items: !lostAccess
+          ? [TARGET, otherPurgeable]
+          : lost === "対象行が消える"
+            ? [otherPurgeable]
+            : [{ ...TARGET, canPurge: false }, otherPurgeable],
+        nextCursor: null,
+      };
+    });
+    const sent: unknown[] = [];
+    server.use(
+      http.post(
+        `/api/admin/channels/${TARGET.id}/purge`,
+        async ({ request }) => {
+          sent.push(await request.json());
+          return HttpResponse.json(
+            { id: TARGET.id, state: "deleting" },
+            { status: 202 },
+          );
+        },
+      ),
+    );
+    const { client, user, unmount } = renderInApp(<ArchivePage />, {
+      path: "/archive",
+      client: newClient(false),
+    });
+    try {
+      await user.click(await screen.findByRole("button", { name: actionName }));
+      const dialog = screen.getByRole("dialog", { name: title });
+      await user.type(
+        within(dialog).getByRole("textbox", { name: "理由" }),
+        "[UNIT_TEST]#498 入力中の理由",
+      );
+      await user.click(within(dialog).getByRole("button", { name: "削除" }));
+      await screen.findByRole("dialog", { name: "再認証" });
+
+      lostAccess = true;
+      await act(async () => {
+        await client.refetchQueries({ queryKey: ["channels", "archived"] });
+      });
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog", { name: title })).toBeNull();
+        expect(screen.queryByRole("dialog", { name: "再認証" })).toBeNull();
+      });
+      expect(
+        screen.queryByDisplayValue("[UNIT_TEST]#498 入力中の理由"),
+      ).toBeNull();
+      expect(screen.queryByRole("button", { name: actionName })).toBeNull();
+      if (lost === "一覧で403になる")
+        expect(screen.getByRole("alert").textContent).toContain(
+          "一覧の権限がありません",
+        );
+      else expect(screen.getByText(OTHER.name)).toBeTruthy();
+      expect(recorded.reauths).toBe(0);
+      expect(sent).toEqual([]);
+
+      lostAccess = false;
+      await act(async () => {
+        await client.refetchQueries({ queryKey: ["channels", "archived"] });
+      });
+      expect(
+        await screen.findByRole("button", { name: actionName }),
+      ).toBeTruthy();
+      expect(screen.queryByRole("dialog", { name: title })).toBeNull();
+    } finally {
+      unmount();
+      client.clear();
+    }
+  },
+);
