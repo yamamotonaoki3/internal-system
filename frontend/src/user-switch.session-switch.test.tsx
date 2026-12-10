@@ -870,6 +870,39 @@ describe("#284 AC-1（T12）: 各画面で A から B に替わる", () => {
   );
 });
 
+it("#505 C-240-2: S-35 で取得に失敗した後に利用者を切り替えても、前の利用者の親を描かない", async () => {
+  const world = respondWorld(USER_A);
+  const app = renderUserSwitchApp("/threads", { needles: [`${A_MARK}の親`] });
+  await findMainWith(`${A_MARK}の親`);
+  server.use(
+    http.get("/api/me/threads", () =>
+      world.user === USER_A
+        ? HttpResponse.json(
+            { code: "TEST_ERROR", message: "[UNIT_TEST_505]一覧取得に失敗" },
+            { status: 500 },
+          )
+        : undefined,
+    ),
+  );
+  await act(() =>
+    app.client.refetchQueries({ queryKey: ["threads", "list"], exact: true }),
+  );
+  await screen.findByText("[UNIT_TEST_505]一覧取得に失敗");
+  expect(shows(`${A_MARK}の親`)).toBe(false);
+  const gate = deferred();
+  app.watch.arm();
+  try {
+    await switchToB(app, world, "direct", gate);
+    expect(shows(`${A_MARK}の親`)).toBe(false);
+    gate.release();
+    await waitFor(() => expect(shows(`${B_MARK}の親`)).toBe(true));
+    expect(app.watch.commits()).toBeGreaterThan(0);
+    expect(app.watch.hits).toEqual([]);
+  } finally {
+    gate.release();
+  }
+});
+
 /** 通常の API を 401 にして、401 の共通の処理で /login へ移す */
 async function expireSession(app: App, world: World) {
   world.user = null;

@@ -275,18 +275,20 @@ describe("#480 お知らせの投稿の直接削除", () => {
     },
   );
 
-  it("#480: 一覧の定期取得が失敗しても削除済みに替わり、取得の復旧後も残る", async () => {
+  it("#480・#505 C-240-2: 一覧の取得に失敗している間は本文を出さず、復旧後は削除済みを出す", async () => {
     const { user, client } = showChannel();
     setupDelete();
-    const room = within(
-      await screen.findByRole("log", { name: "メッセージ一覧" }),
-    );
+    await screen.findByRole("log", { name: "メッセージ一覧" });
     const dialog = await openDelete(user);
     let recovering = false;
     server.use(
       http.get(`/api/rooms/${ROOM_ID}/messages`, () =>
         recovering
-          ? HttpResponse.json({ items: [], nextCursor: null, hasMore: false })
+          ? HttpResponse.json({
+              items: [{ ...parent, deleted: true, body: null }],
+              nextCursor: null,
+              hasMore: false,
+            })
           : apiErrorResponse(503, "UNAVAILABLE", "一覧の取得に失敗しました"),
       ),
     );
@@ -298,12 +300,14 @@ describe("#480 お知らせの投稿の直接削除", () => {
     await user.type(dialog.getByRole("textbox", { name: "理由" }), reason);
     await user.click(dialog.getByRole("button", { name: "削除する" }));
     await screen.findByText("削除しました");
-    expect(room.getByText(placeholder)).toBeTruthy();
-    expect(room.queryByText(parent.body)).toBeNull();
+    expect(screen.queryByRole("log", { name: "メッセージ一覧" })).toBeNull();
     expect(screen.getByText(warning)).toBeTruthy();
     recovering = true;
     await act(refresh);
     await waitFor(() => expect(screen.queryByText(warning)).toBeNull());
+    const room = within(
+      await screen.findByRole("log", { name: "メッセージ一覧" }),
+    );
     expect(room.getByText(placeholder)).toBeTruthy();
     expect(room.queryByText(parent.body)).toBeNull();
   });

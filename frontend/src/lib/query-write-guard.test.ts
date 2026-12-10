@@ -11,6 +11,7 @@ import {
 import type { ApiError } from "../services/api-client";
 import { deferred } from "../test/search-handlers";
 import {
+  discardDataOfFailedQuery,
   findQueryWriteBlock,
   setQueryDataUnlessBlocked,
   type QueryWriteBlock,
@@ -32,6 +33,40 @@ beforeEach(() => {
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 });
 afterEach(() => client.clear());
+
+describe("#505 C-240-2: 失敗した問い合わせのデータの消去", () => {
+  it("エラーと状態を保ったまま、取得済みのデータを捨てる", async () => {
+    client.setQueryData(KEY, INITIAL);
+    const error = apiError(500);
+    await failFetch(error);
+    const before = client.getQueryState(KEY);
+
+    expect(discardDataOfFailedQuery(client, KEY)).toBe(true);
+    expect(client.getQueryState(KEY)).toEqual({
+      ...before,
+      data: undefined,
+      dataUpdatedAt: 0,
+    });
+    expect(client.getQueryState(KEY)?.error).toBe(error);
+    expect(findQueryWriteBlock(client, KEY, ALLOW_FETCHING)).toEqual({
+      reason: "error",
+      error,
+    });
+  });
+
+  it.each(["missing", "pending", "success"] as const)(
+    "%s の問い合わせを変えない",
+    (status) => {
+      if (status === "success") client.setQueryData(KEY, INITIAL);
+      if (status === "pending")
+        client.getQueryCache().build(client, { queryKey: KEY });
+      const before = client.getQueryState(KEY);
+
+      expect(discardDataOfFailedQuery(client, KEY)).toBe(false);
+      expect(client.getQueryState(KEY)).toBe(before);
+    },
+  );
+});
 
 async function failFetch(error: unknown) {
   await expect(

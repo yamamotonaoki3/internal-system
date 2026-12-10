@@ -1,7 +1,7 @@
 // #201 AC-3・AC-4: useRoomMessages(roomId) — 2秒ごとの「最後のID以降」のポーリング。API は MSW、時間は vi の fake timers で進める。
 // 契約（実装前の仮置き）：戻り値は TanStack Query の結果。data は ID昇順のメッセージの配列。
 //   初回は最新50件（after なし）、以降は末尾のID（after）。hasMore が真の間は待たずに続けて取る。
-//   401・403・404 の失敗のあとは次の間隔で要求しない。それ以外の失敗は取得済みの一覧を残し、次の間隔で再び取る。
+//   401・403・404 の失敗のあとは次の間隔で要求しない。一時的な失敗では一覧を捨て、次の間隔で最新から取り直す。
 //   タブが非表示の間は取らず、表示に戻ったら取り直す。
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
@@ -14,17 +14,24 @@ import {
   message,
   respondMessages,
 } from "../../../test/message-handlers";
+import { deferred } from "../../../test/search-handlers";
 import { server } from "../../../test/server";
+import { messageKeys } from "../api/query-keys";
 import { useRoomMessages } from "./useRoomMessages";
 
-function setup(roomId = ROOM_ID) {
-  const client = new QueryClient({
+function setup(
+  client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
-  });
+  }),
+  options?: { keepLoadedOnFailure?: boolean },
+) {
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
-  return renderHook(() => useRoomMessages(roomId), { wrapper });
+  return {
+    ...renderHook(() => useRoomMessages(ROOM_ID, options), { wrapper }),
+    client,
+  };
 }
 
 const advance = (ms: number) =>
@@ -145,9 +152,9 @@ describe("#201 AC-4 失敗したとき", () => {
     },
   );
 
-  it("#201 AC-4: 500 のときは取得済みの一覧を残してエラーにし、次の間隔で再び取り、戻ればエラーを消す", async () => {
+  it("#505 C-240-2: 500 のときは取得済みの一覧を捨ててエラーを保ち、次の間隔で最新から取り直す", async () => {
     const state = respondMessages([message(1), message(2)]);
-    const { result } = setup();
+    const { result, client } = setup();
     await waitFor(() =>
       expect(dataIds(result.current.data)).toEqual(ids(1, 2)),
     );
@@ -166,13 +173,89 @@ describe("#201 AC-4 失敗したとき", () => {
     );
     await advance(2500);
     await waitFor(() => expect(result.current.isError).toBe(true));
-    expect(dataIds(result.current.data)).toEqual(ids(1, 2));
+    expect(result.current.data).toBeUndefined();
+    expect(client.getQueryData(messageKeys.room(ROOM_ID))).toBeUndefined();
     failing = false;
     await advance(2500);
-    await waitFor(() =>
-      expect(dataIds(result.current.data)).toEqual(ids(1, 2, 3)),
-    );
+    await waitFor(() => expect(dataIds(result.current.data)).toEqual(ids(3)));
+    expect(state.requests.at(-1)?.searchParams.has("after")).toBe(false);
     expect(result.current.isError).toBe(false);
+  });
+
+  it("#505 C-240-2（AC-3）: 案件の部屋は定期取得の 500 でも取得済みの一覧を残す", async () => {
+    respondMessages([message(1)]);
+    const { result, client } = setup(undefined, { keepLoadedOnFailure: true });
+    await waitFor(() => expect(dataIds(result.current.data)).toEqual(ids(1)));
+    server.use(
+      http.get("/api/rooms/:roomId/messages", () =>
+        apiErrorResponse(500, "INTERNAL"),
+      ),
+    );
+    await advance(2500);
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(dataIds(result.current.data)).toEqual(ids(1));
+    expect(client.getQueryData(messageKeys.room(ROOM_ID))).toEqual([
+      message(1),
+    ]);
+  });
+
+  it("#505 C-240-2: 失敗通知から直ちに取り直しても最新から始まり、取り消しと後着で旧行が戻らない", async () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const key = messageKeys.room(ROOM_ID);
+    const filter = { queryKey: key, exact: true };
+    const recovery = deferred();
+    const afters: (string | null)[] = [];
+    server.use(
+      http.get("/api/rooms/:roomId/messages", async ({ request }) => {
+        afters.push(new URL(request.url).searchParams.get("after"));
+        if (afters.length === 2) return apiErrorResponse(500, "INTERNAL");
+        const item =
+          afters.length === 1
+            ? message(1)
+            : afters.length === 3
+              ? message(2)
+              : message(3);
+        if (afters.length === 3) await recovery.promise;
+        return HttpResponse.json({
+          items: [item],
+          nextCursor: null,
+          hasMore: false,
+        });
+      }),
+    );
+    let requested = false;
+    const unsubscribe = client.getQueryCache().subscribe((event) => {
+      if (
+        requested ||
+        event.type !== "updated" ||
+        event.action.type !== "error" ||
+        event.query !== client.getQueryCache().find(filter)
+      )
+        return;
+      requested = true;
+      void client.refetchQueries(filter, { cancelRefetch: false });
+    });
+    try {
+      const { result } = setup(client);
+      await waitFor(() => expect(dataIds(result.current.data)).toEqual(ids(1)));
+      await advance(2500);
+      await waitFor(() => expect(afters).toEqual([null, ids(1)[0], null]));
+      expect(client.getQueryData(key)).toBeUndefined();
+
+      await act(() => client.cancelQueries(filter));
+      expect(client.getQueryData(key)).toBeUndefined();
+      await act(() => client.refetchQueries(filter, { cancelRefetch: false }));
+      recovery.release();
+      await advance(100);
+
+      expect(afters).toEqual([null, ids(1)[0], null, null]);
+      expect(dataIds(result.current.data)).toEqual(ids(3));
+    } finally {
+      recovery.release();
+      unsubscribe();
+    }
   });
 });
 

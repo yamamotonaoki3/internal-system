@@ -311,7 +311,8 @@ async function expectReadError(
   );
   const state = client.getQueryState(KEYS[destination]);
   expect(state).toMatchObject({ status: "error", error: { status } });
-  expect(state?.data).toBeDefined();
+  if (status === 500) expect(state?.data).toBeUndefined();
+  else expect(state?.data).toBeDefined();
   if (status === 404) expectHidden(destination);
   return state;
 }

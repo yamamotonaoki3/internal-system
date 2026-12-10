@@ -19,6 +19,7 @@ import {
 import { server } from "../../../test/server";
 import { requestAccessLossReload } from "../../access-loss";
 import { installCaseAccessLossMonitor } from "../../cases";
+import { messageKeys } from "../api/query-keys";
 import { useThreadReplies } from "./useThreadReplies";
 
 const PARENT = message(1, { replyCount: 2 });
@@ -31,7 +32,10 @@ function setup(parentId = PARENT.id) {
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
-  return renderHook(() => useThreadReplies(parentId), { wrapper });
+  return {
+    ...renderHook(() => useThreadReplies(parentId), { wrapper }),
+    client,
+  };
 }
 
 const advance = (ms: number) =>
@@ -58,6 +62,38 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it.each([null, "01JTESTCASE000000000000505"])(
+  "#505 C-240-2: 返信の 500 の後に最新から取り直す。案件の ID があれば既存の返信を保つ（%s）",
+  async (caseId) => {
+    const world = respondReplies({ parent: PARENT, replies: [rep(1)], caseId });
+    const { result, client } = setup();
+    await waitFor(() => expect(replyIds(result.current.data)).toEqual(ids(1)));
+    const key = messageKeys.thread(PARENT.id);
+    const before = client.getQueryData(key);
+    let fail = true;
+    server.use(
+      http.get("/api/messages/:messageId/replies", ({ request }) => {
+        if (!fail) return undefined;
+        world.requests.push(new URL(request.url));
+        return apiErrorResponse(500, "INTERNAL");
+      }),
+    );
+    await advance(2500);
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(client.getQueryData(key)).toBe(caseId === null ? undefined : before);
+
+    world.replies.splice(0, 1, rep(2));
+    fail = false;
+    await advance(2000);
+    await waitFor(() => expect(result.current.isError).toBe(false));
+    expect(world.requests.at(-1)?.searchParams.get("after")).toBe(
+      caseId === null ? null : rep(1).id,
+    );
+    expect(replyIds(result.current.data)).toEqual(
+      caseId === null ? ids(2) : ids(1, 2),
+    );
+  },
+);
 describe("#137 AC-1（1-4 AC-1・AC-3）返信の取得", () => {
   it("#137 AC-1（1-4 AC-3）: 初回は最新の返信（after なし）を昇順で取り、親と返信できる状態も受け取る", async () => {
     const state = respondReplies({ parent: PARENT, replies: [rep(1), rep(2)] });
