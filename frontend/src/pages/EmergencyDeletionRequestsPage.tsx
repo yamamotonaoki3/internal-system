@@ -8,7 +8,7 @@ import {
   useState,
   type MouseEvent,
 } from "react";
-import { useLocation } from "react-router";
+import { useLocation, useSearchParams } from "react-router";
 import { z } from "zod";
 import {
   EMERGENCY_DELETION_STATUSES,
@@ -34,6 +34,9 @@ import {
 } from "../features/emergency-deletions";
 
 const statusSchema = z.enum(EMERGENCY_DELETION_STATUSES);
+const reviewDeniedState = z.object({
+  emergencyDeletionReviewDenied: z.literal(true),
+});
 const lostAccess =
   "緊急削除の申請を決裁する権限がありません。自分の申請の一覧を表示します";
 const checking = "結果を確かめられませんでした。一覧を読み込み直しています";
@@ -44,12 +47,16 @@ export function EmergencyDeletionRequestsPage() {
   if (session === undefined) return <p role="status">読み込み中です</p>;
   const params = new URLSearchParams(location.search);
   const status = statusSchema.safeParse(params.get("status"));
+  const personal = params.get("view") === "mine";
   return (
     <EmergencyDeletionRequests
       key={`${session.user.id}:${location.key}`}
       userId={session.user.id}
       initialStatus={status.success ? status.data : "pending"}
-      personal={params.get("view") === "mine"}
+      personal={personal}
+      reviewDenied={
+        personal && reviewDeniedState.safeParse(location.state).success
+      }
       mayReview={canReviewEmergencyDeletions(session)}
     />
   );
@@ -59,21 +66,24 @@ function EmergencyDeletionRequests({
   userId,
   initialStatus,
   personal,
+  reviewDenied,
   mayReview,
 }: {
   userId: string;
   initialStatus: EmergencyDeletionStatus;
   personal: boolean;
+  reviewDenied: boolean;
   mayReview: boolean;
 }) {
   const client = useQueryClient();
+  const [, setSearchParams] = useSearchParams();
   const { submit, pending, abort } = useDecideEmergencyDeletion();
   const instance = useId();
   const heading = useRef<HTMLHeadingElement>(null);
   const trigger = useRef<HTMLButtonElement | null>(null);
   const focusAfterClose = useRef<HTMLButtonElement | null>(null);
   const revoked = useRef(false);
-  const [fellBack, setFellBack] = useState(false);
+  const [replacingView, setReplacingView] = useState(false);
   const [focusRequest, setFocusRequest] = useState(0);
   const [position, setPosition] = useState({
     openId: 0,
@@ -81,12 +91,14 @@ function EmergencyDeletionRequests({
     status: initialStatus,
   });
   const [loadFailed, setLoadFailed] = useState(false);
-  const [notice, setNotice] = useState<DecisionFeedback>();
+  const [notice, setNotice] = useState<DecisionFeedback | undefined>(
+    reviewDenied ? { kind: "forbidden", text: lostAccess } : undefined,
+  );
   const [rejection, setRejection] =
     useState<EmergencyDeletionDecisionTarget | null>(null);
   const [dialogNotice, setDialogNotice] = useState<string>();
   const [fieldError, setFieldError] = useState<string>();
-  const scope = mayReview && !personal && !fellBack ? "review" : "mine";
+  const scope = mayReview && !personal ? "review" : "mine";
   const pageKey = useMemo(
     () =>
       emergencyDeletionKeys.page(
@@ -107,12 +119,24 @@ function EmergencyDeletionRequests({
     };
   }, [pageKey]);
 
+  const closeRejection = useCallback(() => {
+    trigger.current = null;
+    setRejection(null);
+    setFieldError(undefined);
+    setDialogNotice(undefined);
+  }, []);
+
+  const discardPage = useCallback(() => {
+    const previous = activePageKey.current;
+    activePageKey.current = null;
+    if (previous !== null) discardEmergencyDeletionPage(client, previous);
+    closeRejection();
+  }, [client, closeRejection]);
+
   const reopen = useCallback(
     (cursor: string | null, status?: EmergencyDeletionStatus) => {
       // 決裁の送信後に操作していても、その時点の画面のページを破棄する。
-      const previous = activePageKey.current;
-      activePageKey.current = null;
-      if (previous !== null) discardEmergencyDeletionPage(client, previous);
+      discardPage();
       setPosition((current) => ({
         cursor,
         status: status ?? current.status,
@@ -120,22 +144,27 @@ function EmergencyDeletionRequests({
       }));
       setLoadFailed(false);
     },
-    [client],
+    [discardPage],
   );
 
   const fallBack = useCallback(() => {
     if (revoked.current) return;
     revoked.current = true;
     abort();
-    setRejection(null);
-    setFieldError(undefined);
-    setDialogNotice(undefined);
-    trigger.current = null;
+    discardPage();
     focusAfterClose.current = null;
-    reopen(null);
-    setFellBack(true);
-    setNotice({ kind: "forbidden", text: lostAccess });
-  }, [abort, reopen]);
+    setReplacingView(true);
+    setSearchParams(
+      (current) => {
+        const next = new URLSearchParams(current);
+        next.set("view", "mine");
+        if (position.status !== initialStatus)
+          next.set("status", position.status);
+        return next;
+      },
+      { replace: true, state: { emergencyDeletionReviewDenied: true } },
+    );
+  }, [abort, discardPage, initialStatus, position.status, setSearchParams]);
 
   useLayoutEffect(
     () => subscribeToEmergencyDeletionDecisions(client, () => reopen(null)),
@@ -158,8 +187,8 @@ function EmergencyDeletionRequests({
   }, [client, fallBack, scope, userId]);
 
   useLayoutEffect(() => {
-    if (fellBack) heading.current?.focus();
-  }, [fellBack]);
+    if (reviewDenied) heading.current?.focus();
+  }, [reviewDenied]);
 
   useLayoutEffect(() => {
     const target = focusAfterClose.current;
@@ -174,6 +203,7 @@ function EmergencyDeletionRequests({
         fallBack();
         return;
       }
+      discardPage();
       setPosition((current) =>
         current.cursor === null ? current : { ...current, cursor: null },
       );
@@ -187,7 +217,7 @@ function EmergencyDeletionRequests({
           : current,
       );
     },
-    [fallBack, scope],
+    [discardPage, fallBack, scope],
   );
 
   const onPageReady = useCallback(() => {
@@ -201,13 +231,6 @@ function EmergencyDeletionRequests({
     );
   }, []);
 
-  function closeRejection() {
-    trigger.current = null;
-    setRejection(null);
-    setFieldError(undefined);
-    setDialogNotice(undefined);
-  }
-
   function restoreFocus(target: HTMLButtonElement | null) {
     if (target?.isConnected !== true) return;
     focusAfterClose.current = target;
@@ -220,7 +243,7 @@ function EmergencyDeletionRequests({
     origin: HTMLButtonElement | null,
     reason?: string | null,
   ) {
-    if (pending || revoked.current || scope !== "review") return;
+    if (!canStartDecision()) return;
     const result = await submit(action, target, reason);
     if (revoked.current) return;
     switch (result.kind) {
@@ -239,7 +262,6 @@ function EmergencyDeletionRequests({
         else setNotice({ kind: "error", text: result.message });
         return;
       case "success":
-        closeRejection();
         setNotice({
           kind: "success",
           text: action === "approve" ? "承認しました" : "却下しました",
@@ -252,8 +274,16 @@ function EmergencyDeletionRequests({
         setNotice({ kind: "checking", text: checking });
         break;
     }
-    closeRejection();
     reopen(null);
+  }
+
+  function canStartDecision() {
+    return (
+      !pending &&
+      !revoked.current &&
+      scope === "review" &&
+      activePageKey.current === pageKey
+    );
   }
 
   function onDecide(
@@ -261,7 +291,7 @@ function EmergencyDeletionRequests({
     item: EmergencyDeletionItemData,
     event: MouseEvent<HTMLButtonElement>,
   ) {
-    if (pending || scope !== "review" || revoked.current) return;
+    if (!canStartDecision()) return;
     const target = {
       id: item.id,
       messageId: item.message.id,
@@ -274,6 +304,8 @@ function EmergencyDeletionRequests({
       setRejection(target);
     }
   }
+
+  if (replacingView) return null;
 
   return (
     <section aria-labelledby={`${instance}-heading`} className="p-4 md:p-6">
