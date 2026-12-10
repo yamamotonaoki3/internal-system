@@ -28,9 +28,8 @@ export function ArchivePage() {
     text: string;
     tone: "info" | "warning";
   } | null>(null);
-  const [waitingForFreshList, setWaitingForFreshList] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
-  const channels = useArchivedChannels();
+  const { channels, reloadFromFirstPage } = useArchivedChannels();
   const currentItems = channels.data?.pages.flatMap((page) => page.items);
   const listError = channels.error;
   const listAccessDenied =
@@ -51,18 +50,13 @@ export function ArchivePage() {
     void channels.refetch();
   }
 
-  async function refetchAfterPurgeDenial() {
-    if ((await channels.refetch()).isSuccess) setWaitingForFreshList(false);
-  }
-
   function handlePurgeDenial() {
     setPurgeTarget(null);
-    setWaitingForFreshList(true);
     setNotice({
       tone: "warning",
       text: "チャンネルを削除する権限がありません",
     });
-    void refetchAfterPurgeDenial();
+    void reloadFromFirstPage();
   }
 
   function listContent() {
@@ -73,9 +67,7 @@ export function ArchivePage() {
           <Button
             variant="secondary"
             onClick={() => {
-              if (waitingForFreshList) void refetchAfterPurgeDenial();
-              else if (channels.isFetchNextPageError)
-                void channels.fetchNextPage();
+              if (channels.isFetchNextPageError) void channels.fetchNextPage();
               else void channels.refetch();
             }}
           >
@@ -83,8 +75,7 @@ export function ArchivePage() {
           </Button>
         </Alert>
       );
-    if (waitingForFreshList || currentItems === undefined)
-      return <p role="status">読み込み中です</p>;
+    if (currentItems === undefined) return <p role="status">読み込み中です</p>;
     const items = currentItems.filter(({ id }) => !purgedIds.has(id));
     if (items.length === 0) return <p>アーカイブしたチャンネルはありません</p>;
     return (
