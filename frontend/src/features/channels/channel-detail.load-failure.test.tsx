@@ -704,3 +704,112 @@ it.each(["取得", "削除", "書き込み不可"] as const)(
     }
   },
 );
+
+it.each(["部屋", "スレッド"] as const)(
+  "#505 レビュー3回目・2と3: %s で復旧後に元の投稿が無い編集欄へ案内を出し、取得後に消す",
+  async (surface) => {
+    const thread = surface === "スレッド";
+    const parentMessageId = thread ? post.id : null;
+    const original = message(531, {
+      parentMessageId,
+      author: SELF,
+      body: "[UNIT_TEST_505]編集の元の本文",
+    });
+    const latest = message(532, {
+      parentMessageId,
+      author: OTHER_AUTHOR,
+      body: "[UNIT_TEST_505]復旧で届いた最新の本文",
+    });
+    let phase: "loaded" | "failed" | "outside" = "loaded";
+    if (thread) respondThreadReadOnly();
+    server.use(
+      http.get(
+        thread ? `/api/messages/${post.id}/replies` : roomUrl,
+        ({ request }) => {
+          if (phase === "failed") return apiErrorResponse(500, "TEST_ERROR");
+          const params = new URL(request.url).searchParams;
+          const older = params.has("cursor");
+          const items = params.has("after")
+            ? []
+            : phase === "loaded" || older
+              ? [original]
+              : [latest];
+          const page = { items, nextCursor: null, hasMore: false };
+          return HttpResponse.json(
+            thread
+              ? {
+                  ...page,
+                  nextCursor:
+                    phase === "outside" && !older ? "older-505" : null,
+                  parent: post,
+                  replyBlockedReason: null,
+                  joined: true,
+                  roomWritable: true,
+                  caseRoom: false,
+                  caseId: null,
+                }
+              : page,
+          );
+        },
+      ),
+    );
+    const { client, user } = renderInApp(
+      <ChannelDetailView channelId={ROOM_ID} />,
+      { path: `/channels/${ROOM_ID}${thread ? `?thread=${post.id}` : ""}` },
+    );
+    const area = thread
+      ? within(await screen.findByRole("region", { name: "スレッド" }))
+      : screen;
+    await area.findByText(original.body);
+    await user.click(area.getByRole("button", { name: "編集" }));
+    const editor = area.getByRole("textbox", { name: "メッセージの編集" });
+    const form = editor.closest("form");
+    if (form === null) throw new Error("編集フォームがありません");
+    const editing = within(form);
+    const save = editing.getByRole<HTMLButtonElement>("button", {
+      name: "保存",
+    });
+    const draft = "[UNIT_TEST_505]編集中の入力";
+    fireEvent.change(editor, { target: { value: draft } });
+    const refetch = () =>
+      client.refetchQueries({
+        queryKey: thread ? ["messages", "thread", post.id] : roomKey,
+        exact: true,
+      });
+    expect(editing.queryByRole("status")).toBeNull();
+    phase = "failed";
+    await act(refetch);
+    expect(editing.queryByRole("status")).toBeNull();
+
+    phase = "outside";
+    await act(refetch);
+    await area.findByText(latest.body);
+    const notice = await editing.findByRole("status");
+    expect(notice.textContent).toContain(
+      "読み込まれていないため、保存できません",
+    );
+    expect(notice.textContent).toContain("「キャンセル」を押し");
+    expect(notice.textContent).toContain(
+      `${thread ? "返信" : "投稿"}を開いて編集し直`,
+    );
+    expect(notice.textContent).not.toContain(original.body);
+    expect(notice.textContent).not.toContain(original.author.displayName);
+    expect(editing.getByDisplayValue(draft)).toBe(editor);
+    expect(save.disabled).toBe(true);
+
+    if (thread) {
+      expect(notice.textContent).toContain("「以前の返信を表示」");
+      expect(notice.textContent).toContain("読み込むと保存できます");
+      await user.click(area.getByRole("button", { name: "以前の返信を表示" }));
+    } else {
+      expect(notice.textContent).not.toContain("以前の返信を表示");
+      phase = "failed";
+      await act(refetch);
+      phase = "loaded";
+      await act(refetch);
+    }
+    await waitFor(() => expect(save.disabled).toBe(false));
+    expect(editing.getByDisplayValue(draft)).toBe(editor);
+    expect(editing.queryByRole("status")).toBeNull();
+  },
+);
