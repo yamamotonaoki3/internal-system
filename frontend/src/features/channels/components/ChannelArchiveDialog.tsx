@@ -30,6 +30,7 @@ export function ChannelArchiveDialog({
   onArchived: () => void;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const reauth = useRef<AbortController | null>(null);
   // 送る版は開いた時点のもの（背景の再取得で進んだ版で送らない）
   const [version] = useState(openedVersion);
   const archive = useArchiveChannel(channelId, onArchived);
@@ -43,6 +44,8 @@ export function ChannelArchiveDialog({
     dialog?.showModal();
     return () => dialog?.close();
   }, []);
+  // 画面が閉じたときは要求前の再認証だけを中止する。
+  useEffect(() => () => reauth.current?.abort(), []);
 
   function confirm() {
     const parsed = archiveReasonSchema.safeParse(reason);
@@ -55,11 +58,16 @@ export function ChannelArchiveDialog({
     setReasonError(undefined);
     const input =
       parsed.data == null ? { version } : { version, reason: parsed.data };
-    archive.mutate(input, {
-      onError: (error) => {
-        if (isApiError(error) && isConflictError(error)) void refetchDetail();
+    const controller = new AbortController();
+    reauth.current = controller;
+    archive.mutate(
+      { ...input, reauthSignal: controller.signal },
+      {
+        onError: (error) => {
+          if (isApiError(error) && isConflictError(error)) void refetchDetail();
+        },
       },
-    });
+    );
   }
 
   return (

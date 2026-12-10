@@ -1,5 +1,11 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect } from "react";
+import {
+  useCallback,
+  useLayoutEffect,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { isReadDenial } from "../../../lib/read-failure";
 import {
   changeRequestKeys,
   emergencyDeletionDetailKeys,
@@ -12,10 +18,35 @@ import { channelKeys } from "../api/query-keys";
 export function useForgetDeletedChannel(
   roomId: string,
   openParentId: string | null,
-  denied: boolean,
-) {
+): boolean {
   const client = useQueryClient();
-  useEffect(() => {
+  const cache = client.getQueryCache();
+  const subscribe = useCallback(
+    (notify: () => void) =>
+      cache.subscribe((event) => {
+        if (
+          event.query ===
+            cache.find({ queryKey: channelKeys.detail(roomId), exact: true }) ||
+          event.query ===
+            cache.find({ queryKey: messageKeys.room(roomId), exact: true })
+        )
+          notify();
+      }),
+    [cache, roomId],
+  );
+  const readDenied = useSyncExternalStore(subscribe, () => {
+    const detail = client.getQueryState(channelKeys.detail(roomId));
+    // 初めて開いたときのエラーは、詳細を開けない理由としてその場に出す。
+    return (
+      detail?.data !== undefined &&
+      (isReadDenial(detail.error) ||
+        isReadDenial(client.getQueryState(messageKeys.room(roomId))?.error))
+    );
+  });
+  const [denied, setDenied] = useState(false);
+  // 購読者の描画を待たずに中身を外す。キャッシュを取り除いた後も拒否は維持する。
+  if (readDenied && !denied) setDenied(true);
+  useLayoutEffect(() => {
     if (!denied) return;
     const roomKey = messageKeys.room(roomId);
     const parentIds = new Set(
@@ -43,4 +74,5 @@ export function useForgetDeletedChannel(
       client.removeQueries({ queryKey });
     }
   }, [client, denied, openParentId, roomId]);
+  return denied;
 }

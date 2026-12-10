@@ -88,9 +88,18 @@ export function useArchiveChannel(channelId: string, onArchived?: () => void) {
   const { withReauth } = useReauth();
   return useMutation({
     mutationKey: archiveChannelMutationKey(channelId),
-    mutationFn: (input: { version: number; reason?: string }) =>
-      afterReauth(withReauth, "チャンネルのアーカイブ", () =>
-        archiveChannel(channelId, input),
+    mutationFn: ({
+      reauthSignal,
+      ...input
+    }: {
+      version: number;
+      reason?: string;
+      reauthSignal?: AbortSignal;
+    }) =>
+      afterReauth(
+        (title, send) => withReauth(title, send, reauthSignal),
+        "チャンネルのアーカイブ",
+        () => archiveChannel(channelId, input),
       ),
     // アーカイブしたチャンネルの詳細は取り直さない（もう見られず 404 になる。画面は一覧へ移る）
     onSuccess: async () => {

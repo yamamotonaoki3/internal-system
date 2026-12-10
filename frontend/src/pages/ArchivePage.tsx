@@ -24,7 +24,11 @@ export function ArchivePage() {
   const [purgedIds, setPurgedIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{
+    text: string;
+    tone: "info" | "warning";
+  } | null>(null);
+  const [waitingForFreshList, setWaitingForFreshList] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const channels = useArchivedChannels();
   const currentItems = channels.data?.pages.flatMap((page) => page.items);
@@ -47,6 +51,20 @@ export function ArchivePage() {
     void channels.refetch();
   }
 
+  async function refetchAfterPurgeDenial() {
+    if ((await channels.refetch()).isSuccess) setWaitingForFreshList(false);
+  }
+
+  function handlePurgeDenial() {
+    setPurgeTarget(null);
+    setWaitingForFreshList(true);
+    setNotice({
+      tone: "warning",
+      text: "チャンネルを削除する権限がありません",
+    });
+    void refetchAfterPurgeDenial();
+  }
+
   function listContent() {
     if (channels.isError)
       return (
@@ -54,17 +72,19 @@ export function ArchivePage() {
           <p className="mb-2">{describeError(channels.error)}</p>
           <Button
             variant="secondary"
-            onClick={() =>
-              void (channels.isFetchNextPageError
-                ? channels.fetchNextPage()
-                : channels.refetch())
-            }
+            onClick={() => {
+              if (waitingForFreshList) void refetchAfterPurgeDenial();
+              else if (channels.isFetchNextPageError)
+                void channels.fetchNextPage();
+              else void channels.refetch();
+            }}
           >
             再読み込み
           </Button>
         </Alert>
       );
-    if (currentItems === undefined) return <p role="status">読み込み中です</p>;
+    if (waitingForFreshList || currentItems === undefined)
+      return <p role="status">読み込み中です</p>;
     const items = currentItems.filter(({ id }) => !purgedIds.has(id));
     if (items.length === 0) return <p>アーカイブしたチャンネルはありません</p>;
     return (
@@ -97,8 +117,11 @@ export function ArchivePage() {
     <section className="mx-auto max-w-5xl rounded-lg bg-surface p-4 md:p-6">
       <h1 className="mb-4 text-2xl font-bold">アーカイブ</h1>
       {notice !== null && (
-        <Alert tone="info" role="status">
-          {notice}
+        <Alert
+          tone={notice.tone}
+          role={notice.tone === "warning" ? "alert" : "status"}
+        >
+          {notice.text}
         </Alert>
       )}
       <h2 ref={heading} tabIndex={-1} className="mb-2 text-xl font-bold">
@@ -112,7 +135,10 @@ export function ArchivePage() {
           version={target.version}
           onClose={closeDialog}
           onRestored={() => {
-            setNotice(`チャンネル「${target.name}」を復元しました`);
+            setNotice({
+              tone: "info",
+              text: `チャンネル「${target.name}」を復元しました`,
+            });
             setTarget(null);
           }}
         />
@@ -124,6 +150,7 @@ export function ArchivePage() {
           version={purgeTarget.channel.version}
           opener={purgeTarget.opener}
           focusFallback={heading}
+          onForbidden={handlePurgeDenial}
           onClose={() => {
             setPurgeTarget(null);
             void channels.refetch();
@@ -132,9 +159,10 @@ export function ArchivePage() {
             setPurgedIds(
               (previous) => new Set([...previous, purgeTarget.channel.id]),
             );
-            setNotice(
-              `チャンネル「${purgeTarget.channel.name}」の削除を始めました。終わったら通知でお知らせします`,
-            );
+            setNotice({
+              tone: "info",
+              text: `チャンネル「${purgeTarget.channel.name}」の削除を始めました。終わったら通知でお知らせします`,
+            });
             setPurgeTarget(null);
           }}
         />

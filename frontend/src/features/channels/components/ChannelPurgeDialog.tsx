@@ -9,7 +9,7 @@ import {
 import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
 import { TextAreaField } from "../../../components/TextAreaField";
-import { describeManageError } from "../describe-error";
+import { describeManageError, isApiError } from "../describe-error";
 import { usePurgeChannel } from "../hooks/useManageChannel";
 
 const formSchema = z.object({ reason: purgeReasonSchema });
@@ -21,6 +21,7 @@ export function ChannelPurgeDialog({
   opener,
   focusFallback,
   onClose,
+  onForbidden,
   onPurged,
 }: {
   channelId: string;
@@ -29,6 +30,7 @@ export function ChannelPurgeDialog({
   opener: HTMLButtonElement;
   focusFallback: React.RefObject<HTMLHeadingElement | null>;
   onClose: () => void;
+  onForbidden: () => void;
   onPurged: () => void;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -67,8 +69,9 @@ export function ChannelPurgeDialog({
       await purge({ ...input, version }, controller.signal);
       if (!controller.signal.aborted) onPurged();
     } catch (error) {
-      if (!controller.signal.aborted)
-        setServerError(describeManageError(error));
+      if (controller.signal.aborted) return;
+      if (isApiError(error) && error.code === "FORBIDDEN") onForbidden();
+      else setServerError(describeManageError(error));
     }
   }
 

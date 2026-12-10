@@ -3,7 +3,7 @@
 // 案件専用チャンネル（#148）は、案件の画面（S-17）へ置き換えて移る（?thread= は引き継ぐ）。通知・スレッドの一覧・未読のリンクなど、
 // /channels/<部屋> を作るどの入口からでも案件の画面で開くため。案件の ID は応答の値で受け取り、features/cases を参照しない。
 import { useIsMutating } from "@tanstack/react-query";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router";
 import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
@@ -56,16 +56,15 @@ export function ChannelDetailView({ channelId }: { channelId: string }) {
 }
 
 function ChannelDetailAccess({ channelId }: { channelId: string }) {
-  const [denied, setDenied] = useState(false);
   const active = useRef(true);
   const { parentMessageId } = useThreadParam();
+  const denied = useForgetDeletedChannel(channelId, parentMessageId);
   const navigate = useNavigate();
   const archiving =
     useIsMutating({
       mutationKey: archiveChannelMutationKey(channelId),
       exact: true,
     }) > 0;
-  const onAccessDenied = useCallback(() => setDenied(true), []);
   useEffect(() => {
     active.current = true;
     return () => {
@@ -77,7 +76,6 @@ function ChannelDetailAccess({ channelId }: { channelId: string }) {
     active.current = false;
     void navigate("/channels", { state: CHANNEL_ARCHIVED_STATE });
   }
-  useForgetDeletedChannel(channelId, parentMessageId, denied);
   useEffect(() => {
     if (denied && !archiving && active.current)
       void navigate("/channels", {
@@ -86,33 +84,19 @@ function ChannelDetailAccess({ channelId }: { channelId: string }) {
       });
   }, [denied, archiving, navigate]);
   if (denied) return archiving ? null : <p>このチャンネルは表示できません</p>;
-  return (
-    <ChannelDetailQueries
-      channelId={channelId}
-      onAccessDenied={onAccessDenied}
-      onArchived={onArchived}
-    />
-  );
-}
-
-function isAccessDenied(error: unknown) {
-  return isApiError(error) && (error.status === 403 || error.status === 404);
+  return <ChannelDetailQueries channelId={channelId} onArchived={onArchived} />;
 }
 
 function ChannelDetailQueries({
   channelId,
-  onAccessDenied,
   onArchived,
 }: {
   channelId: string;
-  onAccessDenied: () => void;
   onArchived: () => void;
 }) {
   const channel = useChannelDetail(channelId);
   const location = useLocation();
 
-  if (channel.data !== undefined && isAccessDenied(channel.error))
-    return <ReportChannelDenial onAccessDenied={onAccessDenied} />;
   if (channel.isPending) return <p role="status">読み込み中です</p>;
   if (channel.isError) {
     // 非公開で未参加・アーカイブ済み・存在しないものは、区別せず 404 になる
@@ -128,37 +112,17 @@ function ChannelDetailQueries({
   const data = channel.data;
   if (data.caseId !== null)
     return <Navigate replace to={`/cases/${data.caseId}${location.search}`} />;
-  return (
-    <ChannelRoomQueries
-      data={data}
-      onArchived={onArchived}
-      onAccessDenied={onAccessDenied}
-    />
-  );
-}
-
-function ReportChannelDenial({
-  onAccessDenied,
-}: {
-  onAccessDenied: () => void;
-}) {
-  useEffect(onAccessDenied, [onAccessDenied]);
-  return null;
+  return <ChannelRoomQueries data={data} onArchived={onArchived} />;
 }
 
 function ChannelRoomQueries({
   data,
   onArchived,
-  onAccessDenied,
 }: {
   data: ChannelDetail;
   onArchived: () => void;
-  onAccessDenied: () => void;
 }) {
   const roomRead = useRoomRead(data.roomId);
-  // 一覧の拒否を受けた描画から、別の取得で得た詳細・参加者・スレッドも外す。
-  if (isAccessDenied(roomRead.messages.error))
-    return <ReportChannelDenial onAccessDenied={onAccessDenied} />;
   return (
     <ChannelDetailContent
       data={data}
