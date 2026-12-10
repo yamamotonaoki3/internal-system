@@ -12,6 +12,7 @@ import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { dmDetail } from "../../test/dm-handlers";
 import { message, respondMessages } from "../../test/message-handlers";
+import { deferred } from "../../test/search-handlers";
 import { server } from "../../test/server";
 import { DmView } from "./components/DmView";
 
@@ -33,11 +34,21 @@ async function advance(ms: number) {
 
 function showDm(initialStatus = 200) {
   const detail = dmDetail(1);
-  const state = { status: initialStatus, requests: 0 };
+  const state: {
+    status: number;
+    requests: number;
+    pause?: { started: () => void; released: Promise<void> };
+  } = {
+    status: initialStatus,
+    requests: 0,
+  };
   const messages = respondMessages([message(1, { body: "テスト用の投稿" })]);
   server.use(
-    http.get(`/api/dms/${detail.roomId}`, () => {
+    http.get(`/api/dms/${detail.roomId}`, async () => {
       state.requests += 1;
+      const pause = state.pause;
+      pause?.started();
+      await pause?.released;
       return state.status === 200
         ? HttpResponse.json(detail)
         : HttpResponse.json(
@@ -56,7 +67,7 @@ function showDm(initialStatus = 200) {
       </MemoryRouter>
     </QueryClientProvider>,
   );
-  return { detail, state, messages };
+  return { client, detail, state, messages };
 }
 
 const messageInput = () => screen.getByRole("textbox", { name: "メッセージ" });
@@ -119,4 +130,42 @@ it("#440 AC-3 T-15 DM 詳細の初回取得が 500 ならエラーだけを出�
   );
   expect(screen.queryByRole("textbox", { name: "メッセージ" })).toBeNull();
   expect(screen.queryByText(NOTICE)).toBeNull();
+});
+
+it("#505 C-240-2: S-06 の定期更新で DM 詳細だけが失敗しても、入力欄を保って詳細だけを一度取り直せる", async () => {
+  const { client, detail, state, messages } = showDm();
+  await screen.findByText("在席");
+  const input = await screen.findByRole("textbox", { name: "メッセージ" });
+  fireEvent.change(input, { target: { value: "[UNIT_TEST_505]下書き" } });
+  state.status = 500;
+  await advance(30_000);
+  const notice = await screen.findByText(NOTICE);
+  const button = screen.getByRole("button", { name: "もう一度読み込む" });
+  expect(notice.closest('[role="status"]')).not.toBeNull();
+  expect(screen.getByRole("heading", { name: /テスト相手001/ })).toBeTruthy();
+  const before = messages.requests.length;
+  const held = deferred();
+  const started = deferred();
+  try {
+    state.pause = { started: started.release, released: held.promise };
+    state.status = 200;
+    detail.partner.status = AWAY;
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(
+      client.isFetching({ queryKey: ["dms", "detail", detail.roomId] }),
+    ).toBe(1);
+    await started.promise;
+    expect(state.requests).toBe(3);
+    expect(messageInput()).toBe(input);
+    expect(input).toHaveProperty("value", "[UNIT_TEST_505]下書き");
+    expect(screen.getByText(NOTICE)).toBeTruthy();
+    held.release();
+    await screen.findByText("外出");
+    expect(screen.queryByText(NOTICE)).toBeNull();
+    expect(messages.requests).toHaveLength(before);
+    expect(state.requests).toBe(3);
+  } finally {
+    held.release();
+  }
 });

@@ -3,6 +3,7 @@
 // 返信が0件のあいだは、最新の一覧を取り直す。続きがある（hasMore）間は待たずに続けて取る。
 import { focusManager, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo } from "react";
+import { discardOnReadFailure } from "../../../lib/query-write-guard";
 import {
   fetchLatestReplies,
   fetchRepliesAfter,
@@ -31,6 +32,37 @@ export type ThreadRepliesData = {
   caseId: string | null;
 };
 
+async function fetchThreadReplies(
+  parentMessageId: string,
+  current: ThreadRepliesData | undefined,
+  signal: AbortSignal,
+): Promise<ThreadRepliesData> {
+  if (current === undefined || current.replies.length === 0) {
+    const { items, ...latest } = await fetchLatestReplies(parentMessageId, {
+      signal,
+    });
+    return { ...latest, replies: items };
+  }
+  const { messages, lastPage } = await catchUpMessages(
+    current.replies,
+    (after) => {
+      signal.throwIfAborted();
+      return fetchRepliesAfter(parentMessageId, after, { signal });
+    },
+  );
+  if (lastPage === undefined) return { ...current, replies: messages };
+  return {
+    parent: lastPage.parent,
+    replies: messages,
+    olderCursor: current.olderCursor,
+    replyBlockedReason: lastPage.replyBlockedReason,
+    joined: lastPage.joined,
+    roomWritable: lastPage.roomWritable,
+    caseRoom: lastPage.caseRoom,
+    caseId: lastPage.caseId,
+  };
+}
+
 export function useThreadReplies(parentMessageId: string) {
   const queryClient = useQueryClient();
   const queryKey = useMemo(
@@ -40,40 +72,15 @@ export function useThreadReplies(parentMessageId: string) {
   useRefetchWhenVisible(queryKey);
   const thread = useQuery({
     queryKey,
-    queryFn: async ({ signal }): Promise<ThreadRepliesData> => {
+    queryFn: ({ signal }) => {
       const current = queryClient.getQueryData<ThreadRepliesData>(queryKey);
-      if (current === undefined || current.replies.length === 0) {
-        const latest = await fetchLatestReplies(parentMessageId, { signal });
-        return {
-          parent: latest.parent,
-          replies: latest.items,
-          olderCursor: latest.olderCursor,
-          replyBlockedReason: latest.replyBlockedReason,
-          joined: latest.joined,
-          roomWritable: latest.roomWritable,
-          caseRoom: latest.caseRoom,
-          caseId: latest.caseId,
-        };
-      }
-      const { messages, lastPage } = await catchUpMessages(
-        current.replies,
-        (after) => fetchRepliesAfter(parentMessageId, after, signal),
+      return discardOnReadFailure(
+        queryClient,
+        queryKey,
+        signal,
+        () => fetchThreadReplies(parentMessageId, current, signal),
+        current?.caseId == null,
       );
-      return {
-        parent: lastPage?.parent ?? current.parent,
-        replies: messages,
-        olderCursor: current.olderCursor,
-        // 理由なし（null）も有効な値。?? で前の値に戻さない
-        replyBlockedReason:
-          lastPage === undefined
-            ? current.replyBlockedReason
-            : lastPage.replyBlockedReason,
-        joined: lastPage === undefined ? current.joined : lastPage.joined,
-        roomWritable:
-          lastPage === undefined ? current.roomWritable : lastPage.roomWritable,
-        caseRoom: lastPage === undefined ? current.caseRoom : lastPage.caseRoom,
-        caseId: lastPage === undefined ? current.caseId : lastPage.caseId,
-      };
     },
     ...messagePollingOptions,
     refetchInterval: false,

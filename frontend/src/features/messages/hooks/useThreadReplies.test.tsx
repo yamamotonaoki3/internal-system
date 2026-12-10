@@ -17,8 +17,10 @@ import {
   respondReplies,
 } from "../../../test/message-handlers";
 import { server } from "../../../test/server";
+import { deferred } from "../../../test/search-handlers";
 import { requestAccessLossReload } from "../../access-loss";
 import { installCaseAccessLossMonitor } from "../../cases";
+import { messageKeys } from "../api/query-keys";
 import { useThreadReplies } from "./useThreadReplies";
 
 const PARENT = message(1, { replyCount: 2 });
@@ -31,7 +33,10 @@ function setup(parentId = PARENT.id) {
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
-  return renderHook(() => useThreadReplies(parentId), { wrapper });
+  return {
+    ...renderHook(() => useThreadReplies(parentId), { wrapper }),
+    client,
+  };
 }
 
 const advance = (ms: number) =>
@@ -41,6 +46,58 @@ const advance = (ms: number) =>
 const replyIds = (data: { replies: { id: string }[] } | undefined): string[] =>
   (data?.replies ?? []).map((m) => m.id);
 const ids = (...numbers: number[]) => numbers.map((n) => rep(n).id);
+
+it.each([false, true])(
+  "#505 レビュー6: スレッドを閉じたら実行中の返信取得を中止し、定期取得も止める（after: %s）",
+  async (after) => {
+    const held = deferred();
+    const calls: { after: string | null; signal: AbortSignal }[] = [];
+    server.use(
+      http.get(`/api/messages/${PARENT.id}/replies`, async ({ request }) => {
+        const cursor = new URL(request.url).searchParams.get("after");
+        calls.push({ after: cursor, signal: request.signal });
+        if (cursor !== null || !after) await held.promise;
+        return HttpResponse.json({
+          parent: PARENT,
+          items: [rep(1)],
+          joined: true,
+          roomWritable: true,
+          caseId: null,
+          caseRoom: false,
+          replyBlockedReason: null,
+          nextCursor: null,
+          hasMore: false,
+        });
+      }),
+    );
+    const clearInterval = vi.spyOn(window, "clearInterval");
+    try {
+      const { result, unmount } = setup();
+      if (after) {
+        await waitFor(() => expect(result.current.isSuccess).toBe(true));
+        await advance(2000);
+      }
+      const index = after ? 1 : 0;
+      await waitFor(() => expect(calls).toHaveLength(index + 1));
+      expect(calls[index]?.after).toBe(after ? rep(1).id : null);
+      if (after) {
+        // 取得中にもう一度周期が来ても、開始済みの通信は取り消さない。
+        await advance(2000);
+        expect(calls).toHaveLength(2);
+        expect(calls[index]?.signal.aborted).toBe(false);
+      }
+      clearInterval.mockClear();
+      unmount();
+      expect(clearInterval).toHaveBeenCalled();
+      await waitFor(() => expect(calls[index]?.signal.aborted).toBe(true));
+      await advance(4000);
+      expect(calls).toHaveLength(index + 1);
+    } finally {
+      clearInterval.mockRestore();
+      held.release();
+    }
+  },
+);
 
 function setVisibility(state: "visible" | "hidden") {
   Object.defineProperty(document, "visibilityState", {
@@ -58,6 +115,38 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it.each([null, "01JTESTCASE000000000000505"])(
+  "#505 C-240-2: 返信の 500 の後に最新から取り直す。案件の ID があれば既存の返信を保つ（%s）",
+  async (caseId) => {
+    const world = respondReplies({ parent: PARENT, replies: [rep(1)], caseId });
+    const { result, client } = setup();
+    await waitFor(() => expect(replyIds(result.current.data)).toEqual(ids(1)));
+    const key = messageKeys.thread(PARENT.id);
+    const before = client.getQueryData(key);
+    let fail = true;
+    server.use(
+      http.get("/api/messages/:messageId/replies", ({ request }) => {
+        if (!fail) return undefined;
+        world.requests.push(new URL(request.url));
+        return apiErrorResponse(500, "INTERNAL");
+      }),
+    );
+    await advance(2500);
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(client.getQueryData(key)).toBe(caseId === null ? undefined : before);
+
+    world.replies.splice(0, 1, rep(2));
+    fail = false;
+    await advance(2000);
+    await waitFor(() => expect(result.current.isError).toBe(false));
+    expect(world.requests.at(-1)?.searchParams.get("after")).toBe(
+      caseId === null ? null : rep(1).id,
+    );
+    expect(replyIds(result.current.data)).toEqual(
+      caseId === null ? ids(2) : ids(1, 2),
+    );
+  },
+);
 describe("#137 AC-1（1-4 AC-1・AC-3）返信の取得", () => {
   it("#137 AC-1（1-4 AC-3）: 初回は最新の返信（after なし）を昇順で取り、親と返信できる状態も受け取る", async () => {
     const state = respondReplies({ parent: PARENT, replies: [rep(1), rep(2)] });

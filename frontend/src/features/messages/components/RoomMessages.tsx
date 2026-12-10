@@ -3,13 +3,19 @@
 // 文言・退職者の併記・投稿の通知は任意の props で差し替える（既定はチャンネルの動き。DM は features/dms から渡す）。
 import { useEffect, type ReactNode } from "react";
 import { Alert } from "../../../components/Alert";
+import { useDisplayReadError } from "../../../lib/query-write-guard";
+import {
+  isReadDenial,
+  isTransientReadFailure,
+} from "../../../lib/read-failure";
 import { useSignedInUserId } from "../../auth";
 import type { RoomMessage } from "../api/message-api";
+import { messageKeys } from "../api/query-keys";
 import { isApiError } from "../describe-error";
 import { useRoomMessages } from "../hooks/useRoomMessages";
 import type { AttachmentPublicationConfig } from "./AttachmentList";
 import { MessageComposer } from "./MessageComposer";
-import { MessageList } from "./MessageList";
+import { MessageList, useOpenMessageDetailIds } from "./MessageList";
 
 type RoomMessagesProps = {
   roomId: string;
@@ -38,11 +44,22 @@ type RoomMessagesProps = {
   onOpenThread?: (parentMessageId: string) => void;
   /** 入力欄で、添付ごとに公開範囲を選ばせる設定（案件の部屋だけが渡す） */
   publication?: AttachmentPublicationConfig;
+  keepLoadedOnFailure?: boolean;
 };
 
 export function RoomMessages(props: RoomMessagesProps) {
-  const messages = useRoomMessages(props.roomId);
-  return <RoomMessagesContent {...props} messages={messages} />;
+  const read = useRoomRead(props.roomId, props.keepLoadedOnFailure);
+  return <RoomMessagesContent {...props} read={read} />;
+}
+
+export function useRoomRead(roomId: string, keepLoadedOnFailure = false) {
+  const messages = useRoomMessages(roomId, { keepLoadedOnFailure });
+  // 失敗の確定通知と問い合わせを同じ部品で購読し、再取得中も編集の置き場を保つ。
+  const error = useDisplayReadError(messageKeys.room(roomId), messages.error);
+  const transient = isTransientReadFailure(error);
+  const hideMessages = transient && !keepLoadedOnFailure;
+  const visibleMessages = hideMessages ? undefined : messages.data;
+  return { messages, error, transient, visibleMessages };
 }
 
 export function RoomMessagesContent({
@@ -61,24 +78,35 @@ export function RoomMessagesContent({
   onLatestMessageIdChange,
   onOpenThread,
   publication,
-  messages,
-}: RoomMessagesProps & { messages: ReturnType<typeof useRoomMessages> }) {
+  read,
+}: RoomMessagesProps & { read: ReturnType<typeof useRoomRead> }) {
   const userId = useSignedInUserId();
-  const status = isApiError(messages.error) ? messages.error.status : undefined;
-  const accessDenied = status === 404 || status === 403;
-  const latestId = accessDenied ? undefined : messages.data?.at(-1)?.id;
+  const { messages, error, transient, visibleMessages } = read;
+  const latestId = isReadDenial(messages.error)
+    ? undefined
+    : visibleMessages?.at(-1)?.id;
   // 表示している最新の ID を、外部（既読の送信）へ知らせる同期
   useEffect(() => {
     if (latestId !== undefined) onLatestMessageIdChange?.(latestId);
   }, [latestId, onLatestMessageIdChange]);
+  const hiddenDetailIds = useOpenMessageDetailIds();
   // 見えなくなった（非公開にされた・アーカイブされた等）。一覧も入力欄も出さない
-  if (status === 404) return <p>{notFoundText}</p>;
+  if (isApiError(messages.error) && messages.error.status === 404)
+    return <p>{notFoundText}</p>;
   return (
     <div className="mb-6">
       <MessageList
-        messages={messages.data}
+        key={roomId}
+        messages={visibleMessages}
         isPending={messages.isPending}
-        error={messages.error}
+        error={error}
+        onRetry={
+          transient
+            ? () => void messages.refetch({ cancelRefetch: false })
+            : undefined
+        }
+        hiddenDetailIds={hiddenDetailIds}
+        preserveEdits={canModifyOwn}
         emptyText={emptyText}
         retiredAuthorIds={retiredAuthorIds}
         renderAuthorProfileActions={renderAuthorProfileActions}

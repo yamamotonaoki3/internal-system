@@ -21,7 +21,6 @@ import { PendingMarks } from "./PendingMarks";
 import { ReactionBar } from "./ReactionBar";
 
 type MessageItemProps = {
-  message: RoomMessage;
   /** 「（退職者）」を併記するか */
   retired: boolean;
   /** あれば、退職者でない投稿者の名前をプロフィールカード（S-27）を開くボタンにし、戻り値をカードに足す。なければ文字だけ（DM・案件の部屋・スレッドは今のまま） */
@@ -37,9 +36,18 @@ type MessageItemProps = {
   onPickerOpenChange?: (open: boolean) => void;
   /** 削除が成功したあとに呼ぶ（画面ごとの取り直しのため。省略できる） */
   onDeleted?: () => void;
+  onEditDirtyChange?: (session: symbol, dirty: boolean) => void;
+  editorUserId?: string;
+  /** 一時的な取得失敗で本文を出せない間も、すでに開いた編集欄を保つ */
+  preserveEdit?: boolean;
+  /** 一覧の取得は成功したが、編集中の投稿が含まれないときに案内する */
+  showMissingSourceNotice?: boolean;
   target?: boolean;
   targetRef?: Ref<HTMLLIElement>;
-};
+} & (
+  | { message: RoomMessage; detailMessageId?: never }
+  | { message?: undefined; detailMessageId: string }
+);
 
 function MessageAuthor({
   author,
@@ -129,30 +137,10 @@ function MessageActions({
   );
 }
 
-/** 本文の段（削除済みの表示・編集欄・本文）。本文のない投稿（body が空文字。#270）は何も出さない */
-function MessageContent({
-  message,
-  editing,
-  onCloseEdit,
-}: {
-  message: RoomMessage;
-  editing: boolean;
-  onCloseEdit: () => void;
-}) {
+/** 本文のない投稿（body が空文字。#270）は、本文の段を出さない */
+function MessageContent({ message }: { message: RoomMessage }) {
   if (message.deleted || message.body === null)
     return <p className="text-text-muted">このメッセージは削除されました</p>;
-  if (editing)
-    return (
-      <MessageEditForm
-        roomId={message.roomId}
-        parentMessageId={message.parentMessageId}
-        messageId={message.id}
-        originalBody={message.body}
-        originalMentions={message.mentions}
-        hasAttachments={message.attachments.length > 0}
-        onClose={onCloseEdit}
-      />
-    );
   if (message.body === "") return null;
   return <MessageBody body={message.body} mentions={message.mentions} />;
 }
@@ -161,10 +149,9 @@ function MessageHeader({
   message,
   retired,
   renderAuthorProfileActions,
-}: Pick<
-  MessageItemProps,
-  "message" | "retired" | "renderAuthorProfileActions"
->) {
+}: Pick<MessageItemProps, "retired" | "renderAuthorProfileActions"> & {
+  message: RoomMessage;
+}) {
   const Header: "p" | "div" =
     renderAuthorProfileActions === undefined ? "p" : "div";
   return (
@@ -202,8 +189,109 @@ function ModerationActions({
   return <AnnouncementActions moderation={moderation} target={target} />;
 }
 
+type EditorProps = Pick<
+  MessageItemProps,
+  | "message"
+  | "canModify"
+  | "editorUserId"
+  | "onEditDirtyChange"
+  | "preserveEdit"
+  | "showMissingSourceNotice"
+>;
+
+function useMessageEditor({
+  message,
+  canModify,
+  editorUserId,
+  onEditDirtyChange,
+  preserveEdit = false,
+  showMissingSourceNotice,
+}: EditorProps) {
+  const [target, setTarget] = useState<
+    | (Pick<RoomMessage, "roomId" | "parentMessageId" | "id"> & {
+        userId: string | undefined;
+        session: symbol;
+      })
+    | null
+  >(null);
+  const canEdit =
+    message === undefined
+      ? preserveEdit
+      : canModify && !message.deleted && message.body !== null;
+  const editing = canEdit && target !== null && target.userId === editorUserId;
+  if (!editing && target !== null) setTarget(null);
+  const editor = editing ? (
+    <MessageEditForm
+      roomId={target.roomId}
+      parentMessageId={target.parentMessageId}
+      messageId={target.id}
+      originalBody={message?.body ?? undefined}
+      originalMentions={message?.mentions}
+      hasAttachments={(message?.attachments.length ?? 0) > 0}
+      showMissingSourceNotice={showMissingSourceNotice}
+      onDirtyChange={(dirty) => onEditDirtyChange?.(target.session, dirty)}
+      onClose={() => {
+        setTarget((current) => (current === target ? null : current));
+        onEditDirtyChange?.(target.session, false);
+      }}
+    />
+  ) : null;
+  return {
+    editor,
+    open: (message: RoomMessage) => {
+      setTarget({
+        roomId: message.roomId,
+        parentMessageId: message.parentMessageId,
+        id: message.id,
+        userId: editorUserId,
+        session: Symbol(),
+      });
+    },
+  };
+}
+
+function MessageItemActions({
+  message,
+  canModify,
+  editing,
+  target,
+  onOpenThread,
+  onEdit,
+  onDeleted,
+}: Pick<MessageItemProps, "canModify" | "onOpenThread" | "onDeleted"> & {
+  message: RoomMessage;
+  target: AnnouncementActionTarget;
+  editing: boolean;
+  onEdit: () => void;
+}) {
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  return (
+    <>
+      <MessageActions
+        message={message}
+        canModify={canModify}
+        editing={editing}
+        onOpenThread={onOpenThread}
+        onEdit={onEdit}
+        onDelete={() => setDeleteOpen(true)}
+      />
+      <ModerationActions message={message} target={target} />
+      {canModify && !message.deleted && deleteOpen && (
+        <DeleteMessageDialog
+          roomId={message.roomId}
+          parentMessageId={message.parentMessageId}
+          messageId={message.id}
+          onClose={() => setDeleteOpen(false)}
+          onDeleted={onDeleted}
+        />
+      )}
+    </>
+  );
+}
+
 export function MessageItem({
   message,
+  detailMessageId,
   retired,
   renderAuthorProfileActions,
   canModify,
@@ -212,79 +300,118 @@ export function MessageItem({
   pickerOpen,
   onPickerOpenChange,
   onDeleted,
+  editorUserId,
+  onEditDirtyChange,
+  preserveEdit,
+  showMissingSourceNotice,
   target,
   targetRef,
 }: MessageItemProps) {
-  const [mode, setMode] = useState<"view" | "edit" | "delete">("view");
   const [localPickerOpen, setLocalPickerOpen] = useState(false);
-  const targetOfAction = {
-    messageId: message.id,
-    roomId: message.roomId,
-    parentMessageId: message.parentMessageId,
-    authorName: message.author.displayName,
-  };
-  const close = () => setMode("view");
+  const { editor, open } = useMessageEditor({
+    message,
+    canModify,
+    editorUserId,
+    onEditDirtyChange,
+    preserveEdit,
+    showMissingSourceNotice,
+  });
+  const targetOfAction =
+    message === undefined
+      ? undefined
+      : {
+          messageId: message.id,
+          roomId: message.roomId,
+          parentMessageId: message.parentMessageId,
+          authorName: message.author.displayName,
+        };
+  const highlight = target ? { "aria-current": true, tabIndex: -1 } : undefined;
   return (
     <li
       ref={targetRef}
       className={target ? "mb-3 rounded-md bg-info-bg" : "mb-3"}
-      aria-current={target ? "true" : undefined}
-      tabIndex={target ? -1 : undefined}
+      {...highlight}
     >
-      <MessageHeader
-        message={message}
-        retired={retired}
-        renderAuthorProfileActions={renderAuthorProfileActions}
-      />
-      <MessageContent
-        message={message}
-        editing={mode === "edit"}
-        onCloseEdit={close}
-      />
-      {!message.deleted && (
-        <MessageAttachments
-          attachments={message.attachments}
-          owner={
-            canModify
-              ? {
-                  roomId: message.roomId,
-                  parentMessageId: message.parentMessageId,
-                  messageId: message.id,
-                }
-              : undefined
-          }
-          lastOfBodyless={
-            message.body === "" && message.attachments.length === 1
-          }
-        />
-      )}
-      {!message.deleted && (
-        <ReactionBar
+      {message !== undefined && (
+        <MessageHeader
           message={message}
-          canReact={canReact}
-          pickerOpen={pickerOpen ?? localPickerOpen}
-          onPickerOpenChange={onPickerOpenChange ?? setLocalPickerOpen}
+          retired={retired}
+          renderAuthorProfileActions={renderAuthorProfileActions}
         />
       )}
-      <PendingMarks message={message} target={targetOfAction} />
-      <MessageActions
-        message={message}
-        canModify={canModify}
-        editing={mode === "edit"}
-        onOpenThread={onOpenThread}
-        onEdit={() => setMode("edit")}
-        onDelete={() => setMode("delete")}
+      {editor}
+      {message !== undefined && (
+        <>
+          {editor === null && <MessageContent message={message} />}
+          {!message.deleted && (
+            <MessageExtras
+              message={message}
+              canModify={canModify}
+              canReact={canReact}
+              pickerOpen={pickerOpen ?? localPickerOpen}
+              onPickerOpenChange={onPickerOpenChange ?? setLocalPickerOpen}
+            />
+          )}
+        </>
+      )}
+      <PendingMarks
+        message={
+          message === undefined
+            ? { id: detailMessageId, deleted: false }
+            : message
+        }
+        target={targetOfAction}
+        onlyOpen={message === undefined}
       />
-      <ModerationActions message={message} target={targetOfAction} />
-      {canModify && !message.deleted && mode === "delete" && (
-        <DeleteMessageDialog
-          roomId={message.roomId}
-          parentMessageId={message.parentMessageId}
-          messageId={message.id}
-          onClose={close}
+      {message !== undefined && targetOfAction !== undefined && (
+        <MessageItemActions
+          message={message}
+          canModify={canModify}
+          editing={editor !== null}
+          target={targetOfAction}
+          onOpenThread={onOpenThread}
+          onEdit={() => open(message)}
           onDeleted={onDeleted}
         />
       )}
     </li>
+  );
+}
+
+function MessageExtras({
+  message,
+  canModify,
+  canReact,
+  pickerOpen,
+  onPickerOpenChange,
+}: {
+  message: RoomMessage;
+  canModify: boolean;
+  canReact: boolean;
+  pickerOpen: boolean;
+  onPickerOpenChange: (open: boolean) => void;
+}) {
+  return (
+    <>
+      <MessageAttachments
+        attachments={message.attachments}
+        owner={
+          canModify
+            ? {
+                messageId: message.id,
+                roomId: message.roomId,
+                parentMessageId: message.parentMessageId,
+              }
+            : undefined
+        }
+        lastOfBodyless={message.body === "" && message.attachments.length === 1}
+      />
+      <ReactionBar
+        message={message}
+        canReact={canReact}
+        pickerOpen={pickerOpen}
+        onPickerOpenChange={onPickerOpenChange}
+      />
+    </>
   );
 }

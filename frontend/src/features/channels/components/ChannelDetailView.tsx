@@ -14,7 +14,7 @@ import {
   ChangeRequestMarksNotice,
   RoomChangeRequestsProvider,
   RoomMessagesContent,
-  useRoomMessages,
+  useRoomRead,
 } from "../../messages";
 import { RegisterToPersonalSpaceButton } from "../../personal-space";
 import { ThreadLayout, useThreadParam } from "../../threads";
@@ -85,7 +85,7 @@ function ChannelDetailAccess({ channelId }: { channelId: string }) {
         state: CHANNEL_ACCESS_DENIED_STATE,
       });
   }, [denied, archiving, navigate]);
-  if (denied) return null;
+  if (denied) return archiving ? null : <p>このチャンネルは表示できません</p>;
   return (
     <ChannelDetailQueries
       channelId={channelId}
@@ -155,14 +155,14 @@ function ChannelRoomQueries({
   onArchived: () => void;
   onAccessDenied: () => void;
 }) {
-  const messages = useRoomMessages(data.roomId);
+  const roomRead = useRoomRead(data.roomId);
   // 一覧の拒否を受けた描画から、別の取得で得た詳細・参加者・スレッドも外す。
-  if (isAccessDenied(messages.error))
+  if (isAccessDenied(roomRead.messages.error))
     return <ReportChannelDenial onAccessDenied={onAccessDenied} />;
   return (
     <ChannelDetailContent
       data={data}
-      messages={messages}
+      roomRead={roomRead}
       onArchived={onArchived}
     />
   );
@@ -170,11 +170,11 @@ function ChannelRoomQueries({
 
 function ChannelDetailContent({
   data,
-  messages,
+  roomRead,
   onArchived,
 }: {
   data: ChannelDetail;
-  messages: ReturnType<typeof useRoomMessages>;
+  roomRead: ReturnType<typeof useRoomRead>;
   onArchived: () => void;
 }) {
   const join = useJoinChannel();
@@ -256,7 +256,7 @@ function ChannelDetailContent({
               )}
               <RoomMessagesContent
                 roomId={data.roomId}
-                messages={messages}
+                read={roomRead}
                 canPost={data.canPost}
                 joined={data.joined}
                 // 自分の投稿の編集・削除は、投稿の権限（お知らせ専用など）とは別。参加中で、読み取り専用でなければ出す

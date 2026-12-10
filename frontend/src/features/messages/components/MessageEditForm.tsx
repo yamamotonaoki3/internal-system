@@ -21,11 +21,13 @@ type MessageEditFormProps = {
   parentMessageId?: string | null;
   messageId: string;
   /** 編集の前の本文 */
-  originalBody: string;
-  originalMentions: readonly Mention[];
+  originalBody: string | undefined;
+  originalMentions: readonly Mention[] | undefined;
   /** 見える添付があるか（あれば本文を空にして保存できる。#270） */
   hasAttachments: boolean;
+  showMissingSourceNotice?: boolean;
   onClose: () => void;
+  onDirtyChange?: (dirty: boolean) => void;
 };
 
 export function MessageEditForm({
@@ -35,36 +37,47 @@ export function MessageEditForm({
   originalBody,
   originalMentions,
   hasAttachments,
+  showMissingSourceNotice,
   onClose,
+  onDirtyChange,
 }: MessageEditFormProps) {
   const edit = useEditMessage(roomId, parentMessageId);
-  const [mentions, setMentions] = useState<Mention[]>([...originalMentions]);
+  const [initialMentions] = useState(() => [...(originalMentions ?? [])]);
+  const [mentions, setMentions] = useState(initialMentions);
   const {
     handleSubmit,
     reset,
     setError,
     setFocus,
     control,
-    formState: { errors, isSubmitting },
+    formState: { errors, isSubmitting, defaultValues },
   } = useForm<MessageFormValues>({
     // 見える添付がある投稿は、本文を空にして保存できる（#270・決定3）
     resolver: zodResolver(messageFormSchemaFor({ hasAttachments })),
-    defaultValues: { body: originalBody },
+    defaultValues: { body: originalBody ?? "" },
   });
-  const unchanged =
-    useWatch({ control, name: "body" }) === originalBody &&
-    JSON.stringify(mentions) === JSON.stringify(originalMentions);
+  const body = useWatch({ control, name: "body" });
+  const sourceAvailable = originalBody !== undefined;
+  const referenceBody = originalBody ?? defaultValues?.body;
+  const referenceMentions = originalMentions ?? initialMentions;
+  const isUnchanged = (body: string, mentions: readonly Mention[]) =>
+    body === referenceBody &&
+    JSON.stringify(mentions) === JSON.stringify(referenceMentions);
+  const unchanged = isUnchanged(body, mentions);
+  const canSubmit = sourceAvailable && !isSubmitting && !unchanged;
   useLeaveGuard({
     isDirty: !unchanged,
     onDiscard: () => {
       reset();
-      setMentions([...originalMentions]);
+      setMentions([...referenceMentions]);
+      onDirtyChange?.(false);
     },
     focus: () => setFocus("body"),
     searchParam: parentMessageId == null ? undefined : "thread",
   });
 
   const onSubmit = async (values: MessageFormValues) => {
+    if (!sourceAvailable) return;
     try {
       await edit.mutateAsync({ messageId, body: values.body, mentions });
     } catch (e) {
@@ -84,10 +97,12 @@ export function MessageEditForm({
       onClose();
     } else if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
       event.preventDefault();
-      if (!isSubmitting && !unchanged) void handleSubmit(onSubmit)();
+      if (canSubmit) void handleSubmit(onSubmit)();
     }
   };
 
+  // 取得前の本文は、利用者が手を入れていなければ表示しない。
+  if (!sourceAvailable && unchanged) return null;
   return (
     <form onSubmit={handleSubmit(onSubmit)} noValidate>
       {errors.root?.server?.message && (
@@ -109,14 +124,22 @@ export function MessageEditForm({
             onChange={(nextBody, nextMentions) => {
               field.onChange(nextBody);
               setMentions(nextMentions);
+              onDirtyChange?.(!isUnchanged(nextBody, nextMentions));
             }}
             inputRef={field.ref}
             onKeyDown={handleKey}
           />
         )}
       />
+      {showMissingSourceNotice && (
+        <Alert tone="info" role="status" as="p">
+          {parentMessageId == null
+            ? "元の投稿が読み込まれていないため、保存できません。「キャンセル」を押し、投稿を開いて編集し直してください。"
+            : "元の返信が読み込まれていないため、保存できません。「以前の返信を表示」で読み込むと保存できます。「キャンセル」を押し、返信を開いて編集し直すこともできます。"}
+        </Alert>
+      )}
       <div className="flex gap-2">
-        <Button type="submit" disabled={isSubmitting || unchanged}>
+        <Button type="submit" disabled={!canSubmit}>
           保存
         </Button>
         <Button variant="secondary" onClick={onClose}>
