@@ -1,7 +1,7 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { StrictMode } from "react";
-import { useMatch, useNavigate } from "react-router";
+import { Link, Route, Routes, useMatch, useNavigate } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { apiClient } from "../../services/api-client";
 import {
@@ -76,6 +76,7 @@ function showChannel({
   withThread = true,
   client = newClient(),
   nextRoom,
+  showListOnDenial = false,
 }: {
   moderation?: "admin" | "owner" | null;
   own?: boolean;
@@ -84,6 +85,7 @@ function showChannel({
   withThread?: boolean;
   client?: ReturnType<typeof newClient>;
   nextRoom?: string;
+  showListOnDenial?: boolean;
 } = {}) {
   const authorPost = own
     ? { ...parent, author: { ...SELF, isActive: true } }
@@ -122,7 +124,22 @@ function showChannel({
   respondThreadReadOnly();
   return renderInApp(
     <StrictMode>
-      {nextRoom === undefined ? (
+      {showListOnDenial ? (
+        <Routes>
+          <Route
+            path="/channels/:channelId"
+            element={<ChannelDetailView channelId={ROOM_ID} />}
+          />
+          <Route
+            path="/channels"
+            element={
+              <Link to={`/channels/${ROOM_ID}?thread=${parent.id}`}>
+                お知らせを開き直す
+              </Link>
+            }
+          />
+        </Routes>
+      ) : nextRoom === undefined ? (
         <ChannelDetailView channelId={ROOM_ID} />
       ) : (
         <SwitchableChannel nextRoom={nextRoom} />
@@ -1101,9 +1118,12 @@ describe("#481 AC-3 依頼の詳細を開いた回の破棄", () => {
   });
 
   it.each([403, 404])(
-    "#481 7-2 AC-6: 部屋の一覧の%sでスレッドの詳細を閉じ、回復しても自動で開かない",
+    "#481 7-2 AC-6・C-240(5): 部屋の一覧の%sで中身とキャッシュを捨てて一覧へ戻り、回復後は開き直せる",
     async (status) => {
-      const { client, user } = showChannel();
+      const { client, user } = showChannel({
+        isAnnouncement: true,
+        showListOnDenial: true,
+      });
       const thread = within(
         await screen.findByRole("region", { name: "スレッド" }),
       );
@@ -1112,23 +1132,33 @@ describe("#481 AC-3 依頼の詳細を開いた回の破棄", () => {
       server.use(
         http.get(`/api/rooms/${ROOM_ID}/messages`, () => errorResponse(status)),
       );
-      const refetch = () =>
-        act(async () => {
-          await client.invalidateQueries({
-            queryKey: ["messages", "room", ROOM_ID],
-          });
+      await act(async () => {
+        await client.invalidateQueries({
+          queryKey: ["messages", "room", ROOM_ID],
         });
-      await refetch();
+      });
+      const reopen = await screen.findByRole("link", {
+        name: "お知らせを開き直す",
+      });
+      expect(screen.getByTestId("url").textContent).toBe("/channels");
       expect(openKeys(client)).toEqual([]);
-      expect(thread.queryByText(reason)).toBeNull();
-      expect(thread.queryByRole("button", { name: mark })).toBeNull();
+      expect(
+        client.getQueryState(["messages", "room", ROOM_ID]),
+      ).toBeUndefined();
+      expect(client.getQueryState(threadKey)).toBeUndefined();
+      expect(screen.queryByText("[UNIT_TEST_481]お知らせ")).toBeNull();
+      expect(screen.queryByText(reason)).toBeNull();
+      expect(screen.queryByRole("region", { name: "スレッド" })).toBeNull();
       respondMessages([parent]);
-      await refetch();
-      const button = await thread.findByRole("button", { name: mark });
+      await user.click(reopen);
+      const reopenedThread = within(
+        await screen.findByRole("region", { name: "スレッド" }),
+      );
+      const button = await reopenedThread.findByRole("button", { name: mark });
       expect(button.getAttribute("aria-expanded")).toBe("false");
-      expect(thread.queryByText(reason)).toBeNull();
+      expect(reopenedThread.queryByText(reason)).toBeNull();
       await user.click(button);
-      await thread.findByText(reason);
+      await reopenedThread.findByText(reason);
     },
   );
 

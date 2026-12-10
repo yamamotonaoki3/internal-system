@@ -135,7 +135,7 @@ describe("#143-b b-AC-2 S-38 の一覧（F6）", () => {
     ).toEqual([true, false]);
   });
 
-  it("#143-b b-AC-2（F6）: 「復元」は canRestore の行だけ。物理削除のボタンはない（#143-c）", async () => {
+  it("#143-b b-AC-2（F6）: 「復元」は canRestore の行だけ。「削除」は canPurge の行だけ", async () => {
     respondArchivedItems(() =>
       page([archivedItem(1), archivedItem(2, { canRestore: false })]),
     );
@@ -146,7 +146,7 @@ describe("#143-b b-AC-2 S-38 の一覧（F6）", () => {
     ).toBeTruthy();
     const other = await findRow(adminChannelName(2));
     expect(within(other).queryByRole("button", { name: "復元" })).toBeNull();
-    expect(screen.queryByRole("button", { name: /削除/ })).toBeNull();
+    expect(within(other).queryByRole("button", { name: /削除/ })).toBeNull();
   });
 });
 

@@ -29,6 +29,7 @@ import {
 
 const BASE = "/api/admin/deleted-items";
 const ITEM_KEYS = [
+  "canPurge",
   "canRestore",
   "caseNumber",
   "deletedAt",
@@ -98,6 +99,23 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.restoreAllMocks();
   await cleanupChannelManageScenario();
+});
+
+it("#498 2-6 AC-7（AC-1）: S-38 で全体管理者だけが削除できる", async () => {
+  await markArchived(deptA.announcementChannelId, admin.userId);
+  const administrator = await body(await get(BASE, admin.token));
+  const owner = await body(await get(BASE, ownerA.token));
+  expect(administrator.items.find(({ id }) => id === aArchived)).toMatchObject({
+    canPurge: true,
+  });
+  expect(owner.items.find(({ id }) => id === aArchived)).toMatchObject({
+    canPurge: false,
+  });
+  expect(
+    administrator.items.find(({ id }) => id === deptA.announcementChannelId),
+  ).toMatchObject({
+    canPurge: false,
+  });
 });
 
 describe("#143-b b-AC-3 認可が入力の検証より先（R1）", () => {

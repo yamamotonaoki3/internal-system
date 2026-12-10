@@ -1773,6 +1773,7 @@ describe("API の仕様書：チャンネル管理・アーカイブの一覧（
       "version",
       "department",
       "canRestore",
+      "canPurge",
     ];
     sameSet(item?.required, keys);
     sameSet(Object.keys(item?.properties ?? {}), keys);
@@ -1782,6 +1783,33 @@ describe("API の仕様書：チャンネル管理・アーカイブの一覧（
       "items",
       "nextCursor",
     ]);
+  });
+
+  it("#498 2-6 AC-7（AC-1）: EP-2-39 は理由と版を受け、202 と認証・競合・検証の応答を定義する", () => {
+    const entry = operations.find(
+      ({ name }) => name === "POST /api/admin/channels/{channelId}/purge",
+    );
+    sameSet(Object.keys(entry?.operation.responses ?? {}), [
+      "202",
+      "401",
+      "403",
+      "404",
+      "409",
+      "422",
+    ]);
+    const request = schema("ChannelPurge");
+    sameSet(request?.required, ["reason", "version"]);
+    expect(resolve(request?.properties?.reason)).toMatchObject({
+      minLength: 1,
+      maxLength: 500,
+    });
+    expect(resolve(request?.properties?.version)).toMatchObject({
+      minimum: 1,
+      type: "integer",
+    });
+    expect(resolve(schema("ArchivedItem")?.properties?.canPurge)?.type).toBe(
+      "boolean",
+    );
   });
 });
 
@@ -1855,8 +1883,8 @@ describe("#298 AC-9 API の仕様書：利用者の食い違い（SESSION_USER_M
     ).toContain("X-Expected-User-Id");
   });
 
-  it("#298 AC-9・#418 2-7 AC-1・#420 2-8 AC-4・#221 AC-1・#141 AC-6・#127 AC-1・#481 AC-1・#482 AC-2: 全141操作に 409 があり、SESSION_USER_MISMATCH を説明している", () => {
-    expect(operations).toHaveLength(141);
+  it("#298 AC-9・#418 2-7 AC-1・#420 2-8 AC-4・#221 AC-1・#141 AC-6・#127 AC-1・#481 AC-1・#482 AC-2・#498 AC-1: 全142操作に 409 があり、SESSION_USER_MISMATCH を説明している", () => {
+    expect(operations).toHaveLength(142);
     const missing = operations
       .filter(({ name }) => !text409(name).includes("SESSION_USER_MISMATCH"))
       .map(({ name }) => name);
