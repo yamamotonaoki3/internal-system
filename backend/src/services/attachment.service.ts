@@ -19,6 +19,7 @@
 //   ⑦が0行なら①〜⑤を読み直し、理由があればその応答、なければ 409。成功したら、同じ要求の中で実体の削除を1回試す（attachment-purge.ts）。
 //   後始末の失敗は 204 を変えず、error ログに残す（行は印つきで残り、attachmentPurgeJob が次の回に消す）。
 // ログにファイル名・保存先のキーを出さない。
+import { DrizzleQueryError } from "drizzle-orm";
 import { withAttachments } from "../db/attachment.repository";
 import type { PurgeCursor, PurgeTarget } from "../db/attachment-delete.sql";
 import { withMessages } from "../db/message.repository";
@@ -82,6 +83,8 @@ const STORAGE_PREFIX = "attachments/";
 /** 未投稿の添付を残す時間（24時間） */
 const PENDING_LIFETIME_MS = 24 * 60 * 60 * 1000;
 const PENDING_CLEANUP_LIMIT = 100;
+// 画面のアップロード上限（10分）を過ぎても、R2 から応答が戻らない時間に余裕を持たせる。
+const STALE_UPLOAD_MS = 24 * 60 * 60 * 1000;
 /** 削除済みの添付の後始末の、1ページの行数と、1回の実行で試す行の上限（失敗した行も数える） */
 const PURGE_PAGE_SIZE = 100;
 const PURGE_LIMIT_PER_RUN = 500;
@@ -105,6 +108,29 @@ function bucketOf(env: Env): R2Bucket {
   return env.ATTACHMENTS;
 }
 
+/** R2 のメッセージには保存先が含まれるため、ログには分類だけを渡す。 */
+export function attachmentStorageErrorDetails(error: unknown) {
+  const isLabel = (value: unknown): value is string =>
+    typeof value === "string" && /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(value);
+  const name =
+    error instanceof Error && isLabel(error.name) ? error.name : "UnknownError";
+  const code =
+    typeof error === "object" && error !== null && "code" in error
+      ? error.code
+      : undefined;
+  return {
+    name,
+    code: isLabel(code) || Number.isSafeInteger(code) ? code : undefined,
+  };
+}
+
+export function attachmentDatabaseErrorForLog(error: unknown) {
+  // 共通ロガーは Drizzle の SQL と引数を伏せる。D1 から直接届くエラーの本文も出さない。
+  return error instanceof DrizzleQueryError
+    ? error
+    : attachmentStorageErrorDetails(error);
+}
+
 export function createAttachmentService(
   env: Env,
   { authorizer }: Dependencies,
@@ -125,12 +151,21 @@ export function createAttachmentService(
         repository.stageFailedStorage(key),
       );
       if (!staged) return;
-      await bucket.delete(key);
+      try {
+        await bucket.delete(key);
+      } catch (error) {
+        logger.error("添付の保存物の削除に失敗した", {
+          error: attachmentStorageErrorDetails(error),
+        });
+        return;
+      }
       await withAttachments(env, (repository) =>
         repository.finishStorageCleanup(key),
       );
-    } catch {
-      logger.error("添付の保存物の削除に失敗した");
+    } catch (error) {
+      logger.error("添付の後始末の記録に失敗した", {
+        error: attachmentDatabaseErrorForLog(error),
+      });
     }
   }
 
@@ -566,20 +601,30 @@ export function attachmentCleanupJob(): CronJob {
     name: "attachment-cleanup",
     run: async (env) => {
       const logger = createLogger();
-      const boundary = new Date(Date.now() - PENDING_LIFETIME_MS).toISOString();
+      const now = Date.now();
+      const boundary = new Date(now - PENDING_LIFETIME_MS).toISOString();
+      await withAttachments(env, (repository) =>
+        repository.recoverStaleUploads(
+          new Date(now - STALE_UPLOAD_MS).toISOString(),
+          PENDING_CLEANUP_LIMIT,
+        ),
+      );
       const removed = await withAttachments(env, (repository) =>
         repository.deletePendingBefore(boundary, PENDING_CLEANUP_LIMIT),
       );
-      const keys = await withAttachments(env, (repository) =>
-        repository.listStorageCleanup(PENDING_CLEANUP_LIMIT),
+      const waiting = await withAttachments(env, (repository) =>
+        repository.listStorageCleanup(PENDING_CLEANUP_LIMIT + 1),
       );
+      const keys = waiting.slice(0, PENDING_CLEANUP_LIMIT);
       let failed = 0;
       for (const key of keys) {
         try {
           await bucketOf(env).delete(key);
-        } catch {
+        } catch (error) {
           failed += 1;
-          logger.error("attachment-cleanup：保存物の削除に失敗した");
+          logger.error("attachment-cleanup：保存物の削除に失敗した", {
+            error: attachmentStorageErrorDetails(error),
+          });
           await withAttachments(env, (repository) =>
             repository.delayStorageCleanup(key),
           );
@@ -589,6 +634,16 @@ export function attachmentCleanupJob(): CronJob {
           repository.finishStorageCleanup(key),
         );
       }
+      const pendingRemain =
+        removed.length === PENDING_CLEANUP_LIMIT &&
+        (await withAttachments(env, (repository) =>
+          repository.hasPendingBefore(boundary),
+        ));
+      if (pendingRemain || waiting.length > keys.length || failed > 0)
+        logger.info("attachment-cleanup：掃除の残りを次回に持ち越す", {
+          pendingRemain,
+          storageRemain: waiting.length > keys.length || failed > 0,
+        });
       logger.info("attachment-cleanup：掃除を終了", {
         deletedRows: removed.length,
         failedObjects: failed,

@@ -14,7 +14,9 @@
   },
   "vars": {
     "APP_ENV": "production",
-    "ALLOWED_ORIGINS": "http://localhost:5173"
+    "ALLOWED_ORIGINS": "http://localhost:5173",
+    // 保存先を記録する版への配布が済んでから、利用者が新規受付を開く。
+    "CHANNEL_PURGE_ENABLED": "false"
   },
   // Cron Triggers（UTC で書く）。17 18 * * * は毎日 UTC 18:17 = 日本時間 03:17 の auth-cleanup（期限切れのセッション・試行制限の掃除）と、
   // attachment-cleanup（24時間を過ぎた未投稿の添付の掃除。#140）。

@@ -32,8 +32,6 @@ type RoomMessagesProps = {
   onDeleted?: () => void;
   /** 投稿が失敗したときに、エラーのまま呼ぶ */
   onPostError?: (error: unknown) => void;
-  /** この画面で閲覧できなくなったら詳細側も閉じる */
-  onAccessDenied?: () => void;
   /** 表示している最新のメッセージの ID が変わったときに呼ぶ（既読のため）。0件・取得失敗では呼ばない */
   onLatestMessageIdChange?: (messageId: string) => void;
   /** スレッドを開く。あれば、各メッセージに「返信 n 件」のボタンを出す */
@@ -42,7 +40,12 @@ type RoomMessagesProps = {
   publication?: AttachmentPublicationConfig;
 };
 
-export function RoomMessages({
+export function RoomMessages(props: RoomMessagesProps) {
+  const messages = useRoomMessages(props.roomId);
+  return <RoomMessagesContent {...props} messages={messages} />;
+}
+
+export function RoomMessagesContent({
   roomId,
   canPost,
   joined,
@@ -55,12 +58,11 @@ export function RoomMessages({
   onPosted,
   onDeleted,
   onPostError,
-  onAccessDenied,
   onLatestMessageIdChange,
   onOpenThread,
   publication,
-}: RoomMessagesProps) {
-  const messages = useRoomMessages(roomId);
+  messages,
+}: RoomMessagesProps & { messages: ReturnType<typeof useRoomMessages> }) {
   const userId = useSignedInUserId();
   const status = isApiError(messages.error) ? messages.error.status : undefined;
   const accessDenied = status === 404 || status === 403;
@@ -69,12 +71,8 @@ export function RoomMessages({
   useEffect(() => {
     if (latestId !== undefined) onLatestMessageIdChange?.(latestId);
   }, [latestId, onLatestMessageIdChange]);
-  useEffect(() => {
-    if (accessDenied) onAccessDenied?.();
-  }, [accessDenied, onAccessDenied]);
   // 見えなくなった（非公開にされた・アーカイブされた等）。一覧も入力欄も出さない
-  if (status === 404 || (accessDenied && onAccessDenied !== undefined))
-    return <p>{notFoundText}</p>;
+  if (status === 404) return <p>{notFoundText}</p>;
   return (
     <div className="mb-6">
       <MessageList

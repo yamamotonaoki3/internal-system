@@ -79,10 +79,15 @@ export function useUpdateChannel(channelId: string) {
   });
 }
 
-export function useArchiveChannel(channelId: string) {
+export function archiveChannelMutationKey(channelId: string) {
+  return [...channelKeys.detail(channelId), "archive"] as const;
+}
+
+export function useArchiveChannel(channelId: string, onArchived?: () => void) {
   const queryClient = useQueryClient();
   const { withReauth } = useReauth();
   return useMutation({
+    mutationKey: archiveChannelMutationKey(channelId),
     mutationFn: (input: { version: number; reason?: string }) =>
       afterReauth(withReauth, "チャンネルのアーカイブ", () =>
         archiveChannel(channelId, input),
@@ -90,7 +95,7 @@ export function useArchiveChannel(channelId: string) {
     // アーカイブしたチャンネルの詳細は取り直さない（もう見られず 404 になる。画面は一覧へ移る）
     onSuccess: async () => {
       await forgetUnreadRoomRow(queryClient, channelId);
-      return Promise.all([
+      await Promise.all([
         queryClient.invalidateQueries({
           queryKey: channelKeys.all,
           predicate: (query) => !isDetailOf(query.queryKey, channelId),
@@ -100,6 +105,7 @@ export function useArchiveChannel(channelId: string) {
           queryClient.invalidateQueries({ queryKey }),
         ),
       ]);
+      onArchived?.();
     },
   });
 }

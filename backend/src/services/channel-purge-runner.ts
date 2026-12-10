@@ -4,11 +4,15 @@ import {
 } from "../db/channel-purge.repository";
 import { createLogger, type Logger } from "../lib/logger/logger";
 import type { CronJob } from "../scheduled";
+import {
+  attachmentDatabaseErrorForLog,
+  attachmentStorageErrorDetails,
+} from "./attachment.service";
 
 const LEASE_MS = 120_000;
 const CHUNK = { indexes: 500, attachments: 100, messages: 100 } as const;
 const OBJECTS_PER_CALL = 1000;
-// 既存ジョブの最大 910 問い合わせに加算して、D1 の 1,000 問い合わせ以内に収める。
+// 既存ジョブの最大 912 問い合わせに加算して、D1 の 1,000 問い合わせ以内に収める。
 const CRON_ROOM_LIMIT = 3;
 const CRON_TIME_MS = 30_000;
 const CRON_ROOM_BUDGET = { steps: 8, timeMs: 10_000 };
@@ -38,13 +42,14 @@ function purgeChunks(
       const group = keys.slice(start, start + OBJECTS_PER_CALL);
       try {
         await env.ATTACHMENTS.delete(group);
-      } catch {
+      } catch (error) {
         counts.failedObjects += group.length;
         logger.error("channel-purge：保存物の削除に失敗した", {
           roomId,
           failedObjects: group.length,
+          error: attachmentStorageErrorDetails(error),
         });
-        throw new Error("保存物の削除に失敗しました");
+        throw new Error("保存物の削除に失敗しました", { cause: error });
       }
     }
   }
@@ -131,8 +136,11 @@ async function releaseLease(
 ) {
   try {
     await repository.releaseLease(roomId, token);
-  } catch {
-    logger.error("channel-purge：リースを解放できなかった", { roomId });
+  } catch (error) {
+    logger.error("channel-purge：リースを解放できなかった", {
+      roomId,
+      error: attachmentDatabaseErrorForLog(error),
+    });
   }
 }
 
@@ -177,23 +185,31 @@ export function runChannelPurge(
         }
       }
       step = "finalize";
-      if (
-        !canContinue() ||
-        (await repository.hasStorageOperations(roomId)) ||
-        !canContinue()
-      )
+      if (!canContinue()) return;
+      const remaining = await repository.countStorageOperations(roomId);
+      if (remaining > 0) {
+        logger.warn(
+          "channel-purge：添付の保存記録が残っているため完了を保留した",
+          { roomId, remaining },
+        );
         return;
+      }
+      if (!canContinue()) return;
       counts.steps += 1;
       counts.completed = await repository.finalize(roomId, token);
-    } catch {
+    } catch (error) {
       const classification = counts.failedObjects > 0 ? "storage" : "database";
       logger.error("channel-purge：裏の削除が途中で止まった", {
         roomId,
         step,
         classification,
+        ...(classification === "database"
+          ? { error: attachmentDatabaseErrorForLog(error) }
+          : {}),
       });
       throw new Error(
         `チャンネルの削除に失敗しました (${step}, ${classification})`,
+        { cause: error },
       );
     } finally {
       if (token !== null) {

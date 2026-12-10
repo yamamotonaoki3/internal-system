@@ -2,7 +2,8 @@
 // 管理できる人には、ヘッダーの「⋯」から名前・説明の編集とアーカイブを出す（#143）。アーカイブしたら、チャンネルの一覧へ移る。
 // 案件専用チャンネル（#148）は、案件の画面（S-17）へ置き換えて移る（?thread= は引き継ぐ）。通知・スレッドの一覧・未読のリンクなど、
 // /channels/<部屋> を作るどの入口からでも案件の画面で開くため。案件の ID は応答の値で受け取り、features/cases を参照しない。
-import { useCallback, useEffect, useState } from "react";
+import { useIsMutating } from "@tanstack/react-query";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router";
 import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
@@ -12,7 +13,8 @@ import {
   AnnouncementModerationProvider,
   ChangeRequestMarksNotice,
   RoomChangeRequestsProvider,
-  RoomMessages,
+  RoomMessagesContent,
+  useRoomMessages,
 } from "../../messages";
 import { RegisterToPersonalSpaceButton } from "../../personal-space";
 import { ThreadLayout, useThreadParam } from "../../threads";
@@ -22,6 +24,7 @@ import { describeError, isApiError } from "../describe-error";
 import { useChannelDetail } from "../hooks/useChannelDetail";
 import { useForgetDeletedChannel } from "../hooks/useForgetDeletedChannel";
 import { useJoinChannel } from "../hooks/useJoinChannel";
+import { archiveChannelMutationKey } from "../hooks/useManageChannel";
 import { ChannelInviteDialog } from "./ChannelInviteDialog";
 import { ChannelManageMenu } from "./ChannelManageMenu";
 
@@ -54,60 +57,67 @@ export function ChannelDetailView({ channelId }: { channelId: string }) {
 
 function ChannelDetailAccess({ channelId }: { channelId: string }) {
   const [denied, setDenied] = useState(false);
+  const active = useRef(true);
   const { parentMessageId } = useThreadParam();
   const navigate = useNavigate();
+  const archiving =
+    useIsMutating({
+      mutationKey: archiveChannelMutationKey(channelId),
+      exact: true,
+    }) > 0;
   const onAccessDenied = useCallback(() => setDenied(true), []);
+  useEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
+  function onArchived() {
+    if (!active.current) return;
+    active.current = false;
+    void navigate("/channels", { state: CHANNEL_ARCHIVED_STATE });
+  }
   useForgetDeletedChannel(channelId, parentMessageId, denied);
   useEffect(() => {
-    if (denied)
+    if (denied && !archiving && active.current)
       void navigate("/channels", {
         replace: true,
         state: CHANNEL_ACCESS_DENIED_STATE,
       });
-  }, [denied, navigate]);
+  }, [denied, archiving, navigate]);
   if (denied) return null;
   return (
-    <ChannelDetailContent
+    <ChannelDetailQueries
       channelId={channelId}
       onAccessDenied={onAccessDenied}
+      onArchived={onArchived}
     />
   );
 }
 
-function ChannelDetailContent({
+function isAccessDenied(error: unknown) {
+  return isApiError(error) && (error.status === 403 || error.status === 404);
+}
+
+function ChannelDetailQueries({
   channelId,
   onAccessDenied,
+  onArchived,
 }: {
   channelId: string;
   onAccessDenied: () => void;
+  onArchived: () => void;
 }) {
   const channel = useChannelDetail(channelId);
-  const join = useJoinChannel();
-  const session = useSession();
-  const selfId = session.data?.user.id;
-  const moderationSelfId = useSignedInUserId();
-  const read = useMarkRoomRead(channelId);
-  const thread = useThreadParam();
-  const navigate = useNavigate();
   const location = useLocation();
-  const detailStatus = isApiError(channel.error)
-    ? channel.error.status
-    : undefined;
-  const detailDenial =
-    detailStatus === 404
-      ? "チャンネルが見つかりません"
-      : detailStatus === 403
-        ? describeError(channel.error)
-        : null;
-  const lostAccess = detailDenial !== null && channel.data !== undefined;
-  useEffect(() => {
-    if (lostAccess) onAccessDenied();
-  }, [lostAccess, onAccessDenied]);
 
+  if (channel.data !== undefined && isAccessDenied(channel.error))
+    return <ReportChannelDenial onAccessDenied={onAccessDenied} />;
   if (channel.isPending) return <p role="status">読み込み中です</p>;
   if (channel.isError) {
     // 非公開で未参加・アーカイブ済み・存在しないものは、区別せず 404 になる
-    if (detailDenial !== null) return lostAccess ? null : <p>{detailDenial}</p>;
+    if (isApiError(channel.error) && channel.error.status === 404)
+      return <p>チャンネルが見つかりません</p>;
     return (
       <Alert tone="error" role="alert">
         {describeError(channel.error)}
@@ -118,6 +128,61 @@ function ChannelDetailContent({
   const data = channel.data;
   if (data.caseId !== null)
     return <Navigate replace to={`/cases/${data.caseId}${location.search}`} />;
+  return (
+    <ChannelRoomQueries
+      data={data}
+      onArchived={onArchived}
+      onAccessDenied={onAccessDenied}
+    />
+  );
+}
+
+function ReportChannelDenial({
+  onAccessDenied,
+}: {
+  onAccessDenied: () => void;
+}) {
+  useEffect(onAccessDenied, [onAccessDenied]);
+  return null;
+}
+
+function ChannelRoomQueries({
+  data,
+  onArchived,
+  onAccessDenied,
+}: {
+  data: ChannelDetail;
+  onArchived: () => void;
+  onAccessDenied: () => void;
+}) {
+  const messages = useRoomMessages(data.roomId);
+  // 一覧の拒否を受けた描画から、別の取得で得た詳細・参加者・スレッドも外す。
+  if (isAccessDenied(messages.error))
+    return <ReportChannelDenial onAccessDenied={onAccessDenied} />;
+  return (
+    <ChannelDetailContent
+      data={data}
+      messages={messages}
+      onArchived={onArchived}
+    />
+  );
+}
+
+function ChannelDetailContent({
+  data,
+  messages,
+  onArchived,
+}: {
+  data: ChannelDetail;
+  messages: ReturnType<typeof useRoomMessages>;
+  onArchived: () => void;
+}) {
+  const join = useJoinChannel();
+  const session = useSession();
+  const selfId = session.data?.user.id;
+  const moderationSelfId = useSignedInUserId();
+  const read = useMarkRoomRead(data.id);
+  const thread = useThreadParam();
   const canModerate = data.moderation !== null && !data.readOnly;
   const scopeKey = `${data.roomId}:${moderationSelfId ?? "anonymous"}`;
   const marksNotice =
@@ -154,14 +219,7 @@ function ChannelDetailContent({
                     targetId={data.id}
                     targetLabel={`チャンネル「${data.name}」`}
                   />
-                  <ChannelManageMenu
-                    channel={data}
-                    onArchived={() =>
-                      void navigate("/channels", {
-                        state: CHANNEL_ARCHIVED_STATE,
-                      })
-                    }
-                  />
+                  <ChannelManageMenu channel={data} onArchived={onArchived} />
                 </div>
               </div>
               {thread.parentMessageId === null && (
@@ -196,9 +254,9 @@ function ChannelDetailContent({
                   )}
                 </div>
               )}
-              <RoomMessages
+              <RoomMessagesContent
                 roomId={data.roomId}
-                onAccessDenied={onAccessDenied}
+                messages={messages}
                 canPost={data.canPost}
                 joined={data.joined}
                 // 自分の投稿の編集・削除は、投稿の権限（お知らせ専用など）とは別。参加中で、読み取り専用でなければ出す

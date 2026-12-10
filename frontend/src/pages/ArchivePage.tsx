@@ -10,6 +10,7 @@ import {
   ChannelPurgeDialog,
   ChannelRestoreDialog,
   describeError,
+  isApiError,
   useArchivedChannels,
   type ArchivedChannel,
 } from "../features/channels";
@@ -26,6 +27,19 @@ export function ArchivePage() {
   const [notice, setNotice] = useState<string | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const channels = useArchivedChannels();
+  const currentItems = channels.data?.pages.flatMap((page) => page.items);
+  const listError = channels.error;
+  const listAccessDenied =
+    isApiError(listError) && [401, 403, 404].includes(listError.status);
+  // 再取得で資格が消えた確認は閉じ、資格が戻っても入力を復元しない。
+  if (
+    purgeTarget !== null &&
+    (listAccessDenied ||
+      !currentItems?.some(
+        ({ id, canPurge }) => id === purgeTarget.channel.id && canPurge,
+      ))
+  )
+    setPurgeTarget(null);
 
   /** 完了せずに閉じた（409 などの後を含む）：最新の一覧を取り直す */
   function closeDialog() {
@@ -50,10 +64,8 @@ export function ArchivePage() {
           </Button>
         </Alert>
       );
-    if (channels.data === undefined) return <p role="status">読み込み中です</p>;
-    const items = channels.data.pages
-      .flatMap((page) => page.items)
-      .filter(({ id }) => !purgedIds.has(id));
+    if (currentItems === undefined) return <p role="status">読み込み中です</p>;
+    const items = currentItems.filter(({ id }) => !purgedIds.has(id));
     if (items.length === 0) return <p>アーカイブしたチャンネルはありません</p>;
     return (
       <>

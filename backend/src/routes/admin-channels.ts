@@ -5,6 +5,7 @@ import { Hono, type Context } from "hono";
 import { createMiddleware } from "hono/factory";
 import { z } from "zod";
 import { purgeReasonSchema } from "../../../shared/channel-name-rules";
+import { loadConfig } from "../config";
 import { DEPARTMENT_ANNOUNCEMENT_NAME_MAX } from "../../../shared/department-rules";
 import { AppError } from "../lib/app-error";
 import { cursorQuerySchema, PAGE_LIMIT } from "../lib/cursor";
@@ -80,6 +81,11 @@ const requirePurge = createMiddleware<{ Bindings: Env }>(async (c, next) => {
   await withChannelPurgeService(c.env, (service) =>
     service.assertCanPurge(adminActorOf(c)),
   );
+  if (!loadConfig(c.env).channelPurgeEnabled)
+    throw new AppError(
+      "SERVICE_UNAVAILABLE",
+      "チャンネルの物理削除の受け付けを一時停止しています",
+    );
   await next();
 });
 

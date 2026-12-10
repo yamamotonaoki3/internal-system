@@ -32,7 +32,7 @@ export function ChannelArchiveDialog({
   const dialogRef = useRef<HTMLDialogElement>(null);
   // 送る版は開いた時点のもの（背景の再取得で進んだ版で送らない）
   const [version] = useState(openedVersion);
-  const archive = useArchiveChannel(channelId);
+  const archive = useArchiveChannel(channelId, onArchived);
   const refetchDetail = useRefetchChannelDetail(channelId);
   const [reason, setReason] = useState("");
   const [reasonError, setReasonError] = useState<string>();
@@ -56,7 +56,6 @@ export function ChannelArchiveDialog({
     const input =
       parsed.data == null ? { version } : { version, reason: parsed.data };
     archive.mutate(input, {
-      onSuccess: onArchived,
       onError: (error) => {
         if (isApiError(error) && isConflictError(error)) void refetchDetail();
       },

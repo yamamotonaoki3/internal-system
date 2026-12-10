@@ -309,6 +309,13 @@
       "when": 1796899518418,
       "tag": "0043_add_channel_purges",
       "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "6",
+      "when": 1796932080450,
+      "tag": "0044_add_read_positions_room_id_index",
+      "breakpoints": true
     }
   ]
 }

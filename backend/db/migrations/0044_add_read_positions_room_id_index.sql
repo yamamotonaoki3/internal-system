@@ -1,0 +1,1 @@
+CREATE INDEX `read_positions_room_id_idx` ON `read_positions` (`room_id`);

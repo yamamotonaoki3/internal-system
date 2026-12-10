@@ -975,7 +975,10 @@ export const readPositions = sqliteTable(
     lastReadMessageId: text("last_read_message_id").notNull(),
     updatedAt: text("updated_at").notNull().default(nowUtc),
   },
-  (t) => [primaryKey({ columns: [t.userId, t.roomId] })],
+  (t) => [
+    primaryKey({ columns: [t.userId, t.roomId] }),
+    index("read_positions_room_id_idx").on(t.roomId),
+  ],
 );
 
 // スレッドの既読位置（#137。C-147）。利用者×親の投稿ごとに、最後に読んだ返信の ID を持つ。未読数は部屋と同じ考え方で、この ID より後の返信を上限つきで数え直す。

@@ -16,7 +16,8 @@ export {
   isSameSession,
 } from "./hooks/replace-message-reactions";
 export type { AttachmentPublicationConfig } from "./components/AttachmentList";
-export { RoomMessages } from "./components/RoomMessages";
+export { RoomMessages, RoomMessagesContent } from "./components/RoomMessages";
+export { useRoomMessages } from "./hooks/useRoomMessages";
 export { ThreadReplies } from "./components/ThreadReplies";
 export { formatAttachmentSize } from "./format-size";
 export { formatMessageTime } from "./format-time";

@@ -188,12 +188,12 @@ export function createChannelPurgeRepository(db: Database) {
         .map(({ storageKey }) => storageKey);
     },
 
-    async hasStorageOperations(roomId: string) {
-      return (
-        (await db.get(
-          sql`SELECT 1 FROM attachment_storage_operations WHERE room_id = ${roomId} LIMIT 1`,
-        )) !== undefined
+    async countStorageOperations(roomId: string) {
+      const row = await db.get(
+        sql`SELECT COUNT(*) AS remaining FROM attachment_storage_operations WHERE room_id = ${roomId}`,
       );
+      return z.object({ remaining: z.number().int().nonnegative() }).parse(row)
+        .remaining;
     },
 
     async deleteStorageCleanup(roomId: string, token: string, keys: string[]) {

@@ -6,7 +6,7 @@
 // 0件で取り消されたときの原因（404・409・422）は、Service が findForBinding で読み直して分ける。
 // 未投稿の行の登録（insertPending）は、保存の時点の資格を条件にした INSERT … SELECT … WHERE にする（#148）。
 //   Service の確認の後、ファイルの受信中に資格を失った人の行を残さないため。0行の原因は Service が読み直して分ける。
-import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, lt, sql } from "drizzle-orm";
 import {
   attachmentStorageOperations,
   messageAttachments,
@@ -32,7 +32,9 @@ import {
 } from "./attachment-delete.sql";
 import { attachmentVisible } from "./attachment-visibility.sql";
 import {
+  attachmentUploadReservedSql,
   finishAttachmentUpload,
+  recoverStaleUploadsStatements,
   reserveAttachmentStorage,
   stageFailedAttachmentUpload,
   stagePendingCleanupStatements,
@@ -322,6 +324,9 @@ export function createAttachmentRepository(db: Database) {
       const row = await stageFailedAttachmentUpload(db, storageKey).get();
       return row !== undefined;
     },
+    async recoverStaleUploads(boundary: string, limit: number) {
+      await db.batch([...recoverStaleUploadsStatements(db, boundary, limit)]);
+    },
     async listStorageCleanup(limit: number) {
       const rows = await db
         .select({ storageKey: attachmentStorageOperations.storageKey })
@@ -366,7 +371,7 @@ export function createAttachmentRepository(db: Database) {
         SELECT ${input.id}, ${input.roomId}, ${input.threadParentId}, NULL, ${input.uploaderId}, ${input.storageKey},
           ${input.originalName}, ${input.kind}, ${input.contentType}, ${input.sizeBytes}, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
           ${input.publicationVisibility}, NULL, NULL, NULL
-        WHERE ${pendingInsertable(input)}`,
+        WHERE ${pendingInsertable(input)} AND ${attachmentUploadReservedSql(input)}`,
         )
         .returning({ id: messageAttachments.id });
       const [rows] = await db.batch([
@@ -384,6 +389,20 @@ export function createAttachmentRepository(db: Database) {
         ...stagePendingCleanupStatements(db, boundary, limit),
       ]);
       return rows.map((row) => row.storageKey);
+    },
+    async hasPendingBefore(boundary: string): Promise<boolean> {
+      const row = await db
+        .select({ id: messageAttachments.id })
+        .from(messageAttachments)
+        .where(
+          and(
+            isNull(messageAttachments.messageId),
+            lt(messageAttachments.createdAt, boundary),
+          ),
+        )
+        .limit(1)
+        .get();
+      return row !== undefined;
     },
   };
 }

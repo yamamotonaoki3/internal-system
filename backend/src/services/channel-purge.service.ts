@@ -126,8 +126,14 @@ export function continueChannelPurge(
 ) {
   const logger = createLogger();
   schedule(
-    runChannelPurge(env, roomId, REQUEST_PURGE_BUDGET, logger).catch(() => {
-      logger.error("channel-purge：確定後の処理に失敗した", { roomId });
-    }),
+    runChannelPurge(env, roomId, REQUEST_PURGE_BUDGET, logger).catch(
+      (error: unknown) => {
+        // ランナーで付けた段と分類を出す。元の原因は cause に保持され、ログには展開されない。
+        logger.error("channel-purge：確定後の処理に失敗した", {
+          roomId,
+          error,
+        });
+      },
+    ),
   );
 }
