@@ -171,8 +171,9 @@ const messagesPath = (roomId: string) =>
 /** 最新の一覧。応答は新しい順のため、ID昇順（古い順）に直して返す */
 export async function fetchLatestMessages(
   roomId: string,
+  options?: { signal?: AbortSignal },
 ): Promise<RoomMessage[]> {
-  const response = await apiClient.get(messagesPath(roomId));
+  const response = await apiClient.get(messagesPath(roomId), options);
   return latestPageSchema.parse(response.data).items.toReversed();
 }
 
@@ -180,9 +181,11 @@ export async function fetchLatestMessages(
 export async function fetchMessagesAfter(
   roomId: string,
   after: string,
+  options?: { signal?: AbortSignal },
 ): Promise<MessagesAfterPage> {
   const response = await apiClient.get(messagesPath(roomId), {
     params: { after },
+    signal: options?.signal,
   });
   return afterPageSchema.parse(response.data);
 }
@@ -297,9 +300,11 @@ export async function fetchOlderReplies(
 export async function fetchRepliesAfter(
   parentMessageId: string,
   after: string,
+  options?: { signal?: AbortSignal },
 ): Promise<ThreadRepliesAfterPage> {
   const response = await apiClient.get(repliesPath(parentMessageId), {
     params: { after },
+    signal: options?.signal,
   });
   return repliesAfterSchema.parse(response.data);
 }

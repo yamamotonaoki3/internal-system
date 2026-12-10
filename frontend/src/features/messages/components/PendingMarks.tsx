@@ -21,6 +21,11 @@ const labels = {
   edit: "編集が依頼されています",
   delete: "削除が依頼されています",
 };
+const emergencyText = "緊急削除が申請中です";
+
+function markText(changes: string, emergency: boolean): string {
+  return [changes, emergency && emergencyText].filter(Boolean).join("、");
+}
 
 function Marks({
   store,
@@ -28,12 +33,14 @@ function Marks({
   message,
   kinds,
   target,
+  onlyOpen,
 }: {
   store: ChangeRequestDetailStore;
   surface: ChangeRequestSurface;
   message: Pick<RoomMessage, "id" | "deleted">;
   kinds: readonly MarkKind[];
   target?: AnnouncementActionTarget;
+  onlyOpen: boolean;
 }) {
   useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const { id, deleted } = message;
@@ -42,19 +49,19 @@ function Marks({
   }, [deleted, id, store]);
   const changes = kinds.filter((kind) => kind !== EMERGENCY_DELETION_MARK);
   const text = changes.map((kind) => labels[kind]).join("、");
-  const emergency =
-    kinds.includes(EMERGENCY_DELETION_MARK) && target !== undefined;
-  const emergencyText = "緊急削除が申請中です";
-  const readableText = [text, emergency ? emergencyText : ""]
-    .filter(Boolean)
-    .join("、");
-  if (deleted || !store.canOpen(id))
-    return <p className="text-sm">{readableText}</p>;
   const open = store.current(surface, id);
   const emergencyOpen = store.current(surface, id, "emergency");
+  const emergencyTarget = target ?? emergencyOpen?.target;
+  const showChanges = changes.length > 0 && (!onlyOpen || open !== undefined);
+  const emergency =
+    kinds.includes(EMERGENCY_DELETION_MARK) &&
+    emergencyTarget !== undefined &&
+    (!onlyOpen || emergencyOpen !== undefined);
+  if (deleted || !store.canOpen(id))
+    return <p className="text-sm">{markText(text, emergency)}</p>;
   return (
     <div className="mb-2">
-      {changes.length > 0 && (
+      {showChanges && (
         <Button
           variant="ghost"
           aria-expanded={open !== undefined}
@@ -74,7 +81,8 @@ function Marks({
           variant="ghost"
           aria-expanded={emergencyOpen !== undefined}
           onClick={() => {
-            if (emergencyOpen === undefined) store.openEmergency(surface, id);
+            if (emergencyOpen === undefined)
+              store.openEmergency(surface, id, emergencyTarget);
             else store.close(emergencyOpen.id);
           }}
         >
@@ -86,7 +94,7 @@ function Marks({
           key={emergencyOpen.id}
           store={store}
           open={emergencyOpen}
-          target={target}
+          target={emergencyTarget}
         />
       )}
     </div>
@@ -96,9 +104,11 @@ function Marks({
 export function PendingMarks({
   message,
   target,
+  onlyOpen = false,
 }: {
   message: Pick<RoomMessage, "id" | "deleted">;
   target?: AnnouncementActionTarget;
+  onlyOpen?: boolean;
 }) {
   const room = useRoomChangeRequestContext();
   const surface = useContext(ChangeRequestSurfaceContext);
@@ -112,6 +122,7 @@ export function PendingMarks({
       message={message}
       kinds={kinds}
       target={target}
+      onlyOpen={onlyOpen}
     />
   );
 }

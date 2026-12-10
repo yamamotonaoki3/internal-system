@@ -8,6 +8,7 @@ import {
   changeRequestKeys,
   emergencyDeletionDetailKeys,
 } from "../api/query-keys";
+import type { AnnouncementActionTarget } from "./useAnnouncementModeration";
 
 export type ChangeRequestSurface = "room" | `thread:${string}`;
 export type Marks = ReadonlyMap<string, readonly MarkKind[]>;
@@ -17,6 +18,7 @@ export type DetailOpen = {
   surface: ChangeRequestSurface;
   messageId: string;
   subject: DetailSubject;
+  target?: AnnouncementActionTarget;
   openedSeq: number;
   key:
     | ReturnType<typeof changeRequestKeys.detailOpen>
@@ -109,6 +111,16 @@ export class ChangeRequestDetailStore {
     );
   }
 
+  openMessageIds(surface: ChangeRequestSurface): string[] {
+    return [
+      ...new Set(
+        [...this.opens.values()]
+          .filter((open) => open.surface === surface)
+          .map((open) => open.messageId),
+      ),
+    ];
+  }
+
   open(
     surface: ChangeRequestSurface,
     messageId: string,
@@ -117,8 +129,18 @@ export class ChangeRequestDetailStore {
     this.openDetail(surface, messageId, "change", kinds);
   }
 
-  openEmergency(surface: ChangeRequestSurface, messageId: string): void {
-    this.openDetail(surface, messageId, "emergency", [EMERGENCY_DELETION_MARK]);
+  openEmergency(
+    surface: ChangeRequestSurface,
+    messageId: string,
+    target?: AnnouncementActionTarget,
+  ): void {
+    this.openDetail(
+      surface,
+      messageId,
+      "emergency",
+      [EMERGENCY_DELETION_MARK],
+      target,
+    );
   }
 
   private openDetail(
@@ -126,6 +148,7 @@ export class ChangeRequestDetailStore {
     messageId: string,
     subject: DetailSubject,
     kinds: readonly MarkKind[],
+    target?: AnnouncementActionTarget,
   ): void {
     if (!this.canOpen(messageId)) return;
     const marks = this.client.getQueryState<Marks>(
@@ -144,6 +167,7 @@ export class ChangeRequestDetailStore {
       surface,
       messageId,
       subject,
+      target,
       openedSeq: this.sequence,
       key:
         subject === "change"

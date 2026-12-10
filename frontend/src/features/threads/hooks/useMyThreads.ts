@@ -2,7 +2,8 @@
 // 読み込むのは先頭から THREAD_LIST_MAX_PAGES ページまで。maxPages で古いページを捨てない：捨てると、取り直しが途中のカーソルから始まり、
 // 返信で先頭へ動いたスレッドが表示から抜ける。取り直しの通信は、読み込み済みのページ数で頭打ちになる。
 // 一覧は画面を離れたら捨てる（開き直したら先頭から）。
-import { useInfiniteQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import { discardOnReadFailure } from "../../../lib/query-write-guard";
 import { pollIntervalUnlessDenied } from "../../unread";
 import { threadKeys } from "../api/query-keys";
 import { fetchMyThreads } from "../api/thread-api";
@@ -16,9 +17,18 @@ export const THREAD_LIST_MAX_ITEMS =
   THREAD_LIST_PAGE_SIZE * THREAD_LIST_MAX_PAGES;
 
 export function useMyThreads() {
+  const client = useQueryClient();
   return useInfiniteQuery({
     queryKey: threadKeys.list,
-    queryFn: ({ pageParam }) => fetchMyThreads(pageParam),
+    queryFn: ({ pageParam, signal }) =>
+      discardOnReadFailure(
+        client,
+        threadKeys.list,
+        signal,
+        () => fetchMyThreads(pageParam),
+        client.getQueryState(threadKeys.list)?.fetchMeta?.fetchMore
+          ?.direction !== "forward",
+      ),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last, pages) =>
       pages.length >= THREAD_LIST_MAX_PAGES

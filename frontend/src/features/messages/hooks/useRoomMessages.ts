@@ -4,6 +4,7 @@
 // タブが非表示の間は止まり（refetchIntervalInBackground の既定）、表示に戻ったら取り直す。
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
+import { discardOnReadFailure } from "../../../lib/query-write-guard";
 import {
   fetchLatestMessages,
   fetchMessagesAfter,
@@ -16,20 +17,33 @@ import {
   useRefetchWhenVisible,
 } from "./message-polling";
 
-export function useRoomMessages(roomId: string) {
+export function useRoomMessages(
+  roomId: string,
+  { keepLoadedOnFailure = false }: { keepLoadedOnFailure?: boolean } = {},
+) {
   const queryClient = useQueryClient();
   const queryKey = useMemo(() => messageKeys.room(roomId), [roomId]);
   useRefetchWhenVisible(queryKey);
   return useQuery({
     queryKey,
-    queryFn: async (): Promise<RoomMessage[]> => {
-      const current = queryClient.getQueryData<RoomMessage[]>(queryKey) ?? [];
-      if (current.length === 0) return fetchLatestMessages(roomId);
-      const { messages } = await catchUpMessages(current, (after) =>
-        fetchMessagesAfter(roomId, after),
-      );
-      return messages;
-    },
+    queryFn: ({ signal }) =>
+      discardOnReadFailure(
+        queryClient,
+        queryKey,
+        signal,
+        async () => {
+          const current =
+            queryClient.getQueryData<RoomMessage[]>(queryKey) ?? [];
+          if (current.length === 0)
+            return fetchLatestMessages(roomId, { signal });
+          const { messages } = await catchUpMessages(current, (after) => {
+            signal.throwIfAborted();
+            return fetchMessagesAfter(roomId, after, { signal });
+          });
+          return messages;
+        },
+        !keepLoadedOnFailure,
+      ),
     ...messagePollingOptions,
   });
 }

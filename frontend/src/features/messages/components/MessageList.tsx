@@ -1,9 +1,16 @@
 // メッセージの一覧（4つの状態：読み込み中・エラー・0件・あり）。1件ごとの表示は MessageItem、本文は MessageBody が出す。
-// 一覧は role="log"・aria-live="polite"（新着を読み上げる。名前は label で替えられる）。取得に失敗しても、取得済みの一覧は残して上にエラーを出す。
-import { useState, type ReactNode, type Ref } from "react";
+// 一覧は role="log"・aria-live="polite"（新着を読み上げる。名前は label で替えられる）。
+import {
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+  type Ref,
+} from "react";
 import { Alert } from "../../../components/Alert";
+import { Button } from "../../../components/Button";
 import type { RoomMessage } from "../api/message-api";
 import { describeError } from "../describe-error";
+import { useRoomChangeRequestContext } from "../hooks/useRoomChangeRequests";
 import { isRetiredAuthor } from "../retired-author";
 import { MessageItem } from "./MessageItem";
 
@@ -11,6 +18,8 @@ type MessageListProps = {
   messages: RoomMessage[] | undefined;
   isPending: boolean;
   error: unknown;
+  onRetry?: () => void;
+  keepOpenDetails?: boolean;
   emptyText?: string;
   /** 一覧の読み上げの名前（既定は「メッセージ一覧」） */
   label?: string;
@@ -38,73 +47,142 @@ export function MessageList({
   messages,
   isPending,
   error,
-  emptyText = "まだメッセージはありません",
+  onRetry,
+  keepOpenDetails = false,
   label = "メッセージ一覧",
+  ...rows
+}: MessageListProps) {
+  const openIds = useOpenRoomDetails(keepOpenDetails);
+  if (isPending && error == null) return <p role="status">読み込み中です</p>;
+  return (
+    <>
+      {error != null && (
+        <Alert tone="error" role="alert">
+          <p>
+            {label}を読み込めませんでした。<span>{describeError(error)}</span>
+          </p>
+          {onRetry !== undefined && (
+            <Button variant="secondary" onClick={onRetry}>
+              もう一度読み込む
+            </Button>
+          )}
+        </Alert>
+      )}
+      {(messages !== undefined || openIds.length > 0) && (
+        <MessageRows
+          {...rows}
+          messages={messages}
+          openIds={openIds}
+          label={label}
+        />
+      )}
+    </>
+  );
+}
+
+const ignoreSubscription = () => () => undefined;
+const emptySnapshot = () => 0;
+
+function useOpenRoomDetails(enabled: boolean): string[] {
+  const room = useRoomChangeRequestContext();
+  const store = enabled ? room?.store : undefined;
+  useSyncExternalStore(
+    store?.subscribe ?? ignoreSubscription,
+    store?.getSnapshot ?? emptySnapshot,
+  );
+  return store?.openMessageIds("room") ?? [];
+}
+
+type MessageRowOptions = Omit<
+  MessageListProps,
+  | "messages"
+  | "isPending"
+  | "error"
+  | "onRetry"
+  | "keepOpenDetails"
+  | "label"
+  | "emptyText"
+>;
+
+type Row = { id: string; message?: RoomMessage };
+
+function MessageRows({
+  messages,
+  openIds,
+  label,
+  emptyText = "まだメッセージはありません",
+  ...options
+}: MessageRowOptions & {
+  messages: RoomMessage[] | undefined;
+  openIds: readonly string[];
+  label: string;
+  emptyText?: string;
+}) {
+  const log =
+    messages === undefined
+      ? undefined
+      : { role: "log", "aria-live": "polite" as const, "aria-label": label };
+  const rows =
+    messages?.map((message) => ({ id: message.id, message })) ??
+    openIds.map((id) => ({ id }));
+  return (
+    <div {...log} className="mb-4 max-h-96 overflow-y-auto">
+      {messages?.length === 0 ? (
+        <p className="text-text-muted">{emptyText}</p>
+      ) : (
+        <MessageItems {...options} rows={rows} />
+      )}
+    </div>
+  );
+}
+
+function MessageItems({
+  rows,
   retiredAuthorIds = [],
   renderAuthorProfileActions,
   currentUserId,
-  canModifyOwn = false,
+  canModifyOwn,
   onOpenThread,
-  canReact = false,
+  canReact,
   pickerOpenId: controlledOpenId,
   onPickerOpenIdChange,
   onDeleted,
   targetMessageId,
   targetRef,
-}: MessageListProps) {
+}: MessageRowOptions & { rows: readonly Row[] }) {
   const [localOpenId, setLocalOpenId] = useState<string | null>(null);
   const pickerOpenId =
     controlledOpenId === undefined ? localOpenId : controlledOpenId;
   const setPickerOpenId = onPickerOpenIdChange ?? setLocalOpenId;
-  const failure =
-    error === null ? null : (
-      <Alert tone="error" role="alert">
-        {describeError(error)}
-      </Alert>
-    );
-  if (isPending) return <p role="status">読み込み中です</p>;
-  // 取得済みの一覧がないまま失敗したときは、0件と出さない
-  if (messages === undefined) return failure;
   return (
-    <>
-      {failure}
-      <div
-        role="log"
-        aria-live="polite"
-        aria-label={label}
-        className="mb-4 max-h-96 overflow-y-auto"
-      >
-        {messages.length === 0 ? (
-          <p className="text-text-muted">{emptyText}</p>
+    <ul>
+      {rows.map(({ id, message }) =>
+        message === undefined ? (
+          <MessageItem
+            key={id}
+            detailMessageId={id}
+            retired={false}
+            canModify={false}
+          />
         ) : (
-          <ul>
-            {messages.map((message) => (
-              <MessageItem
-                key={message.id}
-                message={message}
-                target={message.id === targetMessageId}
-                targetRef={
-                  message.id === targetMessageId ? targetRef : undefined
-                }
-                retired={isRetiredAuthor(message.author, retiredAuthorIds)}
-                renderAuthorProfileActions={renderAuthorProfileActions}
-                canModify={
-                  canModifyOwn &&
-                  currentUserId !== undefined &&
-                  message.author.id === currentUserId
-                }
-                onOpenThread={onOpenThread}
-                canReact={canReact}
-                pickerOpen={pickerOpenId === message.id}
-                onPickerOpenChange={(open) =>
-                  setPickerOpenId(open ? message.id : null)
-                }
-                onDeleted={onDeleted}
-              />
-            ))}
-          </ul>
-        )}
-      </div>
-    </>
+          <MessageItem
+            key={id}
+            message={message}
+            target={id === targetMessageId}
+            targetRef={id === targetMessageId ? targetRef : undefined}
+            retired={isRetiredAuthor(message.author, retiredAuthorIds)}
+            renderAuthorProfileActions={renderAuthorProfileActions}
+            canModify={
+              canModifyOwn === true && message.author.id === currentUserId
+            }
+            onOpenThread={onOpenThread}
+            canReact={canReact}
+            pickerOpen={pickerOpenId === id}
+            onPickerOpenChange={(open) => setPickerOpenId(open ? id : null)}
+            onDeleted={onDeleted}
+          />
+        ),
+      )}
+    </ul>
   );
 }

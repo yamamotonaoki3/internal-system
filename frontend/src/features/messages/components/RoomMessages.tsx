@@ -1,10 +1,14 @@
 // 部屋のメッセージ（一覧と入力欄）。チャンネルの詳細（S-05）から使う。DM・スレッドも同じ部品を使えるよう、channels の外に置く。
 // 入力欄は、参加していて（joined）投稿できる（canPost）ときだけ出す。
 // 文言・退職者の併記・投稿の通知は任意の props で差し替える（既定はチャンネルの動き。DM は features/dms から渡す）。
+import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, type ReactNode } from "react";
 import { Alert } from "../../../components/Alert";
+import { getDisplayReadError } from "../../../lib/query-write-guard";
+import { isTransientReadFailure } from "../../../lib/read-failure";
 import { useSignedInUserId } from "../../auth";
 import type { RoomMessage } from "../api/message-api";
+import { messageKeys } from "../api/query-keys";
 import { isApiError } from "../describe-error";
 import { useRoomMessages } from "../hooks/useRoomMessages";
 import type { AttachmentPublicationConfig } from "./AttachmentList";
@@ -38,6 +42,7 @@ type RoomMessagesProps = {
   onOpenThread?: (parentMessageId: string) => void;
   /** 入力欄で、添付ごとに公開範囲を選ばせる設定（案件の部屋だけが渡す） */
   publication?: AttachmentPublicationConfig;
+  keepLoadedOnFailure?: boolean;
 };
 
 export function RoomMessages({
@@ -56,10 +61,20 @@ export function RoomMessages({
   onLatestMessageIdChange,
   onOpenThread,
   publication,
+  keepLoadedOnFailure = false,
 }: RoomMessagesProps) {
-  const messages = useRoomMessages(roomId);
+  const client = useQueryClient();
+  const messages = useRoomMessages(roomId, { keepLoadedOnFailure });
   const userId = useSignedInUserId();
-  const latestId = messages.data?.at(-1)?.id;
+  const error = getDisplayReadError(
+    client,
+    messageKeys.room(roomId),
+    messages.error,
+  );
+  const transient = isTransientReadFailure(error);
+  const hideMessages = transient && !keepLoadedOnFailure;
+  const visibleMessages = hideMessages ? undefined : messages.data;
+  const latestId = visibleMessages?.at(-1)?.id;
   // 表示している最新の ID を、外部（既読の送信）へ知らせる同期
   useEffect(() => {
     if (latestId !== undefined) onLatestMessageIdChange?.(latestId);
@@ -70,9 +85,15 @@ export function RoomMessages({
   return (
     <div className="mb-6">
       <MessageList
-        messages={messages.data}
+        messages={visibleMessages}
         isPending={messages.isPending}
-        error={messages.error}
+        error={error}
+        onRetry={
+          transient
+            ? () => void messages.refetch({ cancelRefetch: false })
+            : undefined
+        }
+        keepOpenDetails={hideMessages}
         emptyText={emptyText}
         retiredAuthorIds={retiredAuthorIds}
         renderAuthorProfileActions={renderAuthorProfileActions}
