@@ -187,6 +187,7 @@ function MessageRows({
         <MessageItems
           {...options}
           rows={rows}
+          hasLoadedMessages={messages !== undefined}
           onEditDirtyChange={(id, session, dirty) =>
             setEdits((current) => {
               if (current.userId !== userId) return current;
@@ -207,6 +208,7 @@ function MessageRows({
 
 function MessageItems({
   rows,
+  hasLoadedMessages,
   retiredAuthorIds = [],
   renderAuthorProfileActions,
   currentUserId,
@@ -221,6 +223,7 @@ function MessageItems({
   onEditDirtyChange,
 }: MessageRowOptions & {
   rows: readonly Row[];
+  hasLoadedMessages: boolean;
   onEditDirtyChange: (id: string, session: symbol, dirty: boolean) => void;
 }) {
   const [localOpenId, setLocalOpenId] = useState<string | null>(null);
@@ -238,6 +241,7 @@ function MessageItems({
             canModify={false}
             editorUserId={currentUserId}
             preserveEdit={preserveEdit}
+            showMissingSourceNotice={hasLoadedMessages}
             onEditDirtyChange={(session, dirty) =>
               onEditDirtyChange(id, session, dirty)
             }

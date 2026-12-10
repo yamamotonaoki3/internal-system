@@ -40,6 +40,8 @@ type MessageItemProps = {
   editorUserId?: string;
   /** 一時的な取得失敗で本文を出せない間も、すでに開いた編集欄を保つ */
   preserveEdit?: boolean;
+  /** 一覧の取得は成功したが、編集中の投稿が含まれないときに案内する */
+  showMissingSourceNotice?: boolean;
   target?: boolean;
   targetRef?: Ref<HTMLLIElement>;
 } & (
@@ -194,6 +196,7 @@ type EditorProps = Pick<
   | "editorUserId"
   | "onEditDirtyChange"
   | "preserveEdit"
+  | "showMissingSourceNotice"
 >;
 
 function useMessageEditor({
@@ -202,6 +205,7 @@ function useMessageEditor({
   editorUserId,
   onEditDirtyChange,
   preserveEdit = false,
+  showMissingSourceNotice,
 }: EditorProps) {
   const [target, setTarget] = useState<
     | (Pick<RoomMessage, "roomId" | "parentMessageId" | "id"> & {
@@ -224,6 +228,7 @@ function useMessageEditor({
       originalBody={message?.body ?? undefined}
       originalMentions={message?.mentions}
       hasAttachments={(message?.attachments.length ?? 0) > 0}
+      showMissingSourceNotice={showMissingSourceNotice}
       onDirtyChange={(dirty) => onEditDirtyChange?.(target.session, dirty)}
       onClose={() => {
         setTarget((current) => (current === target ? null : current));
@@ -298,6 +303,7 @@ export function MessageItem({
   editorUserId,
   onEditDirtyChange,
   preserveEdit,
+  showMissingSourceNotice,
   target,
   targetRef,
 }: MessageItemProps) {
@@ -308,6 +314,7 @@ export function MessageItem({
     editorUserId,
     onEditDirtyChange,
     preserveEdit,
+    showMissingSourceNotice,
   });
   const targetOfAction =
     message === undefined

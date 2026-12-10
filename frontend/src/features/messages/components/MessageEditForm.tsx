@@ -25,6 +25,7 @@ type MessageEditFormProps = {
   originalMentions: readonly Mention[] | undefined;
   /** 見える添付があるか（あれば本文を空にして保存できる。#270） */
   hasAttachments: boolean;
+  showMissingSourceNotice?: boolean;
   onClose: () => void;
   onDirtyChange?: (dirty: boolean) => void;
 };
@@ -36,6 +37,7 @@ export function MessageEditForm({
   originalBody,
   originalMentions,
   hasAttachments,
+  showMissingSourceNotice,
   onClose,
   onDirtyChange,
 }: MessageEditFormProps) {
@@ -129,6 +131,13 @@ export function MessageEditForm({
           />
         )}
       />
+      {showMissingSourceNotice && (
+        <Alert tone="info" role="status" as="p">
+          {parentMessageId == null
+            ? "元の投稿が読み込まれていないため、保存できません。「キャンセル」を押し、投稿を開いて編集し直してください。"
+            : "元の返信が読み込まれていないため、保存できません。「以前の返信を表示」で読み込むと保存できます。「キャンセル」を押し、返信を開いて編集し直すこともできます。"}
+        </Alert>
+      )}
       <div className="flex gap-2">
         <Button type="submit" disabled={!canSubmit}>
           保存
