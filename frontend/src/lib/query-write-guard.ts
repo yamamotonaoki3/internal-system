@@ -1,6 +1,12 @@
 // キャッシュへの手書きは取得エラーを成功に変える。進行中の取得を取り消しても、確定済みのエラーは別に確かめる必要がある。
 // この判定は画面の表示を守る。閲覧・操作の認可はサーバーで行う。
-import type { Query, QueryClient, QueryKey } from "@tanstack/react-query";
+import {
+  useQueryClient,
+  type Query,
+  type QueryClient,
+  type QueryKey,
+} from "@tanstack/react-query";
+import { useCallback, useSyncExternalStore } from "react";
 import { isTransientReadFailure } from "./read-failure";
 
 export type QueryWriteBlock =
@@ -36,15 +42,18 @@ export function setQueryDataUnlessBlocked<TData>(
 }
 
 type ReadFailure = { error: unknown; updateCount: number };
+type ReadQuery = Query<unknown, unknown>;
 
-const readFailures = new WeakMap<Query, ReadFailure>();
+const readFailures = new WeakMap<ReadQuery, ReadFailure>();
 
 export function discardDataOfFailedQuery(
   client: QueryClient,
   queryKey: QueryKey,
-  failedRead?: { query: Query; error: unknown; signal: AbortSignal },
+  failedRead?: { query: ReadQuery; error: unknown; signal: AbortSignal },
 ): boolean {
-  const query = client.getQueryCache().find({ queryKey, exact: true });
+  const query = client
+    .getQueryCache()
+    .find<unknown, unknown>({ queryKey, exact: true });
   if (query === undefined) return false;
   if (failedRead === undefined) {
     if (query.state.status !== "error") return false;
@@ -52,14 +61,30 @@ export function discardDataOfFailedQuery(
     return false;
   }
 
-  readFailures.set(query, {
-    error: failedRead === undefined ? query.state.error : failedRead.error,
-    updateCount:
-      query.state.errorUpdateCount + (failedRead === undefined ? 0 : 1),
-  });
-  if (query.state.data !== undefined) {
-    // #431 の例外。データだけを捨て、失敗の通知と状態の確定は Query に委ねる。
-    query.setState({ data: undefined, dataUpdatedAt: 0 });
+  const discard = { data: undefined, dataUpdatedAt: 0 };
+  if (failedRead === undefined) {
+    readFailures.set(query, {
+      error: query.state.error,
+      updateCount: query.state.errorUpdateCount,
+    });
+    if (query.state.data !== undefined) query.setState(discard);
+  } else {
+    const { error } = failedRead;
+    const errorUpdateCount = query.state.errorUpdateCount + 1;
+    readFailures.set(query, { error, updateCount: errorUpdateCount });
+    // #431 の例外。先に復元なしで中止し、操作の取り消しが失敗の通知に重なっても旧データへ戻さない。
+    void query.cancel({ revert: false, silent: true });
+    query.setState({
+      ...discard,
+      error,
+      errorUpdatedAt: Date.now(),
+      errorUpdateCount,
+      fetchFailureCount: query.state.fetchFailureCount + 1,
+      fetchFailureReason: error,
+      fetchStatus: "idle",
+      isInvalidated: true,
+      status: "error",
+    });
   }
   return true;
 }
@@ -72,7 +97,9 @@ export async function discardOnReadFailure<T>(
   read: () => Promise<T>,
   canDiscard: boolean,
 ): Promise<T> {
-  const query = client.getQueryCache().find({ queryKey, exact: true });
+  const query = client
+    .getQueryCache()
+    .find<unknown, unknown>({ queryKey, exact: true });
   try {
     return await read();
   } catch (error) {
@@ -82,19 +109,35 @@ export async function discardOnReadFailure<T>(
   }
 }
 
-/** 取り直しが pending に戻っても、直前の失敗の案内を表示する。 */
-export function getDisplayReadError(
-  client: QueryClient,
-  queryKey: QueryKey,
-  error: unknown,
-): unknown {
-  if (error != null) return error;
-  const query = client.getQueryCache().find({ queryKey, exact: true });
-  if (query?.state.status !== "pending") return null;
+function discardedReadError(query: ReadQuery): unknown {
+  if (query.state.status === "success") return null;
   const failure = readFailures.get(query);
   return failure?.updateCount === query.state.errorUpdateCount
     ? failure.error
     : null;
+}
+
+/** 一覧以外の描画が先に確定しても、破棄した本文を残さないよう失敗を同期で受ける。 */
+export function useDisplayReadError(
+  queryKey: QueryKey,
+  error: unknown,
+): unknown {
+  const cache = useQueryClient().getQueryCache();
+  const query = cache.find<unknown, unknown>({ queryKey, exact: true });
+  const subscribe = useCallback(
+    (notify: () => void) =>
+      cache.subscribe((event) => {
+        if (event.query === query) notify();
+      }),
+    [cache, query],
+  );
+  const discarded = useSyncExternalStore(subscribe, () =>
+    query !== undefined && cache.get(query.queryHash) === query
+      ? discardedReadError(query)
+      : null,
+  );
+  // 取り直しで pending に戻った間も、直前の失敗の案内を保つ。
+  return discarded ?? error ?? null;
 }
 
 /** 読み足しがキャッシュの消去、または問い合わせの作り直しをまたいだかを確かめる。 */
@@ -104,9 +147,10 @@ export function trackReadGeneration(
 ): () => boolean {
   const cache = client.getQueryCache();
   const filter = { queryKey, exact: true };
-  const query = cache.find(filter);
+  const query = cache.find<unknown, unknown>(filter);
   if (query === undefined) return () => false;
   const generation = readFailures.get(query);
   return () =>
-    cache.find(filter) === query && readFailures.get(query) === generation;
+    cache.find<unknown, unknown>(filter) === query &&
+    readFailures.get(query) === generation;
 }

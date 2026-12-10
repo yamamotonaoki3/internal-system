@@ -1,6 +1,7 @@
 // メッセージの一覧（4つの状態：読み込み中・エラー・0件・あり）。1件ごとの表示は MessageItem、本文は MessageBody が出す。
 // 一覧は role="log"・aria-live="polite"（新着を読み上げる。名前は label で替えられる）。
 import {
+  useContext,
   useState,
   useSyncExternalStore,
   type ReactNode,
@@ -9,8 +10,11 @@ import {
 import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
 import type { RoomMessage } from "../api/message-api";
-import { describeError } from "../describe-error";
-import { useRoomChangeRequestContext } from "../hooks/useRoomChangeRequests";
+import { describeError, isApiError } from "../describe-error";
+import {
+  ChangeRequestSurfaceContext,
+  useRoomChangeRequestContext,
+} from "../hooks/useRoomChangeRequests";
 import { isRetiredAuthor } from "../retired-author";
 import { MessageItem } from "./MessageItem";
 
@@ -19,7 +23,8 @@ type MessageListProps = {
   isPending: boolean;
   error: unknown;
   onRetry?: () => void;
-  keepOpenDetails?: boolean;
+  hiddenDetailIds?: readonly string[];
+  preserveEdits?: boolean;
   emptyText?: string;
   /** 一覧の読み上げの名前（既定は「メッセージ一覧」） */
   label?: string;
@@ -48,12 +53,14 @@ export function MessageList({
   isPending,
   error,
   onRetry,
-  keepOpenDetails = false,
+  hiddenDetailIds = [],
+  preserveEdits = false,
   label = "メッセージ一覧",
   ...rows
 }: MessageListProps) {
-  const openIds = useOpenRoomDetails(keepOpenDetails);
   if (isPending && error == null) return <p role="status">読み込み中です</p>;
+  const editDenied =
+    isApiError(error) && [401, 403, 404].includes(error.status);
   return (
     <>
       {error != null && (
@@ -68,11 +75,15 @@ export function MessageList({
           )}
         </Alert>
       )}
-      {(messages !== undefined || openIds.length > 0) && (
+      {(messages !== undefined ||
+        hiddenDetailIds.length > 0 ||
+        preserveEdits) && (
         <MessageRows
           {...rows}
+          canModifyOwn={rows.canModifyOwn === true && !editDenied}
           messages={messages}
-          openIds={openIds}
+          openIds={hiddenDetailIds}
+          preserveEdits={preserveEdits}
           label={label}
         />
       )}
@@ -83,14 +94,15 @@ export function MessageList({
 const ignoreSubscription = () => () => undefined;
 const emptySnapshot = () => 0;
 
-function useOpenRoomDetails(enabled: boolean): string[] {
+export function useOpenMessageDetailIds(enabled: boolean): string[] {
   const room = useRoomChangeRequestContext();
+  const surface = useContext(ChangeRequestSurfaceContext);
   const store = enabled ? room?.store : undefined;
   useSyncExternalStore(
     store?.subscribe ?? ignoreSubscription,
     store?.getSnapshot ?? emptySnapshot,
   );
-  return store?.openMessageIds("room") ?? [];
+  return store?.openMessageIds(surface) ?? [];
 }
 
 type MessageRowOptions = Omit<
@@ -99,38 +111,92 @@ type MessageRowOptions = Omit<
   | "isPending"
   | "error"
   | "onRetry"
-  | "keepOpenDetails"
+  | "hiddenDetailIds"
+  | "preserveEdits"
   | "label"
   | "emptyText"
 >;
 
-type Row = { id: string; message?: RoomMessage };
+type Row = { id: string; message?: RoomMessage; preserveEdit?: boolean };
+
+function canEdit(message: RoomMessage, options: MessageRowOptions): boolean {
+  return (
+    options.canModifyOwn === true && message.author.id === options.currentUserId
+  );
+}
 
 function MessageRows({
   messages,
   openIds,
+  preserveEdits,
   label,
   emptyText = "まだメッセージはありません",
   ...options
 }: MessageRowOptions & {
   messages: RoomMessage[] | undefined;
   openIds: readonly string[];
+  preserveEdits: boolean;
   label: string;
   emptyText?: string;
 }) {
+  const userId = options.currentUserId;
+  const [edits, setEdits] = useState<{
+    userId: string | undefined;
+    ids: readonly string[];
+  }>({ userId, ids: [] });
+  const dirtyIds = edits.userId === userId ? edits.ids : [];
+  const remainingEdits =
+    messages === undefined
+      ? preserveEdits
+        ? dirtyIds
+        : []
+      : dirtyIds.filter((id) =>
+          messages.some(
+            (message) =>
+              message.id === id &&
+              !message.deleted &&
+              message.body !== null &&
+              canEdit(message, options),
+          ),
+        );
+  // 行の寿命は保ち、編集の記録だけを利用者の境目で捨てる。
+  if (edits.userId !== userId || remainingEdits.length !== dirtyIds.length)
+    setEdits({ userId, ids: remainingEdits });
+
+  const hiddenIds = new Set([...openIds, ...remainingEdits]);
+  if (messages === undefined && hiddenIds.size === 0) return null;
   const log =
     messages === undefined
       ? undefined
       : { role: "log", "aria-live": "polite" as const, "aria-label": label };
   const rows =
     messages?.map((message) => ({ id: message.id, message })) ??
-    openIds.map((id) => ({ id }));
+    [...hiddenIds].map((id) => ({
+      id,
+      preserveEdit: remainingEdits.includes(id),
+    }));
   return (
     <div {...log} className="mb-4 max-h-96 overflow-y-auto">
       {messages?.length === 0 ? (
         <p className="text-text-muted">{emptyText}</p>
       ) : (
-        <MessageItems {...options} rows={rows} />
+        <MessageItems
+          {...options}
+          rows={rows}
+          onEditDirtyChange={(id, dirty) =>
+            setEdits((current) => {
+              const { ids } = current;
+              if (current.userId !== userId || ids.includes(id) === dirty)
+                return current;
+              return {
+                userId,
+                ids: dirty
+                  ? [...ids, id]
+                  : ids.filter((editingId) => editingId !== id),
+              };
+            })
+          }
+        />
       )}
     </div>
   );
@@ -149,20 +215,27 @@ function MessageItems({
   onDeleted,
   targetMessageId,
   targetRef,
-}: MessageRowOptions & { rows: readonly Row[] }) {
+  onEditDirtyChange,
+}: MessageRowOptions & {
+  rows: readonly Row[];
+  onEditDirtyChange: (id: string, dirty: boolean) => void;
+}) {
   const [localOpenId, setLocalOpenId] = useState<string | null>(null);
   const pickerOpenId =
     controlledOpenId === undefined ? localOpenId : controlledOpenId;
   const setPickerOpenId = onPickerOpenIdChange ?? setLocalOpenId;
   return (
     <ul>
-      {rows.map(({ id, message }) =>
+      {rows.map(({ id, message, preserveEdit }) =>
         message === undefined ? (
           <MessageItem
             key={id}
             detailMessageId={id}
             retired={false}
             canModify={false}
+            editorUserId={currentUserId}
+            preserveEdit={preserveEdit}
+            onEditDirtyChange={(dirty) => onEditDirtyChange(id, dirty)}
           />
         ) : (
           <MessageItem
@@ -175,11 +248,13 @@ function MessageItems({
             canModify={
               canModifyOwn === true && message.author.id === currentUserId
             }
+            editorUserId={currentUserId}
             onOpenThread={onOpenThread}
             canReact={canReact}
             pickerOpen={pickerOpenId === id}
             onPickerOpenChange={(open) => setPickerOpenId(open ? id : null)}
             onDeleted={onDeleted}
+            onEditDirtyChange={(dirty) => onEditDirtyChange(id, dirty)}
           />
         ),
       )}

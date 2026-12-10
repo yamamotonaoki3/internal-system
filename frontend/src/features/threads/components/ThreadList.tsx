@@ -6,7 +6,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router";
 import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
-import { getDisplayReadError } from "../../../lib/query-write-guard";
+import { useDisplayReadError } from "../../../lib/query-write-guard";
 import { isTransientReadFailure } from "../../../lib/read-failure";
 import { ATTACHMENT_ONLY_LABEL, formatMessageTime } from "../../messages";
 import { UnreadCountBadge } from "../../unread";
@@ -45,14 +45,16 @@ export function ThreadList() {
   const client = useQueryClient();
   const threads = useMyThreads();
   const { searchFor } = useThreadParam();
-  const error = getDisplayReadError(client, threadKeys.list, threads.error);
+  const error = useDisplayReadError(threadKeys.list, threads.error);
 
   if (threads.isPending && error === null)
     return <p role="status">読み込み中です</p>;
   // 取得済みの一覧がないまま失敗したときは、0件と出さない
   if (
     threads.data === undefined ||
-    (threads.isError && !threads.isFetchNextPageError)
+    (error !== null &&
+      (!threads.isFetchNextPageError ||
+        client.getQueryData(threadKeys.list) === undefined))
   )
     return (
       <Alert tone="error" role="alert">

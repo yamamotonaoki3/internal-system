@@ -1,6 +1,5 @@
 // スレッドの中身（S-07）：親の投稿・返信の一覧・返信の入力欄。枠（見出し・閉じる・既読）は features/threads の ThreadPane が持つ。
 // 4つの状態：読み込み中・取得に失敗（404 は「スレッドが見つかりません」）・0件・あり。
-import { useQueryClient } from "@tanstack/react-query";
 // 返信できない理由（replyBlockedReason）があるときは、入力欄の代わりに案内を出す。表示の制御だけで、認可は投稿のときにサーバーが行う。
 // 親は表示だけ（編集・削除は出さない）。自分の返信の編集・削除は、参加していて（joined）部屋に書き込めるとき（roomWritable）だけ出す。返信できない理由（replyBlockedReason）には頼らない（優先順で部屋の理由が隠れるため）。
 import {
@@ -12,7 +11,7 @@ import {
 } from "react";
 import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
-import { getDisplayReadError } from "../../../lib/query-write-guard";
+import { useDisplayReadError } from "../../../lib/query-write-guard";
 import { isTransientReadFailure } from "../../../lib/read-failure";
 import {
   REPLY_BLOCKED_REASONS,
@@ -35,7 +34,7 @@ import { isRetiredAuthor } from "../retired-author";
 import type { AttachmentPublicationConfig } from "./AttachmentList";
 import { MessageComposer } from "./MessageComposer";
 import { MessageItem } from "./MessageItem";
-import { MessageList } from "./MessageList";
+import { MessageList, useOpenMessageDetailIds } from "./MessageList";
 
 const BLOCKED_TEXT = {
   [REPLY_BLOCKED_REASONS.deletedParent]:
@@ -117,7 +116,7 @@ function ThreadReplyList({
     parentMessageId,
     targetReplyId,
     userId: list.currentUserId,
-    ready: list.error === null,
+    ready: list.error === null && list.messages !== undefined,
     replies: list.messages,
   });
   const targetRef = useRef<HTMLLIElement>(null);
@@ -128,13 +127,15 @@ function ThreadReplyList({
 
   return (
     <>
-      {target === "searching" && <p role="status">対象の返信を探しています</p>}
-      {target === "failed" && (
+      {list.messages !== undefined && target === "searching" && (
+        <p role="status">対象の返信を探しています</p>
+      )}
+      {list.messages !== undefined && target === "failed" && (
         <Alert tone="error" role="alert">
           対象の返信を表示できませんでした。「以前の返信を表示」で探してください
         </Alert>
       )}
-      {target === "missing" && (
+      {list.messages !== undefined && target === "missing" && (
         <p role="status">対象の返信は見つかりませんでした</p>
       )}
       <MessageList
@@ -151,12 +152,10 @@ function useThreadRead(
   roomId: string | undefined,
   onLatestReplyIdChange: ThreadRepliesProps["onLatestReplyIdChange"],
 ) {
-  const client = useQueryClient();
   const thread = useThreadReplies(parentMessageId);
   const data = thread.data;
   const notFound = isNotFound(thread.error, data, roomId);
-  const error = getDisplayReadError(
-    client,
+  const error = useDisplayReadError(
     messageKeys.thread(parentMessageId),
     thread.error,
   );
@@ -200,29 +199,25 @@ export function ThreadReplies({
   return (
     <ChangeRequestSurfaceContext value={`thread:${parentMessageId}`}>
       <div>
-        {visibleData === undefined ? (
-          <>
-            <ThreadLoadError
-              error={error}
-              onRetry={() => void thread.refetch({ cancelRefetch: false })}
-            />
-            {hidePosts && older.discardedAfterReadFailure && (
-              <OlderRepliesControls threadError older={older} />
-            )}
-          </>
-        ) : (
-          <ThreadPosts
-            data={visibleData}
-            error={thread.error}
-            older={older}
-            parentMessageId={parentMessageId}
-            targetReplyId={targetReplyId}
-            onTargetSettled={onTargetSettled}
-            retiredAuthorIds={retiredAuthorIds}
-            userId={userId}
-            onDeleted={onDeleted}
+        {visibleData === undefined && (
+          <ThreadLoadError
+            error={error}
+            onRetry={() => void thread.refetch({ cancelRefetch: false })}
           />
         )}
+        <ThreadPosts
+          key={`${roomId ?? ""}:${parentMessageId}`}
+          data={visibleData}
+          hidePosts={hidePosts}
+          error={thread.error}
+          older={older}
+          parentMessageId={parentMessageId}
+          targetReplyId={targetReplyId}
+          onTargetSettled={onTargetSettled}
+          retiredAuthorIds={retiredAuthorIds}
+          userId={userId}
+          onDeleted={onDeleted}
+        />
         <ThreadReplyComposer
           key={`${userId ?? "anonymous"}:${roomId ?? ""}:${parentMessageId}`}
           data={visibleData}
@@ -300,6 +295,7 @@ function ThreadReplyComposer({
 
 function ThreadPosts({
   data,
+  hidePosts,
   error,
   older,
   parentMessageId,
@@ -312,7 +308,8 @@ function ThreadPosts({
   ThreadRepliesProps,
   "parentMessageId" | "targetReplyId" | "onTargetSettled" | "onDeleted"
 > & {
-  data: ThreadRepliesData;
+  data: ThreadRepliesData | undefined;
+  hidePosts: boolean;
   error: unknown;
   older: ReturnType<typeof useLoadOlderReplies>;
   retiredAuthorIds: readonly string[];
@@ -320,35 +317,52 @@ function ThreadPosts({
 }) {
   // リアクションのピッカーは、親と返信を通して同時に1つだけ開く
   const [pickerOpenId, setPickerOpenId] = useState<string | null>(null);
+  const openIds = useOpenMessageDetailIds(hidePosts);
+  const parent = data?.parent;
   // 自分の返信の編集・削除は、参加していて、部屋に書き込めるときだけ。入力欄の可否（reason）とは別に決める
-  const canModifyOwn = data.joined && data.roomWritable;
+  const canModifyOwn = data?.joined === true && data.roomWritable;
   // リアクションの付け外しも同じ条件（親が削除済みでも、書き込める部屋なら未削除の返信には付けられる）
   return (
     <>
-      <ul className="mb-4">
-        <MessageItem
-          message={data.parent}
-          retired={isRetiredAuthor(data.parent.author, retiredAuthorIds)}
-          canModify={false}
-          canReact={canModifyOwn}
-          pickerOpen={pickerOpenId === data.parent.id}
-          onPickerOpenChange={(open) =>
-            setPickerOpenId(open ? data.parent.id : null)
-          }
+      {(parent !== undefined || openIds.includes(parentMessageId)) && (
+        <ul className="mb-4">
+          {parent === undefined ? (
+            <MessageItem
+              detailMessageId={parentMessageId}
+              retired={false}
+              canModify={false}
+            />
+          ) : (
+            <MessageItem
+              message={parent}
+              retired={isRetiredAuthor(parent.author, retiredAuthorIds)}
+              canModify={false}
+              canReact={canModifyOwn}
+              pickerOpen={pickerOpenId === parent.id}
+              onPickerOpenChange={(open) =>
+                setPickerOpenId(open ? parent.id : null)
+              }
+            />
+          )}
+        </ul>
+      )}
+      {(data !== undefined ||
+        (hidePosts && older.discardedAfterReadFailure)) && (
+        <OlderRepliesControls
+          threadError={data === undefined || error !== null}
+          olderCursor={data?.olderCursor}
+          older={older}
         />
-      </ul>
-      <OlderRepliesControls
-        threadError={error !== null}
-        olderCursor={data.olderCursor}
-        older={older}
-      />
+      )}
       <ThreadReplyList
         parentMessageId={parentMessageId}
         targetReplyId={targetReplyId}
         onTargetSettled={onTargetSettled}
-        messages={data.replies}
+        messages={data?.replies}
+        hiddenDetailIds={openIds.filter((id) => id !== parentMessageId)}
+        preserveEdits={hidePosts}
         isPending={false}
-        error={error}
+        error={data === undefined ? null : error}
         emptyText="まだ返信はありません"
         label="返信一覧"
         retiredAuthorIds={retiredAuthorIds}

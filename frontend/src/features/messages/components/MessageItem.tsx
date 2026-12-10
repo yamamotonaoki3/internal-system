@@ -36,6 +36,10 @@ type MessageItemProps = {
   onPickerOpenChange?: (open: boolean) => void;
   /** 削除が成功したあとに呼ぶ（画面ごとの取り直しのため。省略できる） */
   onDeleted?: () => void;
+  onEditDirtyChange?: (dirty: boolean) => void;
+  editorUserId?: string;
+  /** 一時的な取得失敗で本文を出せない間も、すでに開いた編集欄を保つ */
+  preserveEdit?: boolean;
   target?: boolean;
   targetRef?: Ref<HTMLLIElement>;
 } & (
@@ -131,30 +135,10 @@ function MessageActions({
   );
 }
 
-/** 本文の段（削除済みの表示・編集欄・本文）。本文のない投稿（body が空文字。#270）は何も出さない */
-function MessageContent({
-  message,
-  editing,
-  onCloseEdit,
-}: {
-  message: RoomMessage;
-  editing: boolean;
-  onCloseEdit: () => void;
-}) {
+/** 本文のない投稿（body が空文字。#270）は、本文の段を出さない */
+function MessageContent({ message }: { message: RoomMessage }) {
   if (message.deleted || message.body === null)
     return <p className="text-text-muted">このメッセージは削除されました</p>;
-  if (editing)
-    return (
-      <MessageEditForm
-        roomId={message.roomId}
-        parentMessageId={message.parentMessageId}
-        messageId={message.id}
-        originalBody={message.body}
-        originalMentions={message.mentions}
-        hasAttachments={message.attachments.length > 0}
-        onClose={onCloseEdit}
-      />
-    );
   if (message.body === "") return null;
   return <MessageBody body={message.body} mentions={message.mentions} />;
 }
@@ -203,6 +187,101 @@ function ModerationActions({
   return <AnnouncementActions moderation={moderation} target={target} />;
 }
 
+type EditorProps = Pick<
+  MessageItemProps,
+  | "message"
+  | "canModify"
+  | "editorUserId"
+  | "onEditDirtyChange"
+  | "preserveEdit"
+>;
+
+function useMessageEditor({
+  message,
+  canModify,
+  editorUserId,
+  onEditDirtyChange,
+  preserveEdit = false,
+}: EditorProps) {
+  const [target, setTarget] = useState<
+    | (Pick<RoomMessage, "roomId" | "parentMessageId" | "id"> & {
+        userId: string | undefined;
+      })
+    | null
+  >(null);
+  const canEdit =
+    message === undefined
+      ? preserveEdit
+      : canModify && !message.deleted && message.body !== null;
+  const editing = canEdit && target !== null && target.userId === editorUserId;
+  if (!editing && target !== null) setTarget(null);
+  const editor = editing ? (
+    <MessageEditForm
+      roomId={target.roomId}
+      parentMessageId={target.parentMessageId}
+      messageId={target.id}
+      originalBody={message?.body ?? undefined}
+      originalMentions={message?.mentions}
+      hasAttachments={(message?.attachments.length ?? 0) > 0}
+      onDirtyChange={onEditDirtyChange}
+      onClose={() => {
+        setTarget((current) => (current === target ? null : current));
+        onEditDirtyChange?.(false);
+      }}
+    />
+  ) : null;
+  return {
+    editor,
+    open: (message: RoomMessage) => {
+      setTarget({
+        roomId: message.roomId,
+        parentMessageId: message.parentMessageId,
+        id: message.id,
+        userId: editorUserId,
+      });
+    },
+  };
+}
+
+function MessageItemActions({
+  message,
+  canModify,
+  editing,
+  target,
+  onOpenThread,
+  onEdit,
+  onDeleted,
+}: Pick<MessageItemProps, "canModify" | "onOpenThread" | "onDeleted"> & {
+  message: RoomMessage;
+  target: AnnouncementActionTarget;
+  editing: boolean;
+  onEdit: () => void;
+}) {
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  return (
+    <>
+      <MessageActions
+        message={message}
+        canModify={canModify}
+        editing={editing}
+        onOpenThread={onOpenThread}
+        onEdit={onEdit}
+        onDelete={() => setDeleteOpen(true)}
+      />
+      <ModerationActions message={message} target={target} />
+      {canModify && !message.deleted && deleteOpen && (
+        <DeleteMessageDialog
+          roomId={message.roomId}
+          parentMessageId={message.parentMessageId}
+          messageId={message.id}
+          onClose={() => setDeleteOpen(false)}
+          onDeleted={onDeleted}
+        />
+      )}
+    </>
+  );
+}
+
 export function MessageItem({
   message,
   detailMessageId,
@@ -214,11 +293,20 @@ export function MessageItem({
   pickerOpen,
   onPickerOpenChange,
   onDeleted,
+  editorUserId,
+  onEditDirtyChange,
+  preserveEdit,
   target,
   targetRef,
 }: MessageItemProps) {
-  const [mode, setMode] = useState<"view" | "edit" | "delete">("view");
   const [localPickerOpen, setLocalPickerOpen] = useState(false);
+  const { editor, open } = useMessageEditor({
+    message,
+    canModify,
+    editorUserId,
+    onEditDirtyChange,
+    preserveEdit,
+  });
   const targetOfAction =
     message === undefined
       ? undefined
@@ -228,7 +316,6 @@ export function MessageItem({
           parentMessageId: message.parentMessageId,
           authorName: message.author.displayName,
         };
-  const close = () => setMode("view");
   const highlight = target ? { "aria-current": true, tabIndex: -1 } : undefined;
   return (
     <li
@@ -237,17 +324,16 @@ export function MessageItem({
       {...highlight}
     >
       {message !== undefined && (
+        <MessageHeader
+          message={message}
+          retired={retired}
+          renderAuthorProfileActions={renderAuthorProfileActions}
+        />
+      )}
+      {editor}
+      {message !== undefined && (
         <>
-          <MessageHeader
-            message={message}
-            retired={retired}
-            renderAuthorProfileActions={renderAuthorProfileActions}
-          />
-          <MessageContent
-            message={message}
-            editing={mode === "edit"}
-            onCloseEdit={close}
-          />
+          {editor === null && <MessageContent message={message} />}
           {!message.deleted && (
             <MessageExtras
               message={message}
@@ -269,26 +355,15 @@ export function MessageItem({
         onlyOpen={message === undefined}
       />
       {message !== undefined && targetOfAction !== undefined && (
-        <>
-          <MessageActions
-            message={message}
-            canModify={canModify}
-            editing={mode === "edit"}
-            onOpenThread={onOpenThread}
-            onEdit={() => setMode("edit")}
-            onDelete={() => setMode("delete")}
-          />
-          <ModerationActions message={message} target={targetOfAction} />
-          {canModify && !message.deleted && mode === "delete" && (
-            <DeleteMessageDialog
-              roomId={message.roomId}
-              parentMessageId={message.parentMessageId}
-              messageId={message.id}
-              onClose={close}
-              onDeleted={onDeleted}
-            />
-          )}
-        </>
+        <MessageItemActions
+          message={message}
+          canModify={canModify}
+          editing={editor !== null}
+          target={targetOfAction}
+          onOpenThread={onOpenThread}
+          onEdit={() => open(message)}
+          onDeleted={onDeleted}
+        />
       )}
     </li>
   );
