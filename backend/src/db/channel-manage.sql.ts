@@ -9,6 +9,7 @@ import { ROLE_IDS } from "../lib/permissions";
 import { newUlid } from "../lib/ulid";
 import { auditLogInsert } from "./audit-log.repository";
 import { recipientsUnchanged } from "./channel-member.sql";
+import { channelPurgingSql } from "./channel-purge.sql";
 import type { Database } from "./database";
 
 /**
@@ -195,7 +196,7 @@ export function channelRestoreStatements(
   db: Database,
   input: ChannelRestoreInput & { now: string },
 ) {
-  const state = sql`c.deleted_at IS NOT NULL AND c.purpose = 'normal'`;
+  const state = sql`c.deleted_at IS NOT NULL AND c.purpose = 'normal' AND NOT ${channelPurgingSql(sql`c.room_id`)}`;
   const condition = channelMatches(input, state);
   const eventOpen = sql`EXISTS (SELECT 1 FROM channel_archive_events e
     WHERE e.id = ${input.eventId} AND e.channel_id = ${input.roomId} AND e.restored_at IS NULL)`;

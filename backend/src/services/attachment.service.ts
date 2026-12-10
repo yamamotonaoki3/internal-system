@@ -19,6 +19,7 @@
 //   ⑦が0行なら①〜⑤を読み直し、理由があればその応答、なければ 409。成功したら、同じ要求の中で実体の削除を1回試す（attachment-purge.ts）。
 //   後始末の失敗は 204 を変えず、error ログに残す（行は印つきで残り、attachmentPurgeJob が次の回に消す）。
 // ログにファイル名・保存先のキーを出さない。
+import { DrizzleQueryError } from "drizzle-orm";
 import { withAttachments } from "../db/attachment.repository";
 import type { PurgeCursor, PurgeTarget } from "../db/attachment-delete.sql";
 import { withMessages } from "../db/message.repository";
@@ -81,6 +82,9 @@ const VIDEO_HEAD_BYTES = 4096;
 const STORAGE_PREFIX = "attachments/";
 /** 未投稿の添付を残す時間（24時間） */
 const PENDING_LIFETIME_MS = 24 * 60 * 60 * 1000;
+const PENDING_CLEANUP_LIMIT = 100;
+// 画面のアップロード上限（10分）を過ぎても、R2 から応答が戻らない時間に余裕を持たせる。
+const STALE_UPLOAD_MS = 24 * 60 * 60 * 1000;
 /** 削除済みの添付の後始末の、1ページの行数と、1回の実行で試す行の上限（失敗した行も数える） */
 const PURGE_PAGE_SIZE = 100;
 const PURGE_LIMIT_PER_RUN = 500;
@@ -104,6 +108,29 @@ function bucketOf(env: Env): R2Bucket {
   return env.ATTACHMENTS;
 }
 
+/** R2 のメッセージには保存先が含まれるため、ログには分類だけを渡す。 */
+export function attachmentStorageErrorDetails(error: unknown) {
+  const isLabel = (value: unknown): value is string =>
+    typeof value === "string" && /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(value);
+  const name =
+    error instanceof Error && isLabel(error.name) ? error.name : "UnknownError";
+  const code =
+    typeof error === "object" && error !== null && "code" in error
+      ? error.code
+      : undefined;
+  return {
+    name,
+    code: isLabel(code) || Number.isSafeInteger(code) ? code : undefined,
+  };
+}
+
+export function attachmentDatabaseErrorForLog(error: unknown) {
+  // 共通ロガーは Drizzle の SQL と引数を伏せる。D1 から直接届くエラーの本文も出さない。
+  return error instanceof DrizzleQueryError
+    ? error
+    : attachmentStorageErrorDetails(error);
+}
+
 export function createAttachmentService(
   env: Env,
   { authorizer }: Dependencies,
@@ -120,9 +147,25 @@ export function createAttachmentService(
   // 後始末の削除。失敗しても主の処理の結果を変えず、error ログに残す（キーは出さない）
   async function removeStored(key: string, logger: Logger) {
     try {
-      await bucket.delete(key);
+      const staged = await withAttachments(env, (repository) =>
+        repository.stageFailedStorage(key),
+      );
+      if (!staged) return;
+      try {
+        await bucket.delete(key);
+      } catch (error) {
+        logger.error("添付の保存物の削除に失敗した", {
+          error: attachmentStorageErrorDetails(error),
+        });
+        return;
+      }
+      await withAttachments(env, (repository) =>
+        repository.finishStorageCleanup(key),
+      );
     } catch (error) {
-      logger.error("添付の保存物の削除に失敗した", { error });
+      logger.error("添付の後始末の記録に失敗した", {
+        error: attachmentDatabaseErrorForLog(error),
+      });
     }
   }
 
@@ -152,6 +195,7 @@ export function createAttachmentService(
     name: string,
     upload: AttachmentUpload,
     contentLength: number,
+    reserve: () => Promise<void>,
   ) {
     const bytes = await readExactBody(upload.body, contentLength);
     const inspected = await inspectAttachment(name, bytes);
@@ -167,6 +211,7 @@ export function createAttachmentService(
         });
       }
     }
+    await reserve();
     await bucket.put(key, stored);
     return { inspected, size: stored.length };
   }
@@ -178,6 +223,7 @@ export function createAttachmentService(
     upload: AttachmentUpload,
     contentLength: number,
     logger: Logger,
+    reserve: () => Promise<void>,
   ) {
     if (upload.body === null) throw lengthMismatch();
     const reader = upload.body.getReader();
@@ -207,6 +253,17 @@ export function createAttachmentService(
     if (!inspected.ok || inspected.kind !== "video") {
       await reader.cancel();
       throw unsupported();
+    }
+
+    try {
+      await reserve();
+    } catch (error) {
+      try {
+        await reader.cancel();
+      } catch {
+        logger.error("添付の受信を止める操作に失敗した");
+      }
+      throw error;
     }
 
     const { readable, writable } = new FixedLengthStream(contentLength);
@@ -253,18 +310,9 @@ export function createAttachmentService(
       throw error;
     });
     const [stored, pumped] = await Promise.allSettled([put, pump()]);
-    if (pumped.status === "fulfilled" && !pumped.value) {
-      await removeStored(key, logger);
-      throw lengthMismatch();
-    }
-    if (pumped.status === "rejected") {
-      await removeStored(key, logger);
-      throw pumped.reason;
-    }
-    if (stored.status === "rejected") {
-      await removeStored(key, logger);
-      throw stored.reason;
-    }
+    if (pumped.status === "rejected") throw pumped.reason;
+    if (!pumped.value) throw lengthMismatch();
+    if (stored.status === "rejected") throw stored.reason;
     return { inspected, size: contentLength };
   }
 
@@ -310,48 +358,56 @@ export function createAttachmentService(
       caseRoom,
     );
     const key = `${STORAGE_PREFIX}${newUlid()}`;
-    const { inspected, size } =
-      attachmentKindFromName(name) === "video"
-        ? await storeVideo(key, name, upload, contentLength, logger)
-        : await storeWhole(key, name, upload, contentLength);
-    if (!inspected.ok) throw unsupported();
     const id = newUlid();
-    let inserted: number;
-    try {
-      inserted = await withAttachments(env, (repository) =>
-        repository.insertPending({
-          id,
-          roomId: context.roomId,
-          threadParentId: context.threadParentId,
-          uploaderId: actor.userId,
-          storageKey: key,
-          originalName: name,
-          kind: inspected.kind,
-          contentType: inspected.contentType,
-          sizeBytes: size,
-          publicationVisibility,
-        }),
-      );
-    } catch (error) {
-      await removeStored(key, logger);
-      throw error;
-    }
-    if (inserted === 0) {
-      await removeStored(key, logger);
+    const location = {
+      ...context,
+      uploaderId: actor.userId,
+      storageKey: key,
+      publicationVisibility,
+    };
+    let reserved = false;
+    const refuseChangedRoom = async () => {
       await requireRoom(actor, context);
       throw new AppError(
         "CONFLICT",
         "状態が変わったため、添付できませんでした。読み込み直してからお試しください",
       );
-    }
-    return {
-      id,
-      name,
-      kind: inspected.kind,
-      contentType: inspected.contentType,
-      size,
-      publicationVisibility: caseRoom ? publicationVisibility : null,
     };
+    const reserve = async () => {
+      reserved = await withAttachments(env, (repository) =>
+        repository.reserveStorage(location),
+      );
+      if (!reserved) await refuseChangedRoom();
+    };
+    try {
+      const { inspected, size } =
+        attachmentKindFromName(name) === "video"
+          ? await storeVideo(key, name, upload, contentLength, logger, reserve)
+          : await storeWhole(key, name, upload, contentLength, reserve);
+      if (!inspected.ok) throw unsupported();
+      const inserted = await withAttachments(env, (repository) =>
+        repository.insertPending({
+          ...location,
+          id,
+          originalName: name,
+          kind: inspected.kind,
+          contentType: inspected.contentType,
+          sizeBytes: size,
+        }),
+      );
+      if (inserted === 0) await refuseChangedRoom();
+      return {
+        id,
+        name,
+        kind: inspected.kind,
+        contentType: inspected.contentType,
+        size,
+        publicationVisibility: caseRoom ? publicationVisibility : null,
+      };
+    } catch (error) {
+      if (reserved) await removeStored(key, logger);
+      throw error;
+    }
   }
 
   const authorizeUpload = (actor: AttachmentActor) =>
@@ -538,28 +594,58 @@ export function withAttachmentService<T>(
   );
 }
 
-/** 未投稿の添付の掃除（Cron。既存の毎日の式に相乗りする）。行を先に消し、消せた行の実体だけを R2 から消す */
+/** 未投稿の添付の掃除。行を外すときは保存先を保持し、R2 の削除が成功してから記録を外す。 */
 export function attachmentCleanupJob(): CronJob {
   return {
     cron: "17 18 * * *",
     name: "attachment-cleanup",
     run: async (env) => {
       const logger = createLogger();
-      const boundary = new Date(Date.now() - PENDING_LIFETIME_MS).toISOString();
-      const keys = await withAttachments(env, (repository) =>
-        repository.deletePendingBefore(boundary),
+      const now = Date.now();
+      const boundary = new Date(now - PENDING_LIFETIME_MS).toISOString();
+      await withAttachments(env, (repository) =>
+        repository.recoverStaleUploads(
+          new Date(now - STALE_UPLOAD_MS).toISOString(),
+          PENDING_CLEANUP_LIMIT,
+        ),
       );
+      const removed = await withAttachments(env, (repository) =>
+        repository.deletePendingBefore(boundary, PENDING_CLEANUP_LIMIT),
+      );
+      const waiting = await withAttachments(env, (repository) =>
+        repository.listStorageCleanup(PENDING_CLEANUP_LIMIT + 1),
+      );
+      const keys = waiting.slice(0, PENDING_CLEANUP_LIMIT);
       let failed = 0;
       for (const key of keys) {
         try {
           await bucketOf(env).delete(key);
         } catch (error) {
           failed += 1;
-          logger.error("attachment-cleanup：保存物の削除に失敗した", { error });
+          logger.error("attachment-cleanup：保存物の削除に失敗した", {
+            error: attachmentStorageErrorDetails(error),
+          });
+          await withAttachments(env, (repository) =>
+            repository.delayStorageCleanup(key),
+          );
+          continue;
         }
+        await withAttachments(env, (repository) =>
+          repository.finishStorageCleanup(key),
+        );
       }
+      const pendingRemain =
+        removed.length === PENDING_CLEANUP_LIMIT &&
+        (await withAttachments(env, (repository) =>
+          repository.hasPendingBefore(boundary),
+        ));
+      if (pendingRemain || waiting.length > keys.length || failed > 0)
+        logger.info("attachment-cleanup：掃除の残りを次回に持ち越す", {
+          pendingRemain,
+          storageRemain: waiting.length > keys.length || failed > 0,
+        });
       logger.info("attachment-cleanup：掃除を終了", {
-        deletedRows: keys.length,
+        deletedRows: removed.length,
         failedObjects: failed,
       });
     },

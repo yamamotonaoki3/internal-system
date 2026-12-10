@@ -1,7 +1,9 @@
 // チャンネルの機能の公開部分。ほかの層（pages・app-shell）は、ここだけを通して使う。
 export { channelKeys } from "./api/query-keys";
 export {
+  CHANNEL_ACCESS_DENIED_STATE,
   CHANNEL_ARCHIVED_STATE,
+  ChannelAccessDeniedNotice,
   ChannelDetailView,
 } from "./components/ChannelDetailView";
 export { ChannelList } from "./components/ChannelList";
@@ -12,6 +14,7 @@ export { useJoinChannel } from "./hooks/useJoinChannel";
 export { ChannelArchiveDialog } from "./components/ChannelArchiveDialog";
 export { ChannelManageMenu } from "./components/ChannelManageMenu";
 export { ChannelRestoreDialog } from "./components/ChannelRestoreDialog";
+export { ChannelPurgeDialog } from "./components/ChannelPurgeDialog";
 // #143-b：S-39（チャンネル管理）・S-38（アーカイブ）
 export type {
   AdminChannel,

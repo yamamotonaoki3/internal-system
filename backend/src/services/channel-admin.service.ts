@@ -63,6 +63,7 @@ export type ArchivedItem = {
   version: number;
   department: Department;
   canRestore: boolean;
+  canPurge: boolean;
 };
 
 type Authorizer = Pick<ReturnType<typeof createAppAuthorizer>, "authorize">;
@@ -126,7 +127,7 @@ function toAdminChannel(row: AdminChannelRow): AdminChannel {
   };
 }
 
-function toArchivedItem(row: AdminChannelRow): ArchivedItem {
+function toArchivedItem(row: AdminChannelRow, canPurge: boolean): ArchivedItem {
   const { deletedAt } = row;
   if (deletedAt === null) throw new Error("アーカイブされていない行です");
   return {
@@ -140,6 +141,7 @@ function toArchivedItem(row: AdminChannelRow): ArchivedItem {
     version: row.version,
     department: departmentOf(row),
     canRestore: channelManageActions(row).restore,
+    canPurge: canPurge && row.purpose === "normal",
   };
 }
 
@@ -217,7 +219,7 @@ export function createChannelAdminService(
       const page = await repository.listArchived(actor.userId, input);
       if (page.items.length === 0) await recheck(actor, "perm.channel.delete");
       return {
-        items: page.items.map(toArchivedItem),
+        items: page.items.map((row) => toArchivedItem(row, page.canPurge)),
         nextCursor: page.nextCursor,
       };
     },

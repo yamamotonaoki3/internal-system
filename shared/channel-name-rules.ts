@@ -67,3 +67,9 @@ export const archiveReasonSchema = z
   .refine((value) => value.length <= ARCHIVE_REASON_MAX_LENGTH)
   .transform((value) => (value === "" ? null : value))
   .optional();
+
+export const purgeReasonSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .refine((value) => value.length <= ARCHIVE_REASON_MAX_LENGTH);

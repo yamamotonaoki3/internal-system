@@ -35,9 +35,12 @@ describe("#143 a-AC-5 通知の種類（アーカイブ・復元）", () => {
       Object.keys(NOTIFICATION_KIND_DEFINITIONS).filter(
         (kind) =>
           kind.startsWith("channel.") &&
-          !["channel.invited", "channel.archived", "channel.restored"].includes(
-            kind,
-          ),
+          ![
+            "channel.invited",
+            "channel.archived",
+            "channel.restored",
+            "channel.purge_completed",
+          ].includes(kind),
       ),
     ).toEqual([]);
   });

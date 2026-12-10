@@ -1,8 +1,13 @@
 // チャンネルの管理（#143）：名前・説明の変更、アーカイブ・復元。アーカイブ・復元は再認証（S-26）を挟む。
 // 成功したら、一覧・サイドバー・詳細を取り直す（channels の all）。取り直しが終わるまで送信中のままにして、二重に送らせない。
 // アーカイブ・復元は、未読・スレッド・通知も取り直す（#143-b。復元したチャンネルが再読み込みなしでサイドバー・未読に戻る）。
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useReauth } from "../../auth";
+import {
+  useMutation,
+  useQueryClient,
+  type InfiniteData,
+} from "@tanstack/react-query";
+import { setQueryDataUnlessBlocked } from "../../../lib/query-write-guard";
+import { useReauth, useSignedInUserId } from "../../auth";
 import { channelFolderKeys } from "../../channel-folders/keys";
 import { notificationKeys } from "../../notifications";
 import { threadKeys } from "../../threads";
@@ -10,9 +15,11 @@ import { forgetUnreadRoomRow, unreadKeys } from "../../unread";
 import {
   archiveChannel,
   fetchChannel,
+  purgeChannel,
   restoreChannel,
   updateChannel,
   type ChannelUpdateInput,
+  type ArchivedChannelPage,
 } from "../api/channel-api";
 import { channelKeys } from "../api/query-keys";
 
@@ -72,18 +79,32 @@ export function useUpdateChannel(channelId: string) {
   });
 }
 
-export function useArchiveChannel(channelId: string) {
+export function archiveChannelMutationKey(channelId: string) {
+  return [...channelKeys.detail(channelId), "archive"] as const;
+}
+
+export function useArchiveChannel(channelId: string, onArchived?: () => void) {
   const queryClient = useQueryClient();
   const { withReauth } = useReauth();
   return useMutation({
-    mutationFn: (input: { version: number; reason?: string }) =>
-      afterReauth(withReauth, "チャンネルのアーカイブ", () =>
-        archiveChannel(channelId, input),
+    mutationKey: archiveChannelMutationKey(channelId),
+    mutationFn: ({
+      reauthSignal,
+      ...input
+    }: {
+      version: number;
+      reason?: string;
+      reauthSignal?: AbortSignal;
+    }) =>
+      afterReauth(
+        (title, send) => withReauth(title, send, reauthSignal),
+        "チャンネルのアーカイブ",
+        () => archiveChannel(channelId, input),
       ),
     // アーカイブしたチャンネルの詳細は取り直さない（もう見られず 404 になる。画面は一覧へ移る）
     onSuccess: async () => {
       await forgetUnreadRoomRow(queryClient, channelId);
-      return Promise.all([
+      await Promise.all([
         queryClient.invalidateQueries({
           queryKey: channelKeys.all,
           predicate: (query) => !isDetailOf(query.queryKey, channelId),
@@ -93,6 +114,7 @@ export function useArchiveChannel(channelId: string) {
           queryClient.invalidateQueries({ queryKey }),
         ),
       ]);
+      onArchived?.();
     },
   });
 }
@@ -112,6 +134,46 @@ export function useRestoreChannel(channelId: string) {
         ),
       ),
   });
+}
+
+export function usePurgeChannel(channelId: string) {
+  const queryClient = useQueryClient();
+  const userId = useSignedInUserId();
+  const { withReauth } = useReauth();
+  return async (
+    input: { version: number; reason: string },
+    signal: AbortSignal,
+  ) => {
+    await afterReauth(
+      (title, send) => withReauth(title, send, signal),
+      "チャンネルの削除",
+      () => purgeChannel(channelId, input, signal),
+    );
+    if (userId !== undefined) {
+      const queryKey = channelKeys.archived(userId);
+      await queryClient.cancelQueries({ queryKey, exact: true });
+      setQueryDataUnlessBlocked<InfiniteData<ArchivedChannelPage>>(
+        queryClient,
+        queryKey,
+        (current) =>
+          current === undefined
+            ? undefined
+            : {
+                ...current,
+                pages: current.pages.map((page) => ({
+                  ...page,
+                  items: page.items.filter(({ id }) => id !== channelId),
+                })),
+              },
+        { blockWhileFetching: false },
+      );
+    }
+    void queryClient.invalidateQueries({
+      queryKey: channelKeys.all,
+      predicate: (query) => !isDetailOf(query.queryKey, channelId),
+    });
+    void queryClient.invalidateQueries({ queryKey: channelFolderKeys.all });
+  };
 }
 
 /** 409（ほかの操作が先に確定した）の後に、詳細を取り直す */

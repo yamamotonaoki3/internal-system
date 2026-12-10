@@ -135,16 +135,17 @@ type Page = { items: Row[]; nextCursor: string | null };
 
 function fakeRepository(options: {
   list?: Page;
-  archived?: Page;
+  archived?: Page & { canPurge?: boolean };
   found?: Row | null;
 }) {
   return {
     listManageable: vi.fn(
       async () => options.list ?? { items: [], nextCursor: null },
     ),
-    listArchived: vi.fn(
-      async () => options.archived ?? { items: [], nextCursor: null },
-    ),
+    listArchived: vi.fn(async () => ({
+      ...(options.archived ?? { items: [], nextCursor: null }),
+      canPurge: options.archived?.canPurge ?? false,
+    })),
     findManageable: vi.fn(async () => options.found ?? null),
   };
 }
@@ -412,7 +413,7 @@ describe("#143-b b-AC-1・b-AC-2 応答の形と manage（S4）", () => {
     },
   );
 
-  it("#143-b b-AC-2（S4。EP-2-40）: アーカイブの一覧の行は type=channel・caseNumber=null・deletedBy・deletedAt・reason・version・department・canRestore だけ", async () => {
+  it("#143-b b-AC-2（S4。EP-2-40）・#498 AC-1: アーカイブの一覧の行は canPurge を含む決められた項目だけを返す", async () => {
     const { service } = build(
       fakeRepository({
         archived: { items: [archivedRow()], nextCursor: "next" },
@@ -433,6 +434,7 @@ describe("#143-b b-AC-1・b-AC-2 応答の形と manage（S4）", () => {
           version: 3,
           department: { id: DEPT, name: "[UNIT_TEST]部署", isActive: true },
           canRestore: true,
+          canPurge: false,
         },
       ],
       nextCursor: "next",
@@ -459,6 +461,22 @@ describe("#143-b b-AC-1・b-AC-2: 資格の読み直しは0件のときだけ", 
       [MEMBER],
     );
     await service.listArchived(ACTOR, { limit: 20 });
+    expect(assignments.findByUserId).not.toHaveBeenCalled();
+  });
+
+  it("#498 AC-1: 一覧と同時に読んだ会社の削除権限は通常のチャンネルにだけ反映する", async () => {
+    const { service, assignments } = build(
+      fakeRepository({
+        archived: {
+          items: [archivedRow(), archivedRow({ purpose: "announcement" })],
+          nextCursor: null,
+          canPurge: true,
+        },
+      }),
+      [MEMBER],
+    );
+    const page = await service.listArchived(ACTOR, { limit: 20 });
+    expect(page.items.map(({ canPurge }) => canPurge)).toEqual([true, false]);
     expect(assignments.findByUserId).not.toHaveBeenCalled();
   });
 

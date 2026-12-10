@@ -288,24 +288,29 @@ describe("#148 重大1 受信中に、お知らせ専用の投稿の資格・返
 
 // #148 ミューテーションの生き残りへの対応（決定 C-184(10)）：未投稿の添付の登録が0行で、読み直しでは、どの拒否の理由にも当たらないとき
 // （資格は保たれているのに登録できなかった）は、409「状態が変わったため、添付できませんでした。読み込み直してからお試しください」で、保存した物を後始末する。
-// 作り方：要求の DB を包み、message_attachments への INSERT だけを「実行せずに 0 行」として返す（ほかの文は本物に流す。読み直しは本物の状態で通る）。
+// 作り方：message_attachments への INSERT を 0 行の SELECT に置き換え、本物の D1 バッチに渡す。ほかの文と読み直しはそのまま実行する。
 function zeroRowAttachmentInsertDb(real: D1Database): D1Database {
   const target = /insert\s+into\s+["`]?message_attachments/i;
-  const zero = { success: true, results: [], meta: { changes: 0 } };
-  const fakeStatement = (): D1PreparedStatement =>
-    ({
-      bind: () => fakeStatement(),
-      run: async () => zero,
-      all: async () => zero,
-      raw: async () => [],
-      first: async () => null,
-    }) as unknown as D1PreparedStatement;
   return new Proxy(real, {
     get(source, property, receiver) {
       if (property === "prepare")
-        return (query: string) =>
-          target.test(query) ? fakeStatement() : source.prepare(query);
-      const value = Reflect.get(source, property, receiver) as unknown;
+        return (query: string) => {
+          if (!target.test(query)) return source.prepare(query);
+          return new Proxy(source.prepare("SELECT 1 WHERE 0"), {
+            get(statement, method, statementReceiver) {
+              if (method === "bind") return () => statement;
+              const value: unknown = Reflect.get(
+                statement,
+                method,
+                statementReceiver,
+              );
+              return typeof value === "function"
+                ? value.bind(statement)
+                : value;
+            },
+          });
+        };
+      const value: unknown = Reflect.get(source, property, receiver);
       return typeof value === "function" ? value.bind(source) : value;
     },
   });

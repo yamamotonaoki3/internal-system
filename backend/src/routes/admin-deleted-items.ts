@@ -3,6 +3,7 @@
 // 種類は、いまはチャンネルだけ（案件は #151 で足す）。復元・物理削除は別のルート（/api/channels の復元、#143-c）。
 import { Hono } from "hono";
 import { z } from "zod";
+import { loadConfig } from "../config";
 import { cursorQuerySchema, PAGE_LIMIT } from "../lib/cursor";
 import { noStore } from "../lib/security";
 import { validate } from "../lib/validation";
@@ -28,6 +29,10 @@ export function adminDeletedItemRoutes() {
           ...(query.cursor === undefined ? {} : { cursor: query.cursor }),
         }),
       );
-      return c.json(page);
+      if (loadConfig(c.env).channelPurgeEnabled) return c.json(page);
+      return c.json({
+        ...page,
+        items: page.items.map((item) => ({ ...item, canPurge: false })),
+      });
     });
 }

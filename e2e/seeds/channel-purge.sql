@@ -1,0 +1,49 @@
+-- #498 の E2E 専用。ログイン用の架空の利用者と同じパスワードのハッシュを使う。
+INSERT INTO departments (id, name, name_normalized)
+VALUES ('01JTE2E0000000000000049801', '[E2E_TEST]#498部署', '[e2e_test]#498部署');
+
+INSERT INTO users (id, login_id, login_id_normalized, display_name, legal_name, email, email_normalized, department_id, password_hash, must_change_password, is_active)
+SELECT ids.id, ids.login_id, ids.login_id, ids.login_id, ids.login_id,
+       ids.login_id || '@example.com', ids.login_id || '@example.com', '01JTE2E0000000000000049801', users.password_hash, 0, 1
+FROM users CROSS JOIN (
+  SELECT '01JTE2E0000000000000049802' AS id, 'e2euser_498_admin' AS login_id
+  UNION ALL SELECT '01JTE2E0000000000000049803', 'e2euser_498_owner'
+  UNION ALL SELECT '01JTE2E0000000000000049804', 'e2euser_498_member'
+) ids WHERE users.login_id = 'e2euser_login_001';
+
+INSERT INTO user_role_assignments (id, user_id, role_id, scope_type, department_id) VALUES
+  ('01JTE2E0000000000000049808', '01JTE2E0000000000000049802', 'role_global_admin', 'company', NULL),
+  ('01JTE2E0000000000000049809', '01JTE2E0000000000000049803', 'role_owner', 'department', '01JTE2E0000000000000049801');
+
+INSERT INTO rooms (id, kind) VALUES
+  ('01JTE2E0000000000000049805', 'channel'), ('01JTE2E0000000000000049806', 'channel'), ('01JTE2E0000000000000049807', 'channel');
+
+INSERT INTO channels (room_id, department_id, name, name_normalized, visibility, purpose, version, deleted_at, deleted_by) VALUES
+  ('01JTE2E0000000000000049805', '01JTE2E0000000000000049801', 'E2E_TEST_498_pub', 'e2e_test_498_pub', 'public', 'normal', 2, '2026-12-10T09:00:00.000Z', '01JTE2E0000000000000049803'),
+  ('01JTE2E0000000000000049806', '01JTE2E0000000000000049801', 'E2E_TEST_498_race', 'e2e_test_498_race', 'public', 'normal', 2, '2026-12-10T09:00:00.000Z', '01JTE2E0000000000000049803'),
+  ('01JTE2E0000000000000049807', '01JTE2E0000000000000049801', 'E2E_TEST_498_link', 'e2e_test_498_link', 'public', 'normal', 1, NULL, NULL);
+
+INSERT INTO channel_archive_events (id, channel_id, archived_by, archived_at) VALUES
+  ('01JTE2E0000000000000049815', '01JTE2E0000000000000049805', '01JTE2E0000000000000049803', '2026-12-10T09:00:00.000Z'),
+  ('01JTE2E0000000000000049816', '01JTE2E0000000000000049806', '01JTE2E0000000000000049803', '2026-12-10T09:00:00.000Z');
+
+INSERT INTO channel_members (channel_id, user_id) VALUES
+  ('01JTE2E0000000000000049805', '01JTE2E0000000000000049804'), ('01JTE2E0000000000000049806', '01JTE2E0000000000000049803'), ('01JTE2E0000000000000049807', '01JTE2E0000000000000049804');
+
+INSERT INTO messages (id, room_id, sender_id, sender_display_name, body) VALUES
+  ('01JTE2E0000000000000049810', '01JTE2E0000000000000049805', '01JTE2E0000000000000049804', 'e2euser_498_member', '[E2E_TEST]#498 投稿1'),
+  ('01JTE2E0000000000000049811', '01JTE2E0000000000000049805', '01JTE2E0000000000000049804', 'e2euser_498_member', '[E2E_TEST]#498 投稿2'),
+  ('01JTE2E0000000000000049813', '01JTE2E0000000000000049806', '01JTE2E0000000000000049803', 'e2euser_498_owner', '[E2E_TEST]#498 復元後も残る投稿'),
+  ('01JTE2E0000000000000049814', '01JTE2E0000000000000049807', '01JTE2E0000000000000049804', 'e2euser_498_member', '[E2E_TEST]#498 /channels/01JTE2E0000000000000049805');
+
+INSERT INTO messages (id, room_id, sender_id, sender_display_name, body, parent_message_id) VALUES
+  ('01JTE2E0000000000000049812', '01JTE2E0000000000000049805', '01JTE2E0000000000000049804', 'e2euser_498_member', '[E2E_TEST]#498 返信', '01JTE2E0000000000000049810');
+
+INSERT INTO message_reactions (message_id, user_id, kind, value)
+VALUES ('01JTE2E0000000000000049810', '01JTE2E0000000000000049804', 'emoji', '👍');
+
+INSERT INTO notifications (id, user_id, kind, room_id, target_id)
+VALUES ('01JTE2E0000000000000049817', '01JTE2E0000000000000049804', 'channel.archived', '01JTE2E0000000000000049805', '01JTE2E0000000000000049815');
+
+INSERT INTO personal_items (id, user_id, target_type, target_id, access_room_id)
+VALUES ('01JTE2E0000000000000049818', '01JTE2E0000000000000049804', 'channel', '01JTE2E0000000000000049805', '01JTE2E0000000000000049805');

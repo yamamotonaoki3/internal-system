@@ -10,11 +10,17 @@ import {
 } from "./auth-fixtures";
 import { newPiiKey, newSetupToken } from "./random-secrets";
 import { insertUser } from "./role-fixtures";
+import { createApp, type AppOptions } from "../src/app";
 import { loadConfig } from "../src/config";
+import { withSessions } from "../src/db/session.repository";
 import { app } from "../src/index";
 
 export const API_ORIGIN = loadConfig(env).allowedOrigins[0] ?? "";
 const throttleKey = newThrottleKey();
+
+export function testApplication(routes: AppOptions["routes"]) {
+  return createApp({ sessions: withSessions, routes });
+}
 
 export async function apiRequest(
   method: string,
@@ -25,6 +31,9 @@ export async function apiRequest(
     body?: unknown;
     /** 追加の要求ヘッダー（#298：X-Expected-User-Id など） */
     headers?: Record<string, string>;
+    context?: ExecutionContext;
+    bindings?: Record<string, unknown>;
+    application?: typeof app;
   } = {},
 ) {
   const headers: Record<string, string> = {
@@ -35,7 +44,7 @@ export async function apiRequest(
   };
   if (options.token) headers.Cookie = `${SESSION_COOKIE}=${options.token}`;
   if (options.body !== undefined) headers["Content-Type"] = "application/json";
-  return app.request(
+  return (options.application ?? app).request(
     path,
     {
       method,
@@ -48,7 +57,9 @@ export async function apiRequest(
       LOGIN_THROTTLE_KEY: throttleKey,
       SETUP_TOKEN: newSetupToken(),
       PII_ENCRYPTION_KEY: newPiiKey(),
+      ...options.bindings,
     } as unknown as Env,
+    options.context,
   );
 }
 

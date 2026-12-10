@@ -3050,7 +3050,7 @@
             }
           },
           "409": {
-            "description": "名前の重複（アーカイブ済みを含む）、名前を変えられないチャンネル、案件専用、版の不一致。加えて、画面の想定する利用者と Cookie のセッションの利用者が食い違うとき（要求ヘッダー X-Expected-User-Id。SESSION_USER_MISMATCH。共通の応答 SessionUserMismatch と同じ形で、Cache-Control: no-store）も 409 になる",
+            "description": "名前の重複（アーカイブ済みを含む）、名前を変えられないチャンネル、案件専用、版の不一致。加えて、画面の想定する利用者と Cookie のセッションの利用者が食い違うとき（要求ヘッダー X-Expected-User-Id。SESSION_USER_MISMATCH。共通の応答 SessionUserMismatch と同じ形で、Cache-Control: no-store）も 409 になる 削除中なら「削除中です」（reason: deleting）。",
             "content": {
               "application/json": {
                 "schema": {
@@ -8826,7 +8826,7 @@
             }
           },
           "409": {
-            "description": "アーカイブできない種類、すでにアーカイブ済み、版の不一致、同時の操作と重なった。加えて、画面の想定する利用者と Cookie のセッションの利用者が食い違うとき（要求ヘッダー X-Expected-User-Id。SESSION_USER_MISMATCH。共通の応答 SessionUserMismatch と同じ形で、Cache-Control: no-store）も 409 になる",
+            "description": "アーカイブできない種類、すでにアーカイブ済み、版の不一致、同時の操作と重なった。加えて、画面の想定する利用者と Cookie のセッションの利用者が食い違うとき（要求ヘッダー X-Expected-User-Id。SESSION_USER_MISMATCH。共通の応答 SessionUserMismatch と同じ形で、Cache-Control: no-store）も 409 になる 削除中なら「削除中です」（reason: deleting）。",
             "content": {
               "application/json": {
                 "schema": {
@@ -8902,7 +8902,7 @@
             }
           },
           "409": {
-            "description": "復元できない種類、アーカイブされていない、版の不一致、同時の操作と重なった。加えて、画面の想定する利用者と Cookie のセッションの利用者が食い違うとき（要求ヘッダー X-Expected-User-Id。SESSION_USER_MISMATCH。共通の応答 SessionUserMismatch と同じ形で、Cache-Control: no-store）も 409 になる",
+            "description": "復元できない種類、アーカイブされていない、版の不一致、同時の操作と重なった。加えて、画面の想定する利用者と Cookie のセッションの利用者が食い違うとき（要求ヘッダー X-Expected-User-Id。SESSION_USER_MISMATCH。共通の応答 SessionUserMismatch と同じ形で、Cache-Control: no-store）も 409 になる 削除中なら「削除中です」（reason: deleting）。",
             "content": {
               "application/json": {
                 "schema": {
@@ -8921,7 +8921,7 @@
       "get": {
         "operationId": "listAdminChannels",
         "summary": "チャンネル管理の一覧（S-39。EP-2-42）",
-        "description": "全体管理者か、いずれかの部署のオーナー（perm.channel.edit）。全体管理者は案件専用以外のすべて、部署のオーナーは自部署の案件専用以外のすべて（参加していない非公開を含む）。範囲はその時点の割り当てで決まる。会社直属は全体管理者だけ。名前の比較キーの昇順。件数（total）とメッセージの中身は返さない。",
+        "description": "全体管理者か、いずれかの部署のオーナー（perm.channel.edit）。全体管理者は案件専用以外のすべて、部署のオーナーは自部署の案件専用以外のすべて（参加していない非公開を含む）。範囲はその時点の割り当てで決まる。会社直属は全体管理者だけ。名前の比較キーの昇順。件数（total）とメッセージの中身は返さない。 削除中のチャンネルは取得対象から外す。",
         "parameters": [
           {
             "name": "q",
@@ -9013,7 +9013,7 @@
       "get": {
         "operationId": "getAdminChannel",
         "summary": "チャンネル管理の1件（S-39 の編集の読み直し。EP-2-43）",
-        "description": "一覧と同じ権限と範囲。範囲外・存在しない・案件専用は、区別せず同じ 404（存在を開示しない）。",
+        "description": "一覧と同じ権限と範囲。範囲外・存在しない・案件専用は、区別せず同じ 404（存在を開示しない）。 削除中のチャンネルは取得対象から外す。",
         "parameters": [
           {
             "name": "channelId",
@@ -9076,11 +9076,90 @@
         }
       }
     },
+    "/api/admin/channels/{channelId}/purge": {
+      "post": {
+        "operationId": "purgeArchivedChannel",
+        "summary": "アーカイブしたチャンネルを物理削除する（EP-2-39）",
+        "description": "全体管理者だけ。対象のIDや本文を確認する前に認可する。受付が閉じていれば 503。受付中は再認証後に版と状態を確認する。名前・件数・理由を監査に記録し、削除を確定すると一覧から外す。中身はバックグラウンドで消し、完了したら操作者に通知する。",
+        "parameters": [
+          {
+            "name": "channelId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChannelPurge"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "削除を確定した。中身の削除はバックグラウンドで続く（Cache-Control: no-store）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChannelPurgeAccepted"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "全体管理者の権限がない（FORBIDDEN）、送信元不正（FORBIDDEN_ORIGIN）、再認証が必要（REAUTH_REQUIRED）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "存在しない、または削除済み（NOT_FOUND）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "削除できない種類（not_purgeable）、削除中（deleting）、先に復元された（restored）、アーカイブしていない（not_archived）、版の不一致（version）。期待する利用者とセッションが食い違う SESSION_USER_MISMATCH も含む（Cache-Control: no-store）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChannelPurgeConflict"
+                }
+              }
+            }
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        }
+      }
+    },
     "/api/admin/deleted-items": {
       "get": {
         "operationId": "listDeletedItems",
         "summary": "アーカイブしたものの一覧（S-38。EP-2-40）",
-        "description": "全体管理者か、いずれかの部署のオーナー（perm.channel.delete）。全体管理者は案件専用以外のすべて、部署のオーナーは自部署の案件専用以外のすべて（参加していない非公開を含む）。範囲はその時点の割り当てで決まる。会社直属は全体管理者だけ。アーカイブした日時の新しい順。いまはチャンネルだけ（案件は #151）。",
+        "description": "全体管理者か、いずれかの部署のオーナー（perm.channel.delete）。全体管理者は案件専用以外のすべて、部署のオーナーは自部署の案件専用以外のすべて（参加していない非公開を含む）。範囲はその時点の割り当てで決まる。会社直属は全体管理者だけ。アーカイブした日時の新しい順。いまはチャンネルだけ（案件は #151）。削除中のチャンネルは取得対象から外す。物理削除の受付が閉じているときは canPurge が全件で false になる。",
         "parameters": [
           {
             "name": "type",
@@ -12712,7 +12791,7 @@
           },
           "kind": {
             "type": "string",
-            "description": "通知の種類（shared/notification-kinds.tsの定義元。message.mentionedはメッセージ本文を含む）。message_change.edit_requested と message_change.delete_requested は投稿者にだけ届く依頼の通知。emergency_deletion.submitted と emergency_deletion.cancelled は有効な全体管理者、emergency_deletion.approved と emergency_deletion.rejected は申請者へ固定文を届ける。緊急削除の4種類は部屋・投稿・申請のIDを返さない"
+            "description": "通知の種類（shared/notification-kinds.tsの定義元。message.mentionedはメッセージ本文を含む）。message_change.edit_requested と message_change.delete_requested は投稿者にだけ届く依頼の通知。emergency_deletion.submitted と emergency_deletion.cancelled は有効な全体管理者、emergency_deletion.approved と emergency_deletion.rejected は申請者へ固定文を届ける。緊急削除の4種類は部屋・投稿・申請のIDを返さない channel.purge_completed は物理削除を開始した本人にだけ固定文を届ける。"
           },
           "roomId": {
             "type": [
@@ -17034,6 +17113,7 @@
               "channel.update",
               "channel.archive",
               "channel.restore",
+              "channel.purge",
               "status.proxy_set",
               "profile.display_name_change",
               "profile.avatar_change",
@@ -17170,6 +17250,7 @@
               "channel.update",
               "channel.archive",
               "channel.restore",
+              "channel.purge",
               "status.proxy_set",
               "profile.display_name_change",
               "profile.avatar_change",
@@ -17694,6 +17775,75 @@
           }
         }
       },
+      "ChannelPurge": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "version",
+          "reason"
+        ],
+        "properties": {
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500,
+            "description": "前後の空白を除いて1〜500文字（UTF-16単位）"
+          }
+        }
+      },
+      "ChannelPurgeAccepted": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "state"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+          },
+          "state": {
+            "type": "string",
+            "const": "deleting"
+          }
+        }
+      },
+      "ChannelPurgeConflict": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": [
+              "CONFLICT",
+              "SESSION_USER_MISMATCH"
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "not_purgeable",
+              "deleting",
+              "restored",
+              "not_archived",
+              "version"
+            ],
+            "description": "CONFLICT のときの削除を確定できなかった理由"
+          }
+        }
+      },
       "ArchivedItem": {
         "type": "object",
         "description": "アーカイブしたものの行（#143-b。いまはチャンネルだけ）",
@@ -17707,7 +17857,8 @@
           "reason",
           "version",
           "department",
-          "canRestore"
+          "canRestore",
+          "canPurge"
         ],
         "properties": {
           "type": {
@@ -17791,6 +17942,10 @@
           },
           "canRestore": {
             "type": "boolean"
+          },
+          "canPurge": {
+            "type": "boolean",
+            "description": "通常のチャンネルで、操作者が会社の範囲で perm.deleted.purge を持つときに真"
           }
         }
       },

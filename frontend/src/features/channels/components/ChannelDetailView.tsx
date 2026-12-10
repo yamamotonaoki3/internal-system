@@ -2,7 +2,8 @@
 // 管理できる人には、ヘッダーの「⋯」から名前・説明の編集とアーカイブを出す（#143）。アーカイブしたら、チャンネルの一覧へ移る。
 // 案件専用チャンネル（#148）は、案件の画面（S-17）へ置き換えて移る（?thread= は引き継ぐ）。通知・スレッドの一覧・未読のリンクなど、
 // /channels/<部屋> を作るどの入口からでも案件の画面で開くため。案件の ID は応答の値で受け取り、features/cases を参照しない。
-import { useState } from "react";
+import { useIsMutating } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router";
 import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
@@ -12,7 +13,8 @@ import {
   AnnouncementModerationProvider,
   ChangeRequestMarksNotice,
   RoomChangeRequestsProvider,
-  RoomMessages,
+  RoomMessagesContent,
+  useRoomRead,
 } from "../../messages";
 import { RegisterToPersonalSpaceButton } from "../../personal-space";
 import { ThreadLayout, useThreadParam } from "../../threads";
@@ -20,22 +22,79 @@ import { useMarkRoomRead } from "../../unread";
 import type { ChannelDetail } from "../api/channel-api";
 import { describeError, isApiError } from "../describe-error";
 import { useChannelDetail } from "../hooks/useChannelDetail";
+import { useForgetDeletedChannel } from "../hooks/useForgetDeletedChannel";
 import { useJoinChannel } from "../hooks/useJoinChannel";
+import { archiveChannelMutationKey } from "../hooks/useManageChannel";
 import { ChannelInviteDialog } from "./ChannelInviteDialog";
 import { ChannelManageMenu } from "./ChannelManageMenu";
 
 /** アーカイブの後に移る一覧へ渡す、完了の表示の印（pages/ChannelsPage.tsx が読む） */
 export const CHANNEL_ARCHIVED_STATE = { channelArchived: true } as const;
+export const CHANNEL_ACCESS_DENIED_STATE = {
+  channelAccessDenied: true,
+} as const;
+
+export function ChannelAccessDeniedNotice() {
+  const state: unknown = useLocation().state;
+  if (
+    typeof state !== "object" ||
+    state === null ||
+    !("channelAccessDenied" in state) ||
+    state.channelAccessDenied !==
+      CHANNEL_ACCESS_DENIED_STATE.channelAccessDenied
+  )
+    return null;
+  return (
+    <Alert tone="warning" role="alert">
+      チャンネルが見つかりません
+    </Alert>
+  );
+}
 
 export function ChannelDetailView({ channelId }: { channelId: string }) {
-  const channel = useChannelDetail(channelId);
-  const join = useJoinChannel();
-  const session = useSession();
-  const selfId = session.data?.user.id;
-  const moderationSelfId = useSignedInUserId();
-  const read = useMarkRoomRead(channelId);
-  const thread = useThreadParam();
+  return <ChannelDetailAccess key={channelId} channelId={channelId} />;
+}
+
+function ChannelDetailAccess({ channelId }: { channelId: string }) {
+  const active = useRef(true);
+  const { parentMessageId } = useThreadParam();
+  const denied = useForgetDeletedChannel(channelId, parentMessageId);
   const navigate = useNavigate();
+  const archiving =
+    useIsMutating({
+      mutationKey: archiveChannelMutationKey(channelId),
+      exact: true,
+    }) > 0;
+  useEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
+  function onArchived() {
+    if (!active.current) return;
+    active.current = false;
+    void navigate("/channels", { state: CHANNEL_ARCHIVED_STATE });
+  }
+  useEffect(() => {
+    if (denied && !archiving && active.current)
+      void navigate("/channels", {
+        replace: true,
+        state: CHANNEL_ACCESS_DENIED_STATE,
+      });
+  }, [denied, archiving, navigate]);
+  if (denied) return archiving ? null : <p>このチャンネルは表示できません</p>;
+  return <ChannelDetailQueries channelId={channelId} onArchived={onArchived} />;
+}
+
+function ChannelDetailQueries({
+  channelId,
+  onArchived,
+}: {
+  channelId: string;
+  onArchived: () => void;
+}) {
+  const channel = useChannelDetail(channelId);
   const location = useLocation();
 
   if (channel.isPending) return <p role="status">読み込み中です</p>;
@@ -53,6 +112,41 @@ export function ChannelDetailView({ channelId }: { channelId: string }) {
   const data = channel.data;
   if (data.caseId !== null)
     return <Navigate replace to={`/cases/${data.caseId}${location.search}`} />;
+  return <ChannelRoomQueries data={data} onArchived={onArchived} />;
+}
+
+function ChannelRoomQueries({
+  data,
+  onArchived,
+}: {
+  data: ChannelDetail;
+  onArchived: () => void;
+}) {
+  const roomRead = useRoomRead(data.roomId);
+  return (
+    <ChannelDetailContent
+      data={data}
+      roomRead={roomRead}
+      onArchived={onArchived}
+    />
+  );
+}
+
+function ChannelDetailContent({
+  data,
+  roomRead,
+  onArchived,
+}: {
+  data: ChannelDetail;
+  roomRead: ReturnType<typeof useRoomRead>;
+  onArchived: () => void;
+}) {
+  const join = useJoinChannel();
+  const session = useSession();
+  const selfId = session.data?.user.id;
+  const moderationSelfId = useSignedInUserId();
+  const read = useMarkRoomRead(data.id);
+  const thread = useThreadParam();
   const canModerate = data.moderation !== null && !data.readOnly;
   const scopeKey = `${data.roomId}:${moderationSelfId ?? "anonymous"}`;
   const marksNotice =
@@ -89,14 +183,7 @@ export function ChannelDetailView({ channelId }: { channelId: string }) {
                     targetId={data.id}
                     targetLabel={`チャンネル「${data.name}」`}
                   />
-                  <ChannelManageMenu
-                    channel={data}
-                    onArchived={() =>
-                      void navigate("/channels", {
-                        state: CHANNEL_ARCHIVED_STATE,
-                      })
-                    }
-                  />
+                  <ChannelManageMenu channel={data} onArchived={onArchived} />
                 </div>
               </div>
               {thread.parentMessageId === null && (
@@ -131,8 +218,9 @@ export function ChannelDetailView({ channelId }: { channelId: string }) {
                   )}
                 </div>
               )}
-              <RoomMessages
+              <RoomMessagesContent
                 roomId={data.roomId}
+                read={roomRead}
                 canPost={data.canPost}
                 joined={data.joined}
                 // 自分の投稿の編集・削除は、投稿の権限（お知らせ専用など）とは別。参加中で、読み取り専用でなければ出す

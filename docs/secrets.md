@@ -146,6 +146,7 @@ gh secret set CLAUDE_CODE_OAUTH_TOKEN
 | 項目名 | 用途 | 開発 | 検証 | 本番 |
 | --- | --- | --- | --- | --- |
 | `APP_ENV` | 環境の名前 | development | test | production |
+| `CHANNEL_PURGE_ENABLED` | チャンネルの物理削除の受付。秘密ではない `true` または `false` の文字列 | 既定は `false`。手元で試すときは、利用者が Git に入らない `.env.development` で `true` に設定する。`scripts/local-env.ts` がこの設定を読み込む | 単体・E2E の試験用設定は `true` | `false` で配り、配布手順の確認後に `true` に切り替える |
 | `ALLOWED_ORIGINS` | 状態を変える要求を許可する送信元（カンマ区切り） | 手元の画面のURL | 手元の画面のURL | 本番のドメイン（wrangler.jsonc の vars・IaC で設定する） |
 | `APP_PORT` | Docker で動かすときに、手元で開くポート（docker-compose.yml が読む） | 5173（ほかのアプリと重なるときだけ変える。変えたら ALLOWED_ORIGINS も合わせる） | 5173 | 使わない（Cloudflare の Workers で動く） |
 | `SETUP_TOKEN` | 初代全体管理者の初回セットアップ用の認証（ADR-0013）。43文字の乱数 | 乱数で生成して `.env.development` に入れる（AIが行ってよい。ADR-0014） | 乱数で生成して `.env.test` に入れる（開発と別の値。AIが行ってよい） | 利用者が `wrangler secret put` で入れ、セットアップ完了後に削除する |

@@ -1,5 +1,9 @@
 // メッセージの機能の公開部分。ほかの機能（channels・threads など）は、ここだけを通して使う。
-export { messageKeys } from "./api/query-keys";
+export {
+  changeRequestKeys,
+  emergencyDeletionDetailKeys,
+  messageKeys,
+} from "./api/query-keys";
 export {
   attachmentUrl,
   roomMessageSchema,
@@ -12,7 +16,11 @@ export {
   isSameSession,
 } from "./hooks/replace-message-reactions";
 export type { AttachmentPublicationConfig } from "./components/AttachmentList";
-export { RoomMessages } from "./components/RoomMessages";
+export {
+  RoomMessages,
+  RoomMessagesContent,
+  useRoomRead,
+} from "./components/RoomMessages";
 export { ThreadReplies } from "./components/ThreadReplies";
 export { formatAttachmentSize } from "./format-size";
 export { formatMessageTime } from "./format-time";

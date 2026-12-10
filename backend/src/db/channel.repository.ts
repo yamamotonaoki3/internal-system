@@ -30,6 +30,7 @@ import {
   type ChannelRestoreInput,
   type ChannelUpdateInput,
 } from "./channel-manage.sql";
+import { channelPurgingSql } from "./channel-purge.sql";
 import { withDatabase, type Database } from "./database";
 
 export type ChannelListOptions = {
@@ -94,6 +95,7 @@ export type ChannelManageRow = {
   purpose: ChannelPurpose;
   deletedAt: string | null;
   version: number;
+  purging: boolean;
   /** 操作者が参加しているか */
   isMember: boolean;
   /** 開いている（復元していない）最新のアーカイブの記録の ID */
@@ -140,7 +142,7 @@ export class ChannelNameTakenError extends Error {
 }
 
 /** 前提の確認の失敗・名前の一意索引の違反だけを専用エラーにし、それ以外（未知のDBエラー）は変えずに返す */
-function translateManageError(error: unknown): unknown {
+export function translateManageError(error: unknown): unknown {
   let current: unknown = error;
   for (let depth = 0; depth < 5 && current instanceof Error; depth += 1) {
     if (/NOT NULL constraint failed: channels.version/i.test(current.message))
@@ -366,6 +368,10 @@ export function createChannelRepository(db: Database) {
           purpose: channels.purpose,
           deletedAt: channels.deletedAt,
           version: channels.version,
+          purging:
+            sql<boolean>`${channelPurgingSql(sql`${channels.roomId}`)}`.mapWith(
+              Boolean,
+            ),
           isMember: sql<boolean>`${channelMembers.userId} IS NOT NULL`.mapWith(
             Boolean,
           ),

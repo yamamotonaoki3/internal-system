@@ -38,7 +38,12 @@ export default defineConfig(({ command }) => {
       react(),
       tailwindcss(),
       cloudflare({
-        config: { vars: bindings },
+        config: {
+          vars: {
+            ...bindings,
+            ...(environment === "test" && { CHANNEL_PURGE_ENABLED: "true" }),
+          },
+        },
         persistState: { path: localStatePath(environment) },
         remoteBindings: false,
       }),

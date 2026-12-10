@@ -27,6 +27,7 @@ import {
 } from "../db/role-assignment.repository";
 import { AppError } from "../lib/app-error";
 import {
+  CHANNEL_DELETING_MESSAGE,
   canViewChannel,
   channelManageActions,
   channelScopeOf,
@@ -103,6 +104,10 @@ export function createChannelManageService(
     channel: ChannelManageRow,
     renaming: boolean,
   ): void {
+    if (channel.purging)
+      throw new AppError("CONFLICT", CHANNEL_DELETING_MESSAGE, {
+        reason: "deleting",
+      });
     const actions = channelManageActions(channel);
     if (operation === "update") {
       if (channel.purpose === "case")
@@ -136,7 +141,9 @@ export function createChannelManageService(
     // 名前・説明の変更は、アーカイブ済みを管理できる人にも 404（EP-2-36）
     if (
       channel === null ||
-      (request.operation === "update" && channel.deletedAt !== null)
+      (request.operation === "update" &&
+        channel.deletedAt !== null &&
+        !channel.purging)
     )
       throw new AppError("NOT_FOUND", NOT_FOUND_MESSAGE);
     const authorizer = authorizerFor(actor);

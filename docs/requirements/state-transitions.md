@@ -358,6 +358,8 @@ stateDiagram-v2
 
 【C-239 により通常のチャンネルの遷移を置き換え】チャンネルの業務上の状態は次のとおり。削除中をどう記録し、中身を裏で消すかは**未決定**。
 
+【C-241・#498-a で満たした範囲】削除の確定を `channel_purges` の未完了行で表す。削除中は `channels` のアーカイブ済みの行を保持する。中身、チャンネル、部屋を消し、完了時刻を記録してから名前を再利用できる。[チャンネルの設計](../design/channels.md)
+
 ```mermaid
 stateDiagram-v2
     state "使用中" as ChannelActive

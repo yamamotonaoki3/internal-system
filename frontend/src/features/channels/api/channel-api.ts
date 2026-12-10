@@ -111,9 +111,13 @@ export async function fetchChannels(
   return channelPageSchema.parse(response.data);
 }
 
-export async function fetchChannel(channelId: string): Promise<ChannelDetail> {
+export async function fetchChannel(
+  channelId: string,
+  signal?: AbortSignal,
+): Promise<ChannelDetail> {
   const response = await apiClient.get(
     `/channels/${encodeURIComponent(channelId)}`,
+    { signal },
   );
   return channelDetailSchema.parse(response.data);
 }
@@ -175,6 +179,24 @@ export async function restoreChannel(
   return restoredSchema.parse(response.data);
 }
 
+const purgeResultSchema = z.object({
+  id: z.string().min(1),
+  state: z.literal("deleting"),
+});
+
+export async function purgeChannel(
+  channelId: string,
+  input: { version: number; reason: string },
+  signal: AbortSignal,
+) {
+  const response = await apiClient.post(
+    `/admin/channels/${encodeURIComponent(channelId)}/purge`,
+    input,
+    { signal },
+  );
+  return purgeResultSchema.parse(response.data);
+}
+
 // #143-b：S-39（チャンネル管理）と S-38（アーカイブ）。管理者用の読み取り（EP-2-42・EP-2-43・EP-2-40）
 const adminDepartmentSchema = z
   .object({ id: z.string().min(1), name: z.string(), isActive: z.boolean() })
@@ -224,6 +246,7 @@ const archivedChannelSchema = z.object({
   version: z.number().int(),
   department: adminDepartmentSchema,
   canRestore: z.boolean(),
+  canPurge: z.boolean(),
 });
 const archivedChannelPageSchema = z.object({
   items: z.array(archivedChannelSchema),

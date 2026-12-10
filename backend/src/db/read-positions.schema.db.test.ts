@@ -156,11 +156,12 @@ describe("#237 AC-2 表 read_positions の形", () => {
     );
   });
 
-  it("#237 AC-2: 追加の索引は作らない（主キーの自動の索引だけ）", async () => {
+  it("#237 AC-2・#498 レビュー11: 既読位置には主キーと部屋の索引がある", async () => {
     const { results } = await env.DB.prepare(
       "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'read_positions'",
     ).all<{ name: string }>();
-    expect(results.map((r) => r.name)).toEqual([
+    expect(results.map((r) => r.name).sort()).toEqual([
+      "read_positions_room_id_idx",
       "sqlite_autoindex_read_positions_1",
     ]);
   });

@@ -7,6 +7,8 @@ import { isValidPiiKey } from "./lib/pii-crypto";
 export type AppConfig = {
   /** 環境の名前（development・test・production） */
   appEnv: string;
+  /** アーカイブ済みチャンネルの新規削除を受け付ける。明示して開くまで閉じる。 */
+  channelPurgeEnabled: boolean;
   /** 状態を変える要求を許可する送信元（C-28） */
   allowedOrigins: string[];
   /** 初回セットアップ用のトークン。未設定・形式不正は null（セットアップだけを 503 にし、アプリ全体は止めない） */
@@ -51,6 +53,7 @@ export function loadConfig(env: unknown): AppConfig {
   }
   return {
     appEnv,
+    channelPurgeEnabled: text(raw, "CHANNEL_PURGE_ENABLED") === "true",
     allowedOrigins: text(raw, "ALLOWED_ORIGINS")
       .split(",")
       .map((origin) => origin.trim())

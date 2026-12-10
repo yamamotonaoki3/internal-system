@@ -95,3 +95,22 @@ export function channelScopeOf(channel: {
     ? { type: "company" }
     : { type: "department", departmentId: channel.departmentId };
 }
+
+export const CHANNEL_DELETING_MESSAGE = "削除中です";
+
+export function purgeDecision(
+  channel: {
+    purpose: ChannelPurpose;
+    deletedAt: string | null;
+    purging: boolean;
+    version: number;
+  } | null,
+  version: number,
+) {
+  if (channel === null) return "not_found";
+  if (channel.purpose !== "normal") return "not_purgeable";
+  if (channel.purging) return "deleting";
+  if (channel.deletedAt === null)
+    return channel.version === version ? "not_archived" : "restored";
+  return channel.version === version ? "allowed" : "version";
+}

@@ -369,7 +369,65 @@ export const channels = sqliteTable(
       .on(t.purpose)
       .where(sql`${t.purpose} = 'company_general'`),
     index("channels_department_id_idx").on(t.departmentId),
+    uniqueIndex("channels_archive_guard_unique").on(t.roomId, t.deletedAt),
   ],
+);
+
+export const channelPurges = sqliteTable(
+  "channel_purges",
+  {
+    roomId: text("room_id").primaryKey(),
+    requestId: text("request_id").notNull().unique(),
+    visibility: text("visibility", { enum: ["public", "private"] }).notNull(),
+    requestedBy: text("requested_by")
+      .notNull()
+      .references(() => users.id),
+    requestedAt: text("requested_at").notNull(),
+    completedAt: text("completed_at"),
+    leaseUntil: text("lease_until"),
+    leaseToken: text("lease_token"),
+    lastAttemptedAt: text("last_attempted_at"),
+    guardRoomId: text("guard_room_id"),
+    guardArchivedAt: text("guard_archived_at"),
+  },
+  (t) => [
+    check(
+      "channel_purges_visibility_check",
+      sql`${t.visibility} IN ('public', 'private')`,
+    ),
+    check(
+      "channel_purges_guard_check",
+      sql`
+      (${t.guardRoomId} IS NULL AND ${t.guardArchivedAt} IS NULL)
+      OR (${t.guardRoomId} IS NOT NULL AND ${t.guardRoomId} = ${t.roomId} AND ${t.guardArchivedAt} IS NOT NULL)`,
+    ),
+    // 削除の記録を読まない旧版でも、参照中のアーカイブ時刻は変更できない。
+    foreignKey({
+      columns: [t.guardRoomId, t.guardArchivedAt],
+      foreignColumns: [channels.roomId, channels.deletedAt],
+      name: "channel_purges_archive_guard_fk",
+    }).onDelete("set null"),
+    index("channel_purges_archive_guard_idx").on(
+      t.guardRoomId,
+      t.guardArchivedAt,
+    ),
+    index("channel_purges_unfinished_idx")
+      .on(t.lastAttemptedAt, t.requestedAt, t.roomId)
+      .where(sql`${t.completedAt} IS NULL`),
+  ],
+);
+
+export const channelPurgeViewers = sqliteTable(
+  "channel_purge_viewers",
+  {
+    roomId: text("room_id")
+      .notNull()
+      .references(() => channelPurges.roomId),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id),
+  },
+  (t) => [primaryKey({ columns: [t.roomId, t.userId] })],
 );
 
 export const channelMembers = sqliteTable(
@@ -660,6 +718,32 @@ const PUBLICATION_VISIBILITY_LIST = PUBLICATION_VISIBILITIES.map(
   (value) => `'${value}'`,
 ).join(", ");
 
+export const attachmentStorageOperations = sqliteTable(
+  "attachment_storage_operations",
+  {
+    storageKey: text("storage_key").primaryKey(),
+    roomId: text("room_id").notNull(),
+    state: text("state", { enum: ["uploading", "cleanup"] }).notNull(),
+    createdAt: text("created_at").notNull().default(nowUtc),
+  },
+  (t) => [
+    check(
+      "attachment_storage_operations_state_check",
+      sql`${t.state} IN ('uploading', 'cleanup')`,
+    ),
+    index("attachment_storage_operations_room_idx").on(
+      t.roomId,
+      t.state,
+      t.storageKey,
+    ),
+    index("attachment_storage_operations_cleanup_idx").on(
+      t.state,
+      t.createdAt,
+      t.storageKey,
+    ),
+  ],
+);
+
 export const messageAttachments = sqliteTable(
   "message_attachments",
   {
@@ -891,7 +975,10 @@ export const readPositions = sqliteTable(
     lastReadMessageId: text("last_read_message_id").notNull(),
     updatedAt: text("updated_at").notNull().default(nowUtc),
   },
-  (t) => [primaryKey({ columns: [t.userId, t.roomId] })],
+  (t) => [
+    primaryKey({ columns: [t.userId, t.roomId] }),
+    index("read_positions_room_id_idx").on(t.roomId),
+  ],
 );
 
 // スレッドの既読位置（#137。C-147）。利用者×親の投稿ごとに、最後に読んだ返信の ID を持つ。未読数は部屋と同じ考え方で、この ID より後の返信を上限つきで数え直す。
@@ -908,7 +995,10 @@ export const threadReadPositions = sqliteTable(
     lastReadMessageId: text("last_read_message_id").notNull(),
     updatedAt: text("updated_at").notNull().default(nowUtc),
   },
-  (t) => [primaryKey({ columns: [t.userId, t.parentMessageId] })],
+  (t) => [
+    primaryKey({ columns: [t.userId, t.parentMessageId] }),
+    index("thread_read_positions_parent_message_id_idx").on(t.parentMessageId),
+  ],
 );
 
 // チャンネルの作成申請（#131。2-2）。チャンネルは承認の時に初めて作り、申請の内容はこの表に持つ（承認待ちの間は channels に行がない）。

@@ -60,6 +60,7 @@ export type ArchivedItem = {
   version: number;
   department: { id: string; name: string; isActive: boolean } | null;
   canRestore: boolean;
+  canPurge: boolean;
 };
 
 export const ACTIVE_NORMAL_MANAGE: AdminChannelManage = {
@@ -145,6 +146,7 @@ export function archivedItem(
       isActive: true,
     },
     canRestore: true,
+    canPurge: false,
     ...overrides,
   };
 }
@@ -285,9 +287,9 @@ export function respondManageWrites(
 }
 
 /** 解決を手で制御する保留（固定の時間の待ちを使わない） */
-export function deferred() {
-  let release!: () => void;
-  const promise = new Promise<void>((resolve) => {
+export function deferred<T = void>() {
+  let release!: (value: T) => void;
+  const promise = new Promise<T>((resolve) => {
     release = resolve;
   });
   return { promise, release };

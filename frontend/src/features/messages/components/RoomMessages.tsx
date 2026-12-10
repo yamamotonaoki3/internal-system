@@ -4,7 +4,10 @@
 import { useEffect, type ReactNode } from "react";
 import { Alert } from "../../../components/Alert";
 import { useDisplayReadError } from "../../../lib/query-write-guard";
-import { isTransientReadFailure } from "../../../lib/read-failure";
+import {
+  isReadDenial,
+  isTransientReadFailure,
+} from "../../../lib/read-failure";
 import { useSignedInUserId } from "../../auth";
 import type { RoomMessage } from "../api/message-api";
 import { messageKeys } from "../api/query-keys";
@@ -44,25 +47,22 @@ type RoomMessagesProps = {
   keepLoadedOnFailure?: boolean;
 };
 
-function useRoomRead(
-  roomId: string,
-  keepLoadedOnFailure: boolean,
-  onLatestMessageIdChange: RoomMessagesProps["onLatestMessageIdChange"],
-) {
+export function RoomMessages(props: RoomMessagesProps) {
+  const read = useRoomRead(props.roomId, props.keepLoadedOnFailure);
+  return <RoomMessagesContent {...props} read={read} />;
+}
+
+export function useRoomRead(roomId: string, keepLoadedOnFailure = false) {
   const messages = useRoomMessages(roomId, { keepLoadedOnFailure });
+  // 失敗の確定通知と問い合わせを同じ部品で購読し、再取得中も編集の置き場を保つ。
   const error = useDisplayReadError(messageKeys.room(roomId), messages.error);
   const transient = isTransientReadFailure(error);
   const hideMessages = transient && !keepLoadedOnFailure;
   const visibleMessages = hideMessages ? undefined : messages.data;
-  const latestId = visibleMessages?.at(-1)?.id;
-  // 表示している最新の ID を、外部（既読の送信）へ知らせる同期
-  useEffect(() => {
-    if (latestId !== undefined) onLatestMessageIdChange?.(latestId);
-  }, [latestId, onLatestMessageIdChange]);
   return { messages, error, transient, visibleMessages };
 }
 
-export function RoomMessages({
+export function RoomMessagesContent({
   roomId,
   canPost,
   joined,
@@ -78,14 +78,17 @@ export function RoomMessages({
   onLatestMessageIdChange,
   onOpenThread,
   publication,
-  keepLoadedOnFailure = false,
-}: RoomMessagesProps) {
+  read,
+}: RoomMessagesProps & { read: ReturnType<typeof useRoomRead> }) {
   const userId = useSignedInUserId();
-  const { messages, error, transient, visibleMessages } = useRoomRead(
-    roomId,
-    keepLoadedOnFailure,
-    onLatestMessageIdChange,
-  );
+  const { messages, error, transient, visibleMessages } = read;
+  const latestId = isReadDenial(messages.error)
+    ? undefined
+    : visibleMessages?.at(-1)?.id;
+  // 表示している最新の ID を、外部（既読の送信）へ知らせる同期
+  useEffect(() => {
+    if (latestId !== undefined) onLatestMessageIdChange?.(latestId);
+  }, [latestId, onLatestMessageIdChange]);
   const hiddenDetailIds = useOpenMessageDetailIds();
   // 見えなくなった（非公開にされた・アーカイブされた等）。一覧も入力欄も出さない
   if (isApiError(messages.error) && messages.error.status === 404)

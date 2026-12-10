@@ -102,6 +102,7 @@ function publicReason(action: string, reason: unknown): string | undefined {
     case "message.edit":
       return undefined;
     case "announcement.message_delete":
+    case "channel.purge":
       return "理由あり";
     default:
       return reason;

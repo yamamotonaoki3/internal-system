@@ -43,19 +43,31 @@ async function register(
 ) {
   counter += 1;
   const id = ulidAtMs(1_850_500_000_000 + counter);
+  const storageKey = `${STORAGE_PREFIX}${id}`;
+  // 保存を始めた後で資格を失う場合も、DB に保存中の記録がある状態で登録を試す。
+  const reservation = env.DB.prepare(
+    "INSERT INTO attachment_storage_operations (storage_key, room_id, state, created_at) VALUES (?, ?, 'uploading', ?)",
+  );
+  await reservation.bind(storageKey, roomId, new Date().toISOString()).run();
   const changes = await withAttachments(env, (r) =>
     r.insertPending({
       id,
       roomId,
       threadParentId,
       uploaderId,
-      storageKey: `${STORAGE_PREFIX}${id}`,
+      storageKey,
       originalName: "test148.txt",
       kind: "document",
       contentType: "text/plain; charset=utf-8",
       sizeBytes: 10,
       publicationVisibility,
     }),
+  ).finally(() =>
+    env.DB.prepare(
+      "DELETE FROM attachment_storage_operations WHERE storage_key = ?",
+    )
+      .bind(storageKey)
+      .run(),
   );
   return { changes, row: await attachmentRow(id), id };
 }

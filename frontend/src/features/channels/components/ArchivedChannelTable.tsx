@@ -1,5 +1,5 @@
 // S-38（#143-b）の「アーカイブしたチャンネル」の表。パソコンは表、狭い画面はカード形式（CSS で切り替える）。
-// 並びはサーバーの順（アーカイブした日時の新しい順）。復元はページへ知らせ、ダイアログはページが持つ。物理削除は置かない（#143-c）。
+// 並びはサーバーの順。復元・削除のダイアログはページが持つ。
 import { Button } from "../../../components/Button";
 import type { ArchivedChannel } from "../api/channel-api";
 import { departmentLabel, formatJstDateTime } from "../labels";
@@ -17,9 +17,11 @@ const COLUMNS = [
 export function ArchivedChannelTable({
   items,
   onRestore,
+  onPurge,
 }: {
   items: readonly ArchivedChannel[];
   onRestore: (channel: ArchivedChannel) => void;
+  onPurge: (channel: ArchivedChannel, opener: HTMLButtonElement) => void;
 }) {
   return (
     <ResponsiveTable columns={COLUMNS}>
@@ -46,11 +48,22 @@ export function ArchivedChannelTable({
             {channel.reason ?? "（なし）"}
           </td>
           <td className={CELL}>
-            {channel.canRestore && (
-              <Button variant="secondary" onClick={() => onRestore(channel)}>
-                復元
-              </Button>
-            )}
+            <div className="flex flex-wrap gap-2">
+              {channel.canRestore && (
+                <Button variant="secondary" onClick={() => onRestore(channel)}>
+                  復元
+                </Button>
+              )}
+              {channel.canPurge && (
+                <Button
+                  variant="danger"
+                  aria-label={`チャンネル「${channel.name}」を削除`}
+                  onClick={(event) => onPurge(channel, event.currentTarget)}
+                >
+                  削除
+                </Button>
+              )}
+            </div>
           </td>
         </tr>
       ))}
