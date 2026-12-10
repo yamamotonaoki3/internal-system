@@ -57,7 +57,7 @@ function Marks({
     kinds.includes(EMERGENCY_DELETION_MARK) &&
     emergencyTarget !== undefined &&
     (!onlyOpen || emergencyOpen !== undefined);
-  if (deleted || !store.canOpen(id))
+  if (deleted || !store.canOpen(id, surface))
     return <p className="text-sm">{markText(text, emergency)}</p>;
   return (
     <div className="mb-2">
