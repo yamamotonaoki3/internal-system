@@ -109,51 +109,75 @@ afterEach(async () => {
 });
 
 describe("#482 S-37 緊急削除の申請", () => {
-  it("#482 7-2 AC-7: 絞り込みで保留中の取得を中止し、後着した申請を残さない", async () => {
-    const gate = deferred();
-    const late = observeLateEmergencyDeletionPage(cursor);
-    const list = vi.fn(async ({ request }: { request: { url: string } }) => {
-      const query = new URL(request.url).searchParams;
-      if (query.get("cursor") !== null) {
-        await gate.promise;
-        return HttpResponse.json({
-          scope: "review",
-          items: [{ ...row, reason: "[UNIT_TEST_482] 後着の理由" }],
-          nextCursor: null,
+  it.each(["HTTP を中止する", "中止後も応答が届く"] as const)(
+    "#482 7-2 AC-7: 絞り込みで保留中の取得を競合させても古い申請を残さない（%s）",
+    async (mode) => {
+      const gate = deferred();
+      const handlerFinished = deferred();
+      const networkAbort = vi.fn();
+      const late =
+        mode === "中止後も応答が届く"
+          ? observeLateEmergencyDeletionPage(cursor)
+          : undefined;
+      const list = vi.fn(
+        async ({
+          request,
+        }: {
+          request: { url: string; signal: AbortSignal };
+        }) => {
+          const query = new URL(request.url).searchParams;
+          if (query.get("cursor") !== null) {
+            request.signal.addEventListener("abort", networkAbort, {
+              once: true,
+            });
+            await gate.promise;
+            const reply = HttpResponse.json({
+              scope: "review",
+              items: [{ ...row, reason: "[UNIT_TEST_482] 後着の理由" }],
+              nextCursor: null,
+            });
+            handlerFinished.release();
+            return reply;
+          }
+          return HttpResponse.json({
+            scope: "review",
+            items: query.get("status") === "pending" ? [row] : [],
+            nextCursor: query.get("status") === "pending" ? cursor : null,
+          });
+        },
+      );
+      server.use(http.get("*/api/emergency-deletion-requests", list));
+      const { client, user } = open();
+      try {
+        await user.click(
+          await screen.findByRole("button", { name: "次のページ" }),
+        );
+        await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+        const response = late?.response();
+        await user.selectOptions(
+          screen.getByRole("combobox", { name: "状態" }),
+          "rejected",
+        );
+        await waitFor(() =>
+          expect(late?.abort ?? networkAbort).toHaveBeenCalledOnce(),
+        );
+        await screen.findByText("処理待ちの申請はありません");
+        await act(async () => {
+          gate.release();
+          if (response !== undefined) {
+            const page = await response;
+            expect(page.items[0]?.reason).toBe("[UNIT_TEST_482] 後着の理由");
+          }
+          await handlerFinished.promise;
         });
-      }
-      return HttpResponse.json({
-        scope: "review",
-        items: query.get("status") === "pending" ? [row] : [],
-        nextCursor: query.get("status") === "pending" ? cursor : null,
-      });
-    });
-    server.use(http.get("*/api/emergency-deletion-requests", list));
-    const { client, user } = open();
-    try {
-      await user.click(
-        await screen.findByRole("button", { name: "次のページ" }),
-      );
-      await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
-      const response = late.response();
-      await user.selectOptions(
-        screen.getByRole("combobox", { name: "状態" }),
-        "rejected",
-      );
-      await waitFor(() => expect(late.abort).toHaveBeenCalledOnce());
-      await screen.findByText("処理待ちの申請はありません");
-      await act(async () => {
+        expect(queryFor(client, cursor)).toHaveLength(0);
+        expect(screen.queryByText("[UNIT_TEST_482] 後着の理由")).toBeNull();
+      } finally {
         gate.release();
-        const page = await response;
-        expect(page.items[0]?.reason).toBe("[UNIT_TEST_482] 後着の理由");
-      });
-      expect(queryFor(client, cursor)).toHaveLength(0);
-      expect(screen.queryByText("[UNIT_TEST_482] 後着の理由")).toBeNull();
-    } finally {
-      gate.release();
-      late.restore();
-    }
-  });
+        late?.restore();
+      }
+    },
+  );
 
   it.each(["permission", "user", "leave"] as const)(
     "#482 AC-2: %s で取得済みの行・カーソルを捨て、再び開く場合も先頭から取得する",
