@@ -1,8 +1,10 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { Profiler } from "react";
+import { Profiler, useEffect, useState } from "react";
+import { flushSync } from "react-dom";
 import { Link, Route, Routes, useLocation } from "react-router";
 import { expect, it, vi } from "vitest";
+import { authKeys } from "../auth";
 import { deferred } from "../../test/channel-admin-handlers";
 import { message } from "../../test/message-handlers";
 import { server } from "../../test/server";
@@ -41,6 +43,198 @@ const DETAIL = {
   joined: false,
   canPost: false,
 };
+
+function DenialCommitProbe({
+  client,
+  queryKey,
+  onDenial,
+}: {
+  client: ReturnType<typeof newClient>;
+  queryKey: readonly unknown[];
+  onDenial: () => void;
+}) {
+  const [denied, setDenied] = useState(false);
+  useEffect(() => {
+    const cache = client.getQueryCache();
+    return cache.subscribe((event) => {
+      if (
+        event.type === "updated" &&
+        event.action.type === "error" &&
+        event.query === cache.find({ queryKey, exact: true })
+      ) {
+        onDenial();
+        flushSync(() => setDenied(true));
+      }
+    });
+  }, [client, queryKey, onDenial]);
+  return <span hidden>{denied ? "取得拒否" : "取得中"}</span>;
+}
+
+it.each([
+  { source: "一覧", status: 403 },
+  { source: "一覧", status: 404 },
+  { source: "詳細", status: 403 },
+  { source: "詳細", status: 404 },
+])(
+  "#498 2-6 AC-7（再レビュー2）: $source の $status と同じ通知で別の描画が起きても中身とキャッシュを残さない",
+  async ({ source, status }) => {
+    respondSelf();
+    const detail = channelKeys.detail(ROOM);
+    const messages = messageKeys.room(ROOM);
+    const queryKey = source === "一覧" ? messages : detail;
+    let rejectRead = false;
+    const denial = () =>
+      HttpResponse.json(
+        {
+          code: status === 403 ? "FORBIDDEN" : "NOT_FOUND",
+          message: "見つかりません",
+        },
+        { status },
+      );
+    server.use(
+      http.get(`/api/channels/${ROOM}`, () =>
+        rejectRead && source === "詳細"
+          ? denial()
+          : HttpResponse.json({
+              ...DETAIL,
+              joined: true,
+              memberCount: 1,
+              members: [{ id: MEMBER, displayName: MEMBER }],
+            }),
+      ),
+      http.put(
+        `/api/rooms/${ROOM}/read-position`,
+        () => new HttpResponse(null, { status: 204 }),
+      ),
+      http.get(`/api/rooms/${ROOM}/messages`, () =>
+        rejectRead && source === "一覧"
+          ? denial()
+          : HttpResponse.json({ items: [PARENT], nextCursor: null }),
+      ),
+    );
+    const client = newClient();
+    let notified = false;
+    const commits: Array<{ content: boolean; cached: boolean }> = [];
+    const { unmount } = renderInApp(
+      <Routes>
+        <Route
+          path="/channels/:channelId"
+          element={
+            <Profiler
+              id="channel"
+              onRender={() => {
+                if (notified)
+                  commits.push({
+                    content: [NAME, DESCRIPTION, MEMBER, PARENT.body].some(
+                      (content) => screen.queryByText(content) !== null,
+                    ),
+                    cached: [detail, messages].some(
+                      (key) => client.getQueryState(key) !== undefined,
+                    ),
+                  });
+              }}
+            >
+              <ChannelDetailView channelId={ROOM} />
+              <DenialCommitProbe
+                client={client}
+                queryKey={queryKey}
+                onDenial={() => {
+                  notified = true;
+                }}
+              />
+            </Profiler>
+          }
+        />
+        <Route path="/channels" element={<ChannelAccessDeniedNotice />} />
+      </Routes>,
+      { path: `/channels/${ROOM}`, client },
+    );
+    try {
+      await screen.findByText(PARENT.body);
+      expect(screen.getByText(MEMBER)).toBeTruthy();
+      rejectRead = true;
+      await act(async () => {
+        await client.refetchQueries({ queryKey, exact: true });
+      });
+      expect(commits[0]).toEqual({ content: false, cached: false });
+      expect(
+        await screen.findByText("チャンネルが見つかりません"),
+      ).toBeTruthy();
+    } finally {
+      unmount();
+      client.clear();
+    }
+  },
+);
+
+it("#498 2-6 AC-7（再レビュー5）: アーカイブの再認証中の閲覧拒否で再認証を閉じ、一覧へ移る", async () => {
+  let rejectRead = false;
+  const post = vi.fn(() => new HttpResponse(null, { status: 500 }));
+  server.use(
+    http.get("/api/auth/session", () =>
+      HttpResponse.json({
+        user: { id: MEMBER, displayName: MEMBER, loginId: MEMBER },
+        permissions: [],
+        mustChangePassword: false,
+        reauthenticatedAt: null,
+      }),
+    ),
+    http.get(`/api/channels/${ROOM}`, () => HttpResponse.json(DETAIL)),
+    http.get(`/api/rooms/${ROOM}/messages`, () =>
+      rejectRead
+        ? HttpResponse.json(
+            { code: "NOT_FOUND", message: "見つかりません" },
+            { status: 404 },
+          )
+        : HttpResponse.json({ items: [PARENT], nextCursor: null }),
+    ),
+    http.post(`/api/channels/${ROOM}/delete`, post),
+  );
+  const client = newClient();
+  client.setQueryData(authKeys.session, {
+    user: { id: MEMBER, displayName: MEMBER, loginId: MEMBER },
+    permissions: [],
+    mustChangePassword: false,
+    reauthenticatedAt: null,
+  });
+  const { user, unmount } = renderInApp(
+    <Routes>
+      <Route
+        path="/channels/:channelId"
+        element={<ChannelDetailView channelId={ROOM} />}
+      />
+      <Route path="/channels" element={<ChannelAccessDeniedNotice />} />
+    </Routes>,
+    { path: `/channels/${ROOM}`, client },
+  );
+  try {
+    await screen.findByText(PARENT.body);
+    await user.click(screen.getByRole("button", { name: `${NAME}の操作` }));
+    await user.click(screen.getByRole("menuitem", { name: "アーカイブ" }));
+    const dialog = screen.getByRole("dialog", { name: /アーカイブしますか/ });
+    await user.click(
+      within(dialog).getByRole("button", { name: "アーカイブ" }),
+    );
+    const reauth = await screen.findByRole("dialog", { name: "再認証" });
+    expect(within(reauth).getByRole("heading").textContent).toBe(
+      "チャンネルのアーカイブの再認証",
+    );
+    rejectRead = true;
+    await act(async () => {
+      await client.refetchQueries({
+        queryKey: messageKeys.room(ROOM),
+        exact: true,
+      });
+    });
+    expect(await screen.findByText("チャンネルが見つかりません")).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "再認証" })).toBeNull();
+    expect(screen.getByTestId("url").textContent).toBe("/channels");
+    expect(post).not.toHaveBeenCalled();
+  } finally {
+    unmount();
+    client.clear();
+  }
+});
 
 it.each([403, 404])(
   "#498 2-6 AC-7（AC-2）: 一覧の %s で最初の描画から名前・参加者・本文・スレッドを外す",

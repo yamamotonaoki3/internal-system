@@ -14,6 +14,7 @@ import {
 import {
   cleanupPurgeScenario,
   completionRecipients,
+  holdPurgeStep,
   markPurging,
   purgeRecord,
 } from "../../test/channel-purge-fixtures";
@@ -123,6 +124,56 @@ it.each([undefined, "false", "TRUE", true])(
     expect(await completionRecipients(roomId)).toEqual([]);
   },
 );
+
+it("#498 2-6 AC-7（再レビュー1）: 受付停止後も、停止前に通過していた要求は遅れて確定できる", async () => {
+  const entered = holdPurgeStep();
+  const resume = holdPurgeStep();
+  const db = new Proxy(env.DB, {
+    get(target, property) {
+      if (property === "batch")
+        return async (statements: D1PreparedStatement[]) => {
+          entered.resolve();
+          await resume.promise;
+          return target.batch(statements);
+        };
+      const value: unknown = Reflect.get(target, property);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  const context = createExecutionContext();
+  const admitted = apiRequest("POST", path(roomId), {
+    token: admin.token,
+    body: payload,
+    context,
+    bindings: { DB: db, CHANNEL_PURGE_ENABLED: "true" },
+  });
+  try {
+    await Promise.race([
+      entered.promise,
+      admitted.then(() => {
+        throw new Error("削除の確定前に止められませんでした");
+      }),
+    ]);
+    const closed = await apiRequest("POST", path(roomId), {
+      token: admin.token,
+      body: payload,
+      bindings: { CHANNEL_PURGE_ENABLED: "false" },
+    });
+    expect(closed.status).toBe(503);
+    expect(await purgeRecord(roomId)).toBeNull();
+
+    resume.resolve();
+    expect((await admitted).status).toBe(202);
+    expect(await purgeRecord(roomId)).not.toBeNull();
+  } finally {
+    resume.resolve();
+    await admitted;
+    await waitOnExecutionContext(context);
+  }
+  expect(await purgeRecord(roomId)).toMatchObject({
+    completed_at: expect.any(String),
+  });
+});
 
 it("#498 2-6 AC-7（AC-1）: 一般社員と部署のオーナーへの拒否は ID や本文に依存しない", async () => {
   const logs: string[] = [];
