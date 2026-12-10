@@ -89,7 +89,7 @@ export function discardDataOfFailedQuery(
   return true;
 }
 
-/** エラー通知の購読者がすぐ取り直しても、前のデータを起点にさせない。 */
+/** 再試行しない取得で、エラー通知を受けてすぐ取り直しても前のデータを起点にさせない。 */
 export async function discardOnReadFailure<T>(
   client: QueryClient,
   queryKey: QueryKey,
@@ -103,7 +103,11 @@ export async function discardOnReadFailure<T>(
   try {
     return await read();
   } catch (error) {
-    if (canDiscard && query !== undefined && isTransientReadFailure(error))
+    if (
+      canDiscard &&
+      query?.options.retry === false &&
+      isTransientReadFailure(error)
+    )
       discardDataOfFailedQuery(client, queryKey, { query, error, signal });
     throw error;
   }

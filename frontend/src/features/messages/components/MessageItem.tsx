@@ -36,7 +36,7 @@ type MessageItemProps = {
   onPickerOpenChange?: (open: boolean) => void;
   /** 削除が成功したあとに呼ぶ（画面ごとの取り直しのため。省略できる） */
   onDeleted?: () => void;
-  onEditDirtyChange?: (dirty: boolean) => void;
+  onEditDirtyChange?: (session: symbol, dirty: boolean) => void;
   editorUserId?: string;
   /** 一時的な取得失敗で本文を出せない間も、すでに開いた編集欄を保つ */
   preserveEdit?: boolean;
@@ -206,6 +206,7 @@ function useMessageEditor({
   const [target, setTarget] = useState<
     | (Pick<RoomMessage, "roomId" | "parentMessageId" | "id"> & {
         userId: string | undefined;
+        session: symbol;
       })
     | null
   >(null);
@@ -223,10 +224,10 @@ function useMessageEditor({
       originalBody={message?.body ?? undefined}
       originalMentions={message?.mentions}
       hasAttachments={(message?.attachments.length ?? 0) > 0}
-      onDirtyChange={onEditDirtyChange}
+      onDirtyChange={(dirty) => onEditDirtyChange?.(target.session, dirty)}
       onClose={() => {
         setTarget((current) => (current === target ? null : current));
-        onEditDirtyChange?.(false);
+        onEditDirtyChange?.(target.session, false);
       }}
     />
   ) : null;
@@ -238,6 +239,7 @@ function useMessageEditor({
         parentMessageId: message.parentMessageId,
         id: message.id,
         userId: editorUserId,
+        session: Symbol(),
       });
     },
   };

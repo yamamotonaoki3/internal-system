@@ -317,7 +317,7 @@ function ThreadPosts({
 }) {
   // リアクションのピッカーは、親と返信を通して同時に1つだけ開く
   const [pickerOpenId, setPickerOpenId] = useState<string | null>(null);
-  const openIds = useOpenMessageDetailIds(hidePosts);
+  const openIds = useOpenMessageDetailIds();
   const parent = data?.parent;
   // 自分の返信の編集・削除は、参加していて、部屋に書き込めるときだけ。入力欄の可否（reason）とは別に決める
   const canModifyOwn = data?.joined === true && data.roomWritable;
@@ -360,7 +360,7 @@ function ThreadPosts({
         onTargetSettled={onTargetSettled}
         messages={data?.replies}
         hiddenDetailIds={openIds.filter((id) => id !== parentMessageId)}
-        preserveEdits={hidePosts}
+        preserveEdits={hidePosts || canModifyOwn}
         isPending={false}
         error={data === undefined ? null : error}
         emptyText="まだ返信はありません"

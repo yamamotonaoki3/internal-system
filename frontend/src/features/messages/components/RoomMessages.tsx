@@ -59,7 +59,7 @@ function useRoomRead(
   useEffect(() => {
     if (latestId !== undefined) onLatestMessageIdChange?.(latestId);
   }, [latestId, onLatestMessageIdChange]);
-  return { messages, error, transient, hideMessages, visibleMessages };
+  return { messages, error, transient, visibleMessages };
 }
 
 export function RoomMessages({
@@ -81,9 +81,12 @@ export function RoomMessages({
   keepLoadedOnFailure = false,
 }: RoomMessagesProps) {
   const userId = useSignedInUserId();
-  const { messages, error, transient, hideMessages, visibleMessages } =
-    useRoomRead(roomId, keepLoadedOnFailure, onLatestMessageIdChange);
-  const hiddenDetailIds = useOpenMessageDetailIds(hideMessages);
+  const { messages, error, transient, visibleMessages } = useRoomRead(
+    roomId,
+    keepLoadedOnFailure,
+    onLatestMessageIdChange,
+  );
+  const hiddenDetailIds = useOpenMessageDetailIds();
   // 見えなくなった（非公開にされた・アーカイブされた等）。一覧も入力欄も出さない
   if (isApiError(messages.error) && messages.error.status === 404)
     return <p>{notFoundText}</p>;
@@ -100,7 +103,7 @@ export function RoomMessages({
             : undefined
         }
         hiddenDetailIds={hiddenDetailIds}
-        preserveEdits={hideMessages && canModifyOwn}
+        preserveEdits={canModifyOwn}
         emptyText={emptyText}
         retiredAuthorIds={retiredAuthorIds}
         renderAuthorProfileActions={renderAuthorProfileActions}

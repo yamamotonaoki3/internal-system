@@ -82,8 +82,8 @@ export function MessageList({
           {...rows}
           canModifyOwn={rows.canModifyOwn === true && !editDenied}
           messages={messages}
-          openIds={hiddenDetailIds}
-          preserveEdits={preserveEdits}
+          openIds={editDenied ? [] : hiddenDetailIds}
+          preserveEdits={preserveEdits && !editDenied}
           label={label}
         />
       )}
@@ -94,10 +94,10 @@ export function MessageList({
 const ignoreSubscription = () => () => undefined;
 const emptySnapshot = () => 0;
 
-export function useOpenMessageDetailIds(enabled: boolean): string[] {
+export function useOpenMessageDetailIds(): string[] {
   const room = useRoomChangeRequestContext();
   const surface = useContext(ChangeRequestSurfaceContext);
-  const store = enabled ? room?.store : undefined;
+  const store = room?.store;
   useSyncExternalStore(
     store?.subscribe ?? ignoreSubscription,
     store?.getSnapshot ?? emptySnapshot,
@@ -118,11 +118,21 @@ type MessageRowOptions = Omit<
 >;
 
 type Row = { id: string; message?: RoomMessage; preserveEdit?: boolean };
+type DirtyEdits = ReadonlyMap<string, symbol>;
 
 function canEdit(message: RoomMessage, options: MessageRowOptions): boolean {
   return (
     options.canModifyOwn === true && message.author.id === options.currentUserId
   );
+}
+
+function keepEdit(
+  message: RoomMessage | undefined,
+  preserveEdits: boolean,
+  options: MessageRowOptions,
+): boolean {
+  if (message === undefined) return preserveEdits;
+  return !message.deleted && message.body !== null && canEdit(message, options);
 }
 
 function MessageRows({
@@ -142,58 +152,51 @@ function MessageRows({
   const userId = options.currentUserId;
   const [edits, setEdits] = useState<{
     userId: string | undefined;
-    ids: readonly string[];
-  }>({ userId, ids: [] });
-  const dirtyIds = edits.userId === userId ? edits.ids : [];
-  const remainingEdits =
-    messages === undefined
-      ? preserveEdits
-        ? dirtyIds
-        : []
-      : dirtyIds.filter((id) =>
-          messages.some(
-            (message) =>
-              message.id === id &&
-              !message.deleted &&
-              message.body !== null &&
-              canEdit(message, options),
-          ),
-        );
+    sessions: DirtyEdits;
+  }>({ userId, sessions: new Map() });
+  const visible = new Map(messages?.map((message) => [message.id, message]));
+  const remainingEdits = new Map(
+    edits.userId === userId
+      ? [...edits.sessions].filter(([id]) =>
+          keepEdit(visible.get(id), preserveEdits, options),
+        )
+      : [],
+  );
   // 行の寿命は保ち、編集の記録だけを利用者の境目で捨てる。
-  if (edits.userId !== userId || remainingEdits.length !== dirtyIds.length)
-    setEdits({ userId, ids: remainingEdits });
+  if (edits.userId !== userId || remainingEdits.size !== edits.sessions.size)
+    setEdits({ userId, sessions: remainingEdits });
 
-  const hiddenIds = new Set([...openIds, ...remainingEdits]);
-  if (messages === undefined && hiddenIds.size === 0) return null;
+  // 最新のページに含まれない行にも、開いている詳細と書きかけの編集の置き場を保つ。
+  const hiddenIds = new Set([...openIds, ...remainingEdits.keys()]);
+  const rows: Row[] = [];
+  for (const id of hiddenIds) {
+    if (!visible.has(id))
+      rows.push({ id, preserveEdit: remainingEdits.has(id) });
+  }
+  for (const [id, message] of visible) rows.push({ id, message });
+  if (messages === undefined && rows.length === 0) return null;
   const log =
     messages === undefined
       ? undefined
       : { role: "log", "aria-live": "polite" as const, "aria-label": label };
-  const rows =
-    messages?.map((message) => ({ id: message.id, message })) ??
-    [...hiddenIds].map((id) => ({
-      id,
-      preserveEdit: remainingEdits.includes(id),
-    }));
   return (
     <div {...log} className="mb-4 max-h-96 overflow-y-auto">
-      {messages?.length === 0 ? (
+      {rows.length === 0 ? (
         <p className="text-text-muted">{emptyText}</p>
       ) : (
         <MessageItems
           {...options}
           rows={rows}
-          onEditDirtyChange={(id, dirty) =>
+          onEditDirtyChange={(id, session, dirty) =>
             setEdits((current) => {
-              const { ids } = current;
-              if (current.userId !== userId || ids.includes(id) === dirty)
-                return current;
-              return {
-                userId,
-                ids: dirty
-                  ? [...ids, id]
-                  : ids.filter((editingId) => editingId !== id),
-              };
+              if (current.userId !== userId) return current;
+              const sameEdit = current.sessions.get(id) === session;
+              // 閉じた編集の保存が後から完了しても、新しい編集の記録を消さない。
+              if (dirty ? sameEdit : !sameEdit) return current;
+              const sessions = new Map(current.sessions);
+              if (dirty) sessions.set(id, session);
+              else sessions.delete(id);
+              return { userId, sessions };
             })
           }
         />
@@ -218,7 +221,7 @@ function MessageItems({
   onEditDirtyChange,
 }: MessageRowOptions & {
   rows: readonly Row[];
-  onEditDirtyChange: (id: string, dirty: boolean) => void;
+  onEditDirtyChange: (id: string, session: symbol, dirty: boolean) => void;
 }) {
   const [localOpenId, setLocalOpenId] = useState<string | null>(null);
   const pickerOpenId =
@@ -235,7 +238,9 @@ function MessageItems({
             canModify={false}
             editorUserId={currentUserId}
             preserveEdit={preserveEdit}
-            onEditDirtyChange={(dirty) => onEditDirtyChange(id, dirty)}
+            onEditDirtyChange={(session, dirty) =>
+              onEditDirtyChange(id, session, dirty)
+            }
           />
         ) : (
           <MessageItem
@@ -254,7 +259,9 @@ function MessageItems({
             pickerOpen={pickerOpenId === id}
             onPickerOpenChange={(open) => setPickerOpenId(open ? id : null)}
             onDeleted={onDeleted}
-            onEditDirtyChange={(dirty) => onEditDirtyChange(id, dirty)}
+            onEditDirtyChange={(session, dirty) =>
+              onEditDirtyChange(id, session, dirty)
+            }
           />
         ),
       )}
