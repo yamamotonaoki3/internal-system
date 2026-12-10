@@ -216,6 +216,107 @@ it.each(["marks", "thread", "detail"])(
   },
 );
 
+it.each([401, 403, 404])(
+  "#505 レビュー3回目・1: スレッドの %s は親と返信の詳細を捨て、次の成功まで開けない",
+  async (status) => {
+    const view = mount();
+    await view.ready();
+    const parentDetail = view.open(thread, parent);
+    const replyDetail = view.open(thread, another);
+    const roomDetail = view.open("room", parent, false);
+    const { store } = view.current();
+    await act(async () => {
+      await view.fail(replyKey, 500);
+      expect(store.isVisible(parentDetail.id)).toBe(true);
+      expect(store.isVisible(replyDetail.id)).toBe(true);
+      await view.fail(replyKey, status);
+      expect(view.client.getQueryState(parentDetail.key)).toBeUndefined();
+      expect(view.client.getQueryState(replyDetail.key)).toBeUndefined();
+      expect(store.isVisible(roomDetail.id)).toBe(true);
+      store.open(thread, parent, ["edit"]);
+      expect(store.current(thread, parent)).toBeUndefined();
+      await view.fail(replyKey, 500);
+      store.open(thread, another, ["edit"]);
+      expect(store.current(thread, another)).toBeUndefined();
+
+      const listener = vi.fn();
+      const stop = store.subscribe(listener);
+      try {
+        await view.fail(replyKey, status);
+        expect(listener).not.toHaveBeenCalled();
+      } finally {
+        stop();
+      }
+      await view.client.fetchQuery({
+        queryKey: replyKey,
+        queryFn: async () => [],
+      });
+      store.open(thread, parent, ["edit"]);
+      expect(store.current(thread, parent)).toBeDefined();
+    });
+  },
+);
+
+it.each([401, 403, 404])(
+  "#505 レビュー3回目・1: 部屋の %s は部屋とスレッドの開いた詳細を失効させる",
+  async (status) => {
+    const view = mount();
+    await view.ready();
+    const roomDetail = view.open("room", parent);
+    const threadDetail = view.open(thread, another);
+    await act(async () => {
+      await view.fail(roomKey, status);
+      expect(view.client.getQueryState(roomDetail.key)).toBeUndefined();
+      expect(view.client.getQueryState(threadDetail.key)).toBeUndefined();
+      expect(view.current().store.canOpen(parent)).toBe(false);
+    });
+    // 401 はログインの共通処理に任せ、403・404 では依頼の印を確かめ直す。
+    await waitFor(() =>
+      expect(fetchRoomChangeRequestMarks).toHaveBeenCalledTimes(
+        status === 401 ? 1 : 2,
+      ),
+    );
+  },
+);
+
+it("#505 レビュー3回目・1: 利用者が未確定の間は印が残っていても詳細を開けない", () => {
+  const client = newClient();
+  client.setQueryData<Marks>(marksKey, new Map([[parent, ["edit"]]]));
+  const view = mount(client, { id: undefined });
+  const { store } = view.current();
+  act(() => {
+    store.open("room", parent, ["edit"]);
+    store.open(thread, parent, ["edit"]);
+  });
+  expect(store.current("room", parent)).toBeUndefined();
+  expect(store.current(thread, parent)).toBeUndefined();
+});
+
+it("#505 レビュー3回目・1: キャッシュにあるスレッドの拒否は、そのスレッドだけに適用する", async () => {
+  const client = newClient();
+  await expect(
+    client.fetchQuery({
+      queryKey: replyKey,
+      queryFn: () => Promise.reject({ status: 403, message: "閲覧できません" }),
+    }),
+  ).rejects.toMatchObject({ status: 403 });
+  const view = mount(client);
+  await view.ready();
+  const { store } = view.current();
+  act(() => {
+    store.open(thread, parent, ["edit"]);
+    expect(store.current(thread, parent)).toBeUndefined();
+  });
+  view.update({ parentMessageId: another });
+  const nextThread = `thread:${another}` as const;
+  await act(async () => {
+    const open = view.open(nextThread, another);
+    await view.fail(replyKey, 403);
+    expect(store.isVisible(open.id)).toBe(true);
+    expect(client.getQueryState(open.key)).toBeDefined();
+  });
+});
+
 it("#481 7-2 AC-6: スレッドを切り替えた後も部屋一覧を保ち、利用者が替わると残った詳細を破棄する", async () => {
   const client = newClient();
   const view = mount(client);

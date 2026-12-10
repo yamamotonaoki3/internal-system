@@ -420,6 +420,146 @@ it("#505 レビュー2: S-07 の親と返信の開いた詳細は 500 と回復�
   }
 });
 
+it.each(["S-05", "S-07"] as const)(
+  "#505 レビュー3回目・1: %s の 500 後の 403 で詳細を同期で破棄し、後着でも戻さない",
+  async (surface) => {
+    const child = { ...reply(post, 2), body: "[UNIT_TEST_505]拒否前の返信" };
+    const thread = surface === "S-07";
+    const emergencyTarget = thread ? child : post;
+    const { editReason, emergencyReason, pending, detailRequests } =
+      respondOpenDetails(post, emergencyTarget);
+    if (thread) {
+      respondReplies({ parent: post, replies: [child] });
+      respondThreadReadOnly();
+    }
+    function SeparateButton() {
+      const [updated, setUpdated] = useState(false);
+      return (
+        <button type="button" onClick={() => setUpdated(true)}>
+          {updated ? "別の表示を更新した" : "別の表示を更新する"}
+        </button>
+      );
+    }
+    const watch = createRenderWatch([editReason, emergencyReason]);
+    const { client, user } = renderInApp(
+      <watch.Watch>
+        <ChannelDetailView channelId={ROOM_ID} />
+        <SeparateButton />
+      </watch.Watch>,
+      { path: `/channels/${ROOM_ID}${thread ? `?thread=${post.id}` : ""}` },
+    );
+    const area = thread
+      ? within(await screen.findByRole("region", { name: "スレッド" }))
+      : screen;
+    const editKey = ["change-request-detail", ROOM_ID, post.id];
+    const emergencyKey = [
+      "emergency-deletion-detail",
+      ROOM_ID,
+      emergencyTarget.id,
+    ];
+    const filter = {
+      queryKey: thread ? ["messages", "thread", post.id] : roomKey,
+      exact: true,
+    };
+    const cache = client.getQueryCache();
+    const detailCount = () =>
+      [editKey, emergencyKey].map(
+        (queryKey) => cache.findAll({ queryKey }).length,
+      );
+    await user.click(
+      await area.findByRole("button", { name: "編集が依頼されています" }),
+    );
+    await user.click(
+      area.getByRole("button", { name: "緊急削除が申請中です" }),
+    );
+    const edit = await area.findByText(editReason);
+    const emergency = await area.findByText(emergencyReason);
+    const separate = screen.getByRole("button", { name: "別の表示を更新する" });
+    let status = 500;
+    server.use(
+      http.get(thread ? `/api/messages/${post.id}/replies` : roomUrl, () =>
+        apiErrorResponse(status, "TEST_ERROR"),
+      ),
+    );
+    const read = cache.find(filter);
+    const countsAtDenial: number[][] = [];
+    const stop = cache.subscribe((event) => {
+      if (
+        status !== 403 ||
+        event.type !== "updated" ||
+        event.query !== read ||
+        event.action.type !== "error"
+      )
+        return;
+      countsAtDenial.push(detailCount());
+      watch.arm();
+      flushSync(() => fireEvent.click(separate));
+    });
+    let later: Promise<void> | undefined;
+    try {
+      await act(() => client.refetchQueries(filter));
+      await area.findByText(/を読み込めませんでした/);
+      expect(area.getByText(editReason)).toBe(edit);
+      expect(area.getByText(emergencyReason)).toBe(emergency);
+      expect(detailCount()).toEqual([1, 1]);
+
+      act(() => {
+        later = client.refetchQueries({ queryKey: emergencyKey });
+      });
+      await waitFor(() => expect(detailRequests()).toBe(2));
+      status = 403;
+      await act(() => client.refetchQueries(filter));
+      expect(countsAtDenial).toEqual([[0, 0]]);
+      expect(watch.commits()).toBeGreaterThan(0);
+      expect(area.queryByText(editReason)).toBeNull();
+      expect(area.queryByText(emergencyReason)).toBeNull();
+      expect(detailCount()).toEqual([0, 0]);
+
+      await act(async () => {
+        pending.release();
+        await later;
+      });
+      expect(area.queryByText(editReason)).toBeNull();
+      expect(area.queryByText(emergencyReason)).toBeNull();
+      expect(detailCount()).toEqual([0, 0]);
+      expect(watch.hits).toEqual([]);
+    } finally {
+      stop();
+      pending.release();
+      await later;
+    }
+  },
+);
+
+it("#505 レビュー3回目・1: 403 後は取得済みの親と返信から詳細を開けない", async () => {
+  const child = { ...reply(post, 2), body: "[UNIT_TEST_505]詳細のある返信" };
+  const { pending } = respondOpenDetails(post, child);
+  respondReplies({ parent: post, replies: [child] });
+  respondThreadReadOnly();
+  const { client } = renderInApp(<ChannelDetailView channelId={ROOM_ID} />, {
+    path: `/channels/${ROOM_ID}?thread=${post.id}`,
+  });
+  const area = within(await screen.findByRole("region", { name: "スレッド" }));
+  const filter = { queryKey: ["messages", "thread", post.id], exact: true };
+  const edit = "編集が依頼されています";
+  const emergency = "緊急削除が申請中です";
+  try {
+    await area.findByRole("button", { name: edit });
+    expect(area.getByRole("button", { name: emergency })).toBeDefined();
+    server.use(
+      http.get(`/api/messages/${post.id}/replies`, () =>
+        apiErrorResponse(403, "TEST_ERROR"),
+      ),
+    );
+    await act(() => client.refetchQueries(filter));
+    expect(client.getQueryData(filter.queryKey)).toBeDefined();
+    expect(area.queryByRole("button", { name: edit })).toBeNull();
+    expect(area.queryByRole("button", { name: emergency })).toBeNull();
+  } finally {
+    pending.release();
+  }
+});
+
 it.each(["取得", "削除", "書き込み不可"] as const)(
   "#505 レビュー2回目・1: 回復の最新ページに無い古い返信の詳細と編集を保ち、読み足しで状態を確かめる（%s）",
   async (outcome) => {
