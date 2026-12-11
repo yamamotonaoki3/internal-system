@@ -4,6 +4,7 @@ import { expect, it } from "vitest";
 import { message, respondMessages } from "../../test/message-handlers";
 import { server } from "../../test/server";
 import { renderInApp, respondSelf } from "../../test/thread-harness";
+import { authKeys } from "../auth";
 import { channelKeys } from "./api/query-keys";
 import { ChannelDetailView } from "./index";
 
@@ -74,3 +75,44 @@ it.each([true, false])(
     ).toBeNull();
   },
 );
+
+it("#505 C-240-5: 外枠が画面に残ったまま利用者が替わったら、前の利用者の拒否を持ち越さない", async () => {
+  respondSelf();
+  respondMessages([POST]);
+  let denied = false;
+  server.use(
+    http.get(`/api/channels/${ROOM}`, () =>
+      denied
+        ? HttpResponse.json(
+            { code: "NOT_FOUND", message: "[UNIT_TEST] 閲覧拒否" },
+            { status: 404 },
+          )
+        : HttpResponse.json(DETAIL),
+    ),
+  );
+  // 一覧への移動先を描かないので、拒否の後も外枠が残る
+  const { client } = renderInApp(<ChannelDetailView channelId={ROOM} />, {
+    path: `/channels/${ROOM}`,
+  });
+  await screen.findByText(POST.body);
+  denied = true;
+  await act(async () => {
+    await client.refetchQueries({ queryKey: channelKeys.detail(ROOM) });
+  });
+  await screen.findByText("チャンネルが見つかりません");
+  denied = false;
+  act(() => {
+    client.setQueryData(authKeys.session, {
+      user: {
+        id: "01JTEST505SESSB00000000001",
+        displayName: "testuser_505_b",
+        loginId: "testuser_505_b",
+      },
+      permissions: [],
+      mustChangePassword: false,
+      reauthenticatedAt: null,
+    });
+  });
+  expect(await screen.findByText(POST.body)).toBeDefined();
+  expect(screen.queryByText("チャンネルが見つかりません")).toBeNull();
+});

@@ -2,6 +2,7 @@ import { act, screen, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { Link, useNavigationType } from "react-router";
 import { describe, expect, it } from "vitest";
+import { authKeys } from "../features/auth";
 import { messageKeys } from "../features/messages";
 import { threadKeys, type ThreadPage } from "../features/threads";
 import type { InfiniteData } from "@tanstack/react-query";
@@ -125,6 +126,76 @@ describe("#505 C-240-5・7: スレッド一覧と閲覧拒否", () => {
     expect(await screen.findByText("スレッドが見つかりません")).toBeDefined();
     expect(screen.getByTestId("url").textContent).toBe(PATH);
     expect(screen.queryByText(NOTICE)).toBeNull();
+  });
+
+  it("#339: まだ読めていない案件のスレッドが拒否されても、一覧の行は案件の資格の確かめに残す", async () => {
+    respondSelf();
+    const caseThread = { ...LOST, caseId: "01JTESTCASE000000000000505" };
+    const replies = deferred();
+    const refreshed = deferred();
+    let held = false;
+    server.use(
+      http.get("/api/me/threads", async () => {
+        // 拒否の後の取り直しは保留し、画面側で行を除いたかどうかだけを見る
+        if (held) await refreshed.promise;
+        return HttpResponse.json({
+          items: [caseThread, OTHER],
+          nextCursor: null,
+        });
+      }),
+      http.get(`/api/messages/${LOST.parent.id}/replies`, async () => {
+        await replies.promise;
+        return apiErrorResponse(404, "NOT_FOUND", "[UNIT_TEST] 拒否");
+      }),
+    );
+    const { client } = renderInApp(<ThreadsPage />, { path: PATH });
+    try {
+      await screen.findByRole("link", { name: /閲覧を失う親/ });
+      held = true;
+      await act(async () => replies.release());
+      expect(await screen.findByText("スレッドが見つかりません")).toBeDefined();
+      expect(
+        client
+          .getQueryData<InfiniteData<ThreadPage>>(threadKeys.list)
+          ?.pages.flatMap((page) => page.items.map((item) => item.parent.id)),
+      ).toEqual([LOST.parent.id, OTHER.parent.id]);
+    } finally {
+      replies.release();
+      refreshed.release();
+    }
+  });
+
+  it("画面が残ったまま利用者が替わったら、前の利用者の拒否を持ち越さない", async () => {
+    respondSelf();
+    let denied = true;
+    respondReplies({ parent: LOST.parent, joined: false });
+    server.use(
+      http.get("/api/me/threads", () =>
+        HttpResponse.json({ items: [OTHER], nextCursor: null }),
+      ),
+      http.get(`/api/messages/${LOST.parent.id}/replies`, () =>
+        denied
+          ? apiErrorResponse(404, "NOT_FOUND", "[UNIT_TEST] 拒否")
+          : undefined,
+      ),
+    );
+    const { client } = renderInApp(<ThreadsPage />, { path: PATH });
+    await screen.findByText("スレッドが見つかりません");
+    denied = false;
+    act(() => {
+      client.setQueryData(authKeys.session, {
+        user: {
+          id: "01JTEST505SESSB00000000001",
+          displayName: "testuser_505_b",
+          loginId: "testuser_505_b",
+        },
+        permissions: [],
+        mustChangePassword: false,
+        reauthenticatedAt: null,
+      });
+    });
+    expect(await screen.findByText(LOST.parent.body ?? "")).toBeDefined();
+    expect(screen.queryByText("スレッドが見つかりません")).toBeNull();
   });
 
   it("閲覧資格が戻ったスレッドは、閉じた後に開き直せる", async () => {
