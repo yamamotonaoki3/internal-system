@@ -1,4 +1,5 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
+import { useQuery } from "@tanstack/react-query";
 import { HttpResponse, http } from "msw";
 import { Profiler, useEffect, useState } from "react";
 import { flushSync } from "react-dom";
@@ -43,6 +44,238 @@ const DETAIL = {
   joined: false,
   canPost: false,
 };
+
+const relatedLists = [
+  ["unread", "counts"],
+  ["threads", "list"],
+  ["notifications", "unread-count"],
+  ["personal-space", "folders", MEMBER],
+  ["search", MEMBER, "messages", { q: "投稿" }, 1],
+  ["channels", "list", {}],
+] as const;
+
+function RelatedList({
+  queryKey,
+  load,
+}: {
+  queryKey: readonly unknown[];
+  load: () => Promise<string>;
+}) {
+  useQuery({ queryKey, queryFn: load, staleTime: Infinity });
+  return null;
+}
+
+it("#498 2-6 AC-7（AC-4）: 削除を知ったら、使用中の一覧を取り直し未使用の一覧を破棄する", async () => {
+  respondSelf();
+  let purged = false;
+  server.use(
+    http.get(`/api/channels/${ROOM}`, () => HttpResponse.json(DETAIL)),
+    http.get(`/api/rooms/${ROOM}/messages`, () =>
+      purged
+        ? HttpResponse.json(
+            {
+              code: "CHANNEL_DELETED",
+              message: "このチャンネルは削除されました",
+            },
+            { status: 404 },
+          )
+        : HttpResponse.json({ items: [PARENT], nextCursor: null }),
+    ),
+  );
+  const client = newClient();
+  const load = vi.fn(async () => "更新後");
+  for (const key of relatedLists) {
+    client.setQueryData(key, "更新前");
+    client.setQueryData([...key, "未使用"], "更新前");
+  }
+  const otherDetail = channelKeys.detail(OTHER_ROOM);
+  client.setQueryData(otherDetail, {
+    ...DETAIL,
+    id: OTHER_ROOM,
+    roomId: OTHER_ROOM,
+  });
+  const { unmount } = renderInApp(
+    <>
+      {relatedLists.map((key) => (
+        <RelatedList key={key[0]} queryKey={key} load={load} />
+      ))}
+      <ChannelDetailView channelId={ROOM} />
+    </>,
+    { path: `/channels/${ROOM}`, client },
+  );
+  try {
+    await screen.findByText(PARENT.body);
+    purged = true;
+    await act(async () => {
+      await client.refetchQueries({
+        queryKey: messageKeys.room(ROOM),
+        exact: true,
+      });
+    });
+    await waitFor(() => {
+      for (const key of relatedLists) {
+        expect(client.getQueryData(key)).toBe("更新後");
+        expect(client.getQueryData([...key, "未使用"])).toBeUndefined();
+      }
+    });
+    expect(client.getQueryData(otherDetail)).toMatchObject({ id: OTHER_ROOM });
+  } finally {
+    unmount();
+    client.clear();
+  }
+});
+
+it.each([
+  ["CHANNEL_DELETED", "このチャンネルは削除済みです"],
+  ["NOT_FOUND", "チャンネルが見つかりません"],
+] as const)(
+  "#498 2-6 AC-7（AC-5）: リンクから開いた詳細の %s は、該当する案内を出す",
+  async (code, message) => {
+    respondSelf();
+    server.use(
+      http.get(`/api/channels/${ROOM}`, () =>
+        HttpResponse.json(
+          {
+            code,
+            message:
+              code === "CHANNEL_DELETED"
+                ? "このチャンネルは削除されました"
+                : message,
+          },
+          { status: 404 },
+        ),
+      ),
+    );
+    const { client, unmount } = renderInApp(
+      <ChannelDetailView channelId={ROOM} />,
+      { path: `/channels/${ROOM}?thread=${PARENT.id}` },
+    );
+    try {
+      expect(await screen.findByText(message)).toBeTruthy();
+      if (code === "CHANNEL_DELETED")
+        expect(
+          screen
+            .getByRole("link", { name: "チャンネル一覧へ戻る" })
+            .getAttribute("href"),
+        ).toBe("/channels");
+      expect(screen.queryByRole("region", { name: "スレッド" })).toBeNull();
+      expect(client.getQueryState(messageKeys.room(ROOM))).toBeUndefined();
+    } finally {
+      unmount();
+      client.clear();
+    }
+  },
+);
+
+it.each(["一覧の定期取得", "詳細の取り直し"] as const)(
+  "#498 2-6 AC-7（AC-4）: %s で削除を知ると中身を取り除き、遅れてきたスレッドを捨てる",
+  async (source) => {
+    respondSelf();
+    const threadStarted = deferred<AbortSignal>();
+    const threadResponse = deferred<Response>();
+    let purged = false;
+    const deleted = () =>
+      HttpResponse.json(
+        {
+          code: "CHANNEL_DELETED",
+          message: "このチャンネルは削除されました",
+        },
+        { status: 404 },
+      );
+    server.use(
+      http.get(`/api/channels/${ROOM}`, () =>
+        purged && source === "詳細の取り直し"
+          ? deleted()
+          : HttpResponse.json({
+              ...DETAIL,
+              joined: true,
+              memberCount: 1,
+              members: [{ id: MEMBER, displayName: MEMBER }],
+            }),
+      ),
+      http.get(`/api/rooms/${ROOM}/messages`, () =>
+        purged && source === "一覧の定期取得"
+          ? deleted()
+          : HttpResponse.json({ items: [PARENT], nextCursor: null }),
+      ),
+      http.put(
+        `/api/rooms/${ROOM}/read-position`,
+        () => new HttpResponse(null, { status: 204 }),
+      ),
+      http.get(`/api/messages/${PARENT.id}/replies`, ({ request }) => {
+        threadStarted.release(request.signal);
+        return threadResponse.promise;
+      }),
+    );
+    const client = newClient();
+    const otherKey = messageKeys.room(OTHER_ROOM);
+    const otherMessages = [message(3, { roomId: OTHER_ROOM })];
+    client.setQueryData(otherKey, otherMessages);
+    const { unmount } = renderInApp(
+      <Routes>
+        <Route
+          path="/channels/:channelId"
+          element={<ChannelDetailView channelId={ROOM} />}
+        />
+        <Route path="/channels" element={<ChannelAccessDeniedNotice />} />
+      </Routes>,
+      { path: `/channels/${ROOM}?thread=${PARENT.id}`, client },
+    );
+    try {
+      expect(await screen.findByText(PARENT.body)).toBeTruthy();
+      expect(screen.getByText(NAME)).toBeTruthy();
+      expect(screen.getByText(DESCRIPTION)).toBeTruthy();
+      expect(screen.getByText(MEMBER)).toBeTruthy();
+      const request = await threadStarted.promise;
+      purged = true;
+      if (source === "詳細の取り直し") {
+        await act(async () => {
+          await client.refetchQueries({
+            queryKey: channelKeys.detail(ROOM),
+            exact: true,
+          });
+        });
+      }
+      expect(
+        await screen.findByText(
+          "このチャンネルは削除されました",
+          {},
+          { timeout: 4000 },
+        ),
+      ).toBeTruthy();
+      for (const text of [NAME, DESCRIPTION, MEMBER, PARENT.body])
+        expect(screen.queryByText(text)).toBeNull();
+      expect(screen.queryByRole("region", { name: "スレッド" })).toBeNull();
+      expect(request.aborted).toBe(true);
+      await act(async () => {
+        threadResponse.release(
+          HttpResponse.json({
+            parent: PARENT,
+            items: [REPLY],
+            nextCursor: null,
+            replyBlockedReason: "not_joined",
+            joined: false,
+            roomWritable: false,
+            caseRoom: false,
+            caseId: null,
+          }),
+        );
+      });
+      for (const queryKey of [
+        channelKeys.detail(ROOM),
+        messageKeys.room(ROOM),
+        messageKeys.thread(PARENT.id),
+      ])
+        expect(client.getQueryCache().findAll({ queryKey })).toHaveLength(0);
+      expect(screen.queryByText(REPLY.body)).toBeNull();
+      expect(client.getQueryData(otherKey)).toEqual(otherMessages);
+    } finally {
+      threadResponse.release(new HttpResponse(null, { status: 404 }));
+      unmount();
+      client.clear();
+    }
+  },
+);
 
 function DenialCommitProbe({
   client,

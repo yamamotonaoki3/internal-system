@@ -15,6 +15,7 @@ it("#498 2-6 AC-8（AC-2）: 削除完了の通知は固定の文で移動先が
       readAt: null,
       createdAt: "2026-12-10T09:00:00.000Z",
       roomArchived: false,
+      roomDeleted: false,
     }),
   ).toBeNull();
 });

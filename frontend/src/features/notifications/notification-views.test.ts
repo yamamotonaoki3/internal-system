@@ -25,6 +25,7 @@ const item = (
   readAt: null,
   reason: null,
   roomArchived: false,
+  roomDeleted: false,
 });
 
 describe("#124 AC-2 describeNotification", () => {

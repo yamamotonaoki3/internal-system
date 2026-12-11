@@ -16,6 +16,7 @@ const item = (roomId: string | null) => ({
   readAt: null,
   reason: null,
   roomArchived: false,
+  roomDeleted: false,
 });
 
 describe("#135 決定 Q4 招待の通知の文言と移動先", () => {

@@ -21,6 +21,7 @@ function item(
     readAt: null,
     reason: null,
     roomArchived: false,
+    roomDeleted: false,
     ...overrides,
   };
 }

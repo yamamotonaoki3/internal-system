@@ -1817,6 +1817,23 @@ describe("API の仕様書：チャンネル管理・アーカイブの一覧（
   });
 });
 
+describe("#498 2-6 AC-7（AC-4・AC-5）削除済みを伝える API の仕様", () => {
+  it.each([
+    "GET /api/channels/{channelId}",
+    "GET /api/rooms/{roomId}/messages",
+  ])("%s の 404 は CHANNEL_DELETED を説明する", (name) => {
+    const response = operations.find((entry) => entry.name === name)?.operation
+      .responses["404"];
+    expect(JSON.stringify(response)).toContain("CHANNEL_DELETED");
+  });
+
+  it("通知の一覧と一件既読で roomDeleted は必須の真偽値", () => {
+    const item = spec.components.schemas.NotificationItem;
+    expect(item.required).toContain("roomDeleted");
+    expect(item.properties).toHaveProperty("roomDeleted.type", "boolean");
+  });
+});
+
 describe("#149 149-D 軽微1: 担当者が外れる操作の 503", () => {
   it.each([
     "DELETE /api/cases/{caseId}/participants/{userId}",

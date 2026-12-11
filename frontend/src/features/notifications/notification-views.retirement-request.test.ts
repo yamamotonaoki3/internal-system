@@ -16,6 +16,7 @@ const item = (kind: string) => ({
   readAt: null,
   reason: null,
   roomArchived: false,
+  roomDeleted: false,
 });
 
 describe("#128 3-4 AC-1・AC-2 退職処理の申請の通知の文言と移動先", () => {

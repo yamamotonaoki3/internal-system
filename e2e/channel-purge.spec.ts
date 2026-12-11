@@ -6,6 +6,7 @@ import { allowSessionCheck401 } from "./session-console";
 const TEST_PASSWORD = "TestPass123!";
 const PURGE_ROOM = "01JTE2E0000000000000049805";
 const RACE_ROOM = "01JTE2E0000000000000049806";
+const LINK_ROOM = "01JTE2E0000000000000049807";
 const PURGE_CHANNEL = "E2E_TEST_498_pub";
 const RACE_CHANNEL = "E2E_TEST_498_race";
 
@@ -55,8 +56,11 @@ test.beforeAll(async () => {
 });
 test.afterAll(cleanup);
 
-test("#498 2-6 AC-7・AC-8（AC-1・AC-2）: S-38 で削除すると行がすぐ消え、操作者に完了通知が届く", async ({
+test("#498 2-6 AC-7・AC-8（AC-1・AC-2・AC-5）: 削除を完了すると操作者に届き、参加者のリンクは削除済みになる", async ({
   page,
+  browser,
+  baseURL,
+  watchConsole,
 }) => {
   await login(page, "e2euser_498_admin");
   await page.goto("/archive");
@@ -91,6 +95,49 @@ test("#498 2-6 AC-7・AC-8（AC-1・AC-2）: S-38 で削除すると行がすぐ
   await expect(
     page.getByText("アーカイブしたチャンネルの削除が完了しました"),
   ).toBeVisible();
+  const context = await browser.newContext({ baseURL });
+  try {
+    const member = await context.newPage();
+    watchConsole(member);
+    await login(member, "e2euser_498_member");
+    await member.goto("/notifications");
+    const notice = member.getByRole("button", {
+      name: /アーカイブされました.*（削除済み）/,
+    });
+    await expect(notice).toBeVisible();
+    await notice.click();
+    await expect(
+      member.getByText("このチャンネルは削除済みです"),
+    ).toBeVisible();
+    await expect(member).toHaveURL(/\/notifications$/);
+
+    await member.goto("/personal-space");
+    await expect(member.getByText("削除済み", { exact: true })).toBeVisible();
+    await member.getByRole("button", { name: /登録を解除/ }).click();
+    await expect(member.getByText("登録を解除しました")).toBeVisible();
+    await expect(member.getByText("削除済み", { exact: true })).toHaveCount(0);
+
+    await member.goto(`/channels/${LINK_ROOM}`);
+    const [linked] = await Promise.all([
+      context.waitForEvent("page"),
+      member.getByRole("link", { name: "削除対象のチャンネル" }).click(),
+    ]);
+    allowConsoleError(
+      linked,
+      /Failed to load resource: the server responded with a status of 404/,
+      "削除済みを開く詳細の応答が 404 CHANNEL_DELETED のため",
+    );
+    watchConsole(linked);
+    await expect(linked).toHaveURL(new RegExp(`/channels/${PURGE_ROOM}$`));
+    await expect(
+      linked.getByText("このチャンネルは削除済みです"),
+    ).toBeVisible();
+    await expect(
+      linked.getByRole("link", { name: "チャンネル一覧へ戻る" }),
+    ).toBeVisible();
+  } finally {
+    await context.close();
+  }
 });
 
 test("#498 2-6 AC-8（AC-3）: ダイアログを開いた後に先に復元されたチャンネルは削除しない", async ({
