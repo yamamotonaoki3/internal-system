@@ -3,4 +3,4 @@ export { CaseSearchResults } from "./components/CaseSearchResults";
 export { HeaderSearch } from "./components/HeaderSearch";
 export { MessageSearchResults } from "./components/MessageSearchResults";
 export { SearchConditionsForm } from "./components/SearchConditionsForm";
-export { searchKeys, type MessageSearchConditions } from "./keys";
+export { searchKeys, type MessageSearchConditions } from "./api/query-keys";

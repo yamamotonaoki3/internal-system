@@ -42,6 +42,15 @@ export function useForgetDeletedChannel(
 ): ChannelAccessLoss | null {
   const client = useQueryClient();
   const cache = client.getQueryCache();
+  const successCount = (queryKey: readonly unknown[]) =>
+    client.getQueryState(queryKey)?.dataUpdateCount ?? 0;
+  // 前に開いたときの詳細がキャッシュに残るので、データの有無では「開いている間に消えた」と判断できない。
+  const [detailCountAtOpen] = useState(() =>
+    successCount(channelKeys.detail(roomId)),
+  );
+  const [messagesCountAtOpen] = useState(() =>
+    successCount(messageKeys.room(roomId)),
+  );
   const subscribe = useCallback(
     (notify: () => void) =>
       cache.subscribe((event) => {
@@ -66,9 +75,10 @@ export function useForgetDeletedChannel(
         isChannelDeletedError(detail?.error) ||
         isChannelDeletedError(messagesError)
       )
-        return detail?.data === undefined
-          ? "deleted-on-open"
-          : "deleted-while-open";
+        return successCount(channelKeys.detail(roomId)) > detailCountAtOpen ||
+          successCount(messageKeys.room(roomId)) > messagesCountAtOpen
+          ? "deleted-while-open"
+          : "deleted-on-open";
       // 初めて開いたときのエラーは、詳細を開けない理由としてその場に出す。
       return detail?.data !== undefined &&
         (isReadDenial(detail.error) || isReadDenial(messagesError))
