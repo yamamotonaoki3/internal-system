@@ -674,7 +674,7 @@ beforeEach(() => {
 
 describe("#481 AC-3 依頼の詳細を開いた回の破棄", () => {
   it.each([403, 404])(
-    "#481 7-2 AC-6: 古い返信の%sで、一覧の取り直しに先立ってスレッドの詳細を破棄する",
+    "#481 7-2 AC-6・#505 C-240-5: 古い返信の%sで、取り直しを待たずにスレッドの詳細を破棄する",
     async (status) => {
       const refreshed = gate();
       const pendingDetail = gate();
@@ -766,7 +766,8 @@ describe("#481 AC-3 依頼の詳細を開いた回の破棄", () => {
         await user.click(
           pane.getByRole("button", { name: "以前の返信を表示" }),
         );
-        await waitFor(() => expect(refetchStarted).toBe(true));
+        await pane.findByText("スレッドが見つかりません");
+        expect(refetchStarted).toBe(false);
         expect(detailsInRoom()).toEqual([]);
         expect(pendingSignal?.aborted).toBe(true);
         await waitFor(() => expect(pane.queryByText(reason)).toBeNull());
@@ -776,20 +777,11 @@ describe("#481 AC-3 依頼の詳細を開いた回の破棄", () => {
           pendingDetail.release();
           refreshed.release();
         });
-        await waitFor(() =>
-          expect(client.getQueryState(threadKey)).toMatchObject({
-            status: "success",
-            fetchStatus: "idle",
-          }),
-        );
+        expect(client.getQueryState(threadKey)).toBeUndefined();
         expect(detailsInRoom()).toEqual([]);
         expect(pane.queryByText(reason)).toBeNull();
         expect(pane.queryByText("[UNIT_TEST_481]遅い返信の依頼")).toBeNull();
-        expect(
-          pane
-            .getAllByRole("button", { name: mark })
-            .map((button) => button.getAttribute("aria-expanded")),
-        ).toEqual(["false", "false"]);
+        expect(pane.queryAllByRole("button", { name: mark })).toEqual([]);
       } finally {
         apiClient.interceptors.request.eject(interceptor);
         refreshed.release();
@@ -1162,7 +1154,7 @@ describe("#481 AC-3 依頼の詳細を開いた回の破棄", () => {
     },
   );
 
-  it("#481 AC-3: 同じURLのスレッドが404になって戻っても詳細は閉じたままにする", async () => {
+  it("#481 AC-3・#505 C-240-5: 同じURLのスレッドが404になったら開き直すまで戻さず、開き直しても詳細は閉じたままにする", async () => {
     const { client, user } = showChannel();
     const pane = within(
       await screen.findByRole("region", { name: "スレッド" }),
@@ -1185,12 +1177,20 @@ describe("#481 AC-3 依頼の詳細を開いた回の破棄", () => {
         queryKey: ["messages", "thread", parent.id],
       });
     });
+    expect(pane.getByText("スレッドが見つかりません")).toBeDefined();
+    expect(pane.queryByText(reason)).toBeNull();
+    await user.click(pane.getByRole("button", { name: "スレッドを閉じる" }));
+    const room = within(screen.getByRole("log", { name: "メッセージ一覧" }));
+    await user.click(room.getByRole("button", { name: /の投稿に返信する/ }));
+    const reopened = within(
+      await screen.findByRole("region", { name: "スレッド" }),
+    );
     expect(
-      (await pane.findByRole("button", { name: mark })).getAttribute(
+      (await reopened.findByRole("button", { name: mark })).getAttribute(
         "aria-expanded",
       ),
     ).toBe("false");
-    expect(pane.queryByText(reason)).toBeNull();
+    expect(reopened.queryByText(reason)).toBeNull();
   });
 
   it.each([true, false])(

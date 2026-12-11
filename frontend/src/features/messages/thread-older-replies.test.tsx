@@ -20,6 +20,7 @@ import { server } from "../../test/server";
 import { respondThreadReadOnly } from "../../test/thread-handlers";
 import { newClient, renderInApp } from "../../test/thread-harness";
 import { ThreadLayout } from "../threads";
+import { messageKeys } from "./api/query-keys";
 import { useThreadReplies } from "./hooks/useThreadReplies";
 
 function deferred<T>() {
@@ -346,26 +347,36 @@ it("#436・#450 AC-3 FE-16: 古い返信を表示した後の定期取得が拒�
   }
 });
 
-it("#436・#450 AC-3 FE-20・FE-21: 古い返信だけ拒否された場合は自動で再試行せず案内を出す", async () => {
-  let polls = 0;
-  const cursors = respond(
-    () => apiErrorResponse(403, "TEST_ERROR", "[UNIT_TEST] 一時的な閲覧拒否"),
-    {
-      after: () => {
-        polls++;
-        return page([]);
+it.each([403, 404])(
+  "#505 C-240-5・#450 AC-3 FE-20・FE-21: 以前の返信の取得が %s なら親と返信をすぐに隠して捨てる",
+  async (status) => {
+    let polls = 0;
+    const pending = deferred<Response>();
+    const cursors = respond(
+      () => apiErrorResponse(status, "TEST_ERROR", "[UNIT_TEST] 閲覧拒否"),
+      {
+        after: () => {
+          polls++;
+          return pending.promise;
+        },
       },
-    },
-  );
-  const { user } = open();
-  await user.click(await olderButton());
-  expect(
-    await screen.findByText(/以前の返信を読み込めませんでした/),
-  ).toBeDefined();
-  expect(screen.getByText(LATEST.body ?? "")).toBeDefined();
-  expect(cursors).toEqual([FIRST_CURSOR]);
-  expect(polls).toBe(1);
-});
+    );
+    const { client, user } = open();
+    try {
+      await user.click(await olderButton());
+      expect(await screen.findByText("スレッドが見つかりません")).toBeDefined();
+      expect(screen.queryByText(PARENT.body ?? "")).toBeNull();
+      expect(screen.queryByText(LATEST.body ?? "")).toBeNull();
+      expect(
+        client.getQueryState(messageKeys.thread(PARENT.id)),
+      ).toBeUndefined();
+      expect(cursors).toEqual([FIRST_CURSOR]);
+      expect(polls).toBe(0);
+    } finally {
+      pending.resolve(page([]));
+    }
+  },
+);
 
 it("#436・#450 AC-3 FE-20: 読み込みが失敗したら自動で再試行せず、取得済みの返信を残す", async () => {
   let fail = true;

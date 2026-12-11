@@ -32,3 +32,10 @@ export {
   ChangeRequestMarksNotice,
   RoomChangeRequestsProvider,
 } from "./components/RoomChangeRequestsProvider";
+export {
+  discardOnListDenial,
+  forgetListRows,
+  forgetRoomMessages,
+  useCachedListData,
+  useRoomReadDenial,
+} from "./hooks/forget-room-content";

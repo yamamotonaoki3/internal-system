@@ -2,26 +2,26 @@ import { useQueryClient, type QueryFilters } from "@tanstack/react-query";
 import {
   useCallback,
   useLayoutEffect,
+  useMemo,
   useState,
   useSyncExternalStore,
 } from "react";
 import { isReadDenial } from "../../../lib/read-failure";
 import {
-  changeRequestKeys,
-  emergencyDeletionDetailKeys,
+  forgetRoomMessages,
   isChannelDeletedError,
   messageKeys,
-  type RoomMessage,
-  type ThreadRepliesData,
+  useRoomReadDenial,
 } from "../../messages";
 import { notificationKeys } from "../../notifications";
 import { personalSpaceKeys } from "../../personal-space";
 import { searchKeys } from "../../search/keys";
-import { threadKeys } from "../../threads";
+import { forgetThreadListRows, threadKeys } from "../../threads";
 import { unreadKeys } from "../../unread";
 import { channelKeys } from "../api/query-keys";
 
-type ChannelAccessLoss = "denied" | "deleted-on-open" | "deleted-while-open";
+type ChannelDeletion = "deleted-on-open" | "deleted-while-open";
+type ChannelAccessLoss = "lost" | ChannelDeletion;
 
 const relatedLists: readonly QueryFilters[] = [
   { queryKey: unreadKeys.all },
@@ -42,12 +42,17 @@ export function useForgetDeletedChannel(
 ): ChannelAccessLoss | null {
   const client = useQueryClient();
   const cache = client.getQueryCache();
+  const detailKey = useMemo(() => channelKeys.detail(roomId), [roomId]);
+  const forgetSummaryRows = useCallback(
+    () => forgetThreadListRows(client, { roomId }),
+    [client, roomId],
+  );
+  const denial = useRoomReadDenial(detailKey, roomId, forgetSummaryRows);
+
   const successCount = (queryKey: readonly unknown[]) =>
     client.getQueryState(queryKey)?.dataUpdateCount ?? 0;
   // 前に開いたときの詳細がキャッシュに残るので、データの有無では「開いている間に消えた」と判断できない。
-  const [detailCountAtOpen] = useState(() =>
-    successCount(channelKeys.detail(roomId)),
-  );
+  const [detailCountAtOpen] = useState(() => successCount(detailKey));
   const [messagesCountAtOpen] = useState(() =>
     successCount(messageKeys.room(roomId)),
   );
@@ -55,73 +60,47 @@ export function useForgetDeletedChannel(
     (notify: () => void) =>
       cache.subscribe((event) => {
         if (
-          event.query ===
-            cache.find({ queryKey: channelKeys.detail(roomId), exact: true }) ||
+          event.query === cache.find({ queryKey: detailKey, exact: true }) ||
           event.query ===
             cache.find({ queryKey: messageKeys.room(roomId), exact: true })
         )
           notify();
       }),
-    [cache, roomId],
+    [cache, detailKey, roomId],
   );
-  const readLoss = useSyncExternalStore<ChannelAccessLoss | null>(
+  // useRoomReadDenial は中身を一度も持たない拒否を返さないので、開いた時点の削除はここで受ける。
+  const deletion = useSyncExternalStore<ChannelDeletion | null>(
     subscribe,
     () => {
-      const detail = client.getQueryState(channelKeys.detail(roomId));
-      const messagesError = client.getQueryState(
-        messageKeys.room(roomId),
-      )?.error;
       if (
-        isChannelDeletedError(detail?.error) ||
-        isChannelDeletedError(messagesError)
+        !isChannelDeletedError(client.getQueryState(detailKey)?.error) &&
+        !isChannelDeletedError(
+          client.getQueryState(messageKeys.room(roomId))?.error,
+        )
       )
-        return successCount(channelKeys.detail(roomId)) > detailCountAtOpen ||
-          successCount(messageKeys.room(roomId)) > messagesCountAtOpen
-          ? "deleted-while-open"
-          : "deleted-on-open";
-      // 初めて開いたときのエラーは、詳細を開けない理由としてその場に出す。
-      return detail?.data !== undefined &&
-        (isReadDenial(detail.error) || isReadDenial(messagesError))
-        ? "denied"
-        : null;
+        return null;
+      return successCount(detailKey) > detailCountAtOpen ||
+        successCount(messageKeys.room(roomId)) > messagesCountAtOpen
+        ? "deleted-while-open"
+        : "deleted-on-open";
     },
   );
+
   const [loss, setLoss] = useState<ChannelAccessLoss | null>(null);
+  const found = deletion ?? (isReadDenial(denial) ? "lost" : null);
   // 購読者の描画を待たずに中身を外す。キャッシュを取り除いた後も拒否は維持する。
-  if (readLoss !== null && loss === null) setLoss(readLoss);
+  if (loss === null && found !== null) setLoss(found);
   useLayoutEffect(() => {
     if (loss === null) return;
-    const roomKey = messageKeys.room(roomId);
-    const parentIds = new Set(
-      client.getQueryData<RoomMessage[]>(roomKey)?.map(({ id }) => id),
-    );
-    if (openParentId !== null) {
-      const thread = client.getQueryData<ThreadRepliesData>(
-        messageKeys.thread(openParentId),
-      );
-      if (thread === undefined || thread.parent.roomId === roomId)
-        parentIds.add(openParentId);
+    const filter = { queryKey: detailKey, exact: true };
+    void client.cancelQueries(filter);
+    client.removeQueries(filter);
+    forgetRoomMessages(client, roomId, openParentId);
+    if (loss === "lost") return;
+    for (const filters of relatedLists) {
+      client.removeQueries({ ...filters, type: "inactive" });
+      void client.invalidateQueries({ ...filters, type: "active" });
     }
-    const keys = [
-      channelKeys.detail(roomId),
-      roomKey,
-      messageKeys.roomMentionCandidates(roomId),
-      changeRequestKeys.room(roomId),
-      changeRequestKeys.details(roomId),
-      emergencyDeletionDetailKeys.details(roomId),
-      ...[...parentIds].map(messageKeys.thread),
-    ];
-    for (const queryKey of keys) {
-      // 取得を中止してから破棄し、遅れて届いたデータを戻さない。
-      void client.cancelQueries({ queryKey });
-      client.removeQueries({ queryKey });
-    }
-    if (loss !== "denied") {
-      for (const filters of relatedLists) {
-        client.removeQueries({ ...filters, type: "inactive" });
-        void client.invalidateQueries({ ...filters, type: "active" });
-      }
-    }
-  }, [client, loss, openParentId, roomId]);
+  }, [client, loss, detailKey, openParentId, roomId]);
   return loss;
 }

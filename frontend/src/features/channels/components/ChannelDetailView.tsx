@@ -3,10 +3,11 @@
 // 案件専用チャンネル（#148）は、案件の画面（S-17）へ置き換えて移る（?thread= は引き継ぐ）。通知・スレッドの一覧・未読のリンクなど、
 // /channels/<部屋> を作るどの入口からでも案件の画面で開くため。案件の ID は応答の値で受け取り、features/cases を参照しない。
 import { useIsMutating } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router";
 import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
+import { isTransientReadFailure } from "../../../lib/read-failure";
 import { useSession, useSignedInUserId } from "../../auth";
 import { StartDmButton } from "../../dms";
 import {
@@ -30,36 +31,41 @@ import { ChannelManageMenu } from "./ChannelManageMenu";
 
 /** アーカイブの後に移る一覧へ渡す、完了の表示の印（pages/ChannelsPage.tsx が読む） */
 export const CHANNEL_ARCHIVED_STATE = { channelArchived: true } as const;
-export const CHANNEL_ACCESS_DENIED_STATE = {
-  channelAccessDenied: true,
-} as const;
+export const CHANNEL_ACCESS_LOST_STATE = { roomAccessLost: "channel" } as const;
 
 export function ChannelAccessDeniedNotice() {
   const state: unknown = useLocation().state;
   if (
     typeof state !== "object" ||
     state === null ||
-    !("channelAccessDenied" in state) ||
-    state.channelAccessDenied !==
-      CHANNEL_ACCESS_DENIED_STATE.channelAccessDenied
+    !("roomAccessLost" in state) ||
+    state.roomAccessLost !== CHANNEL_ACCESS_LOST_STATE.roomAccessLost
   )
     return null;
   return (
-    <Alert tone="warning" role="alert">
-      チャンネルが見つかりません
+    <Alert tone="info" role="status">
+      このチャンネルを表示できなくなったため、チャンネルの一覧に移りました
     </Alert>
   );
 }
 
 export function ChannelDetailView({ channelId }: { channelId: string }) {
-  return <ChannelDetailAccess key={channelId} channelId={channelId} />;
+  const userId = useSignedInUserId();
+  const [initialUser, setInitialUser] = useState(userId);
+  // セッションの初回取得だけで、開いた操作や参加者の購読を作り直さない。
+  if (initialUser === undefined && userId !== undefined) setInitialUser(userId);
+  return (
+    <ChannelDetailAccess
+      key={`${userId === initialUser ? "initial" : (userId ?? "anonymous")}:${channelId}`}
+      channelId={channelId}
+    />
+  );
 }
 
 function ChannelDetailAccess({ channelId }: { channelId: string }) {
   const active = useRef(true);
   const { parentMessageId } = useThreadParam();
   const loss = useForgetDeletedChannel(channelId, parentMessageId);
-  const denied = loss === "denied";
   const navigate = useNavigate();
   const archiving =
     useIsMutating({
@@ -78,13 +84,16 @@ function ChannelDetailAccess({ channelId }: { channelId: string }) {
     void navigate("/channels", { state: CHANNEL_ARCHIVED_STATE });
   }
   useEffect(() => {
-    if (denied && !archiving && active.current)
+    if (loss === "lost" && !archiving && active.current) {
+      active.current = false;
       void navigate("/channels", {
         replace: true,
-        state: CHANNEL_ACCESS_DENIED_STATE,
+        state: CHANNEL_ACCESS_LOST_STATE,
       });
-  }, [denied, archiving, navigate]);
-  if (denied) return archiving ? null : <p>このチャンネルは表示できません</p>;
+    }
+  }, [loss, archiving, navigate]);
+  if (loss === "lost")
+    return archiving ? null : <p>チャンネルが見つかりません</p>;
   if (loss !== null)
     return (
       <div>
@@ -113,12 +122,29 @@ function ChannelDetailQueries({
 }) {
   const channel = useChannelDetail(channelId);
   const location = useLocation();
+  const data = channel.data;
+  const refreshFailed = isTransientReadFailure(channel.error);
+  const retryNotice = refreshFailed ? (
+    <Alert tone="error" role="alert">
+      <p>
+        チャンネルの情報を読み込めませんでした。
+        <span>{describeError(channel.error)}</span>
+      </p>
+      <Button
+        variant="secondary"
+        onClick={() => void channel.refetch({ cancelRefetch: false })}
+      >
+        もう一度読み込む
+      </Button>
+    </Alert>
+  ) : null;
 
   if (channel.isPending) return <p role="status">読み込み中です</p>;
-  if (channel.isError) {
+  if (data === undefined || (channel.isError && !refreshFailed)) {
     // 非公開で未参加・アーカイブ済み・存在しないものは、区別せず 404 になる
     if (isApiError(channel.error) && channel.error.status === 404)
       return <p>チャンネルが見つかりません</p>;
+    if (retryNotice !== null) return retryNotice;
     return (
       <Alert tone="error" role="alert">
         {describeError(channel.error)}
@@ -126,18 +152,25 @@ function ChannelDetailQueries({
     );
   }
 
-  const data = channel.data;
   if (data.caseId !== null)
     return <Navigate replace to={`/cases/${data.caseId}${location.search}`} />;
-  return <ChannelRoomQueries data={data} onArchived={onArchived} />;
+  return (
+    <ChannelRoomQueries
+      data={data}
+      onArchived={onArchived}
+      notice={retryNotice}
+    />
+  );
 }
 
 function ChannelRoomQueries({
   data,
   onArchived,
+  notice,
 }: {
   data: ChannelDetail;
   onArchived: () => void;
+  notice: ReactNode;
 }) {
   const roomRead = useRoomRead(data.roomId);
   return (
@@ -145,6 +178,7 @@ function ChannelRoomQueries({
       data={data}
       roomRead={roomRead}
       onArchived={onArchived}
+      channelNotice={notice}
     />
   );
 }
@@ -153,10 +187,12 @@ function ChannelDetailContent({
   data,
   roomRead,
   onArchived,
+  channelNotice,
 }: {
   data: ChannelDetail;
   roomRead: ReturnType<typeof useRoomRead>;
   onArchived: () => void;
+  channelNotice: ReactNode;
 }) {
   const join = useJoinChannel();
   const session = useSession();
@@ -191,6 +227,7 @@ function ChannelDetailContent({
             }
           >
             <section className="mx-auto w-full min-w-0 max-w-3xl flex-1 rounded-lg bg-surface p-4 md:p-6">
+              {channelNotice}
               <div className="mb-2 flex flex-wrap items-start justify-between gap-2">
                 <h1 className="text-2xl font-bold">{data.name}</h1>
                 <div className="flex flex-wrap items-start gap-2">

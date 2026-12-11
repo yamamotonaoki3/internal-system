@@ -304,7 +304,8 @@ it("#505 C-240-2（AC-3）: S-05 の開いた依頼と緊急削除の詳細は�
     await waitFor(() => expect(detailRequests()).toBe(2));
     roomStatus = 404;
     await act(refetchRoom);
-    await screen.findByText("このチャンネルは表示できません");
+    await screen.findByText("チャンネルが見つかりません");
+    expect(screen.getByTestId("url").textContent).toBe("/channels");
     pending.release();
     await act(async () => {
       await later;
@@ -552,7 +553,8 @@ it("#505 レビュー3回目・1: 403 後は取得済みの親と返信から詳
       ),
     );
     await act(() => client.refetchQueries(filter));
-    expect(client.getQueryData(filter.queryKey)).toBeDefined();
+    // #505 C-240-5: 拒否では、取得済みの親と返信もキャッシュから捨てる
+    expect(client.getQueryData(filter.queryKey)).toBeUndefined();
     expect(area.queryByRole("button", { name: edit })).toBeNull();
     expect(area.queryByRole("button", { name: emergency })).toBeNull();
   } finally {

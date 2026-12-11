@@ -1,7 +1,7 @@
 // チャンネルの機能の公開部分。ほかの層（pages・app-shell）は、ここだけを通して使う。
 export { channelKeys } from "./api/query-keys";
 export {
-  CHANNEL_ACCESS_DENIED_STATE,
+  CHANNEL_ACCESS_LOST_STATE,
   CHANNEL_ARCHIVED_STATE,
   ChannelAccessDeniedNotice,
   ChannelDetailView,

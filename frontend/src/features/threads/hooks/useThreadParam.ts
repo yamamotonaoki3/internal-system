@@ -1,6 +1,7 @@
 // 開いているスレッドを、URL のクエリ ?thread=<親ID> で持つ（チャンネル詳細・DM・スレッド一覧で共通）。
 // URL に持つので、再読み込み・リンクの共有・戻る操作でもスレッドが保たれる。ほかのクエリは残す。
 import { useSearchParams } from "react-router";
+import { THREAD_ACCESS_LOST_STATE } from "../thread-access-lost";
 
 const THREAD_PARAM = "thread";
 const REPLY_PARAM = "reply";
@@ -23,6 +24,11 @@ export function useThreadParam() {
     open: (parentMessageId: string) => setParams(withThread(parentMessageId)),
     /** スレッドを閉じる（thread と reply を外す。履歴に積む） */
     close: () => setParams(withThread(null)),
+    closeAfterAccessLoss: () =>
+      setParams(withThread(null), {
+        replace: true,
+        state: THREAD_ACCESS_LOST_STATE,
+      }),
     /** そのスレッドを開くリンクの search（現在のパスとほかのクエリは変えない） */
     searchFor: (parentMessageId: string) =>
       `?${withThread(parentMessageId).toString()}`,

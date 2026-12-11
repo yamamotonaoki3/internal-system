@@ -910,6 +910,111 @@ it("#505 C-240-2: S-35 で取得に失敗した後に利用者を切り替えて
   }
 });
 
+it("#505 C-240-5: A の DM の閲覧拒否後に B へ替えても、A の相手と本文を描かない", async () => {
+  const world = respondWorld(USER_A);
+  const app = renderUserSwitchApp(`/dms/${DM_ROOM_ID}`, { needles: [A_MARK] });
+  await findMainWith(`${A_MARK}の相手`);
+  server.use(
+    http.get(`/api/dms/${DM_ROOM_ID}`, () =>
+      world.user === USER_A
+        ? HttpResponse.json(
+            { code: "NOT_FOUND", message: "[UNIT_TEST] 閲覧拒否" },
+            { status: 404 },
+          )
+        : undefined,
+    ),
+    http.get("/api/dms", () =>
+      world.user === USER_A
+        ? HttpResponse.json({ items: [], nextCursor: null })
+        : undefined,
+    ),
+  );
+  await act(() =>
+    app.client.refetchQueries({
+      queryKey: ["dms", "detail", DM_ROOM_ID],
+      exact: true,
+    }),
+  );
+  const notice = await screen.findByText(
+    "この DM を表示できなくなったため、DM の一覧に移りました",
+  );
+  expect(notice.textContent).not.toContain(A_MARK);
+  const gate = deferred();
+  app.watch.arm();
+  try {
+    await switchToB(app, world, "direct", gate);
+    gate.release();
+    await findMainWith(`${B_MARK}の相手`);
+    expect(app.watch.commits()).toBeGreaterThan(0);
+    expect(app.watch.hits).toEqual([]);
+  } finally {
+    gate.release();
+  }
+});
+
+it("#505 C-240-5: A が見つけられなかったチャンネルでも、B が閲覧できるなら同じURLで中身を出す", async () => {
+  const world = respondWorld(USER_A);
+  server.use(
+    http.get(`/api/channels/${CHANNEL_ID}`, () =>
+      world.user === USER_A
+        ? HttpResponse.json(
+            { code: "NOT_FOUND", message: "[UNIT_TEST] 閲覧拒否" },
+            { status: 404 },
+          )
+        : undefined,
+    ),
+  );
+  const app = renderUserSwitchApp(`/channels/${CHANNEL_ID}`, {
+    needles: [A_MARK],
+  });
+  await screen.findByText("チャンネルが見つかりません");
+  const gate = deferred();
+  app.watch.arm();
+  try {
+    await switchToB(app, world, "direct", gate);
+    gate.release();
+    await findMainWith(`${B_MARK}の本文`);
+    expect(screen.queryByText("チャンネルが見つかりません")).toBeNull();
+    expect(app.watch.hits).toEqual([]);
+  } finally {
+    gate.release();
+  }
+});
+
+it.each([
+  { screenName: "S-05", path: `/channels/${CHANNEL_ID}?thread=${PARENT_ID}` },
+  { screenName: "S-35", path: `/threads?thread=${PARENT_ID}` },
+])(
+  "#505 C-240-5: $screenName でスレッドが見つからない A から B に替わると、拒否を持ち越さず同じURLで中身を出す",
+  async ({ path }) => {
+    const world = respondWorld(USER_A);
+    server.use(
+      http.get(`/api/messages/${PARENT_ID}/replies`, () =>
+        world.user === USER_A
+          ? HttpResponse.json(
+              { code: "NOT_FOUND", message: "[UNIT_TEST] 閲覧拒否" },
+              { status: 404 },
+            )
+          : undefined,
+      ),
+    );
+    const app = renderUserSwitchApp(path, { needles: [A_MARK] });
+    await screen.findByText("スレッドが見つかりません");
+    const gate = deferred();
+    try {
+      await switchToB(app, world, "direct", gate);
+      gate.release();
+      const pane = within(
+        await screen.findByRole("region", { name: "スレッド" }),
+      );
+      expect(await pane.findByText(`${B_MARK}の返信`)).toBeTruthy();
+      expect(pane.queryByText("スレッドが見つかりません")).toBeNull();
+    } finally {
+      gate.release();
+    }
+  },
+);
+
 it.each(["取得済み", "失敗中"] as const)(
   "#505 レビュー3: %s の S-05 で利用者が替わっても前の編集・本文・添付を描かない",
   async (phase) => {
