@@ -55,10 +55,15 @@ export function forgetThreadListRows(
   client: QueryClient,
   target: { roomId: string } | { parentMessageId: string },
 ): void {
-  forgetListRows<ThreadItem, ThreadPage>(client, threadKeys.list, (item) =>
-    "roomId" in target
-      ? item.room.id === target.roomId
-      : item.parent.id === target.parentMessageId,
+  forgetListRows<ThreadItem, ThreadPage>(
+    client,
+    threadKeys.list,
+    (item) =>
+      // 案件の行は残す。先に除くと、一覧の取得で資格の喪失を確かめる処理（知らせ・下書きの消去。#339・C-207）が働かない
+      item.caseId === null &&
+      ("roomId" in target
+        ? item.room.id === target.roomId
+        : item.parent.id === target.parentMessageId),
   );
   void client.invalidateQueries({ queryKey: threadKeys.all });
 }
