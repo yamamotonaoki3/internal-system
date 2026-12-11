@@ -270,13 +270,18 @@ it("#520 AC-1・AC-3: 一覧を捨てた後の描画で問い合わせが作り�
 
 const CHANGED = { ...DATA, pages: [{ items: [SECOND], nextCursor: null }] };
 
+// React はこの警告を、描画している部品の名前ごとに1回しか出さない。前のテストと別の名前にして、単独でも続けてでも捕まえる。
+function LateListReader() {
+  return ListReader();
+}
+
 function GrowingReaders() {
   const data = useCachedListData(PAGE_KEY);
   return createElement(
     "div",
     null,
     createElement(ListReader),
-    data === CHANGED ? createElement(ListReader) : null,
+    data === CHANGED ? createElement(LateListReader) : null,
   );
 }
 
