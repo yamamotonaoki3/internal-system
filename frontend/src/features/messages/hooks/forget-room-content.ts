@@ -133,9 +133,12 @@ export function useCachedListData<Page>(
   const subscribe = useCallback(
     (notify: () => void) =>
       cache.subscribe((event) => {
+        // 中身が変わる通知だけを受ける。ほかの通知（問い合わせの作成や購読する側の準備）は useQuery の描画の途中にも届き、
+        // そこで知らせると別の部品の状態を描画中に変えてしまう。
         if (
           event.type === "removed" ||
-          event.query === cache.find({ queryKey, exact: true })
+          (event.type === "updated" &&
+            event.query === cache.find({ queryKey, exact: true }))
         )
           notify();
       }),
