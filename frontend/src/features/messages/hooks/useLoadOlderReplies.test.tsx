@@ -258,13 +258,16 @@ it.each([401, 403, 404, 500])(
     );
     view.pollWith(() => denied.clone());
     await act(view.refetch);
-    expect(view.client.getQueryState(key)?.status).toBe("error");
+    // #505 C-240-5: 拒否（403・404）では、スレッドの問い合わせごと捨てる
+    const isDenial = status === 403 || status === 404;
+    const expected = isDenial ? undefined : "error";
+    expect(view.client.getQueryState(key)?.status).toBe(expected);
     await act(async () => view.older.resolve(page([OLDER], "next")));
     await waitFor(() => expect(view.client.isMutating()).toBe(0));
-    expect(view.client.getQueryState(key)?.status).toBe("error");
+    expect(view.client.getQueryState(key)?.status).toBe(expected);
     expect(screen.queryByText("[UNIT_TEST] 過去の返信")).toBeNull();
     expect(screen.queryByRole("button", BUTTON)).toBeNull();
-    if (status === 404)
+    if (isDenial)
       expect(screen.getByText("スレッドが見つかりません")).toBeDefined();
     if (status === 500) {
       expect(
@@ -478,13 +481,10 @@ it("#436 2-8 AC-3 FE-15: 同じ読み込みが進行中なら要求を重ねな�
 });
 
 it.each([403, 404])(
-  "#436 2-8 AC-3・AC-5 FE-21: 古い側の %s は通常の取得で確かめ直す",
+  "#505 C-240-5・#436 2-8 AC-5 FE-21: 古い側の %s は取り直しを待たずに親と返信を捨てる",
   async (status) => {
     const view = setup();
     await start(view);
-    view.pollWith(() =>
-      apiErrorResponse(404, "NOT_FOUND", "[UNIT_TEST] スレッドなし"),
-    );
     view.older.resolve(
       apiErrorResponse(status, "TEST_ERROR", "[UNIT_TEST] 古い返信の取得失敗"),
     );
@@ -494,21 +494,24 @@ it.each([403, 404])(
         false,
       ),
     );
-    expect(view.pollCount()).toBe(1);
+    expect(view.pollCount()).toBe(0);
+    expect(view.client.getQueryState(key)).toBeUndefined();
+    expect(screen.queryByText(PARENT.body ?? "")).toBeNull();
+    expect(screen.queryByText(LATEST.body ?? "")).toBeNull();
     expect(screen.queryByText(/以前の返信を読み込めませんでした/)).toBeNull();
   },
 );
 
-it("#436 2-8 AC-3・AC-5 FE-21: 通常の取り直しが成功したら、古い側の失敗を再試行できる", async () => {
+it("#505 C-240-5・#436 2-8 AC-5 FE-21: 古い側の一時的な失敗は、再試行できる", async () => {
   const view = setup();
   await start(view);
   view.older.resolve(
-    apiErrorResponse(403, "TEST_ERROR", "[UNIT_TEST] 古い側の一時的な失敗"),
+    apiErrorResponse(500, "TEST_ERROR", "[UNIT_TEST] 古い側の一時的な失敗"),
   );
   expect(
     await screen.findByText(/以前の返信を読み込めませんでした/),
   ).toBeDefined();
-  expect(view.pollCount()).toBe(1);
+  expect(view.pollCount()).toBe(0);
   expect(screen.queryByText("[UNIT_TEST] 過去の返信")).toBeNull();
   await view.user.click(await screen.findByRole("button", BUTTON));
   expect(await screen.findByText("[UNIT_TEST] 過去の返信")).toBeDefined();
@@ -527,7 +530,7 @@ it("#436 2-8 AC-3 FE-20: 古い側の一時的な失敗は通常の問い合わ�
   expect(view.client.getQueryState(key)?.status).toBe("success");
 });
 
-it("#436 2-8 AC-3・AC-5 FE-21: 古い側の拒否では対象スレッドだけを取り直し、通常の失敗表示に任せる", async () => {
+it("#505 C-240-5・#436 2-8 AC-5 FE-21: 古い側の拒否では対象スレッドだけを捨て、ほかの問い合わせに触れない", async () => {
   const view = setup();
   await start(view);
   let unrelatedReads = 0;
@@ -536,18 +539,17 @@ it("#436 2-8 AC-3・AC-5 FE-21: 古い側の拒否では対象スレッドだけ
     queryKey: anotherKey,
     queryFn: () => Promise.resolve(++unrelatedReads),
   });
-  view.pollWith(() =>
-    apiErrorResponse(403, "TEST_ERROR", "[UNIT_TEST] 通常の取得も拒否"),
-  );
   await act(async () =>
     view.older.resolve(
       apiErrorResponse(403, "TEST_ERROR", "[UNIT_TEST] 古い側の拒否"),
     ),
   );
   await waitFor(() => expect(view.client.isMutating()).toBe(0));
-  expect(await screen.findByText("[UNIT_TEST] 通常の取得も拒否")).toBeDefined();
+  expect(await screen.findByText("スレッドが見つかりません")).toBeDefined();
   expect(screen.queryByText(/以前の返信を読み込めませんでした/)).toBeNull();
-  expect(view.pollCount()).toBe(1);
+  expect(view.client.getQueryState(key)).toBeUndefined();
+  expect(view.client.getQueryData(anotherKey)).toBe(1);
+  expect(view.pollCount()).toBe(0);
   expect(unrelatedReads).toBe(1);
 });
 
@@ -654,8 +656,9 @@ it("#450 AC-3: スレッドの切り替えで前の手動取得を止め、次�
   }
 });
 
-it("#450 AC-3: 拒否を確かめ直す間にセッションが替わったら、古い要求の再試行を案内しない", async () => {
+it("#450 AC-3: 案件のスレッドで拒否を確かめ直す間にセッションが替わったら、古い要求の再試行を案内しない", async () => {
   const client = newClient();
+  // 確かめ直しをするのは案件のスレッドだけ（案件以外は、拒否ですぐ捨てる。#505 C-240-5）
   const cached: ThreadRepliesData = {
     parent: PARENT,
     replies: [LATEST],
@@ -663,8 +666,8 @@ it("#450 AC-3: 拒否を確かめ直す間にセッションが替わったら�
     joined: true,
     roomWritable: true,
     replyBlockedReason: null,
-    caseId: null,
-    caseRoom: false,
+    caseId: "01JTESTCASE000000000000450",
+    caseRoom: true,
   };
   const current = { ...cached, replies: [LATEST, NEWEST] };
   const receivingVerification = deferred<void>();

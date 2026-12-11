@@ -3,5 +3,5 @@ export { dmKeys } from "./api/query-keys";
 export { DmList } from "./components/DmList";
 export { DmPartnerPicker } from "./components/DmPartnerPicker";
 export { DmSection } from "./components/DmSection";
-export { DmView } from "./components/DmView";
+export { DmAccessLostNotice, DmView } from "./components/DmView";
 export { StartDmButton } from "./components/StartDmButton";

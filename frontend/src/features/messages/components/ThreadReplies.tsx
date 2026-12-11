@@ -2,17 +2,23 @@
 // 4つの状態：読み込み中・取得に失敗（404 は「スレッドが見つかりません」）・0件・あり。
 // 返信できない理由（replyBlockedReason）があるときは、入力欄の代わりに案内を出す。表示の制御だけで、認可は投稿のときにサーバーが行う。
 // 親は表示だけ（編集・削除は出さない）。自分の返信の編集・削除は、参加していて（joined）部屋に書き込めるとき（roomWritable）だけ出す。返信できない理由（replyBlockedReason）には頼らない（優先順で部屋の理由が隠れるため）。
+import { useQueryClient } from "@tanstack/react-query";
 import {
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type ComponentProps,
 } from "react";
 import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
 import { useDisplayReadError } from "../../../lib/query-write-guard";
-import { isTransientReadFailure } from "../../../lib/read-failure";
+import {
+  isReadDenial,
+  isTransientReadFailure,
+} from "../../../lib/read-failure";
 import {
   REPLY_BLOCKED_REASONS,
   type ReplyBlockedReason,
@@ -61,6 +67,8 @@ type ThreadRepliesProps = {
   onReplied?: () => void;
   /** 返信の削除が成功したあとに呼ぶ（画面ごとの取り直しのため。省略できる） */
   onDeleted?: () => void;
+  onConfirmedDenial?: () => void;
+  onAccessLost?: () => void;
   /** 案件のスレッド（応答の caseRoom が真）の入力欄で、添付ごとに公開範囲を選ばせる設定 */
   publication?: AttachmentPublicationConfig;
 };
@@ -174,7 +182,110 @@ function useThreadRead(
   return { thread, error, hidePosts, notFound, visibleData };
 }
 
-export function ThreadReplies({
+export function ThreadReplies(props: ThreadRepliesProps) {
+  const userId = useSignedInUserId();
+  const [owner, setOwner] = useState({ userId, generation: 0 });
+  // 利用者の情報の初回の取得や一時的な消去では作り直さない（作り直すと、進行中の取得と別に取り直しが走る）
+  if (userId !== undefined && userId !== owner.userId)
+    setOwner({
+      userId,
+      generation: owner.generation + (owner.userId === undefined ? 0 : 1),
+    });
+  return (
+    // 別の利用者・部屋・スレッドに替わったら作り直し、拒否の状態と「読めた」事実を持ち越さない
+    <ThreadAccess
+      key={`${owner.generation}:${props.roomId ?? ""}:${props.parentMessageId}`}
+      {...props}
+      userId={userId}
+    />
+  );
+}
+
+function ThreadAccess({
+  onConfirmedDenial,
+  onAccessLost,
+  ...props
+}: ThreadRepliesProps & { userId: string | undefined }) {
+  const { parentMessageId, roomId } = props;
+  const client = useQueryClient();
+  const cache = client.getQueryCache();
+  // 一時的な失敗で本文を破棄しても、同じ画面で読めた事実だけは保持する。
+  const seen = useRef(false);
+  const getAccess = useCallback(() => {
+    const state = client.getQueryState<ThreadRepliesData>(
+      messageKeys.thread(parentMessageId),
+    );
+    const data = state?.data;
+    if (
+      data !== undefined &&
+      roomId !== undefined &&
+      data.parent.roomId !== roomId
+    )
+      return null;
+    if (data?.caseId == null && isReadDenial(state?.error)) return "denied";
+    return data !== undefined ? "read" : null;
+  }, [client, parentMessageId, roomId]);
+  const subscribe = useCallback(
+    (notify: () => void) => {
+      const initial = getAccess();
+      if (initial === "read") seen.current = true;
+      let lastDenied = initial === "denied";
+      return cache.subscribe((event) => {
+        if (
+          event.query !==
+          cache.find({
+            queryKey: messageKeys.thread(parentMessageId),
+            exact: true,
+          })
+        )
+          return;
+        const access = getAccess();
+        if (access === "read") seen.current = true;
+        const denied = access === "denied";
+        if (lastDenied === denied) return;
+        lastDenied = denied;
+        if (access === "denied") onConfirmedDenial?.();
+        notify();
+      });
+    },
+    [cache, getAccess, onConfirmedDenial, parentMessageId],
+  );
+  const readDenied = useSyncExternalStore(
+    subscribe,
+    () => getAccess() === "denied",
+  );
+  const [denied, setDenied] = useState(false);
+  if (readDenied && !denied) setDenied(true);
+
+  const store = useRoomChangeRequestContext()?.store;
+  useLayoutEffect(() => {
+    if (!denied) return;
+    const filter = {
+      queryKey: messageKeys.thread(parentMessageId),
+      exact: true,
+    };
+    store?.expireSurface(`thread:${parentMessageId}`);
+    void client.cancelQueries(filter);
+    client.removeQueries(filter);
+  }, [client, denied, parentMessageId, store]);
+  const notified = useRef(false);
+  useEffect(() => {
+    if (
+      !denied ||
+      !seen.current ||
+      notified.current ||
+      onAccessLost === undefined
+    )
+      return;
+    notified.current = true;
+    onAccessLost();
+  }, [denied, onAccessLost]);
+
+  if (denied) return <p>スレッドが見つかりません</p>;
+  return <ThreadContent {...props} />;
+}
+
+function ThreadContent({
   parentMessageId,
   targetReplyId,
   onTargetSettled,
@@ -184,8 +295,8 @@ export function ThreadReplies({
   onReplied,
   onDeleted,
   publication,
-}: ThreadRepliesProps) {
-  const userId = useSignedInUserId();
+  userId,
+}: ThreadRepliesProps & { userId: string | undefined }) {
   const { thread, error, hidePosts, notFound, visibleData } = useThreadRead(
     parentMessageId,
     roomId,

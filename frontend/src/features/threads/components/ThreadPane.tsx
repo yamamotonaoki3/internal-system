@@ -20,6 +20,7 @@ import {
 import { threadKeys } from "../api/query-keys";
 import { describeError } from "../describe-error";
 import { useMarkThreadRead } from "../hooks/useMarkThreadRead";
+import { forgetThreadListRows } from "../hooks/useMyThreads";
 import { useThreadParam } from "../hooks/useThreadParam";
 
 type ThreadPaneProps = {
@@ -35,6 +36,7 @@ type ThreadPaneProps = {
   /** 案件のスレッドの返信の入力欄で、添付ごとに公開範囲を選ばせる設定 */
   publication?: AttachmentPublicationConfig;
   notice?: ReactNode;
+  closeOnAccessLoss?: boolean;
 };
 
 function OpenThreadPane({
@@ -45,9 +47,15 @@ function OpenThreadPane({
   onDeleted,
   publication,
   notice,
+  closeOnAccessLoss,
   openerRef,
 }: ThreadPaneProps & { openerRef: RefObject<HTMLElement | null> }) {
-  const { close, parentMessageId: urlParentId, replyId } = useThreadParam();
+  const {
+    close,
+    closeAfterAccessLoss,
+    parentMessageId: urlParentId,
+    replyId,
+  } = useThreadParam();
   const location = useLocation();
   const takeOpener = useQueryNavigationOpener();
   const queryClient = useQueryClient();
@@ -55,6 +63,10 @@ function OpenThreadPane({
   const headingRef = useRef<HTMLHeadingElement>(null);
   const opened = useRef(false);
   const pendingTarget = useRef<HTMLLIElement | null>(null);
+  const forgetSummaryRow = useCallback(
+    () => forgetThreadListRows(queryClient, { parentMessageId }),
+    [parentMessageId, queryClient],
+  );
 
   const focusTarget = useCallback((element: HTMLLIElement) => {
     if (!opened.current) {
@@ -114,6 +126,8 @@ function OpenThreadPane({
         retiredAuthorIds={retiredAuthorIds}
         onLatestReplyIdChange={read.markRead}
         onDeleted={onDeleted}
+        onConfirmedDenial={closeOnAccessLoss ? forgetSummaryRow : undefined}
+        onAccessLost={closeOnAccessLoss ? closeAfterAccessLoss : undefined}
         publication={publication}
         // 自分の返信で、スレッド一覧（件数・並び）をすぐ取り直す
         onReplied={() => {

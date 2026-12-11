@@ -5,6 +5,7 @@ import {
 } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef } from "react";
 import {
+  discardDataOfFailedQuery,
   findQueryWriteBlock,
   setQueryDataUnlessBlocked,
   trackReadGeneration,
@@ -41,17 +42,34 @@ async function handleReadFailure(
   filter: { queryKey: ReturnType<typeof messageKeys.thread>; exact: boolean },
   isCurrent: () => boolean,
   onDenied: () => void,
+  signal: AbortSignal,
 ): Promise<false> {
   if (!isCurrent()) return false;
   if (isApiError(cause)) {
     if (cause.status === 401 || cause.code === "SESSION_USER_MISMATCH")
       return false;
     if (cause.status === 403 || cause.status === 404) {
+      const query = queryClient.getQueryCache().find<unknown, unknown>(filter);
+      const thread = queryClient.getQueryData<ThreadRepliesData>(
+        filter.queryKey,
+      );
+      if (query !== undefined && thread?.caseId == null) {
+        discardDataOfFailedQuery(queryClient, filter.queryKey, {
+          query,
+          error: cause,
+          signal,
+        });
+        return false;
+      }
       onDenied();
-      // 通常の取得にも拒否が届くようにし、案件の参加資格の確かめを共通の経路に任せる。
+      // 案件だけは通常の取得に拒否を届け、既存の資格の確かめに任せる。
       await queryClient.refetchQueries({ ...filter, type: "active" });
-      const thread = queryClient.getQueryState(filter.queryKey);
-      if (!isCurrent() || thread === undefined || isAccessError(thread.error))
+      const refreshed = queryClient.getQueryState(filter.queryKey);
+      if (
+        !isCurrent() ||
+        refreshed === undefined ||
+        isAccessError(refreshed.error)
+      )
         return false;
     }
   }
@@ -105,8 +123,13 @@ export function useLoadOlderReplies(parentMessageId: string): {
       try {
         page = await fetchOlderReplies(parentMessageId, cursor, { signal });
       } catch (cause) {
-        return handleReadFailure(cause, queryClient, filter, isCurrent, () =>
-          detailStore?.expireSurface(`thread:${parentMessageId}`),
+        return handleReadFailure(
+          cause,
+          queryClient,
+          filter,
+          isCurrent,
+          () => detailStore?.expireSurface(`thread:${parentMessageId}`),
+          signal,
         );
       }
       if (!belongsToSession()) return false;

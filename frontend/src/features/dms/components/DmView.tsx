@@ -1,11 +1,27 @@
 // DM の画面（S-06）。上部に相手（表示名・部署・ステータス）、本体は部屋のメッセージ（一覧と入力欄）。
 // 相手が無効なら、表示名に「退職者」を添えて入力欄を閉じる。当事者でない・存在しない DM は、区別せず「見つかりません」を出す。
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { useLocation, useNavigate } from "react-router";
 import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
-import { isTransientReadFailure } from "../../../lib/read-failure";
-import { RoomMessages } from "../../messages";
+import {
+  isReadDenial,
+  isTransientReadFailure,
+} from "../../../lib/read-failure";
+import { useSignedInUserId } from "../../auth";
+import {
+  forgetRoomMessages,
+  RoomMessages,
+  useRoomReadDenial,
+} from "../../messages";
 import { RegisterToPersonalSpaceButton } from "../../personal-space";
 import {
   isTemporaryRefreshError,
@@ -13,12 +29,35 @@ import {
   StatusBadge,
   StatusRefreshNotice,
 } from "../../profile";
-import { ThreadLayout, useThreadParam } from "../../threads";
+import {
+  forgetThreadListRows,
+  ThreadLayout,
+  useThreadParam,
+} from "../../threads";
 import { useMarkRoomRead } from "../../unread";
 import { dmKeys } from "../api/query-keys";
 import { describeError, isApiError } from "../describe-error";
 import { useDm } from "../hooks/useDm";
+import { forgetDmListRow } from "../hooks/useDms";
 import { isConflictError } from "../../../services/api-client";
+
+export const DM_ACCESS_LOST_STATE = { roomAccessLost: "dm" } as const;
+
+export function DmAccessLostNotice() {
+  const state: unknown = useLocation().state;
+  if (
+    typeof state !== "object" ||
+    state === null ||
+    !("roomAccessLost" in state) ||
+    state.roomAccessLost !== DM_ACCESS_LOST_STATE.roomAccessLost
+  )
+    return null;
+  return (
+    <Alert tone="info" role="status">
+      この DM を表示できなくなったため、DM の一覧に移りました
+    </Alert>
+  );
+}
 
 function DmLoadError({
   error,
@@ -27,8 +66,7 @@ function DmLoadError({
   error: unknown;
   onRetry: () => void;
 }) {
-  if (isApiError(error) && error.status === 404)
-    return <p>この DM は見つかりません</p>;
+  if (isReadDenial(error)) return <p>この DM は見つかりません</p>;
   return (
     <Alert tone="error" role="alert">
       <p>
@@ -44,6 +82,44 @@ function DmLoadError({
 }
 
 export function DmView({ roomId }: { roomId: string }) {
+  const userId = useSignedInUserId();
+  return (
+    <DmAccess key={`${userId ?? "anonymous"}:${roomId}`} roomId={roomId} />
+  );
+}
+
+function DmAccess({ roomId }: { roomId: string }) {
+  const client = useQueryClient();
+  const detailKey = useMemo(() => dmKeys.detail(roomId), [roomId]);
+  const { parentMessageId } = useThreadParam();
+  const forgetSummaryRows = useCallback(() => {
+    forgetDmListRow(client, roomId);
+    forgetThreadListRows(client, { roomId });
+  }, [client, roomId]);
+  const readDenied = isReadDenial(
+    useRoomReadDenial(detailKey, roomId, forgetSummaryRows),
+  );
+  const [denied, setDenied] = useState(false);
+  if (readDenied && !denied) setDenied(true);
+  useLayoutEffect(() => {
+    if (!denied) return;
+    const filter = { queryKey: detailKey, exact: true };
+    void client.cancelQueries(filter);
+    client.removeQueries(filter);
+    forgetRoomMessages(client, roomId, parentMessageId);
+  }, [client, denied, detailKey, parentMessageId, roomId]);
+  const navigate = useNavigate();
+  const moved = useRef(false);
+  useEffect(() => {
+    if (!denied || moved.current) return;
+    moved.current = true;
+    void navigate("/dms", { replace: true, state: DM_ACCESS_LOST_STATE });
+  }, [denied, navigate]);
+  if (denied) return <p>この DM は見つかりません</p>;
+  return <DmContent roomId={roomId} />;
+}
+
+function DmContent({ roomId }: { roomId: string }) {
   const dm = useDm(roomId);
   const queryClient = useQueryClient();
   const [postNotice, setPostNotice] = useState<string | null>(null);

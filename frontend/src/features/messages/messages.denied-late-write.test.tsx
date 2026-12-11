@@ -316,16 +316,23 @@ async function expectReadError(
   client: QueryClient,
   destination: Destination,
   status: number,
+  { caseThread = false } = {},
 ) {
   const view = area(destination);
+  // #505 C-240-5: 案件でないスレッドは、拒否（403・404）で問い合わせごと捨てて「見つかりません」を出す
+  const discarded = destination === "thread" && status !== 500 && !caseThread;
   await view.findByText(
-    status === 404 ? VIEWS[destination].hidden : ERROR_TEXT,
+    status === 404 || discarded ? VIEWS[destination].hidden : ERROR_TEXT,
   );
   const state = client.getQueryState(KEYS[destination]);
-  expect(state).toMatchObject({ status: "error", error: { status } });
-  if (status === 500) expect(state?.data).toBeUndefined();
-  else expect(state?.data).toBeDefined();
-  if (status === 404) expectHidden(destination);
+  if (discarded) {
+    expect(state).toBeUndefined();
+  } else {
+    expect(state).toMatchObject({ status: "error", error: { status } });
+    if (status === 500) expect(state?.data).toBeUndefined();
+    else expect(state?.data).toBeDefined();
+  }
+  if (status === 404 || discarded) expectHidden(destination);
   return state;
 }
 
@@ -335,8 +342,13 @@ function expectSameError(
   before: ReturnType<QueryClient["getQueryState"]>,
 ) {
   const state = client.getQueryState(KEYS[destination]);
+  // 捨てた問い合わせは、遅れた書き込みで作り直さない
+  if (before === undefined) {
+    expect(state).toBeUndefined();
+    return;
+  }
   expect(state?.status).toBe("error");
-  expect(state?.error).toBe(before?.error);
+  expect(state?.error).toBe(before.error);
   expect(state?.data).toBe(before?.data);
   expect(state?.dataUpdatedAt).toBe(before?.dataUpdatedAt);
   expect(state?.dataUpdateCount).toBe(before?.dataUpdateCount);
@@ -898,9 +910,11 @@ it.each([CASES[0], CASES[2]])(
     const before = await expectReadError(client, destination, 403);
     await action.finish();
     expectSameError(client, destination, before);
-    expect(area(destination).getByRole("alert").textContent).toContain(
-      ERROR_TEXT,
-    );
+    if (destination === "thread") expectHidden(destination);
+    else
+      expect(area(destination).getByRole("alert").textContent).toContain(
+        ERROR_TEXT,
+      );
     await advance(6000);
     expect(reads[destination].count).toBe(2);
   },
@@ -987,7 +1001,9 @@ it.each([
     const states = await Promise.all(
       destinations.map(async (destination) => ({
         destination,
-        before: await expectReadError(client, destination, 404),
+        before: await expectReadError(client, destination, 404, {
+          caseThread: true,
+        }),
       })),
     );
     if (!actionFirst) await action.finish();
