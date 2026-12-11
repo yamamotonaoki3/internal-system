@@ -631,6 +631,33 @@ Workers Paid では、応答後の継続は最大30秒、Cron は最大15分、D
 
 未投稿添付の掃除は、同じ起動の D1 問い合わせの予算に収めるため、1日1回、期限を過ぎた未投稿添付の行を最大100件外し、削除待ちの R2 の実体を最大100件処理する。期限切れの行や未処理の保存物が残った場合は `attachment-cleanup` が info ログを出し、次回の Cron に持ち越す。
 
-`purgeFinalStatements` はリース、対象のアーカイブ状態、未処理の削除対象がないことを確かめてから、既読・参加・共通フォルダの項目・アーカイブ記録・チャンネル・部屋を消す。チャンネルと部屋の両方が消えたことを同じバッチで確認し、完了通知と完了時刻を記録する。その時点で名前を再利用できる。過去の固定通知、整理スペースの登録、監査、作成申請の履歴、削除の記録と参加者の写しは残る。削除済みのリンクの表示は #498-b で扱う。
+`purgeFinalStatements` はリース、対象のアーカイブ状態、未処理の削除対象がないことを確かめてから、既読・参加・共通フォルダの項目・アーカイブ記録・チャンネル・部屋を消す。チャンネルと部屋の両方が消えたことを同じバッチで確認し、完了通知と完了時刻を記録する。その時点で名前を再利用できる。過去の固定通知、整理スペースの登録、監査、作成申請の履歴、削除の記録と参加者の写しは残る。削除済みのリンクの表示は下の「削除済みの見せ方（#498-b）」。
 
 部屋の既読位置は migration `0044` が追加する `read_positions_room_id_idx` で対象の部屋から読む。変更は索引の追加だけで、既読位置の行と記録の意味は従来どおり。
+
+## 削除済みの見せ方（#498-b）
+
+削除を確定した時点で戻せないので、利用者には削除中も削除済みと同じに見せる（管理の操作だけが「削除中です」）。表と migration の追加はない。
+
+### 誰に伝えるか
+
+`channel-purge.sql.ts` の `channelDeletedForViewerSql` が唯一の定義。閲覧者が有効で、削除の記録があり、公開チャンネルであるか、確定時の参加者の写し（`channel_purge_viewers`）に閲覧者がいる場合に真。非公開から削除の前に外された人と、存在しない部屋には、これまでどおりの応答を返し、存在を教えない（C-240 の 7）。
+
+| 経路 | 伝える相手への応答 | ファイル |
+| --- | --- | --- |
+| 詳細（EP-2-06） | 404 `CHANNEL_DELETED`「このチャンネルは削除されました」 | `channel.service.ts` の `requireVisible`（`get` だけが伝える。書き込みの経路の 404 は変えない） |
+| メッセージの一覧 | 同上 | `message.service.ts` の `requireRoomVisible`（`list` だけが伝える） |
+| 通知の一覧・1件の既読 | `roomDeleted: true`（[通知の設計](notifications.md)） | `notification.repository.ts` の `archiveStatesFor` |
+| 整理スペースの一覧 | `sourceStatus: "deleted"`（[整理スペースの設計](personal-space.md)） | `personal-item.sql.ts` の `personalTargetStatusSql` |
+
+判定は「見えない」と分かった後にだけ読むので、普段の読み取りの問い合わせは増えない。
+
+### 画面（S-05）
+
+`useForgetDeletedChannel` が、詳細とメッセージ一覧のエラーから `denied`・`deleted-on-open`・`deleted-while-open` を見分ける。`CHANNEL_DELETED` のときは中身の部品を外し、開いていた間なら「このチャンネルは削除されました」、開いた時点で削除されていたら「このチャンネルは削除済みです」と、チャンネル一覧へ戻る入口を出す。対象の部屋のキャッシュを捨て、未読・スレッド・通知・整理スペース・検索・チャンネルの一覧は、使っていないものを捨てて使っているものを取り直す。先に通常の 404 を受けた場合は、498-a の「見つかりません」の扱いになる。
+
+アーカイブ中のチャンネルを開けるようになるのは #499 なので、開いている間の切り替えは部品と API のテストで確かめる。実ブラウザでの確認は #499 または #500 で足す。#499 では、閲覧の条件（`canViewChannel`・`roomViewableBy`・検索）に「未完の削除がない」を足す。
+
+### テストの場所
+
+`backend/src/db/channel-purge.viewer.db.test.ts`・`personal-item.channel-purge.db.test.ts`、`backend/src/routes/channels.deleted.test.ts`・`notifications.channel-purge.test.ts`・`personal-space.channel-purge.test.ts`、`backend/src/lib/error-handler.channel-deleted.test.ts`、`frontend/src/features/channels/channel-detail.deleted.test.tsx`、`frontend/src/features/notifications/notifications.channel-purge.test.tsx`、`e2e/channel-purge.spec.ts`。
