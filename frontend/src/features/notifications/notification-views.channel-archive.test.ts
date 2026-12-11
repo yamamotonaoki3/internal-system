@@ -22,6 +22,7 @@ const item = (
   readAt: null,
   reason: overrides.reason ?? null,
   roomArchived: overrides.roomArchived ?? false,
+  roomDeleted: false,
 });
 
 describe("#143 a-AC-5（D-5）アーカイブ・復元の通知の文言と移動先", () => {

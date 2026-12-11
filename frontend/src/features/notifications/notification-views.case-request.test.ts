@@ -17,6 +17,7 @@ describe("#146 3-4 AC-1 通知の文言と移動先", () => {
         readAt: null,
         reason: null,
         roomArchived: false,
+        roomDeleted: false,
       }),
     ).toEqual({
       label: "案件の作成の申請が届きました",
@@ -36,6 +37,7 @@ describe("#146 3-4 AC-1 通知の文言と移動先", () => {
         readAt: null,
         reason: null,
         roomArchived: false,
+        roomDeleted: false,
       }),
     ).toEqual({ label: "案件の作成の申請が承認されました", to: "/cases" });
   });
@@ -52,6 +54,7 @@ describe("#146 3-4 AC-1 通知の文言と移動先", () => {
         readAt: null,
         reason: null,
         roomArchived: false,
+        roomDeleted: false,
       }),
     ).toEqual({
       label: "案件の作成の申請が却下されました",

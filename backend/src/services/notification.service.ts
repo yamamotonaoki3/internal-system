@@ -49,7 +49,7 @@ export function createNotificationService(
     },
 
     /**
-     * 画面の一覧（EP-3-04）：list の各行に、アーカイブに関わる表示の事実（reason・roomArchived。#143）を足す。
+     * 画面の一覧（EP-3-04）：各通知に理由と部屋の状態（roomArchived・roomDeleted）を足す。
      * 事実が読めない行（本人宛ての行が見つからない。起きないはず）は、成功に見せかけず例外にする
      */
     async listWithArchiveStates(
@@ -94,8 +94,8 @@ export function createNotificationService(
     },
 
     /**
-     * 1件を既読にし、その通知の最新の項目（一覧と同じ形。reason・roomArchived を含む）を返す（#143。EP-3-05）。
-     * 画面は、押した時点の roomArchived で、移動するか・アーカイブされたと知らせるかを決める
+     * 1件を既読にし、一覧と同じ形で最新の項目を返す（EP-3-05）。
+     * 画面は押した時点の部屋の状態で、移動するか案内を出すかを決める。
      */
     async markReadAndDescribe(
       actor: NotificationActor,

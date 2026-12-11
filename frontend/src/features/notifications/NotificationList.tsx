@@ -47,8 +47,10 @@ export function NotificationList({
   const markAllRooms = useMarkAllRoomsRead();
   const { rooms } = useUnreadRoomSummaries();
   const navigate = useNavigate();
-  // 「このチャンネルはアーカイブされました」を出している通知の ID
-  const [archivedShownId, setArchivedShownId] = useState<string | null>(null);
+  const [roomNotice, setRoomNotice] = useState<{
+    id: string;
+    text: string;
+  } | null>(null);
 
   const items = notifications.isSuccess
     ? notifications.data.pages.flatMap((page) => page.items)
@@ -70,8 +72,13 @@ export function NotificationList({
   function open(item: NotificationItem) {
     markRead.mutate(item.id, {
       onSuccess: (latest) => {
-        if (isArchived(latest)) {
-          setArchivedShownId(latest.id);
+        if (latest.roomDeleted || isArchived(latest)) {
+          setRoomNotice({
+            id: latest.id,
+            text: latest.roomDeleted
+              ? "このチャンネルは削除済みです"
+              : "このチャンネルはアーカイブされました",
+          });
           return;
         }
         const { to } = describeNotification(latest, views);
@@ -107,25 +114,7 @@ export function NotificationList({
             );
             return (
               <li key={item.id} className="border-b border-border py-2">
-                {archived ? (
-                  <>
-                    <Button
-                      variant="ghost"
-                      disabled={markRead.isPending}
-                      onClick={() => open(item)}
-                    >
-                      {summary}
-                      <span className="text-text-muted">
-                        （アーカイブされました）
-                      </span>
-                    </Button>
-                    {archivedShownId === item.id && (
-                      <p role="status" className="mt-1">
-                        このチャンネルはアーカイブされました
-                      </p>
-                    )}
-                  </>
-                ) : to === null ? (
+                {to === null && !item.roomDeleted && !archived ? (
                   <div className="flex items-center justify-between gap-3">
                     <p>{summary}</p>
                     {unread && (
@@ -145,7 +134,19 @@ export function NotificationList({
                     onClick={() => open(item)}
                   >
                     {summary}
+                    {(item.roomDeleted || archived) && (
+                      <span className="text-text-muted">
+                        {item.roomDeleted
+                          ? "（削除済み）"
+                          : "（アーカイブされました）"}
+                      </span>
+                    )}
                   </Button>
+                )}
+                {roomNotice?.id === item.id && (
+                  <p role="status" className="mt-1">
+                    {roomNotice.text}
+                  </p>
                 )}
               </li>
             );

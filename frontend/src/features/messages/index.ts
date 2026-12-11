@@ -10,6 +10,7 @@ export {
   type RoomMessage,
 } from "./api/message-api";
 export { ATTACHMENT_ONLY_LABEL } from "./attachment-only-label";
+export { isChannelDeletedError } from "./describe-error";
 export { confirmAnnouncementMessageDeleted } from "./hooks/announcement-cache";
 export {
   captureSession,

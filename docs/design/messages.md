@@ -398,6 +398,10 @@ S-05のチャンネルのメッセージ一覧で、有効な投稿者の名前�
 
 C-227 で `MessageItem` と `MessageAttachments` から投稿・返信・添付の登録入口を廃止した。`MessageList` はスレッドの位置指定を扱わない。引き続きスレッドの「以前の返信を表示」が使える。[整理スペースの設計書](personal-space.md)・[スレッドの設計書](threads.md)
 
+## 削除されたチャンネルの一覧の応答（Issue #498-b）
+
+一覧（`GET /api/rooms/:roomId/messages`）だけは、部屋が見えないときに `channelDeletedForViewerSql` を読み、削除を伝えてよい相手には 404 `CHANNEL_DELETED` を返す。S-05 が定期的に取るこの応答が、画面を切り替える合図になる。返信・リアクション・指名の候補などの 404 は変えない。画面側の判定は `describe-error.ts` の `isChannelDeletedError`。[削除済みの見せ方](channels.md)
+
 ## 関係するIssue・ADR
 
 - Issue #155の155-A：メッセージの検索。本文を書く batch の末尾に索引の組を足した。詳細は[search.md](search.md)。ADR-0031、決定記録C-200

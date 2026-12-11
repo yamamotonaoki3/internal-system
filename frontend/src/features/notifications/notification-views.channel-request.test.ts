@@ -16,6 +16,7 @@ const item = (kind: string, roomId: string | null) => ({
   readAt: null,
   reason: null,
   roomArchived: false,
+  roomDeleted: false,
 });
 
 describe("#131 3-4 AC-1・AC-2 通知の文言と移動先", () => {

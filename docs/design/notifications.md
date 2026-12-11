@@ -248,3 +248,9 @@
 ## チャンネルの物理削除の完了（#498-a）
 
 `channel.purge_completed` は削除を確定した全体管理者に届く。`purgeFinalStatements` が、完了時刻の更新と同じ D1 バッチに通知を入れる。`room_id` と `message_id` は空で、`target_id` は削除した部屋の ID。`containsRoomContent` は偽。文言は「アーカイブしたチャンネルの削除が完了しました」で、移動先はない。[チャンネルの物理削除](channels.md)
+
+### 削除済みのチャンネルについての通知（#498-b）
+
+一覧と1件の既読の各行に `roomDeleted`（真偽）を返す。`channel_request.approved`・`channel.archived`・`channel.restored` の本人宛ての行で、同じ行に `channelDeletedForViewerSql` を当てた結果が真の場合だけ `true`。非公開から外された人の過去の通知は残るが、削除済みとは知らせない。削除の記録がある部屋の `roomArchived` は `false`。
+
+`NotificationList.tsx` は `roomDeleted` の行に「（削除済み）」を付け、押すと既読にして、移動せずに「このチャンネルは削除済みです」を出す。[削除済みの見せ方](channels.md)

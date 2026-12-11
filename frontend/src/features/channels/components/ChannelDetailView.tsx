@@ -4,7 +4,7 @@
 // /channels/<部屋> を作るどの入口からでも案件の画面で開くため。案件の ID は応答の値で受け取り、features/cases を参照しない。
 import { useIsMutating } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Navigate, useLocation, useNavigate } from "react-router";
+import { Link, Navigate, useLocation, useNavigate } from "react-router";
 import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
 import { isTransientReadFailure } from "../../../lib/read-failure";
@@ -65,7 +65,7 @@ export function ChannelDetailView({ channelId }: { channelId: string }) {
 function ChannelDetailAccess({ channelId }: { channelId: string }) {
   const active = useRef(true);
   const { parentMessageId } = useThreadParam();
-  const denied = useForgetDeletedChannel(channelId, parentMessageId);
+  const loss = useForgetDeletedChannel(channelId, parentMessageId);
   const navigate = useNavigate();
   const archiving =
     useIsMutating({
@@ -84,16 +84,32 @@ function ChannelDetailAccess({ channelId }: { channelId: string }) {
     void navigate("/channels", { state: CHANNEL_ARCHIVED_STATE });
   }
   useEffect(() => {
-    if (denied === "lost" && !archiving && active.current) {
+    if (loss === "lost" && !archiving && active.current) {
       active.current = false;
       void navigate("/channels", {
         replace: true,
         state: CHANNEL_ACCESS_LOST_STATE,
       });
     }
-  }, [denied, archiving, navigate]);
-  if (denied !== null)
+  }, [loss, archiving, navigate]);
+  if (loss === "lost")
     return archiving ? null : <p>チャンネルが見つかりません</p>;
+  if (loss !== null)
+    return (
+      <div>
+        <Alert tone="warning" role="alert">
+          {loss === "deleted-while-open"
+            ? "このチャンネルは削除されました"
+            : "このチャンネルは削除済みです"}
+        </Alert>
+        <Link
+          className="inline-flex min-h-11 items-center text-primary underline md:min-h-10"
+          to="/channels"
+        >
+          チャンネル一覧へ戻る
+        </Link>
+      </div>
+    );
   return <ChannelDetailQueries channelId={channelId} onArchived={onArchived} />;
 }
 
@@ -123,7 +139,9 @@ function ChannelDetailQueries({
     </Alert>
   ) : null;
 
-  if (channel.isPending) return <p role="status">読み込み中です</p>;
+  // 前に開いたときの詳細は、削除や権限の喪失の後も残る。この画面で応答が返るまでは、名前・説明を描画しない。
+  if (channel.isPending || !channel.isFetchedAfterMount)
+    return <p role="status">読み込み中です</p>;
   if (data === undefined || (channel.isError && !refreshFailed)) {
     // 非公開で未参加・アーカイブ済み・存在しないものは、区別せず 404 になる
     if (isApiError(channel.error) && channel.error.status === 404)

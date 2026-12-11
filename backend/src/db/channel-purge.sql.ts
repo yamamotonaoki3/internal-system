@@ -1,4 +1,4 @@
-import { eq, sql, type SQL } from "drizzle-orm";
+import { eq, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import {
   announcementDeletions,
   attachmentStorageOperations,
@@ -34,6 +34,20 @@ export function purgerSql(actorId: string): SQL {
 
 export function channelPurgingSql(roomId: SQL): SQL {
   return sql`EXISTS (SELECT 1 FROM channel_purges p WHERE p.room_id = ${roomId} AND p.completed_at IS NULL)`;
+}
+
+/** 非公開チャンネルについては、削除を確定した時点の参加者だけに知らせる。 */
+export function channelDeletedForViewerSql(
+  roomId: SQLWrapper,
+  viewerId: string,
+): SQL {
+  return sql`EXISTS (SELECT 1 FROM channel_purges p
+    WHERE p.room_id = ${roomId}
+      AND EXISTS (SELECT 1 FROM users u WHERE u.id = ${viewerId} AND u.is_active = 1)
+      AND (p.visibility = 'public' OR EXISTS (
+        SELECT 1 FROM channel_purge_viewers v
+        WHERE v.room_id = p.room_id AND v.user_id = ${viewerId}
+      )))`;
 }
 
 export type PurgeMarkInput = {

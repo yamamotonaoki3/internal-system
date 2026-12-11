@@ -155,7 +155,7 @@ describe("#124 AC-1（3-4 AC-3・R-57）一覧：本人宛てだけが、新し�
     });
   });
 
-  it("#124 AC-1: 項目は決めた 7 項目だけで、宛先の利用者 ID・本名・メールを返さない", async () => {
+  it("#124 AC-1・#498 AC-5: 項目は決めた 10 項目だけで、宛先の利用者 ID・本名・メールを返さない", async () => {
     await insertNotification({
       userId: alice.userId,
       kind: "test_kind",
@@ -174,6 +174,7 @@ describe("#124 AC-1（3-4 AC-3・R-57）一覧：本人宛てだけが、新し�
         "readAt",
         "reason",
         "roomArchived",
+        "roomDeleted",
         "roomId",
         "targetId",
       ].sort(),

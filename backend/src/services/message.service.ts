@@ -31,7 +31,7 @@ import {
   type MessageRepository,
 } from "../db/message.repository";
 import { withRoleAssignments } from "../db/role-assignment.repository";
-import { AppError } from "../lib/app-error";
+import { AppError, CHANNEL_DELETED_MESSAGE } from "../lib/app-error";
 import { canViewChannel } from "../lib/channel-rules";
 import { createLogger } from "../lib/logger/logger";
 import { newUlid, ulidAfter } from "../lib/ulid";
@@ -243,16 +243,28 @@ export function createMessageService(
   }
 
   // 一覧で見てよい部屋の規則。添付の配信の条件（db/attachment-visibility.sql.ts）も同じ規則なので、変えるときは両方を直す
-  async function requireRoomVisible(roomId: string, actor: MessageActor) {
+  async function requireRoomVisible(
+    roomId: string,
+    actor: MessageActor,
+    reportDeletion = false,
+  ) {
     const room = await findRoom(roomId, actor);
-    if (room === null) throw new AppError("NOT_FOUND", NOT_FOUND_MESSAGE);
+    if (
+      room === null ||
+      (room.kind === "channel" &&
+        !canViewChannel(room.channel, room.channel.joinedAt !== null))
+    ) {
+      if (
+        reportDeletion &&
+        (await repository.isDeletedForViewer(roomId, actor.userId))
+      )
+        throw new AppError("CHANNEL_DELETED", CHANNEL_DELETED_MESSAGE);
+      throw new AppError("NOT_FOUND", NOT_FOUND_MESSAGE);
+    }
     if (room.kind === "direct") {
       await authorizeDm(actor, "perm.dm.message.view");
       return room;
     }
-    const { channel } = room;
-    if (!canViewChannel(channel, channel.joinedAt !== null))
-      throw new AppError("NOT_FOUND", NOT_FOUND_MESSAGE);
     await authorizeCase(actor, room, "perm.case.view");
     return room;
   }
@@ -851,7 +863,7 @@ export function createMessageService(
       });
     },
     async list(actor: MessageActor, roomId: string, query: MessageListQuery) {
-      await requireRoomVisible(roomId, actor);
+      await requireRoomVisible(roomId, actor, true);
       if ("after" in query)
         return repository.listAfter(
           roomId,

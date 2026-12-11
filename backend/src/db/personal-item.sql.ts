@@ -4,6 +4,7 @@ import {
   type PersonalTargetType,
 } from "../../../shared/personal-space-rules";
 import { caseRoomListable } from "./case-room.sql";
+import { channelDeletedForViewerSql } from "./channel-purge.sql";
 import {
   directRoomListable,
   roomArchivedForViewer,
@@ -59,7 +60,11 @@ export function personalTargetStatusSql(
   return sql`CASE
     WHEN NOT (${directRoomListable(room, perms.includeDirect)} AND ${casePermission}) THEN 'inaccessible'
     WHEN NOT ${roomViewableBy(room, viewer)} THEN
-      CASE WHEN ${roomArchivedForViewer(room, viewer)} THEN 'archived' ELSE 'inaccessible' END
+      CASE
+        WHEN ${channelDeletedForViewerSql(room, viewer)} THEN 'deleted'
+        WHEN ${roomArchivedForViewer(room, viewer)} THEN 'archived'
+        ELSE 'inaccessible'
+      END
     WHEN ${liveTargetSql(target)} THEN 'available'
     ELSE 'deleted' END`;
 }

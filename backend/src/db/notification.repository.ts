@@ -24,6 +24,7 @@ import {
 } from "../../../shared/notification-kinds";
 import { afterCursor, toPage, type CursorPayload } from "../lib/cursor";
 import { isUlid, newUlid } from "../lib/ulid";
+import { channelDeletedForViewerSql } from "./channel-purge.sql";
 import { withDatabase, type Database } from "./database";
 import {
   createRoleAssignmentRepository,
@@ -48,9 +49,11 @@ export type NotificationArchiveState = {
   reason: string | null;
   /** 部屋の内容を含まない、チャンネルについての種類の行だけ、そのチャンネルが今アーカイブ中か。ほかの種類は false */
   roomArchived: boolean;
+  /** 削除時の公開範囲・参加状況から、宛先本人に削除を知らせてよいか */
+  roomDeleted: boolean;
 };
 
-// roomArchived を計算する種類（部屋の内容を含まず、チャンネルを移動先にするもの）
+// roomArchived / roomDeleted を計算する種類（部屋の内容を含まず、チャンネルについて知らせるもの）
 const ROOM_ARCHIVED_KINDS = [
   "channel_request.approved",
   "channel.archived",
@@ -199,8 +202,7 @@ export function createNotificationRepository(
     },
 
     /**
-     * 本人宛ての通知のうち、渡した ID の行の reason・roomArchived を返す（#143）。ID は一覧（visibleToRecipient を通したもの）から渡す。
-     * ここでは本人宛ての条件だけを当てる：一覧の後に部屋が見えなくなっても、一覧で返した行の事実を欠かさないため。
+     * 本人宛ての通知について、理由と部屋の状態を返す。通知自体は残し、roomDeleted に削除を知らせてよい条件を当てる。
      * 理由はその通知が指すアーカイブの記録（target_id）から読むため、再アーカイブしても古い通知は古い理由のまま
      */
     async archiveStatesFor(
@@ -208,6 +210,10 @@ export function createNotificationRepository(
       notificationIds: readonly string[],
     ): Promise<Map<string, NotificationArchiveState>> {
       if (notificationIds.length === 0) return new Map();
+      const channelNotice = inArray(notifications.kind, [
+        ...ROOM_ARCHIVED_KINDS,
+      ]);
+      const roomId = sql`${notifications.roomId}`;
       const rows = await db
         .select({
           id: notifications.id,
@@ -220,10 +226,14 @@ export function createNotificationRepository(
               WHERE d.id = ${sql`${notifications.targetId}`} AND d.message_id = ${sql`${notifications.messageId}`})
             END`,
           // 外側の列は入れ子の SQL で渡す（直接書くと表名なしになり、内側の表の同名の列と解釈されうる）
-          roomArchived:
-            sql<boolean>`${inArray(notifications.kind, [...ROOM_ARCHIVED_KINDS])}
+          roomArchived: sql<boolean>`${channelNotice}
             AND EXISTS (SELECT 1 FROM channels c
-              WHERE c.room_id = ${sql`${notifications.roomId}`} AND c.deleted_at IS NOT NULL)`.mapWith(
+              WHERE c.room_id = ${roomId} AND c.deleted_at IS NOT NULL
+                AND NOT EXISTS (SELECT 1 FROM channel_purges p WHERE p.room_id = c.room_id))`.mapWith(
+            Boolean,
+          ),
+          roomDeleted:
+            sql<boolean>`${channelNotice} AND ${channelDeletedForViewerSql(roomId, recipientId)}`.mapWith(
               Boolean,
             ),
         })
@@ -235,12 +245,7 @@ export function createNotificationRepository(
             eq(notifications.userId, recipientId),
           ),
         );
-      return new Map(
-        rows.map((row) => [
-          row.id,
-          { reason: row.reason, roomArchived: row.roomArchived },
-        ]),
-      );
+      return new Map(rows.map(({ id, ...state }) => [id, state]));
     },
 
     /** 本人の未読数。UNREAD_COUNT_LIMIT で打ち切る */
