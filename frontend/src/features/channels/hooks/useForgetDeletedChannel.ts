@@ -1,78 +1,36 @@
 import { useQueryClient } from "@tanstack/react-query";
-import {
-  useCallback,
-  useLayoutEffect,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { useCallback, useLayoutEffect, useMemo, useState } from "react";
 import { isReadDenial } from "../../../lib/read-failure";
-import {
-  changeRequestKeys,
-  emergencyDeletionDetailKeys,
-  messageKeys,
-  type RoomMessage,
-  type ThreadRepliesData,
-} from "../../messages";
+import { forgetRoomMessages, useRoomReadDenial } from "../../messages";
+import { forgetThreadListRows } from "../../threads";
 import { channelKeys } from "../api/query-keys";
+import { isApiError } from "../describe-error";
 
 export function useForgetDeletedChannel(
   roomId: string,
   openParentId: string | null,
-): boolean {
+): "lost" | "deleted" | null {
   const client = useQueryClient();
-  const cache = client.getQueryCache();
-  const subscribe = useCallback(
-    (notify: () => void) =>
-      cache.subscribe((event) => {
-        if (
-          event.query ===
-            cache.find({ queryKey: channelKeys.detail(roomId), exact: true }) ||
-          event.query ===
-            cache.find({ queryKey: messageKeys.room(roomId), exact: true })
-        )
-          notify();
-      }),
-    [cache, roomId],
+  const detailKey = useMemo(() => channelKeys.detail(roomId), [roomId]);
+  const forgetSummaryRows = useCallback(
+    () => forgetThreadListRows(client, { roomId }),
+    [client, roomId],
   );
-  const readDenied = useSyncExternalStore(subscribe, () => {
-    const detail = client.getQueryState(channelKeys.detail(roomId));
-    // 初めて開いたときのエラーは、詳細を開けない理由としてその場に出す。
-    return (
-      detail?.data !== undefined &&
-      (isReadDenial(detail.error) ||
-        isReadDenial(client.getQueryState(messageKeys.room(roomId))?.error))
-    );
-  });
-  const [denied, setDenied] = useState(false);
+  const error = useRoomReadDenial(detailKey, roomId, forgetSummaryRows);
+  const [denied, setDenied] = useState<"lost" | "deleted" | null>(null);
   // 購読者の描画を待たずに中身を外す。キャッシュを取り除いた後も拒否は維持する。
-  if (readDenied && !denied) setDenied(true);
-  useLayoutEffect(() => {
-    if (!denied) return;
-    const roomKey = messageKeys.room(roomId);
-    const parentIds = new Set(
-      client.getQueryData<RoomMessage[]>(roomKey)?.map(({ id }) => id),
+  if (denied === null && isReadDenial(error))
+    setDenied(
+      isApiError(error) && error.code === "CHANNEL_DELETED"
+        ? "deleted"
+        : "lost",
     );
-    if (openParentId !== null) {
-      const thread = client.getQueryData<ThreadRepliesData>(
-        messageKeys.thread(openParentId),
-      );
-      if (thread === undefined || thread.parent.roomId === roomId)
-        parentIds.add(openParentId);
-    }
-    const keys = [
-      channelKeys.detail(roomId),
-      roomKey,
-      messageKeys.roomMentionCandidates(roomId),
-      changeRequestKeys.room(roomId),
-      changeRequestKeys.details(roomId),
-      emergencyDeletionDetailKeys.details(roomId),
-      ...[...parentIds].map(messageKeys.thread),
-    ];
-    for (const queryKey of keys) {
-      // 取得を中止してから破棄し、遅れて届いたデータを戻さない。
-      void client.cancelQueries({ queryKey });
-      client.removeQueries({ queryKey });
-    }
-  }, [client, denied, openParentId, roomId]);
+  useLayoutEffect(() => {
+    if (denied === null) return;
+    const filter = { queryKey: detailKey, exact: true };
+    void client.cancelQueries(filter);
+    client.removeQueries(filter);
+    forgetRoomMessages(client, roomId, openParentId);
+  }, [client, denied, detailKey, openParentId, roomId]);
   return denied;
 }

@@ -2,15 +2,21 @@
 // 1行は、その行のスレッド（S-07）を開くリンク。部屋・親の本文・最後の返信の日時・返信の件数・未読の印を出す。
 // 続きは「さらに表示」で取り足す。先頭から THREAD_LIST_MAX_PAGES ページまで読み込み、上限に達してなお続きがあるときは案内を出す。
 // 並びが変わって同じスレッドが複数のページに現れたら、親の ID で重複を除く（新しいページを優先）。
-import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router";
 import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
 import { useDisplayReadError } from "../../../lib/query-write-guard";
-import { isTransientReadFailure } from "../../../lib/read-failure";
-import { ATTACHMENT_ONLY_LABEL, formatMessageTime } from "../../messages";
+import {
+  isReadDenial,
+  isTransientReadFailure,
+} from "../../../lib/read-failure";
+import {
+  ATTACHMENT_ONLY_LABEL,
+  formatMessageTime,
+  useCachedListData,
+} from "../../messages";
 import { UnreadCountBadge } from "../../unread";
-import type { ThreadItem } from "../api/thread-api";
+import type { ThreadItem, ThreadPage } from "../api/thread-api";
 import { threadKeys } from "../api/query-keys";
 import { describeError } from "../describe-error";
 import {
@@ -42,8 +48,8 @@ function uniqueByParent(items: ThreadItem[]): ThreadItem[] {
 }
 
 export function ThreadList() {
-  const client = useQueryClient();
   const threads = useMyThreads();
+  const data = useCachedListData<ThreadPage>(threadKeys.list);
   const { searchFor } = useThreadParam();
   const error = useDisplayReadError(threadKeys.list, threads.error);
 
@@ -51,10 +57,9 @@ export function ThreadList() {
     return <p role="status">読み込み中です</p>;
   // 取得済みの一覧がないまま失敗したときは、0件と出さない
   if (
-    threads.data === undefined ||
-    (error !== null &&
-      (!threads.isFetchNextPageError ||
-        client.getQueryData(threadKeys.list) === undefined))
+    data === undefined ||
+    isReadDenial(error) ||
+    (error !== null && !threads.isFetchNextPageError)
   )
     return (
       <Alert tone="error" role="alert">
@@ -73,7 +78,7 @@ export function ThreadList() {
       </Alert>
     );
 
-  const pages = threads.data.pages;
+  const pages = data.pages;
   const items = uniqueByParent(pages.flatMap((page) => page.items));
   const lastPage = pages.at(-1);
   const hasMore = lastPage !== undefined && lastPage.nextCursor !== null;
