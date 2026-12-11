@@ -9,6 +9,7 @@ export type AppErrorCode =
   | "FORBIDDEN"
   | "FORBIDDEN_ORIGIN"
   | "NOT_FOUND"
+  | "CHANNEL_DELETED"
   | "CONFLICT"
   | "SESSION_USER_MISMATCH"
   | "RATE_LIMITED"
@@ -24,11 +25,14 @@ const STATUS: Record<AppErrorCode, 401 | 403 | 404 | 409 | 422 | 429 | 503> = {
   FORBIDDEN: 403,
   FORBIDDEN_ORIGIN: 403,
   NOT_FOUND: 404,
+  CHANNEL_DELETED: 404,
   CONFLICT: 409,
   SESSION_USER_MISMATCH: 409,
   RATE_LIMITED: 429,
   SERVICE_UNAVAILABLE: 503,
 };
+
+export const CHANNEL_DELETED_MESSAGE = "このチャンネルは削除されました";
 
 export class AppError extends Error {
   constructor(

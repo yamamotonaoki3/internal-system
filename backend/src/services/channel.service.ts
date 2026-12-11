@@ -22,7 +22,7 @@ import {
   withRoleAssignments,
   type RoleAssignmentRepository,
 } from "../db/role-assignment.repository";
-import { AppError } from "../lib/app-error";
+import { AppError, CHANNEL_DELETED_MESSAGE } from "../lib/app-error";
 import {
   MEMBERS_PREVIEW_LIMIT,
   canInviteToChannel,
@@ -211,10 +211,23 @@ export function createChannelService(
   }
 
   // 見えるチャンネルだけを返す。見えないものは、理由を区別せず 404 にする
-  async function requireVisible(roomId: string, actor: ChannelActor) {
+  async function requireVisible(
+    roomId: string,
+    actor: ChannelActor,
+    reportDeletion = false,
+  ) {
     const channel = await repository.findForViewer(roomId, actor.userId);
-    if (channel === null || !canViewChannel(channel, channel.joinedAt !== null))
+    if (
+      channel === null ||
+      !canViewChannel(channel, channel.joinedAt !== null)
+    ) {
+      if (
+        reportDeletion &&
+        (await repository.isDeletedForViewer(roomId, actor.userId))
+      )
+        throw new AppError("CHANNEL_DELETED", CHANNEL_DELETED_MESSAGE);
       throw new AppError("NOT_FOUND", NOT_FOUND_MESSAGE);
+    }
     return channel;
   }
 
@@ -269,7 +282,7 @@ export function createChannelService(
       return repository.list(actor.userId, options);
     },
     async get(actor: ChannelActor, roomId: string): Promise<ChannelDetail> {
-      const channel = await requireVisible(roomId, actor);
+      const channel = await requireVisible(roomId, actor, true);
       // 案件専用チャンネルは非公開なので、ここまで来るのは参加者だけ（非参加者は 404 で、案件の存在を明かさない）
       const { caseId } = channel;
       if (caseId !== null) await authorizeCompany(actor, "perm.case.view");

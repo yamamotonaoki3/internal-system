@@ -30,7 +30,11 @@ import {
   type ChannelRestoreInput,
   type ChannelUpdateInput,
 } from "./channel-manage.sql";
-import { channelPurgingSql } from "./channel-purge.sql";
+import { z } from "zod";
+import {
+  channelDeletedForViewerSql,
+  channelPurgingSql,
+} from "./channel-purge.sql";
 import { withDatabase, type Database } from "./database";
 
 export type ChannelListOptions = {
@@ -181,6 +185,17 @@ function cursorFor(row: { roomId: string; nameNormalized: string }) {
 
 export function createChannelRepository(db: Database) {
   return {
+    async isDeletedForViewer(
+      roomId: string,
+      viewerId: string,
+    ): Promise<boolean> {
+      const condition = channelDeletedForViewerSql(sql`${roomId}`, viewerId);
+      const row = await db.get(sql`SELECT ${condition} AS deleted`);
+      return (
+        z.object({ deleted: z.union([z.literal(0), z.literal(1)]) }).parse(row)
+          .deleted === 1
+      );
+    },
     async departmentExists(id: string): Promise<boolean> {
       const rows = await db
         .select({ id: departments.id })

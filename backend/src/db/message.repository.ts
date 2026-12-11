@@ -203,6 +203,7 @@ export function createMessageRepository(db: Database) {
   return {
     // 見てよいかの判定は Service が行う（チャンネルの Repository の読み取りを使う）。中身を読む関数は、同じ規則（roomViewableBy）を SQL にも入れる
     findRoomForViewer: channels.findForViewer,
+    isDeletedForViewer: channels.isDeletedForViewer,
     /** 名簿を読む SQL に、閲覧者（visibleTo）がこの部屋をいま見てよい条件を入れる（資格の確認の後に無効化が確定しても、名簿を返さない） */
     async listMentionCandidates(
       options: Omit<

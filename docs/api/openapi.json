@@ -16,7 +16,7 @@
       "get": {
         "operationId": "listPersonalItems",
         "summary": "フォルダ内の自分の登録を取得する",
-        "description": "本人の登録を登録 ID の降順で取得する。カーソルは同じフォルダでのみ使える。閲覧資格を先に判定し、資格があるときにだけ元の削除を知らせる。アーカイブで開けない場合は archived を返す。",
+        "description": "本人の登録を登録 ID の降順で取得する。カーソルは同じフォルダでのみ使える。閲覧資格を先に判定し、資格があるときにだけ元の削除を知らせる。チャンネルの物理削除を確定すると、公開では有効な社員、非公開では確定時の参加者の登録（チャンネル・メッセージ・添付）に deleted を返す。アーカイブで開けない場合は archived を返す。",
         "parameters": [
           {
             "name": "folder",
@@ -2946,7 +2946,7 @@
       "get": {
         "operationId": "getChannel",
         "summary": "チャンネルを1件取得する",
-        "description": "ログイン済みの有効な社員。公開チャンネルは参加していなくても読める。参加者の数と先頭の参加者（members・memberCount）は、参加している社員にだけ返す。参加していない非公開・アーカイブ済み・存在しないチャンネルは、区別せず 404（存在を開示しない）。メッセージは含めない。",
+        "description": "ログイン済みの有効な社員。公開チャンネルは参加していなくても読める。参加者の数と先頭の参加者（members・memberCount）は、参加している社員にだけ返す。物理削除が確定した場合は、公開なら有効な社員、非公開なら確定時の参加者に 404 CHANNEL_DELETED を返す。アーカイブで見えない・閲覧資格がない・存在しないときは同じ 404 NOT_FOUND。メッセージは含めない。",
         "parameters": [
           {
             "name": "channelId",
@@ -2973,7 +2973,7 @@
             "$ref": "#/components/responses/Unauthenticated"
           },
           "404": {
-            "description": "見えないチャンネル（非公開で未参加・アーカイブ済み・存在しない）",
+            "description": "物理削除の確定を伝えてよい相手には CHANNEL_DELETED「このチャンネルは削除されました」。見えない・存在しないチャンネルには NOT_FOUND「チャンネルが見つかりません」。",
             "content": {
               "application/json": {
                 "schema": {
@@ -3746,7 +3746,7 @@
       "get": {
         "operationId": "listMessages",
         "summary": "チャンネルのメッセージを取得する",
-        "description": "ログイン済みの有効な社員。公開チャンネルは参加していなくても読める。参加していない非公開・アーカイブ済み・存在しない部屋（DMの部屋を含む）は、区別せず 404。after なしは新しい順（nextCursor で古い側へ）。after ありは、そのIDより後を ID 昇順で返す（after は含まない。hasMore が真なら続きがある）。after と cursor は同時に指定できない。DM の部屋は、当事者だけが読める（perm.dm.message.view。当事者でなければ 404、権限がなければ 403）。相手が無効になっていても、履歴は読める（200）。",
+        "description": "ログイン済みの有効な社員。公開チャンネルは参加していなくても読める。チャンネルの物理削除が確定した場合は、公開なら有効な社員、非公開なら確定時の参加者に 404 CHANNEL_DELETED を返す。アーカイブで見えない・閲覧資格がない・存在しない部屋には同じ 404 NOT_FOUND。after なしは新しい順（nextCursor で古い側へ）。after ありは、そのIDより後を ID 昇順で返す（after は含まない。hasMore が真なら続きがある）。after と cursor は同時に指定できない。DM の部屋は、当事者だけが読める（perm.dm.message.view。当事者でなければ 404、権限がなければ 403）。相手が無効になっていても、履歴は読める（200）。",
         "parameters": [
           {
             "name": "roomId",
@@ -3819,7 +3819,7 @@
             }
           },
           "404": {
-            "description": "見えない部屋（非公開で未参加・アーカイブ済み・存在しない・当事者でない DM）",
+            "description": "物理削除の確定を伝えてよい相手には CHANNEL_DELETED「このチャンネルは削除されました」。見えない・存在しない部屋には NOT_FOUND「チャンネルが見つかりません」。",
             "content": {
               "application/json": {
                 "schema": {
@@ -4799,7 +4799,7 @@
         ],
         "responses": {
           "200": {
-            "description": "既読にした。その通知の最新の項目（一覧と同じ形。押した時点の roomArchived・reason を含む）（Cache-Control: no-store）",
+            "description": "既読にした。その通知の最新の項目（一覧と同じ形。押した時点の roomArchived・roomDeleted・reason を含む）（Cache-Control: no-store）",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -12781,7 +12781,8 @@
           "createdAt",
           "readAt",
           "reason",
-          "roomArchived"
+          "roomArchived",
+          "roomDeleted"
         ],
         "additionalProperties": false,
         "properties": {
@@ -12834,7 +12835,11 @@
           },
           "roomArchived": {
             "type": "boolean",
-            "description": "channel_request.approved・channel.archived・channel.restored の行だけ、そのチャンネルが今アーカイブ中か。ほかの種類は false"
+            "description": "channel_request.approved・channel.archived・channel.restored の行だけ、そのチャンネルが今アーカイブ中か。物理削除の確定後とほかの種類は false"
+          },
+          "roomDeleted": {
+            "type": "boolean",
+            "description": "channel_request.approved・channel.archived・channel.restored の本人宛ての行で、物理削除が確定し、削除を宛先に伝えてよい場合だけ true。公開は有効な社員、非公開は確定時の有効な参加者"
           }
         }
       },

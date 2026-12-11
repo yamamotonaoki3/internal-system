@@ -19,6 +19,14 @@ export function isApiError(error: unknown): error is ApiError {
   );
 }
 
+export function isChannelDeletedError(error: unknown): boolean {
+  return (
+    isApiError(error) &&
+    error.status === 404 &&
+    error.code === "CHANNEL_DELETED"
+  );
+}
+
 export function describeError(error: unknown): string {
   if (error instanceof NotSentError) return error.message;
   return isApiError(error)

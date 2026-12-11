@@ -4,7 +4,7 @@
 // /channels/<部屋> を作るどの入口からでも案件の画面で開くため。案件の ID は応答の値で受け取り、features/cases を参照しない。
 import { useIsMutating } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { Navigate, useLocation, useNavigate } from "react-router";
+import { Link, Navigate, useLocation, useNavigate } from "react-router";
 import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
 import { useSession, useSignedInUserId } from "../../auth";
@@ -58,7 +58,8 @@ export function ChannelDetailView({ channelId }: { channelId: string }) {
 function ChannelDetailAccess({ channelId }: { channelId: string }) {
   const active = useRef(true);
   const { parentMessageId } = useThreadParam();
-  const denied = useForgetDeletedChannel(channelId, parentMessageId);
+  const loss = useForgetDeletedChannel(channelId, parentMessageId);
+  const denied = loss === "denied";
   const navigate = useNavigate();
   const archiving =
     useIsMutating({
@@ -84,6 +85,22 @@ function ChannelDetailAccess({ channelId }: { channelId: string }) {
       });
   }, [denied, archiving, navigate]);
   if (denied) return archiving ? null : <p>このチャンネルは表示できません</p>;
+  if (loss !== null)
+    return (
+      <div>
+        <Alert tone="warning" role="alert">
+          {loss === "deleted-while-open"
+            ? "このチャンネルは削除されました"
+            : "このチャンネルは削除済みです"}
+        </Alert>
+        <Link
+          className="inline-flex min-h-11 items-center text-primary underline md:min-h-10"
+          to="/channels"
+        >
+          チャンネル一覧へ戻る
+        </Link>
+      </div>
+    );
   return <ChannelDetailQueries channelId={channelId} onArchived={onArchived} />;
 }
 

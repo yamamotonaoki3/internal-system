@@ -1,4 +1,4 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueryClient, type QueryFilters } from "@tanstack/react-query";
 import {
   useCallback,
   useLayoutEffect,
@@ -9,16 +9,37 @@ import { isReadDenial } from "../../../lib/read-failure";
 import {
   changeRequestKeys,
   emergencyDeletionDetailKeys,
+  isChannelDeletedError,
   messageKeys,
   type RoomMessage,
   type ThreadRepliesData,
 } from "../../messages";
+import { notificationKeys } from "../../notifications";
+import { personalSpaceKeys } from "../../personal-space";
+import { searchKeys } from "../../search/keys";
+import { threadKeys } from "../../threads";
+import { unreadKeys } from "../../unread";
 import { channelKeys } from "../api/query-keys";
+
+type ChannelAccessLoss = "denied" | "deleted-on-open" | "deleted-while-open";
+
+const relatedLists: readonly QueryFilters[] = [
+  { queryKey: unreadKeys.all },
+  { queryKey: threadKeys.all },
+  { queryKey: notificationKeys.all },
+  { queryKey: personalSpaceKeys.all },
+  { queryKey: searchKeys.all },
+  {
+    queryKey: channelKeys.all,
+    predicate: ({ queryKey }: { queryKey: readonly unknown[] }) =>
+      queryKey[1] !== channelKeys.detail("")[1],
+  },
+];
 
 export function useForgetDeletedChannel(
   roomId: string,
   openParentId: string | null,
-): boolean {
+): ChannelAccessLoss | null {
   const client = useQueryClient();
   const cache = client.getQueryCache();
   const subscribe = useCallback(
@@ -34,20 +55,32 @@ export function useForgetDeletedChannel(
       }),
     [cache, roomId],
   );
-  const readDenied = useSyncExternalStore(subscribe, () => {
-    const detail = client.getQueryState(channelKeys.detail(roomId));
-    // 初めて開いたときのエラーは、詳細を開けない理由としてその場に出す。
-    return (
-      detail?.data !== undefined &&
-      (isReadDenial(detail.error) ||
-        isReadDenial(client.getQueryState(messageKeys.room(roomId))?.error))
-    );
-  });
-  const [denied, setDenied] = useState(false);
+  const readLoss = useSyncExternalStore<ChannelAccessLoss | null>(
+    subscribe,
+    () => {
+      const detail = client.getQueryState(channelKeys.detail(roomId));
+      const messagesError = client.getQueryState(
+        messageKeys.room(roomId),
+      )?.error;
+      if (
+        isChannelDeletedError(detail?.error) ||
+        isChannelDeletedError(messagesError)
+      )
+        return detail?.data === undefined
+          ? "deleted-on-open"
+          : "deleted-while-open";
+      // 初めて開いたときのエラーは、詳細を開けない理由としてその場に出す。
+      return detail?.data !== undefined &&
+        (isReadDenial(detail.error) || isReadDenial(messagesError))
+        ? "denied"
+        : null;
+    },
+  );
+  const [loss, setLoss] = useState<ChannelAccessLoss | null>(null);
   // 購読者の描画を待たずに中身を外す。キャッシュを取り除いた後も拒否は維持する。
-  if (readDenied && !denied) setDenied(true);
+  if (readLoss !== null && loss === null) setLoss(readLoss);
   useLayoutEffect(() => {
-    if (!denied) return;
+    if (loss === null) return;
     const roomKey = messageKeys.room(roomId);
     const parentIds = new Set(
       client.getQueryData<RoomMessage[]>(roomKey)?.map(({ id }) => id),
@@ -73,6 +106,12 @@ export function useForgetDeletedChannel(
       void client.cancelQueries({ queryKey });
       client.removeQueries({ queryKey });
     }
-  }, [client, denied, openParentId, roomId]);
-  return denied;
+    if (loss !== "denied") {
+      for (const filters of relatedLists) {
+        client.removeQueries({ ...filters, type: "inactive" });
+        void client.invalidateQueries({ ...filters, type: "active" });
+      }
+    }
+  }, [client, loss, openParentId, roomId]);
+  return loss;
 }
