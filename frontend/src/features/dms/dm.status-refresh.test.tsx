@@ -8,13 +8,14 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { dmDetail } from "../../test/dm-handlers";
 import { message, respondMessages } from "../../test/message-handlers";
 import { deferred } from "../../test/search-handlers";
 import { server } from "../../test/server";
-import { DmView } from "./components/DmView";
+import { DmAccessLostNotice, DmView } from "./components/DmView";
+import { CurrentUrl } from "../../test/thread-harness";
 
 const NOTICE = "最新の状態を取得できませんでした。自動で取り直します";
 
@@ -63,7 +64,14 @@ function showDm(initialStatus = 200) {
   render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[`/dms/${detail.roomId}`]}>
-        <DmView roomId={detail.roomId} />
+        <Routes>
+          <Route
+            path="/dms/:roomId"
+            element={<DmView roomId={detail.roomId} />}
+          />
+          <Route path="/dms" element={<DmAccessLostNotice />} />
+        </Routes>
+        <CurrentUrl />
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -77,7 +85,7 @@ const AWAY = {
   message: null,
 } as const;
 
-it("#440 AC-1 T-5 DM 詳細は 30 秒で取り直し、404 で止まる。メッセージの 2 秒間隔は独立している", async () => {
+it("#505 C-240-5・#440 AC-1 T-5 DM 詳細は30秒で取り直し、404で閲覧中のDMから一覧へ移る", async () => {
   const { detail, state, messages } = showDm();
   await screen.findByText("在席");
   await screen.findByText("テスト用の投稿");
@@ -93,8 +101,18 @@ it("#440 AC-1 T-5 DM 詳細は 30 秒で取り直し、404 で止まる。メッ
   expect(screen.getByText(/戻り予定/)).toBeDefined();
 
   state.status = 404;
+  server.use(
+    http.get("/api/dms", () =>
+      HttpResponse.json({ items: [], nextCursor: null }),
+    ),
+  );
   await advance(30_000);
-  expect(await screen.findByText("この DM は見つかりません")).toBeDefined();
+  expect(
+    await screen.findByText(
+      "この DM を表示できなくなったため、DM の一覧に移りました",
+    ),
+  ).toBeDefined();
+  expect(screen.getByTestId("url").textContent).toBe("/dms");
   expect(screen.queryByRole("textbox", { name: "メッセージ" })).toBeNull();
   expect(state.requests).toBe(3);
   await advance(90_000);

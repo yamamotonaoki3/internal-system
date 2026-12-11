@@ -18,6 +18,8 @@ const OTHER_ROOM = "01JTESTROOM00000000000R497";
 const NAME = "[UNIT_TEST]#498 閲覧中のチャンネル";
 const DESCRIPTION = "[UNIT_TEST]#498 閲覧中の説明";
 const MEMBER = "testuser_498_detail_member";
+const ACCESS_LOST_NOTICE =
+  "このチャンネルを表示できなくなったため、チャンネルの一覧に移りました";
 const PARENT = message(1, {
   roomId: ROOM,
   body: "[UNIT_TEST]#498 閲覧中の投稿",
@@ -157,9 +159,7 @@ it.each([
         await client.refetchQueries({ queryKey, exact: true });
       });
       expect(commits[0]).toEqual({ content: false, cached: false });
-      expect(
-        await screen.findByText("チャンネルが見つかりません"),
-      ).toBeTruthy();
+      expect(await screen.findByText(ACCESS_LOST_NOTICE)).toBeTruthy();
     } finally {
       unmount();
       client.clear();
@@ -226,7 +226,7 @@ it("#498 2-6 AC-7（再レビュー5）: アーカイブの再認証中の閲覧
         exact: true,
       });
     });
-    expect(await screen.findByText("チャンネルが見つかりません")).toBeTruthy();
+    expect(await screen.findByText(ACCESS_LOST_NOTICE)).toBeTruthy();
     expect(screen.queryByRole("dialog", { name: "再認証" })).toBeNull();
     expect(screen.getByTestId("url").textContent).toBe("/channels");
     expect(post).not.toHaveBeenCalled();
@@ -337,9 +337,11 @@ it.each([403, 404])(
           exact: true,
         });
       });
-      expect((await screen.findByRole("alert")).textContent).toBe(
-        "チャンネルが見つかりません",
-      );
+      expect(
+        (await screen.findByText(ACCESS_LOST_NOTICE)).closest(
+          '[role="status"]',
+        ),
+      ).not.toBeNull();
       expect(screen.getByTestId("url").textContent).toBe("/channels");
       expect(screen.queryByText(NAME)).toBeNull();
       expect(screen.queryByText(DESCRIPTION)).toBeNull();
@@ -490,6 +492,7 @@ it.each(["一覧で完了を知らせる", "別の画面に移った利用者を
           1,
         );
       }
+      expect(screen.queryByText(ACCESS_LOST_NOTICE)).toBeNull();
       expect(screen.queryByText("チャンネルが見つかりません")).toBeNull();
     } finally {
       refresh.release();
@@ -561,19 +564,28 @@ it.each([403, 404, 500])(
           exact: true,
         });
       });
-      const alert = await screen.findByRole("alert");
       if (status === 500) {
-        expect(alert.textContent).toBe("詳細を取得できません");
+        const alert = await screen.findByRole("alert");
+        expect(alert.textContent).toBe(
+          "チャンネルの情報を読み込めませんでした。詳細を取得できませんもう一度読み込む",
+        );
+        // 詳細は本文を含まない普通の情報なので、一時的な失敗では中身を残す（#505 C-240-2）
+        expect(screen.getByText(NAME)).toBeTruthy();
+        expect(screen.getByText(PARENT.body)).toBeTruthy();
         expect(screen.getByTestId("url").textContent).toBe(`/channels/${ROOM}`);
         expect(client.getQueryData(channelKeys.detail(ROOM))).toMatchObject({
           name: NAME,
         });
       } else {
-        expect(alert.textContent).toBe("チャンネルが見つかりません");
+        expect(
+          (await screen.findByText(ACCESS_LOST_NOTICE)).closest(
+            '[role="status"]',
+          ),
+        ).not.toBeNull();
         expect(screen.getByTestId("url").textContent).toBe("/channels");
         expect(client.getQueryState(channelKeys.detail(ROOM))).toBeUndefined();
+        expect(screen.queryByText(NAME)).toBeNull();
       }
-      expect(screen.queryByText(NAME)).toBeNull();
     } finally {
       unmount();
       client.clear();
