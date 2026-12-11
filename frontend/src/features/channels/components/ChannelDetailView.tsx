@@ -139,7 +139,9 @@ function ChannelDetailQueries({
     </Alert>
   ) : null;
 
-  if (channel.isPending) return <p role="status">読み込み中です</p>;
+  // 前に開いたときの詳細は、削除や権限の喪失の後も残る。この画面で応答が返るまでは、名前・説明を描画しない。
+  if (channel.isPending || !channel.isFetchedAfterMount)
+    return <p role="status">読み込み中です</p>;
   if (data === undefined || (channel.isError && !refreshFailed)) {
     // 非公開で未参加・アーカイブ済み・存在しないものは、区別せず 404 になる
     if (isApiError(channel.error) && channel.error.status === 404)
