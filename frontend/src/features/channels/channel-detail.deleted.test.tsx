@@ -226,6 +226,50 @@ it("#498 2-6 AC-7（AC-5）: 前に開いた詳細が残っていても、削除
   }
 });
 
+it("#498 2-6 AC-7（AC-5）: 前に開いた詳細が残っていても、この画面で応答が返るまで名前と説明を描画しない", async () => {
+  respondSelf();
+  const detailResponse = deferred<Response>();
+  server.use(
+    http.get(`/api/channels/${ROOM}`, () => detailResponse.promise),
+    http.get(`/api/rooms/${ROOM}/messages`, () =>
+      HttpResponse.json({ items: [], nextCursor: null }),
+    ),
+  );
+  const client = newClient();
+  client.setQueryData(channelKeys.detail(ROOM), DETAIL);
+  // 後で消える描画も見逃さないように、描画のたびに確かめる。
+  const rendered: string[] = [];
+  const { unmount } = renderInApp(
+    <Profiler
+      id="detail"
+      onRender={() => rendered.push(document.body.textContent ?? "")}
+    >
+      <ChannelDetailView channelId={ROOM} />
+    </Profiler>,
+    { path: `/channels/${ROOM}`, client },
+  );
+  try {
+    expect(screen.getByText("読み込み中です")).toBeTruthy();
+    detailResponse.release(
+      HttpResponse.json(
+        { code: "CHANNEL_DELETED", message: "このチャンネルは削除されました" },
+        { status: 404 },
+      ),
+    );
+    expect(
+      await screen.findByText("このチャンネルは削除済みです"),
+    ).toBeTruthy();
+    expect(rendered.length).toBeGreaterThan(0);
+    for (const text of rendered) {
+      expect(text).not.toContain(NAME);
+      expect(text).not.toContain(DESCRIPTION);
+    }
+  } finally {
+    unmount();
+    client.clear();
+  }
+});
+
 it.each(["一覧の定期取得", "詳細の取り直し"] as const)(
   "#498 2-6 AC-7（AC-4）: %s で削除を知ると中身を取り除き、遅れてきたスレッドを捨てる",
   async (source) => {
