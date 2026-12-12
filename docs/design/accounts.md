@@ -66,7 +66,7 @@
 3. 本名の暗号化鍵（`PII_ENCRYPTION_KEY`）が未設定なら503
 4. `findActiveDepartment`で有効な所属部署を確かめる。無ければ422（`fields`は`departmentId`）
 5. 利用者IDを`newUlid`で先に作り、`generateInitialPassword`で初期パスワードを作る。`hashPassword`でハッシュ、`encryptLegalName`で本名を暗号化する
-6. `createAccount`が、利用者の追加・全社連絡と所属部署の専用チャンネルへの参加・監査ログ（`account.create`）を1つの`db.batch`で確定する。片方が失敗したらどちらも残らない
+6. `createAccount` は、所属部署の有効性を確かめながら利用者を追加する。全社連絡と所属部署の専用チャンネルへの参加、監査 `account.create` と同じ `db.batch` で確定する。途中で失敗したときは、利用者・参加・監査のいずれの行も残らない。
 7. 全社連絡がなければ503（上の節）。社員ID・メールの一意制約違反は`AccountConflictError`となり、Serviceが409`CONFLICT`にする。`fields` に理由に応じた `loginId` または `email` を1つ返す。応答に重複した値を含めない。両方が重なる場合は1つずつ案内される（#464、C-232）
 8. 201で、利用者の概要と`initialPassword`を返す
 
@@ -113,7 +113,9 @@
 
 ## 全社連絡と部署の専用チャンネルへの参加（Issue #200）
 
-`createAccount`の`db.batch`は、利用者の挿入の直後に全社連絡の存在確認の文を置き、続けて、全社連絡と所属部署の専用チャンネル2つ（`department`・`announcement`）への参加を入れ、最後に監査ログを書く。詳細は [channels.md](channels.md)。
+`createAccount` の `db.batch` は、最初の利用者の挿入で所属部署の存在と有効性を確認する。その後、全社連絡の存在確認、全社連絡と所属部署の専用チャンネル2つ（`department`・`announcement`）への参加、発行監査を順に記録する。 [チャンネルの設計](channels.md)
+
+- 所属部署が存在しない場合と無効になった場合は、`AccountDepartmentUnavailableError` とし、Service が `departmentId` の `422 VALIDATION_ERROR` を返す。先に発行が確定すると所属者が増え、部署の無効化が `409 CONFLICT` で拒否される。
 
 - 全社連絡がない（またはアーカイブ済み）ときは、NOT NULL違反でbatch全体が失敗する。Repositoryが`CompanyGeneralChannelMissingError`にし、Serviceが`503 SERVICE_UNAVAILABLE`（「初期チャンネルが準備されていないため、アカウントを発行できません。システム管理者へ連絡してください。」）にして`logger.error`に記録する。利用者・参加・監査の行は残らない
 - 所属部署に専用チャンネルがない場合（0009で名前が衝突して補われなかった部署など）は、全社連絡だけに参加して発行を成功させる。他部署のチャンネルには入らない
