@@ -1,10 +1,18 @@
-import { DepartmentsManager } from "../features/departments/DepartmentsManager";
+import {
+  DepartmentManagement,
+  DepartmentManagementGuard,
+} from "../features/departments/DepartmentsManager";
+import { NotFoundPage } from "./NotFoundPage";
 
 export function DepartmentsPage() {
   return (
-    <section className="mx-auto max-w-5xl">
-      <h1 className="mb-4 text-2xl font-bold">部署管理</h1>
-      <DepartmentsManager />
-    </section>
+    <DepartmentManagementGuard fallback={<NotFoundPage />}>
+      {(access) => (
+        <section className="mx-auto max-w-5xl">
+          <h1 className="mb-4 text-2xl font-bold">部署管理</h1>
+          <DepartmentManagement {...access} />
+        </section>
+      )}
+    </DepartmentManagementGuard>
   );
 }

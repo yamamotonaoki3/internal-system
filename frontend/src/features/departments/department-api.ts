@@ -141,8 +141,9 @@ export async function fetchOwnerCandidates(
 
 export async function createDepartment(
   input: { name: string; description: string } & Partial<OwnerAssignment>,
+  signal?: AbortSignal,
 ) {
-  const response = await apiClient.post("/departments", input);
+  const response = await apiClient.post("/departments", input, { signal });
   return createdSchema.parse(response.data);
 }
 

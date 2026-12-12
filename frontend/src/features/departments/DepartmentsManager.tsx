@@ -6,6 +6,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type ReactNode,
 } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { Alert } from "../../components/Alert";
@@ -23,7 +24,10 @@ import { DepartmentDeactivateDialog } from "./DepartmentDeactivateDialog";
 import { DepartmentRenameForm } from "./DepartmentRenameForm";
 import { OwnerChangeDialog } from "./OwnerChangeDialog";
 import { departmentKeys } from "./query-keys";
-import { useDepartmentMutations } from "./useDepartmentMutations";
+import {
+  discardDepartmentMutations,
+  useDepartmentMutations,
+} from "./useDepartmentMutations";
 import { isDepartmentAccessDenied } from "./write-errors";
 
 export const DEPARTMENT_ACCESS_LOST_STATE = {
@@ -79,12 +83,30 @@ function isDepartmentCreatedState(
 }
 
 export function DepartmentsManager() {
-  const userId = useSignedInUserId();
-  if (userId === undefined) return null;
-  return <DepartmentManagementGate key={userId} userId={userId} />;
+  return (
+    <DepartmentManagementGuard>
+      {(access) => <DepartmentManagement {...access} />}
+    </DepartmentManagementGuard>
+  );
 }
 
-function DepartmentManagementGate({ userId }: { userId: string }) {
+type DepartmentManagementAccess = { userId: string; onForbidden: () => void };
+type ManagementGuardProps = {
+  children: (access: DepartmentManagementAccess) => ReactNode;
+  fallback?: ReactNode;
+};
+
+export function DepartmentManagementGuard(props: ManagementGuardProps) {
+  const userId = useSignedInUserId();
+  if (userId === undefined) return null;
+  return <DepartmentManagementGate key={userId} userId={userId} {...props} />;
+}
+
+function DepartmentManagementGate({
+  userId,
+  children,
+  fallback = null,
+}: ManagementGuardProps & { userId: string }) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const session = useSession();
@@ -124,6 +146,7 @@ function DepartmentManagementGate({ userId }: { userId: string }) {
     queryClient.setQueryData(key, false);
     const filters = { queryKey: departmentKeys.management(userId) };
     void queryClient.cancelQueries(filters);
+    discardDepartmentMutations(queryClient, userId);
     setLeaving(true);
   }, [queryClient, userId]);
 
@@ -136,8 +159,33 @@ function DepartmentManagementGate({ userId }: { userId: string }) {
     void verifyAccess();
   }, [leaving, navigate, queryClient, userId, verifyAccess]);
 
+  const currentSession = session.data;
+  const allowed =
+    currentSession !== undefined &&
+    currentSession.user.id === userId &&
+    currentSession.permissions?.includes("perm.workspace.create") === true;
+  const blocked = access.data === false || access.isError;
+  useLayoutEffect(() => {
+    if (!allowed || blocked || leaving) return;
+    const cache = queryClient.getQueryCache();
+    const sessionQuery = cache.find({
+      queryKey: authKeys.session,
+      exact: true,
+    });
+    return cache.subscribe((event) => {
+      if (event.type !== "updated" || event.query !== sessionQuery) return;
+      const latest = queryClient.getQueryData<SessionInfo>(authKeys.session);
+      if (
+        latest !== undefined &&
+        latest.user.id === userId &&
+        !latest.permissions?.includes("perm.workspace.create")
+      )
+        loseDepartmentAccess();
+    });
+  }, [allowed, blocked, leaving, loseDepartmentAccess, queryClient, userId]);
+
   if (leaving) return null;
-  if (access.data === false || access.isError) {
+  if (blocked) {
     return access.isFetching ? (
       <p role="status">部署を管理する権限を確認しています</p>
     ) : (
@@ -146,20 +194,14 @@ function DepartmentManagementGate({ userId }: { userId: string }) {
       </Button>
     );
   }
-  if (session.data?.permissions?.includes("perm.workspace.create") !== true)
-    return null;
-  return (
-    <DepartmentManagement userId={userId} onForbidden={loseDepartmentAccess} />
-  );
+  if (!allowed) return fallback;
+  return children({ userId, onForbidden: loseDepartmentAccess });
 }
 
-function DepartmentManagement({
+export function DepartmentManagement({
   userId,
   onForbidden,
-}: {
-  userId: string;
-  onForbidden: () => void;
-}) {
+}: DepartmentManagementAccess) {
   const { pathname, search, hash, state } = useLocation();
   const navigate = useNavigate();
   const [cursor, setCursor] = useState<string>();
@@ -200,7 +242,12 @@ function DepartmentManagement({
     const operation = new AbortController();
     pendingRename.current = operation;
     try {
-      await rename.mutateAsync({ department, name, signal: operation.signal });
+      await rename.mutateAsync({
+        id: department.id,
+        version: department.version,
+        name,
+        signal: operation.signal,
+      });
       if (operation.signal.aborted) return;
       setRenaming(null);
       setNotice("部署名を変更しました");

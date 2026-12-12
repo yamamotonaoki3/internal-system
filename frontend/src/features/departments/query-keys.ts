@@ -12,4 +12,5 @@ export const departmentKeys = {
     [...departmentKeys.management(userId), "owner-candidates"] as const,
   managementAccess: (userId: string) =>
     ["departments", "management-access", userId] as const,
+  write: (userId: string | undefined) => ["department-write", userId] as const,
 };

@@ -1,4 +1,9 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  useMutation,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query";
+import { useSignedInUserId } from "../auth";
 import { useReauth } from "../auth/hooks/useReauth";
 import { channelKeys } from "../channels";
 import { channelFolderKeys } from "../channel-folders/keys";
@@ -46,6 +51,7 @@ async function sendWithReauth<T>(
 /** 部署の作成・改名・オーナー交代。成功したら、一覧とオーナー候補を取り直す（再読込なしで画面に反映する） */
 export function useDepartmentMutations() {
   const queryClient = useQueryClient();
+  const mutationKey = departmentKeys.write(useSignedInUserId());
   const { withReauth } = useReauth();
   const onSuccess = () =>
     Promise.all(
@@ -62,18 +68,30 @@ export function useDepartmentMutations() {
   };
   return {
     create: useMutation({
-      mutationFn: (input: {
+      mutationKey,
+      mutationFn: ({
+        signal,
+        ...input
+      }: {
         name: string;
         description: string;
         ownerUserId?: string;
         previousDepartmentSuccessorUserId?: string;
+        signal?: AbortSignal;
       }) =>
-        sendWithReauth(withReauth, "部署の作成", () => createDepartment(input)),
+        sendWithReauth(
+          withReauth,
+          "部署の作成",
+          () => createDepartment(input, signal),
+          signal,
+        ),
       onSuccess: onSuccessWithChannels,
     }),
     rename: useMutation({
+      mutationKey,
       mutationFn: (input: {
-        department: Department;
+        id: string;
+        version: number;
         name: string;
         signal?: AbortSignal;
       }) =>
@@ -82,10 +100,10 @@ export function useDepartmentMutations() {
           "部署名の変更",
           () =>
             renameDepartment(
-              input.department.id,
+              input.id,
               {
                 name: input.name,
-                version: input.department.version,
+                version: input.version,
               },
               input.signal,
             ),
@@ -94,6 +112,7 @@ export function useDepartmentMutations() {
       onSuccess: onSuccessWithChannels,
     }),
     changeOwner: useMutation({
+      mutationKey,
       mutationFn: (input: {
         department: Pick<Department, "id" | "version">;
         assignment: OwnerAssignment;
@@ -128,6 +147,7 @@ export function useDepartmentMutations() {
       onSuccess: onSuccessWithChannels,
     }),
     deactivate: useMutation({
+      mutationKey,
       mutationFn: ({
         id,
         version,
@@ -162,4 +182,33 @@ export function useDepartmentMutations() {
       },
     }),
   };
+}
+
+export function discardDepartmentMutations(
+  queryClient: QueryClient,
+  userId: string,
+) {
+  const cache = queryClient.getMutationCache();
+  const mutations = cache.findAll({
+    mutationKey: departmentKeys.write(userId),
+    exact: true,
+  });
+  const pending = new Set(
+    mutations.filter((mutation) => mutation.state.status === "pending"),
+  );
+  for (const mutation of mutations) {
+    if (!pending.has(mutation)) cache.remove(mutation);
+  }
+  if (pending.size === 0) return;
+
+  // 送信中の操作は、成功・失敗に伴う処理が終わってからキャッシュを片付ける。
+  const stop = cache.subscribe((event) => {
+    if (event.type !== "updated" && event.type !== "removed") return;
+    if (!pending.has(event.mutation)) return;
+    if (event.type === "updated" && event.mutation.state.status === "pending")
+      return;
+    pending.delete(event.mutation);
+    if (pending.size === 0) stop();
+    if (event.type === "updated") cache.remove(event.mutation);
+  });
 }
