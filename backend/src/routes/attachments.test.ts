@@ -506,6 +506,55 @@ describe("#140 AC-1 通常の投稿用のアップロードの判定の順（本
     await nothingStored();
   });
 
+  it("#154 AC-1 A-7: 無効な部署のチャンネルへの通常の投稿用の添付は、本文を読まず409で、保存しない", async () => {
+    await deactivateDepartment(world.dept.id);
+    const png = buildPng();
+    const { response, pulled } = await uploadTracked(
+      room,
+      world.alice.token,
+      {
+        "Content-Length": String((await png).length),
+      },
+      png,
+    );
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      code: "CONFLICT",
+      message: "部署が無効になっているため、添付できません",
+    });
+    expect(pulled).toBe(false);
+    await nothingStored();
+  });
+
+  it("#154 AC-1 A-8: 通常の投稿用の添付を受信中に部署が無効になると、409で実体も登録行も残さない", async () => {
+    const png = await buildPng();
+    const stream = new ReadableStream<Uint8Array>(
+      {
+        async pull(controller) {
+          await deactivateDepartment(world.dept.id);
+          controller.enqueue(png);
+          controller.close();
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    const response = await rawRequest("POST", uploadPathOf(room), {
+      token: world.alice.token,
+      headers: {
+        "Content-Length": String(png.length),
+        "Content-Type": "application/octet-stream",
+        "X-File-Name": "image.png",
+      },
+      body: stream,
+    });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      code: "CONFLICT",
+      message: "部署が無効になっているため、添付できません",
+    });
+    await nothingStored();
+  });
+
   it.each([
     ["部署が無効のチャンネル", "department"],
     ["相手が無効の DM", "partner"],

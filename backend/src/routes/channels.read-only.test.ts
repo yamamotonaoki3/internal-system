@@ -1,11 +1,15 @@
 // #134 AC-1（1-3 AC-6・C-143(1)・改訂1 指摘2）: チャンネルの詳細（EP-2-06 GET /api/channels/:channelId）の readOnly。
 // readOnly は「チャンネルの部署が無効（C-143(1)：読み取り専用）」なら true。部署のない会社直属のチャンネルは false（計画レビュー2回目の補足：
 // 部署は外部結合で読み、会社直属のチャンネルを落とさない）。参加の有無にかかわらず返す（項目の追加で互換を保つ）。
-// 既存の canPost は U-9 の申し送りどおり変えない（部署が無効でも、参加者の canPost は今までどおり）。
-// データは架空（testuser_ro_、[UNIT_TEST]、@example.com）。
+// #154 AC-1: 部署の有効性を投稿・自分での参加に適用する。データは架空。
+import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { apiRequest, insertReadyUser } from "../../test/api-request";
-import { cleanupAuthTestData } from "../../test/auth-fixtures";
+import {
+  AUTH_TRACE_PREFIX,
+  cleanupAuthTestData,
+} from "../../test/auth-fixtures";
+import { setDepartmentActive } from "../../test/case-request-fixtures";
 import { companyGeneralRoomId } from "../../test/company-general-fixtures";
 import {
   TEST_TAG,
@@ -13,9 +17,13 @@ import {
   insertChannel,
   insertDepartmentWithChannels,
   insertMember,
+  membersOf,
   type SeededDepartment,
 } from "../../test/department-fixtures";
+import { deactivateUser } from "../../test/dm-fixtures";
 import { deactivateDepartment } from "../../test/message-modify-fixtures";
+import { withChannels } from "../db/channel.repository";
+import { createChannelService } from "../services/channel.service";
 
 type User = { userId: string; token: string };
 type Detail = { readOnly?: unknown; canPost?: boolean; joined?: boolean };
@@ -37,8 +45,8 @@ beforeEach(async () => {
   vi.spyOn(console, "warn").mockImplementation(() => {});
   vi.spyOn(console, "error").mockImplementation(() => {});
   dept = await insertDepartmentWithChannels("読み取り専用");
-  member = await insertReadyUser("testuser_ro_member", dept.id);
-  stranger = await insertReadyUser("testuser_ro_stranger", dept.id);
+  member = await insertReadyUser("testuser_154a_channel_member", dept.id);
+  stranger = await insertReadyUser("testuser_154a_channel_stranger", dept.id);
   await insertMember(dept.dedicatedChannelId, member.userId);
   await insertMember(dept.announcementChannelId, member.userId);
 });
@@ -90,10 +98,140 @@ describe("#134 AC-1（1-3 AC-6）EP-2-06 の readOnly", () => {
     expect((await detailOf(general, stranger)).readOnly).toBe(false);
   });
 
-  it("#134 AC-1（U-9 の申し送り）: 部署が無効でも、参加者の canPost は今までどおり（readOnly だけが変わる）", async () => {
+  it("#154 AC-1 A-9: 部署が無効なら参加者の canPost は false、有効な状態では true", async () => {
+    const roomId = dept.dedicatedChannelId;
     await deactivateDepartment(dept.id);
-    const detail = await detailOf(dept.dedicatedChannelId, member);
-    expect(detail.readOnly).toBe(true);
-    expect(detail.canPost).toBe(true);
+    expect(await detailOf(roomId, member)).toMatchObject({
+      readOnly: true,
+      canPost: false,
+    });
+    await setDepartmentActive(dept.id, true);
+    expect(await detailOf(roomId, member)).toMatchObject({
+      readOnly: false,
+      canPost: true,
+    });
+  });
+});
+
+async function expectNoNewJoin(roomId: string) {
+  expect(await membersOf(roomId)).toEqual([member.userId]);
+  const audit = await env.DB.prepare(
+    "SELECT COUNT(*) AS count FROM audit_logs WHERE action = 'channel.join' AND target_id = ?",
+  )
+    .bind(roomId)
+    .first<{ count: number }>();
+  expect(audit?.count).toBe(0);
+}
+
+it("#154 AC-1 A-12（U-7）: 無効な部署の公開チャンネルに参加できず、参加と成功監査の行は増えない", async () => {
+  const roomId = dept.dedicatedChannelId;
+  await deactivateDepartment(dept.id);
+  const response = await apiRequest("POST", `/api/channels/${roomId}/join`, {
+    token: stranger.token,
+  });
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({
+    code: "CONFLICT",
+    message: "部署が無効になっているため、参加できません",
+  });
+  await expectNoNewJoin(roomId);
+});
+
+it("#154 AC-1 A-12（U-7）: 参加先の部署が確認時点で無効なら参加の書き込みを呼ばない", async () => {
+  await deactivateDepartment(dept.id);
+  await withChannels(env, async (repository) => {
+    const join = vi.fn(repository.join);
+    const service = createChannelService({ ...repository, join });
+    await expect(
+      service.join(
+        { userId: stranger.userId, traceId: `${AUTH_TRACE_PREFIX}154a` },
+        dept.dedicatedChannelId,
+      ),
+    ).rejects.toMatchObject({ code: "CONFLICT", status: 409 });
+    expect(join).not.toHaveBeenCalled();
+  });
+});
+
+it.each([
+  ["部署の無効化", "CONFLICT", 409],
+  ["非公開化と部署の無効化", "NOT_FOUND", 404],
+  ["本人と部署の無効化", "UNAUTHENTICATED", 401],
+] as const)(
+  "#154 AC-1 A-12（計画レビュー重大2）: 参加の確認後に%sが確定した場合は %s %i で、参加行と成功監査は増えない",
+  async (change, code, status) => {
+    const roomId = await insertChannel({
+      name: `${TEST_TAG}154a 参加の競合`,
+      purpose: "normal",
+      departmentId: dept.id,
+    });
+    await insertMember(roomId, member.userId);
+    await withChannels(env, async (repository) => {
+      const service = createChannelService({
+        ...repository,
+        async join(input) {
+          await deactivateDepartment(dept.id);
+          if (change === "非公開化と部署の無効化")
+            await env.DB.prepare(
+              "UPDATE channels SET visibility = 'private' WHERE room_id = ?",
+            )
+              .bind(roomId)
+              .run();
+          if (change === "本人と部署の無効化")
+            await deactivateUser(stranger.userId);
+          return repository.join(input);
+        },
+      });
+      await expect(
+        service.join(
+          {
+            userId: stranger.userId,
+            traceId: `${AUTH_TRACE_PREFIX}154a`,
+          },
+          roomId,
+        ),
+      ).rejects.toMatchObject({ code, status });
+    });
+    await expectNoNewJoin(roomId);
+    if (change === "部署の無効化")
+      expect(await detailOf(roomId, stranger)).toMatchObject({
+        joined: false,
+        readOnly: true,
+      });
+  },
+);
+
+it("#154 AC-1 A-12（競合）: 参加の書き込みが0行になった後、招待で非公開チャンネルを読めるようになっても、自分での参加は404", async () => {
+  const roomId = await insertChannel({
+    name: `${TEST_TAG}154a 非公開化と招待`,
+    purpose: "normal",
+    departmentId: dept.id,
+  });
+  await withChannels(env, async (repository) => {
+    const service = createChannelService({
+      ...repository,
+      async join(input) {
+        await env.DB.prepare(
+          "UPDATE channels SET visibility = 'private' WHERE room_id = ?",
+        )
+          .bind(roomId)
+          .run();
+        const joinedAt = await repository.join(input);
+        expect(joinedAt).toBeNull();
+        // 自分での参加が失敗した後、招待による参加と部署の無効化が確定する。
+        await insertMember(roomId, stranger.userId);
+        await deactivateDepartment(dept.id);
+        return joinedAt;
+      },
+    });
+    await expect(
+      service.join(
+        { userId: stranger.userId, traceId: `${AUTH_TRACE_PREFIX}154a` },
+        roomId,
+      ),
+    ).rejects.toMatchObject({ code: "NOT_FOUND", status: 404 });
+  });
+  expect(await detailOf(roomId, stranger)).toMatchObject({
+    joined: true,
+    readOnly: true,
   });
 });

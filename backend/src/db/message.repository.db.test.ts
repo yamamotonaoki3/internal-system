@@ -19,6 +19,7 @@ import {
   messageIds,
   ulidAt,
 } from "../../test/message-fixtures";
+import { setDepartmentActive } from "../../test/case-request-fixtures";
 import { insertUser } from "../../test/role-fixtures";
 import { withMessages } from "./message.repository";
 
@@ -51,6 +52,16 @@ function tryInsert(roomId: string, senderId: string, id = NEW_ID) {
 }
 
 describe("#201 AC-1 条件付き INSERT：投稿できる状態", () => {
+  it("#154 AC-1 A-5: ほかの部署が有効でも、投稿先の部署が無効なら0行で、有効な状態では1行", async () => {
+    const roomId = deptA.dedicatedChannelId;
+    await setDepartmentActive(deptA.id, false);
+    expect(await tryInsert(roomId, member)).toBe(0);
+    expect(await messageIds(roomId)).toEqual([]);
+    await setDepartmentActive(deptA.id, true);
+    expect(await tryInsert(roomId, member)).toBe(1);
+    expect(await messageIds(roomId)).toEqual([NEW_ID]);
+  });
+
   it("#201 AC-1: 参加者が公開チャンネルに書くと、1行入る", async () => {
     expect(await tryInsert(deptA.dedicatedChannelId, member)).toBe(1);
     expect(await messageIds(deptA.dedicatedChannelId)).toEqual([NEW_ID]);
@@ -150,7 +161,7 @@ describe("#201 AC-5 条件付き INSERT：お知らせ専用の権限", () => {
     },
   );
 
-  it("#201 AC-5（U-14）: 全社連絡（部署なし）には、権限のない一般の参加者も書ける", async () => {
+  it("#201 AC-5（U-14）・#154 AC-1 A-5: 全社連絡（部署なし）には、権限のない一般の参加者も書ける", async () => {
     const general = await companyGeneralRoomId();
     expect(general).not.toBeNull();
     await insertMember(general ?? "", member);
