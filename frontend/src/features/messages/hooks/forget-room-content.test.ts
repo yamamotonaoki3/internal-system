@@ -1,7 +1,11 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, renderHook } from "@testing-library/react";
+import {
+  QueryClient,
+  QueryClientProvider,
+  useQuery,
+} from "@tanstack/react-query";
+import { act, render, renderHook, screen } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { deferred } from "../../../test/search-handlers";
 import {
   changeRequestKeys,
@@ -226,6 +230,83 @@ it("#505 C-240-5: 取得済みの一覧が無ければ行の除去は何もせ�
     act(() => client.removeQueries({ queryKey: PAGE_KEY, exact: true }));
     expect(result.current).toBeUndefined();
   } finally {
+    client.clear();
+  }
+});
+
+function ListReader() {
+  useQuery({
+    queryKey: PAGE_KEY,
+    queryFn: () => new Promise<typeof DATA>(() => undefined),
+    staleTime: Infinity,
+  });
+  const data = useCachedListData(PAGE_KEY);
+  return createElement("p", null, data === undefined ? "中身なし" : "中身あり");
+}
+
+it("#520 AC-1・AC-3: 一覧を捨てた後の描画で問い合わせが作り直されても、描画の途中に別の部品の状態を変えない", () => {
+  const client = new QueryClient();
+  const consoleError = vi.spyOn(console, "error");
+  try {
+    client.setQueryData(PAGE_KEY, DATA);
+    // サイドバーと一覧の画面のように、同じ一覧を読む部品が2つある
+    render(
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(ListReader),
+        createElement(ListReader),
+      ),
+    );
+    expect(screen.getAllByText("中身あり")).toHaveLength(2);
+    act(() => client.removeQueries({ queryKey: PAGE_KEY, exact: true }));
+    expect(screen.getAllByText("中身なし")).toHaveLength(2);
+    expect(consoleError).not.toHaveBeenCalled();
+  } finally {
+    consoleError.mockRestore();
+    client.clear();
+  }
+});
+
+const CHANGED = { ...DATA, pages: [{ items: [SECOND], nextCursor: null }] };
+
+// React はこの警告を、描画している部品の名前ごとに1回しか出さない。前のテストと別の名前にして、単独でも続けてでも捕まえる。
+function LateListReader() {
+  return ListReader();
+}
+
+function GrowingReaders() {
+  const data = useCachedListData(PAGE_KEY);
+  return createElement(
+    "div",
+    null,
+    createElement(ListReader),
+    data === CHANGED ? createElement(LateListReader) : null,
+  );
+}
+
+it("#520 AC-1・AC-3: 一覧が変わる描画で同じ一覧を読む部品が増えても、描画の途中に別の部品の状態を変えない", () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { structuralSharing: false } },
+  });
+  const consoleError = vi.spyOn(console, "error");
+  try {
+    client.setQueryData(PAGE_KEY, DATA);
+    render(
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(GrowingReaders),
+      ),
+    );
+    expect(screen.getAllByText("中身あり")).toHaveLength(1);
+    act(() => {
+      client.setQueryData(PAGE_KEY, CHANGED);
+    });
+    expect(screen.getAllByText("中身あり")).toHaveLength(2);
+    expect(consoleError).not.toHaveBeenCalled();
+  } finally {
+    consoleError.mockRestore();
     client.clear();
   }
 });
