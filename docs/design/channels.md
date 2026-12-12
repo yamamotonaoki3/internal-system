@@ -283,6 +283,8 @@
 
 アーカイブは`channels.deleted_at`で表す。既存の各経路は、すでに次の条件を持っており、143-aでは足していない。
 
+【#499-a で読む経路を変更】次の表は 143-a 時点の記録。詳細・本文・返信・投稿済み添付と検索は、下の「アーカイブ中のチャンネルを読む」を参照。
+
 | 経路 | 止まる条件 |
 | --- | --- |
 | 詳細・一覧・メッセージの一覧 | `canViewChannel`が偽（アーカイブ済み）→ 404／一覧の`deleted_at IS NULL`。存在しない・見えない・アーカイブ済みを区別しない |
@@ -650,11 +652,11 @@ Workers Paid では、応答後の継続は最大30秒、Cron は最大15分、D
 | 経路 | 伝える相手への応答 | ファイル |
 | --- | --- | --- |
 | 詳細（EP-2-06） | 404 `CHANNEL_DELETED`「このチャンネルは削除されました」 | `channel.service.ts` の `requireVisible`（`get` だけが伝える。書き込みの経路の 404 は変えない） |
-| メッセージの一覧 | 同上 | `message.service.ts` の `requireRoomVisible`（`list` だけが伝える） |
+| メッセージの一覧 | 同上 | `message.service.ts` の `requireRoomReadable`（`list` が伝える） |
 | 通知の一覧・1件の既読 | `roomDeleted: true`（[通知の設計](notifications.md)） | `notification.repository.ts` の `archiveStatesFor` |
 | 整理スペースの一覧 | `sourceStatus: "deleted"`（[整理スペースの設計](personal-space.md)） | `personal-item.sql.ts` の `personalTargetStatusSql` |
 
-判定は「見えない」と分かった後にだけ読むので、普段の読み取りの問い合わせは増えない。
+削除を伝える相手かどうかは、読めないと分かった後にだけ問い合わせる。
 
 ### 画面（S-05）
 
@@ -662,6 +664,30 @@ Workers Paid では、応答後の継続は最大30秒、Cron は最大15分、D
 
 アーカイブ中のチャンネルを開けるようになるのは #499 なので、開いている間の切り替えは部品と API のテストで確かめる。実ブラウザでの確認は #499 または #500 で足す。#499 では、閲覧の条件（`canViewChannel`・`roomViewableBy`・検索）に「未完の削除がない」を足す。
 
+【#499-a で反映】詳細とメッセージ一覧は読む側の関数を使い、未完了の削除を除く。書き込み・未読に使う使用中の条件は、削除中のチャンネルがアーカイブ状態にあるため、すでに削除中の行も除く。開いていたアーカイブの削除を E2E の E-3 で確かめる。
+
 ### テストの場所
 
 `backend/src/db/channel-purge.viewer.db.test.ts`・`personal-item.channel-purge.db.test.ts`、`backend/src/routes/channels.deleted.test.ts`・`notifications.channel-purge.test.ts`・`personal-space.channel-purge.test.ts`、`backend/src/lib/error-handler.channel-deleted.test.ts`、`frontend/src/features/channels/channel-detail.deleted.test.tsx`、`frontend/src/features/notifications/notifications.channel-purge.test.tsx`、`e2e/channel-purge.spec.ts`。
+
+## アーカイブ中のチャンネルを読む（#499-a）
+
+アーカイブ中の公開チャンネルは有効な社員、非公開チャンネルは現在の参加者が読める。参加していない非公開チャンネルの詳細・本文・添付は管理者にも開示しない。管理権限は S-39 の名前・説明の変更や復元に使う。S-38 で非公開チャンネルの理由を見られるのは、行を管理できる人か参加者である（U-3 B。S-38 の全社員向けの範囲は #499-b）。
+
+| 判定 | 経路 |
+| --- | --- |
+| `canReadChannel`（`channel-rules.ts`） | 詳細、メッセージと返信の一覧、管理操作の存在を開示できるか。削除中とアーカイブ中の案件専用を除く |
+| `roomReadableBy` と `messageReadableBy`（`room-visibility.sql.ts`） | 本文、返信、添付・リアクション・メンション、検索の取得時点で有効な社員と部屋の資格を確認する。投稿済み添付の配信には `attachmentReadable` を使う |
+| `canViewChannel` と `roomViewableBy` | 書き込み、未読、通知、通常の一覧に使用中の条件を適用する。未投稿の添付の配信も使用中の部屋のアップロード本人に限る |
+
+`message.service.ts` の `requireRoomReadable` はメッセージ一覧と `change-request.service.ts` の部屋の印に使う。アーカイブ中の部屋の印は空になる。お知らせの変更依頼の作成・詳細と緊急削除の申請は `requireRoomVisible` を使い、アーカイブ中は 404 になる。既読・参加・招待・投稿・返信・添付・リアクションなどの書き込みも 404 とする（U-4 A）。整理スペースと通知は従来の案内を出す（U-5 A）。
+
+`channel.repository.ts` の `findForViewer` は未完了の削除の有無を取得する。詳細には必須の `archived` を返し、アーカイブ中は `canPost` が偽になる。削除が確定すると本文・添付・検索から外れ、詳細とメッセージ一覧は伝えてよい相手に `CHANNEL_DELETED` を返す。開いたままの画面はメッセージの次回取得で本文を消し、「このチャンネルは削除されました」と一覧への入口を表示する。
+
+アーカイブ中に開いた S-05 は公開範囲に「（アーカイブ中）」を添え、参加または投稿欄の位置に「このチャンネルはアーカイブされています。読むことだけできます」と一度だけ表示する。編集・削除・リアクション・招待・整理スペースへの登録の操作を表示せず、部屋とスレッドの既読要求を送らない。スレッドの返信理由は `read_only` で「このチャンネルは読み取り専用のため、返信できません」と出す。親が削除済みなら `deleted_parent` が優先される。検索結果に状態の印は表示しない（U-6 A）。
+
+通常のチャンネルの名前・説明は、自部署のオーナーと全体管理者がアーカイブ中にも編集できる。S-05 と S-39 は `channelManageActions` の結果で編集を表示する。編集・アーカイブ・復元の管理操作は、対象が無いか読めず管理もできないときに 404、読めるが管理権限が無いときに 403 とする。管理者の編集では、削除中・種類・版を `channel-manage.service.ts` と `channel-manage.sql.ts` で確認する。書き込み・前提の確認・監査は同じ条件を使い、アーカイブの日時と記録を保ったまま版を進める。名前の重複や削除・復元との競合は 409 になる。
+
+開いている使用中のチャンネルが別の人にアーカイブされた場合、詳細の再取得までは入力欄が残る。書き込みは 404 で拒否され、画面の即時切り替えと下書きの扱いは #500 で実装する。
+
+DB と HTTP の認可は `room-visibility.readable.db.test.ts`・`channels.archive-read.test.ts`・`search.repository.archived.db.test.ts`、編集は `channels.archive-manage.test.ts`・`channel-manage.archived.db.test.ts` で確かめる。画面は `channel-detail.archived.test.tsx`、検索からの遷移・管理者の編集・削除の切り替えは `e2e/channel-archive-read.spec.ts` で確かめる。
