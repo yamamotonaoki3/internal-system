@@ -375,14 +375,24 @@ describe("#143 a-AC-1 名前・説明の変更（update）", () => {
     expect(await manageSnapshot(room)).toEqual(before);
   });
 
-  it("#143 a-AC-1（EP-2-36）: アーカイブ済みのチャンネルは変えられない", async () => {
+  it("#499 AC-3: アーカイブ中の通常のチャンネルの説明を変えてもアーカイブの記録を保つ", async () => {
     const room = await channelA("アーカイブ済みの変更");
     await markArchived(room, ownerA);
     const before = await manageSnapshot(room);
-    await expectConflict(
-      update(room, ownerA, { description: `${TEST_TAG}アーカイブ後` }),
-    );
-    expect(await manageSnapshot(room)).toEqual(before);
+    const description = `${TEST_TAG}アーカイブ後`;
+    expect(await update(room, ownerA, { description })).toMatchObject({
+      id: room,
+      description,
+    });
+    const result = await manageSnapshot(room);
+    expect(result.channel).toMatchObject({
+      description,
+      deleted_at: before.channel?.deleted_at,
+      deleted_by: before.channel?.deleted_by,
+    });
+    expect(result.events).toEqual(before.events);
+    expect(result.notifications).toEqual(before.notifications);
+    expect(result.audits).toHaveLength(1);
   });
 
   it("#143 版（重大2）: 送られた版が今の版と違えば取り消し、先の変更が残る", async () => {
@@ -719,7 +729,7 @@ describe("#143 同時の操作（計画の「同時の操作」の表）", () =>
     expect(await manageSnapshot(room)).toEqual(before);
   });
 
-  it("#143 同時の操作: アーカイブの後の説明の変更は取り消される（deleted_at IS NULL の条件）", async () => {
+  it("#499 AC-3: アーカイブの直前に読んだ版で説明を送ると更新を取り消す", async () => {
     const room = await channelA("アーカイブと変更");
     const version = await channelVersion(room);
     await archive(room, ownerA, {
@@ -730,7 +740,7 @@ describe("#143 同時の操作（計画の「同時の操作」の表）", () =>
     await expectConflict(
       update(room, admin, {
         description: `${TEST_TAG}後から`,
-        version: version + 1,
+        version,
       }),
     );
     expect(await manageSnapshot(room)).toEqual(before);

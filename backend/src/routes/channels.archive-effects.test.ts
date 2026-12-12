@@ -1,7 +1,7 @@
 // #143-a a-AC-2・a-AC-3（2-6 AC-6）: アーカイブの効果（計画 #143「2. アーカイブの効果」の表）を、実際のアプリ入口と隔離 D1 で代表の経路ごとに確かめる。
 // アーカイブは本物の API（POST /api/channels/:channelId/delete）で行い、その後の既存の経路の応答を見る。各経路の SQL の条件そのものは、既存の DB テストが持つ
 // （計画「テストケース（a）」の「a-AC-2 の効果：結合（代表の確認）」）。
-// 期待値（計画 2章）：アーカイブ中は、一覧から消え、詳細・メッセージの一覧・投稿・返信・編集・削除・リアクション・参加・招待・添付のアップロードと取得が 404。
+// #499（C-239）：アーカイブ中は一覧から外れ、参加者は詳細・メッセージ一覧と投稿済みの添付を読める。書き込みは 404。
 //   メッセージ・添付の行は残る。復元すると、元の参加者・メッセージ・添付がそのまま見え、投稿できる。アーカイブしていないチャンネルは今までどおり。
 // データは架空（testuser_chfx_、[UNIT_TEST]、@example.com）。R2 は手元の Miniflare の保存先だけ。
 import { env } from "cloudflare:workers";
@@ -128,17 +128,32 @@ describe("#143 a-AC-2（2-6 AC-6・計画 2章）アーカイブ中の各経路"
     );
   });
 
-  it("#143 a-AC-2: 一覧から消え、詳細・メッセージの一覧は参加者にも 404", async () => {
+  it("#499 AC-2: 一覧から消え、参加者は詳細とメッセージを読める", async () => {
     await archive();
     expect(await listedIds(member.token)).not.toContain(room);
     expect(await listedIds(member.token)).toContain(other);
-    for (const target of [
-      `/api/channels/${room}`,
-      `/api/rooms/${room}/messages`,
-    ]) {
-      const response = await apiRequest("GET", target, { token: member.token });
-      expect(response.status, target).toBe(404);
-    }
+    const detail = await apiRequest("GET", `/api/channels/${room}`, {
+      token: member.token,
+    });
+    expect(detail.status).toBe(200);
+    expect(await detail.json()).toMatchObject({
+      archived: true,
+      canPost: false,
+    });
+    const messages = await apiRequest("GET", `/api/rooms/${room}/messages`, {
+      token: member.token,
+    });
+    expect(messages.status).toBe(200);
+    expect(await messages.json()).toMatchObject({
+      items: expect.arrayContaining([expect.objectContaining({ id: own })]),
+    });
+  });
+
+  it("#499 AC-2: アーカイブ中の投稿済み添付を取得できる", async () => {
+    await archive();
+    expect((await downloadAttachment(attachment, member.token)).status).toBe(
+      200,
+    );
   });
 
   it.each([
@@ -178,7 +193,6 @@ describe("#143 a-AC-2（2-6 AC-6・計画 2章）アーカイブ中の各経路"
           member.token,
         ),
     ],
-    ["添付の取得", () => downloadAttachment(attachment, member.token)],
   ])("#143 a-AC-2（計画 2章）: アーカイブ中の%sは 404", async (_label, run) => {
     await archive();
     const response = await run();

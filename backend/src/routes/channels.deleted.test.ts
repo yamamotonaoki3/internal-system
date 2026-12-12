@@ -44,11 +44,27 @@ it.each(["deleting", "deleted"] as const)(
       visibility: "public",
       state: "archived",
     });
+    const archivedPrivateRoom = await seedPurgeView(rooms, {
+      actor: member.userId,
+      visibility: "private",
+      state: "archived",
+      viewers: [member.userId],
+    });
+    for (const path of reads(archivedRoom)) {
+      const response = await apiRequest("GET", path, { token: outsider.token });
+      expect(response.status, path).toBe(200);
+      if (path === `/api/channels/${archivedRoom}`) {
+        expect(await response.json()).toMatchObject({
+          archived: true,
+          canPost: false,
+        });
+      }
+    }
     for (const [roomId, token, body] of [
       [publicRoom, outsider.token, deleted],
       [privateRoom, member.token, deleted],
       [privateRoom, outsider.token, missing],
-      [archivedRoom, outsider.token, missing],
+      [archivedPrivateRoom, outsider.token, missing],
       [testId("498NONE"), outsider.token, missing],
     ] as const) {
       for (const path of reads(roomId)) {

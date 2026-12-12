@@ -79,6 +79,7 @@ function showChannel({
     joined,
     canPost: joined,
     readOnly,
+    archived: false,
     version: 1,
     manage: { canRename: false, canEditDescription: false, canArchive: false },
     ...(joined ? { memberCount: 1, members: [SELF] } : {}),

@@ -5,7 +5,7 @@ import type { Mention } from "../../../shared/message-rules";
 import { newUlid } from "../lib/ulid";
 import type { Database } from "./database";
 import { eligibleMentionRecipient } from "./notification.repository";
-import { messageViewableBy } from "./room-visibility.sql";
+import { messageReadableBy } from "./room-visibility.sql";
 
 /** 直前の条件付きINSERTが0行なら、部屋の必須列の違反でbatch全体を取り消す。 */
 export function guardInsertedMessage(db: Database, roomId: string) {
@@ -102,7 +102,7 @@ export async function loadMessageMentions(
     .from(messageMentions)
     .where(
       sql`${messageMentions.messageId} IN (SELECT value FROM json_each(${JSON.stringify(messageIds)}))
-        AND ${messageViewableBy(sql`${messageMentions.messageId}`, viewerId)}`,
+        AND ${messageReadableBy(sql`${messageMentions.messageId}`, viewerId)}`,
     )
     .orderBy(messageMentions.messageId, messageMentions.start);
   for (const row of rows) {

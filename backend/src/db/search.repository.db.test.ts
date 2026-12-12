@@ -119,6 +119,7 @@ const COMMON_PAIR = "横断";
 const uniqueWord = (key: RoomKey) => `${MARK[key]}室の固有語`;
 
 const VISIBLE: readonly RoomKey[] = [
+  "archived",
   "pubJoined",
   "pubOther",
   "privJoined",
@@ -128,12 +129,7 @@ const VISIBLE: readonly RoomKey[] = [
   "caseClosed",
   "inactiveDept",
 ];
-const HIDDEN: readonly RoomKey[] = [
-  "privOther",
-  "archived",
-  "dmOthers",
-  "caseOther",
-];
+const HIDDEN: readonly RoomKey[] = ["privOther", "dmOthers", "caseOther"];
 /** 作成日時の順（古い順）。見えない部屋を、見える部屋の間と、いちばん古い位置に混ぜる */
 const ORDER: readonly RoomKey[] = [
   "caseOther",
@@ -375,7 +371,7 @@ describe("#155 AC-4 4-1 AC-1・AC-2 D-8 見える範囲", () => {
     }
   });
 
-  it("#155 AC-4 D-8: 見えない部屋（未参加の非公開・アーカイブ・他人の DM・非参加の案件）だけにある語の結果は、どこにもない語の結果と同じ（items も nextCursor も）", async () => {
+  it("#155 AC-4 D-8: 見えない部屋（未参加の非公開・他人の DM・非参加の案件）だけにある語は、どこにもない語と同じ結果", async () => {
     await buildSearchIndex();
     const none3 = await search("存在しない語句です");
     const none2 = await search("ゑゐ");
@@ -400,7 +396,7 @@ describe("#155 AC-4 4-1 AC-1・AC-2 D-8 見える範囲", () => {
   it("#155 AC-4 D-8: 全体管理者でも、参加していない非公開・当事者でない DM・参加していない案件の部屋は出ない（公開チャンネルだけ）", async () => {
     await buildSearchIndex();
     expect(sorted(await ids(COMMON, w.admin.id))).toEqual(
-      sorted(messagesIn(["pubJoined", "pubOther", "inactiveDept"])),
+      sorted(messagesIn(["pubJoined", "pubOther", "archived", "inactiveDept"])),
     );
   });
 
@@ -437,9 +433,9 @@ describe("#155 AC-4 4-1 AC-1・AC-2 D-8 見える範囲", () => {
     expect(await search(COMMON_PAIR)).toEqual({ items: [], nextCursor: null });
   });
 
-  it("#155 AC-4 D-8: アーカイブを戻すと、その部屋のメッセージが再び出る（索引を変えずに、その時点の資格で判定）", async () => {
+  it("#499 AC-2: 公開チャンネルのメッセージはアーカイブ中も復元後も検索できる", async () => {
     await buildSearchIndex();
-    expect(await ids(uniqueWord("archived"))).toEqual([]);
+    expect(await ids(uniqueWord("archived"))).toEqual([messageOf.archived]);
     await setArchived(ROOM.archived, false);
     expect(await ids(uniqueWord("archived"))).toEqual([messageOf.archived]);
   });
@@ -513,7 +509,7 @@ describe("#155 AC-4 D-9 既存の読み取りと同じく出すもの", () => {
 });
 
 describe("#155 AC-4 D-10 資格を失った直後の次の検索", () => {
-  it("#155 AC-4 D-10: 案件から外れる・非公開から離脱・公開から非公開へ・アーカイブ、のそれぞれの直後に出ない（索引はそのまま）", async () => {
+  it("#155 AC-4 D-10・#499 AC-2: 非公開の資格を失うと結果から外れ、公開のアーカイブは検索できる", async () => {
     await buildSearchIndex();
     expect(await ids(uniqueWord("caseJoined"))).toEqual([messageOf.caseJoined]);
     await removeCaseMember(roomOf.caseJoined, V);
@@ -530,7 +526,7 @@ describe("#155 AC-4 D-10 資格を失った直後の次の検索", () => {
 
     expect(await ids(uniqueWord("pubJoined"))).toEqual([messageOf.pubJoined]);
     await setArchived(ROOM.pubJoined, true);
-    expect(await ids(uniqueWord("pubJoined"))).toEqual([]);
+    expect(await ids(uniqueWord("pubJoined"))).toEqual([messageOf.pubJoined]);
   });
 });
 
@@ -541,28 +537,28 @@ describe("#155 AC-4 D-11 ページ（見えない一致が、件数と次の有�
       .reverse()
       .filter((k) => VISIBLE.includes(k))
       .map((k) => messageOf[k]);
-    expect(visibleNewestFirst).toHaveLength(8);
+    expect(visibleNewestFirst).toHaveLength(9);
 
-    const first = await search(COMMON, V, { limit: 4 });
+    const first = await search(COMMON, V, { limit: 5 });
     expect(first.items.map((i) => i.messageId)).toEqual(
-      visibleNewestFirst.slice(0, 4),
+      visibleNewestFirst.slice(0, 5),
     );
     expect(first.nextCursor).not.toBeNull();
     const second = await search(COMMON, V, {
-      limit: 4,
+      limit: 5,
       cursor: first.nextCursor,
     });
     expect(second.items.map((i) => i.messageId)).toEqual(
-      visibleNewestFirst.slice(4),
+      visibleNewestFirst.slice(5),
     );
     // 最後の見える行の後ろに、見えない行（いちばん古い）が残っていても、次のページはない
     expect(second.nextCursor).toBeNull();
 
-    const exact = await search(COMMON, V, { limit: 8 });
-    expect(exact.items).toHaveLength(8);
+    const exact = await search(COMMON, V, { limit: 9 });
+    expect(exact.items).toHaveLength(9);
     expect(exact.nextCursor).toBeNull();
 
-    const instr = await search(COMMON_PAIR, V, { limit: 8 });
+    const instr = await search(COMMON_PAIR, V, { limit: 9 });
     expect(instr.items.map((i) => i.messageId)).toEqual(visibleNewestFirst);
     expect(instr.nextCursor).toBeNull();
   });

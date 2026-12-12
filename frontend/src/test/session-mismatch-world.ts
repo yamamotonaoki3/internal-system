@@ -227,6 +227,7 @@ export function respondMismatchWorld(
             canArchive: false,
           },
           readOnly: false,
+          archived: false,
           moderation: null,
           joined: true,
           canPost: true,

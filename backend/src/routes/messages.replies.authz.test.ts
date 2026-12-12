@@ -87,7 +87,7 @@ async function hiddenParents() {
 }
 
 describe("#137 AC-1（1-4 AC-1・C-94）見えない親は存在を区別しない 404", () => {
-  it("#137 AC-1: 非公開で未参加・アーカイブ済み（参加中でも）・他人の DM は、GET・POST とも 404 NOT_FOUND で、存在しない ID と同じ応答。行は増えない", async () => {
+  it("#499 AC-2: 非公開で未参加・他人の DM は GET と POST が404。アーカイブ中の返信は読めて投稿は404", async () => {
     const cases = await hiddenParents();
     const missing = idAt(900);
     const missingPost = await postReply(missing, BODY, world.bob.token);
@@ -97,8 +97,16 @@ describe("#137 AC-1（1-4 AC-1・C-94）見えない親は存在を区別しな�
       expect(post.status, `POST ${label}`).toBe(404);
       expect(await post.json()).toEqual(await missingPost.clone().json());
       const get = await getReplies(parentId, "", world.bob.token);
-      expect(get.status, `GET ${label}`).toBe(404);
-      expect(await get.json()).toEqual(await missingGet.clone().json());
+      if (label === "アーカイブ済み") {
+        expect(get.status, `GET ${label}`).toBe(200);
+        expect(await get.json()).toMatchObject({
+          roomWritable: false,
+          replyBlockedReason: "read_only",
+        });
+      } else {
+        expect(get.status, `GET ${label}`).toBe(404);
+        expect(await get.json()).toEqual(await missingGet.clone().json());
+      }
       expect(await replyRows(parentId), label).toEqual([]);
     }
   });

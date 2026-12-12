@@ -485,18 +485,30 @@ describe("#200 AC-2・AC-3 GET /api/channels/:channelId（EP-2-06）", () => {
     });
   });
 
-  it("#200 AC-3: アーカイブ済みは、公開でも参加中でも404 NOT_FOUND", async () => {
-    const archived = await insertChannel({
-      name: `${TEST_TAG}アーカイブ済み`,
-      purpose: "normal",
-      departmentId: deptA.id,
-      archived: true,
-    });
-    await insertMember(archived, viewer);
-    const response = await get(`/api/channels/${archived}`);
-    expect(response.status).toBe(404);
-    expect(await response.json()).toMatchObject({ code: "NOT_FOUND" });
-  });
+  it.each([
+    ["public", false, 200],
+    ["private", true, 200],
+    ["private", false, 404],
+  ] as const)(
+    "#499 AC-2: アーカイブ中の %s（参加中 %s）の詳細は %s",
+    async (visibility, joined, status) => {
+      const archived = await insertChannel({
+        name: `${TEST_TAG}アーカイブ済み`,
+        purpose: "normal",
+        departmentId: deptA.id,
+        archived: true,
+        visibility,
+      });
+      if (joined) await insertMember(archived, viewer);
+      const response = await get(`/api/channels/${archived}`);
+      expect(response.status).toBe(status);
+      expect(await response.json()).toMatchObject(
+        status === 200
+          ? { archived: true, joined, canPost: false }
+          : { code: "NOT_FOUND" },
+      );
+    },
+  );
 
   it("#200 AC-2（認可）: 未認証は401、無効化された社員も401", async () => {
     expect(

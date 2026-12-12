@@ -855,6 +855,7 @@ function channelDetailOf(roomId: string, caseId: string | null) {
     caseId,
     canPost: true,
     readOnly: false,
+    archived: false,
     version: 1,
     manage: { canRename: false, canEditDescription: false, canArchive: false },
   };

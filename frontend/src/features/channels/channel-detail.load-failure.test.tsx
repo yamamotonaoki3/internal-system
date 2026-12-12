@@ -58,6 +58,7 @@ const announcement = {
   joined: true,
   canPost: true,
   readOnly: false,
+  archived: false,
   version: 1,
   manage: {
     canRename: false,

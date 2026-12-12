@@ -1,8 +1,8 @@
 // Service：チャンネルの管理（#143。名前・説明の変更 EP-2-36、アーカイブ EP-2-37、復元 EP-2-38）の業務ルール。HTTP も DB のライブラリも知らない。
 // 判定の順（この順を変えない）：
-//   名前・説明：行がない・アーカイブ済み → 404 → 見えない かつ 管理できない（can）→ 404 → authorize → 403
-//              → 案件 → 409、名前を送り通常のチャンネルでない → 409 → 版の不一致 → 409 → 書き込み
-//   アーカイブ：行がない → 404 → 見えない かつ 管理できない → 404 → authorize → 403 → 再認証 → 403 REAUTH_REQUIRED
+//   名前・説明：行がない、または読めず管理もできない → 404 → authorize → 403
+//              → 削除中・操作できない種類 → 409 → 版の不一致 → 409 → 書き込み（通常のチャンネルはアーカイブ中も変更できる）
+//   アーカイブ：行がない、または読めず管理もできない → 404 → authorize → 403 → 再認証 → 403 REAUTH_REQUIRED
 //              → アーカイブできない種類 → 409 → すでにアーカイブ済み → 409 → 版の不一致 → 409 → 書き込み
 //   復元：アーカイブと同じ順。状態は「アーカイブされていない」→ 409
 // 再認証を権限の後に置くのは、権限のない人に再認証を求めないため。種類・状態の 409 を権限と再認証の後に置くのは、範囲外の人に漏らさないため。
@@ -28,7 +28,7 @@ import {
 import { AppError } from "../lib/app-error";
 import {
   CHANNEL_DELETING_MESSAGE,
-  canViewChannel,
+  canReadChannel,
   channelManageActions,
   channelScopeOf,
 } from "../lib/channel-rules";
@@ -67,6 +67,7 @@ export const RETRY_CONFLICT_MESSAGE =
   "ほかの操作と重なりました。もう一度お試しください";
 const CASE_CHANNEL_MESSAGE = "案件専用のチャンネルは、ここでは変更できません";
 const RENAME_NOT_ALLOWED_MESSAGE = "このチャンネルの名前は変更できません";
+const DESCRIPTION_NOT_ALLOWED_MESSAGE = "このチャンネルの説明は変更できません";
 const ARCHIVE_NOT_ALLOWED_MESSAGE = "このチャンネルはアーカイブできません";
 const RESTORE_NOT_ALLOWED_MESSAGE = "このチャンネルは復元できません";
 
@@ -114,6 +115,8 @@ export function createChannelManageService(
         throw new AppError("CONFLICT", CASE_CHANNEL_MESSAGE);
       if (renaming && !actions.rename)
         throw new AppError("CONFLICT", RENAME_NOT_ALLOWED_MESSAGE);
+      if (!actions.editDescription)
+        throw new AppError("CONFLICT", DESCRIPTION_NOT_ALLOWED_MESSAGE);
       return;
     }
     if (channel.purpose !== "normal")
@@ -138,20 +141,13 @@ export function createChannelManageService(
     beforeState?: () => void,
   ): Promise<ChannelManageRow> {
     const channel = await repository.findForManage(roomId, actor.userId);
-    // 名前・説明の変更は、アーカイブ済みを管理できる人にも 404（EP-2-36）
-    if (
-      channel === null ||
-      (request.operation === "update" &&
-        channel.deletedAt !== null &&
-        !channel.purging)
-    )
-      throw new AppError("NOT_FOUND", NOT_FOUND_MESSAGE);
+    if (channel === null) throw new AppError("NOT_FOUND", NOT_FOUND_MESSAGE);
     const authorizer = authorizerFor(actor);
     const permission = permissionOf(request.operation);
     const scope = channelScopeOf(channel);
     // 見えないチャンネルは、管理できる人にだけ次へ進める（範囲外の人には存在を伝えず、拒否の監査にも残さない）
     if (
-      !canViewChannel(channel, channel.isMember) &&
+      !canReadChannel(channel, channel.isMember) &&
       !(await authorizer.can({ userId: actor.userId }, permission, scope))
     )
       throw new AppError("NOT_FOUND", NOT_FOUND_MESSAGE);

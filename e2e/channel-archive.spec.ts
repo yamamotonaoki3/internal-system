@@ -1,14 +1,14 @@
 // #143-a a-AC-1・a-AC-2・a-AC-3・a-AC-5・a-AC-6（2-6 AC-5・AC-6、3-4 AC-5、C-131）: チャンネルの管理の主な流れを、実ブラウザで確かめる。
 // 部署のオーナー（e2euser_charch_owner）が S-05 のヘッダーの「⋯」から名前を変え（再読み込みなしで見出しが変わる）、アーカイブ（理由と再認証）すると、
-// 参加者（e2euser_charch_member）はチャンネルを開けず投稿できない。参加者の通知の一覧に理由つきの通知が出て、押すと「このチャンネルはアーカイブされました」。
+// 参加者（e2euser_charch_member）はチャンネルを読むだけで投稿できない。理由つきの通知を押すと「このチャンネルはアーカイブされました」。
 // 復元（入口の S-38・S-39 は #143-b のため、ここでは API）すると、参加者は再びチャンネルを開いて投稿できる。
 // 判定の順・存在の非開示・各経路の 404 の細部はバックエンドのテスト（channels.manage.test.ts・channels.archive-effects.test.ts）、
 // メニュー・ダイアログの分岐は frontend/src/features/channels/channel-manage.test.tsx で確かめるので、ここでは重ねない。
 // 前提：e2e/seeds/channel-archive.sql（[E2E_TEST]部署143アーカイブ・オーナー・参加者・公開の通常のチャンネル E2E_TEST_charch_1。版は 1）。
 // 後始末は e2e/seeds/channel-archive-cleanup.sql（識別子だけ。残数 0 を確かめる）。画面の文言は channel-manage.test.tsx の契約と同じ。
 import { execFile } from "node:child_process";
-import type { Browser, BrowserContext, Page } from "@playwright/test";
-import { allowConsoleError, expect, test } from "./console-guard";
+import type { Page } from "@playwright/test";
+import { expect, test } from "./console-guard";
 import { allowSessionCheck401 } from "./session-console";
 
 const PASSWORD = "TestPass123!";
@@ -37,20 +37,6 @@ async function login(page: Page, loginId: string) {
   await expect(page).toHaveURL(/\/$/);
 }
 
-/** 2 つ目のブラウザ。アーカイブ中の 404 の読み込みだけを許し、ほかのエラーレベルのコンソール出力と処理されなかった例外を集める */
-async function guardedPage(browser: Browser, baseURL: string | undefined) {
-  const context: BrowserContext = await browser.newContext({ baseURL });
-  const page = await context.newPage();
-  const errors: string[] = [];
-  const allowed =
-    /Failed to load resource: the server responded with a status of 40[14]/;
-  page.on("console", (m) => {
-    if (m.type() === "error" && !allowed.test(m.text())) errors.push(m.text());
-  });
-  page.on("pageerror", (e) => errors.push(String(e)));
-  return { context, page, errors };
-}
-
 async function openMenu(page: Page, channelName: string) {
   await page
     .getByRole("button", { name: `${channelName}の操作`, exact: true })
@@ -72,13 +58,16 @@ test.afterAll(async () => {
   expect(output).not.toMatch(/"remaining_\w+":\s*[1-9]/);
 });
 
-test("#143 a-AC-1・a-AC-2・a-AC-3・a-AC-5・a-AC-6: オーナーが「⋯」から名前を変えてアーカイブ（再認証）→ 参加者は開けず通知で理由を見る → 復元で再び投稿できる", async ({
+test("#143・#499: オーナーが名前を変えてアーカイブすると、参加者は読むだけで投稿できず、通知で理由を見て、復元後に投稿できる", async ({
   page,
   browser,
   baseURL,
+  watchConsole,
 }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
-  const member = await guardedPage(browser, baseURL);
+  const context = await browser.newContext({ baseURL });
+  const member = { page: await context.newPage(), context };
+  watchConsole(member.page);
   try {
     await member.page.setViewportSize({ width: 1280, height: 800 });
     await login(page, "e2euser_charch_owner");
@@ -105,13 +94,12 @@ test("#143 a-AC-1・a-AC-2・a-AC-3・a-AC-5・a-AC-6: オーナーが「⋯」�
     await expect(
       page.getByRole("heading", { level: 1, name: AFTER }),
     ).toBeVisible();
+    const original = "[E2E_TEST]アーカイブ前の投稿";
+    await page.getByRole("textbox", { name: "メッセージ" }).fill(original);
+    await page.getByRole("button", { name: "送信", exact: true }).click();
+    await expect(page.getByRole("log").getByText(original)).toBeVisible();
 
     // ---- オーナー：「⋯」→「アーカイブ」→ 理由 → 再認証 → /channels へ移り「アーカイブしました」 ----
-    allowConsoleError(
-      page,
-      /Failed to load resource: the server responded with a status of 404/,
-      "アーカイブの直後に、取り直したチャンネルの詳細が 404（アーカイブ中は誰にも見えない）になりうるため",
-    );
     const menu2 = await openMenu(page, AFTER);
     await menu2.getByRole("menuitem", { name: "アーカイブ" }).click();
     const archive = page.getByRole("dialog", {
@@ -135,10 +123,15 @@ test("#143 a-AC-1・a-AC-2・a-AC-3・a-AC-5・a-AC-6: オーナーが「⋯」�
     await expect(page).toHaveURL(/\/channels$/);
     await expect(page.getByText("アーカイブしました")).toBeVisible();
 
-    // ---- 参加者：チャンネルを開けず、投稿もできない ----
+    // 参加者はアーカイブ前の投稿を読める。
     await member.page.goto(`/channels/${ROOM}`);
     await expect(
-      member.page.getByText("チャンネルが見つかりません"),
+      member.page.getByText(
+        "このチャンネルはアーカイブされています。読むことだけできます",
+      ),
+    ).toBeVisible();
+    await expect(
+      member.page.getByRole("log").getByText(original),
     ).toBeVisible();
     await expect(
       member.page.getByRole("textbox", { name: "メッセージ" }),
@@ -196,8 +189,6 @@ test("#143 a-AC-1・a-AC-2・a-AC-3・a-AC-5・a-AC-6: オーナーが「⋯」�
       .getByRole("button", { name: "送信", exact: true })
       .click();
     await expect(member.page.getByRole("main").getByText(text)).toBeVisible();
-
-    expect(member.errors).toEqual([]);
   } finally {
     await member.context.close();
   }

@@ -149,6 +149,7 @@ describe("#200 AC-2 /channels/:channelId", () => {
           canPost: true,
           // #134：詳細の応答に readOnly（部署が無効）が加わった
           readOnly: false,
+          archived: false,
           memberCount: 1,
           members: [
             { id: "01JTESTUSER000000000000001", displayName: "テスト太郎" },

@@ -110,6 +110,7 @@ const repliesLatestSchema = z.object({
   joined: z.boolean(),
   /** 部屋に今書き込めるか（読み取り専用・アーカイブ・DM の相手が無効でないか）。自分の返信の編集・削除の可否に使う */
   roomWritable: z.boolean(),
+  archived: z.literal(true).optional(),
   /** スレッドの部屋が案件専用チャンネルか。添付の公開範囲の選択を出すかに使う（表示の制御だけ） */
   caseRoom: z.boolean(),
   /** スレッドの部屋の案件の ID（通常のチャンネル・DM は null）。資格の確かめの対象を決めるだけで、認可には使わない（#339） */
@@ -124,6 +125,7 @@ const repliesAfterSchema = z.object({
   joined: z.boolean(),
   /** 部屋に今書き込めるか（読み取り専用・アーカイブ・DM の相手が無効でないか）。自分の返信の編集・削除の可否に使う */
   roomWritable: z.boolean(),
+  archived: z.literal(true).optional(),
   /** スレッドの部屋が案件専用チャンネルか。添付の公開範囲の選択を出すかに使う（表示の制御だけ） */
   caseRoom: z.boolean(),
   /** スレッドの部屋の案件の ID（通常のチャンネル・DM は null）。資格の確かめの対象を決めるだけで、認可には使わない（#339） */
@@ -160,6 +162,7 @@ export type ThreadRepliesPage = {
   replyBlockedReason: z.infer<typeof replyBlockedReasonSchema>;
   joined: boolean;
   roomWritable: boolean;
+  archived?: true | undefined;
   caseRoom: boolean;
   caseId: string | null;
 };
@@ -273,6 +276,7 @@ export async function fetchLatestReplies(
     replyBlockedReason: page.replyBlockedReason,
     joined: page.joined,
     roomWritable: page.roomWritable,
+    archived: page.archived,
     caseRoom: page.caseRoom,
     caseId: page.caseId,
   };

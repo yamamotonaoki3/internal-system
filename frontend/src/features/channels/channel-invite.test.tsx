@@ -109,6 +109,7 @@ function respondWorld(
         joined,
         canPost: joined,
         readOnly: options.readOnly ?? false,
+        archived: false,
         ...(joined
           ? { memberCount: world.members.length, members: world.members }
           : {}),

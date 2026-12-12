@@ -43,6 +43,7 @@ function channelDetail(isCase: boolean) {
     version: 1,
     manage: { canRename: true, canEditDescription: true, canArchive: true },
     readOnly: false,
+    archived: false,
     joined: true,
     canPost: true,
     memberCount: 1,

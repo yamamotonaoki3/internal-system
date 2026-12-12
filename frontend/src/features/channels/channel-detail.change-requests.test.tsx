@@ -111,6 +111,7 @@ function showChannel({
         joined: own,
         canPost: own,
         readOnly: false,
+        archived: false,
         version: 1,
         manage: {
           canRename: false,

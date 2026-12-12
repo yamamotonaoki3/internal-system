@@ -26,6 +26,7 @@ export type ThreadRepliesData = {
   replyBlockedReason: ThreadRepliesPage["replyBlockedReason"];
   joined: boolean;
   roomWritable: boolean;
+  archived?: true | undefined;
   /** スレッドの部屋が案件専用チャンネルか（添付の公開範囲の選択を出すかに使う） */
   caseRoom: boolean;
   /** スレッドの部屋の案件の ID（通常のチャンネル・DM は null）。返信の 403・404 の後の資格の確かめに使う（#339） */
@@ -58,6 +59,7 @@ async function fetchThreadReplies(
     replyBlockedReason: lastPage.replyBlockedReason,
     joined: lastPage.joined,
     roomWritable: lastPage.roomWritable,
+    archived: lastPage.archived,
     caseRoom: lastPage.caseRoom,
     caseId: lastPage.caseId,
   };

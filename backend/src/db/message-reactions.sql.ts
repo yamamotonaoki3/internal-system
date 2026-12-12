@@ -17,7 +17,7 @@ import { messageReactions } from "../../db/schema";
 import type { Database } from "./database";
 import { activeChannelMember } from "./channel-member.sql";
 import { caseRoomOpen } from "./case-room.sql";
-import { messageViewableBy } from "./room-visibility.sql";
+import { messageReadableBy } from "./room-visibility.sql";
 
 export type ReactionUser = {
   id: string;
@@ -152,7 +152,7 @@ export async function loadMessageReactions(
       db,
       messageIds,
       viewerId,
-      messageViewableBy(sql`r.message_id`, viewerId),
+      messageReadableBy(sql`r.message_id`, viewerId),
     ),
   );
 }

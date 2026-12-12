@@ -296,8 +296,8 @@ describe("#143-b b-AC-1 応答の形（R4）", () => {
         reason: `${TEST_TAG}理由`,
       },
       manage: {
-        canRename: false,
-        canEditDescription: false,
+        canRename: true,
+        canEditDescription: true,
         canArchive: false,
         canRestore: true,
       },

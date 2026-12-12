@@ -70,6 +70,7 @@ function respondRooms(
         canPost: channel.joined,
         // #134：詳細の応答に readOnly（部署が無効）が加わった
         readOnly: false,
+        archived: false,
         ...(channel.joined
           ? {
               memberCount: 1,

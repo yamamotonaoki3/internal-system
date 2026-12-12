@@ -174,7 +174,7 @@ describe("#201 AC-1 閲覧と投稿の認可", () => {
   });
 
   // #136 C-168(1)：DM の部屋の種類は 'conversation' から 'direct' に変わった。当事者のいない DM の部屋は、誰にも見えない
-  it.each(["private", "archived", "missing", "direct"] as const)(
+  it.each(["private", "missing", "direct"] as const)(
     "#201 AC-1・#136 C-168(1): 見えない部屋（%s）は、取得も投稿も404 NOT_FOUNDで区別がつかず、行は増えない",
     async (kind) => {
       const roomId = {
@@ -185,16 +185,6 @@ describe("#201 AC-1 閲覧と投稿の認可", () => {
             departmentId: deptA.id,
             visibility: "private",
           }),
-        archived: async () => {
-          const id = await insertChannel({
-            name: `${TEST_TAG}アーカイブ済み`,
-            purpose: "normal",
-            departmentId: deptA.id,
-            archived: true,
-          });
-          await insertMember(id, member.userId);
-          return id;
-        },
         missing: async () => testId("NOROOM"),
         direct: () => insertDirectRoom(),
       }[kind]();
@@ -208,6 +198,32 @@ describe("#201 AC-1 閲覧と投稿の認可", () => {
       expect(await messageCount(id)).toBe(0);
     },
   );
+
+  it("#499 AC-2（C-239）: アーカイブ中の公開チャンネルの参加者は本文を読めるが投稿は404", async () => {
+    const id = await insertChannel({
+      name: `${TEST_TAG}アーカイブ済み`,
+      purpose: "normal",
+      departmentId: deptA.id,
+      archived: true,
+    });
+    await insertMember(id, member.userId);
+    const body = `${TEST_TAG}アーカイブ前の本文`;
+    const existing = await insertMessage({
+      roomId: id,
+      senderId: member.userId,
+      body,
+    });
+    const before = await messageIds(id);
+    const read = await get(id);
+    expect(read.status).toBe(200);
+    expect(await read.json()).toMatchObject({
+      items: [{ id: existing, body }],
+    });
+    const write = await send(id, `${TEST_TAG}書けない`);
+    expect(write.status).toBe(404);
+    expect(await write.json()).toMatchObject({ code: "NOT_FOUND" });
+    expect(await messageIds(id)).toEqual(before);
+  });
 
   it("#201 AC-1（認可）: 未認証は取得も投稿も401で、行は増えない", async () => {
     expect((await get(deptA.dedicatedChannelId, "", null)).status).toBe(401);

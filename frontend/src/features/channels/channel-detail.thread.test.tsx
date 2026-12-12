@@ -49,6 +49,7 @@ function respondDetail(joined: boolean) {
           canArchive: false,
         },
         readOnly: false,
+        archived: false,
         joined,
         canPost: joined,
         ...(joined

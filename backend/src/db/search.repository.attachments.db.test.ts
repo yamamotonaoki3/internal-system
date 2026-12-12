@@ -95,6 +95,7 @@ const uniqueName = (key: RoomKey) => `${MARK[key]}室添付名`;
 const bodyOf = (key: RoomKey) => `${MARK[key]}室の本文です`;
 
 const VISIBLE: readonly RoomKey[] = [
+  "archived",
   "pubJoined",
   "pubOther",
   "privJoined",
@@ -102,12 +103,7 @@ const VISIBLE: readonly RoomKey[] = [
   "caseJoined",
   "caseClosed",
 ];
-const HIDDEN: readonly RoomKey[] = [
-  "privOther",
-  "archived",
-  "dmOthers",
-  "caseOther",
-];
+const HIDDEN: readonly RoomKey[] = ["privOther", "dmOthers", "caseOther"];
 /** 作成日時の順（古い順）。見えない部屋を間と、いちばん古い位置に混ぜる */
 const ORDER: readonly RoomKey[] = [
   "caseOther",
@@ -775,7 +771,7 @@ describe("#155 AC-2 AC-4 155-B R-3 見える範囲（条件ごとに、その条
     );
   });
 
-  it("#155 AC-4 R-3 roomViewableBy: 見えない部屋（未参加の非公開・アーカイブ・当事者でない DM・非参加の案件）の添付だけにある語の結果は、どこにもない語の結果と同じ", async () => {
+  it("#155 AC-4 R-3: 見えない部屋（未参加の非公開・当事者でない DM・非参加の案件）の添付だけにある語は、どこにもない語と同じ結果", async () => {
     await buildSearchIndex();
     const missing = await search("どこにも無い添付名");
     expect(missing).toEqual(EMPTY);
@@ -783,7 +779,7 @@ describe("#155 AC-2 AC-4 155-B R-3 見える範囲（条件ごとに、その条
       // 対照：その部屋の参加者（O）には出る（語が索引に入っていること）
       expect({ key, ids: await ids(uniqueName(key), O) }).toEqual({
         key,
-        ids: key === "archived" ? [] : [messageOf[key]],
+        ids: [messageOf[key]],
       });
       expect({ key, page: await search(uniqueName(key)) }).toEqual({
         key,
@@ -1083,20 +1079,20 @@ describe("#155 AC-4 155-B R-4 ページ（見えない添付の一致が、件�
       .reverse()
       .filter((k) => VISIBLE.includes(k))
       .map((k) => messageOf[k]);
-    const first = await search(COMMON_NAME, V, { limit: 3 });
+    const first = await search(COMMON_NAME, V, { limit: 4 });
     expect(first.items.map((i) => i.messageId)).toEqual(
-      visibleNewestFirst.slice(0, 3),
+      visibleNewestFirst.slice(0, 4),
     );
     expect(first.nextCursor).not.toBeNull();
     const second = await search(COMMON_NAME, V, {
-      limit: 3,
+      limit: 4,
       cursor: first.nextCursor,
     });
     expect(second.items.map((i) => i.messageId)).toEqual(
-      visibleNewestFirst.slice(3),
+      visibleNewestFirst.slice(4),
     );
     expect(second.nextCursor).toBeNull();
-    const exact = await search(COMMON_NAME_PAIR, V, { limit: 6 });
+    const exact = await search(COMMON_NAME_PAIR, V, { limit: 7 });
     expect(exact.items.map((i) => i.messageId)).toEqual(visibleNewestFirst);
     expect(exact.nextCursor).toBeNull();
   });
