@@ -698,3 +698,21 @@ Workers Paid では、応答後の継続は最大30秒、Cron は最大15分、D
 開いている使用中のチャンネルが別の人にアーカイブされた場合、詳細の再取得までは入力欄が残る。書き込みは 404 で拒否され、画面の即時切り替えと下書きの扱いは #500 で実装する。
 
 DB と HTTP の認可は `room-visibility.readable.db.test.ts`・`channels.archive-read.test.ts`・`search.repository.archived.db.test.ts`、編集は `channels.archive-manage.test.ts`・`channel-manage.archived.db.test.ts` で確かめる。画面は `channel-detail.archived.test.tsx`、検索からの遷移・管理者の編集・削除の切り替えは `e2e/channel-archive-read.spec.ts` で確かめる。
+
+## S-38 を社員みんなに（#499-b）
+
+ログイン済みの社員はサイドバーとドロワーの「アーカイブ」または `/archive` から S-38 を開ける。`ArchiveRoute` は利用者の ID を確認し、その ID で `ArchivePage` を作り直す。
+
+EP-2-40 は `GET /api/admin/deleted-items` を使う（C-242）。認証、クエリの検証、一覧の取得の順に進み、見られる行がなければ空の 200 を返す。`channel-admin.repository.ts` はアーカイブ中のチャンネルから削除中と案件専用を除き、`channelManagerSql` で管理できる行か `roomReadableBy` で読める行に取得範囲を絞る。部署のオーナーは管理できる自部署の行に加え、他部署や会社直属で読める行も見られる。
+
+| 項目 | 判定と画面の表示 |
+| --- | --- |
+| `canOpen` | 読める行の名前を S-05 へのリンクにする。管理だけできる行は名前を文字で表示する |
+| `reasonVisible`・`reason` | 行を管理できる人と現在の参加者に理由を返す。理由を表示できる行で未入力なら「（なし）」、理由を表示できない行には「―」を出す。理由を返せない行では SQL が `null` を選ぶ |
+| `canRestore`・`canPurge` | 管理できる行で操作ごとの資格を満たす場合だけ、対応するボタンを表示する。削除は会社範囲の権限があり、受付が有効な通常のチャンネルに限る。各操作の API でも資格を確認する |
+
+一覧はアーカイブ日時と部屋 ID の降順。SQL で絞った行にだけページの上限を適用し、返した最後の行から `nextCursor` を作る。カーソルを指定した場合も同じ資格を確認し、総件数は返さない。
+
+`useArchivedChannels` は利用者ごとにキャッシュを持ち、開き直すたびに取得する。`ArchivePage` は、この画面での取得に成功してから行を表示する。読み込みの失敗時は行を外して「再読み込み」を出す（C-240）。セッションは互換性のため `perm.channel.delete` を返す。アーカイブ一覧の入口はログイン中の利用者の ID で開ける。
+
+`channel-admin.archive-scope.db.test.ts` が範囲・理由・ページ送りを、`admin-deleted-items.everyone.test.ts` が HTTP の契約を確かめる。画面側は `ArchivePage.everyone.test.tsx`・`archive-route.everyone.test.tsx`・`channel-admin.session-switch.test.tsx`、ブラウザの経路は `e2e/channel-archive-read.spec.ts` の E-4 で検証する。
