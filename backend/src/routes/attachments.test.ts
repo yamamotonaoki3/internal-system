@@ -555,6 +555,50 @@ describe("#140 AC-1 通常の投稿用のアップロードの判定の順（本
     await nothingStored();
   });
 
+  it("#154 AC-1 A-8（コードレビュー1回目 3）: 保存後に部署が無効になると、409で実体と保存中の記録を取り除く", async () => {
+    let savedKey: string | undefined;
+    const operations = () =>
+      env.DB.prepare(
+        "SELECT state FROM attachment_storage_operations WHERE room_id = ?",
+      )
+        .bind(world.channel)
+        .all<{ state: string }>();
+    const storage = new Proxy(bucket(), {
+      get(target, property) {
+        if (property === "put")
+          return async (...args: Parameters<R2Bucket["put"]>) => {
+            const saved = await target.put(...args);
+            savedKey = args[0];
+            expect(await storedKeys()).toEqual([savedKey]);
+            expect((await operations()).results).toEqual([
+              { state: "uploading" },
+            ]);
+            await deactivateDepartment(world.dept.id);
+            return saved;
+          };
+        const value: unknown = Reflect.get(target, property);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const response = await uploadFile(
+      room,
+      "image.png",
+      await buildPng(),
+      world.alice.token,
+      {
+        envOverrides: { ATTACHMENTS: storage },
+      },
+    );
+    expect(savedKey).toBeDefined();
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      code: "CONFLICT",
+      message: "部署が無効になっているため、添付できません",
+    });
+    await nothingStored();
+    expect((await operations()).results).toEqual([]);
+  });
+
   it.each([
     ["部署が無効のチャンネル", "department"],
     ["相手が無効の DM", "partner"],
