@@ -28,8 +28,8 @@ function stub(found: ChannelDetailRow | null, departmentExists = true) {
     departmentExists: vi.fn(async () => departmentExists),
     list: vi.fn(async () => ({ items: [], nextCursor: null })),
     findForViewer: vi.fn(async () => found),
-    countMembers: vi.fn(async () => 1),
-    listMembers: vi.fn(async () => []),
+    isDeletedForViewer: vi.fn(async () => false),
+    readMemberPreview: vi.fn(async () => ({ memberCount: 1, members: [] })),
     join: vi.fn(async () => "2026-11-09T00:00:00.000Z"),
     // #128：参加の書き込みが0行の後に、参加者が今も有効かを読み直す（有効なら従来どおり 404）
     isUserActive: vi.fn(async () => true),

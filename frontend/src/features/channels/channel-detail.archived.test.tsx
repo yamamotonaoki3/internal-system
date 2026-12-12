@@ -27,8 +27,9 @@ function respondDetail(options: {
   archived?: boolean | undefined;
   joined: boolean;
   manager?: boolean;
+  visibility?: "public" | "private";
 }) {
-  const { archived, joined, manager = false } = options;
+  const { archived, joined, manager = false, visibility = "public" } = options;
   let name = NAME;
   let version = 2;
   const reads = vi.fn();
@@ -40,7 +41,7 @@ function respondDetail(options: {
         roomId: ROOM,
         name,
         description: "",
-        visibility: "public",
+        visibility,
         departmentId: null,
         joined,
         canPost: joined && archived !== true,
@@ -84,10 +85,14 @@ beforeEach(() => {
   respondMessages([PARENT]);
 });
 
-it.each([true, false])(
-  "#499 AC-2: アーカイブ中の詳細は読むだけ（参加中 %s）",
-  async (joined) => {
-    respondDetail({ archived: true, joined });
+it.each([
+  ["公開チャンネル", "public", true],
+  ["公開チャンネル", "public", false],
+  ["非公開のチャンネル", "private", true],
+] as const)(
+  "#499 AC-2: アーカイブ中の%sは読むだけ（%s、参加中 %s）",
+  async (label, visibility, joined) => {
+    respondDetail({ archived: true, joined, visibility });
     const seen = vi.fn();
     server.use(
       http.put(`/api/rooms/${ROOM}/read-position`, () => {
@@ -99,7 +104,7 @@ it.each([true, false])(
       path: `/channels/${ROOM}`,
     });
     await screen.findByText("[E2E_TEST] #499 本文");
-    expect(screen.getByText("公開チャンネル（アーカイブ中）")).toBeDefined();
+    expect(screen.getByText(`${label}（アーカイブ中）`)).toBeDefined();
     expect(screen.getAllByText(NOTICE)).toHaveLength(1);
     expect(screen.queryByRole("textbox", { name: "メッセージ" })).toBeNull();
     for (const control of [

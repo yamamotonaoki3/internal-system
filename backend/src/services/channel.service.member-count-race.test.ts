@@ -1,5 +1,5 @@
 // #147（147-C-1）ミューテーションの生き残りへの対応：チャンネルの詳細で、資格の確認（findForViewer）は「参加中の非公開」を返したが、
-// 参加者の数の読み取り（閲覧者の資格で絞る countMembers）が 0 を返した場合（＝確認の後に資格を失った。C-182(10)）は、
+// 参加者の数と名簿を読む readMemberPreview が拒否を返す場合（＝確認の後に資格を失った。C-182(10)）は、
 // 見えないものと同じ 404 NOT_FOUND（「チャンネルが見つかりません」）にし、名前・説明・参加者を返さない。
 // チャンネルの Repository は代役（型付き）。表示用の管理の判定に使うロールの Repository は本物（隔離 D1。存在しない架空の利用者なので、管理の操作は出ない）。データは架空（testuser_、[UNIT_TEST]）。
 import { env } from "cloudflare:workers";
@@ -38,11 +38,14 @@ function joinedPrivate(): ChannelViewRow {
 function get(memberCount: number) {
   const repository = {
     findForViewer: vi.fn(async () => joinedPrivate()),
-    countMembers: vi.fn(async () => memberCount),
-    listMembers: vi.fn(async () =>
+    isDeletedForViewer: vi.fn(async () => false),
+    readMemberPreview: vi.fn(async () =>
       memberCount === 0
-        ? []
-        : [{ id: actor.userId, displayName: "テスト太郎" }],
+        ? null
+        : {
+            memberCount,
+            members: [{ id: actor.userId, displayName: "テスト太郎" }],
+          },
     ),
   };
   return withRoleAssignments(env, (roles) =>

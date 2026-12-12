@@ -57,15 +57,17 @@ const relatedLists = [
   ["channels", "list", {}],
 ] as const;
 
-it("#499 AC-7（#498 U-8 A）: 読んでいるアーカイブが削除されると本文を消し、戻る先を出す", async () => {
+it("#499 AC-7（#498 U-8 A）: アーカイブの差分の取得で削除を知ると、本文とキャッシュを消す", async () => {
   respondSelf();
   let deleted = false;
+  const requested = vi.fn();
   server.use(
     http.get(`/api/channels/${ROOM}`, () =>
       HttpResponse.json({ ...DETAIL, archived: true }),
     ),
-    http.get(`/api/rooms/${ROOM}/messages`, () =>
-      deleted
+    http.get(`/api/rooms/${ROOM}/messages`, ({ request }) => {
+      requested(new URL(request.url).searchParams.get("after"));
+      return deleted
         ? HttpResponse.json(
             {
               code: "CHANNEL_DELETED",
@@ -73,8 +75,8 @@ it("#499 AC-7（#498 U-8 A）: 読んでいるアーカイブが削除される�
             },
             { status: 404 },
           )
-        : HttpResponse.json({ items: [PARENT], nextCursor: null }),
-    ),
+        : HttpResponse.json({ items: [PARENT], nextCursor: null });
+    }),
   );
   const { client } = renderInApp(<ChannelDetailView channelId={ROOM} />, {
     path: `/channels/${ROOM}`,
@@ -94,6 +96,10 @@ it("#499 AC-7（#498 U-8 A）: 読んでいるアーカイブが削除される�
     screen.getByRole("link", { name: "チャンネル一覧へ戻る" }),
   ).toBeDefined();
   expect(screen.queryByText(PARENT.body)).toBeNull();
+  expect(requested).toHaveBeenLastCalledWith(PARENT.id);
+  await waitFor(() =>
+    expect(client.getQueryData(messageKeys.room(ROOM))).toBeUndefined(),
+  );
 });
 
 function cachedThread(): ThreadRepliesData {

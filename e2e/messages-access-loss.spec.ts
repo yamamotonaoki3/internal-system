@@ -13,7 +13,10 @@ const PASSWORD = "TestPass123!";
 const run = promisify(execFile);
 
 function seedFile(
-  file: "messages-access-loss.sql" | "messages-access-loss-cleanup.sql",
+  file:
+    | "messages-access-loss.sql"
+    | "messages-access-loss-cleanup.sql"
+    | "messages-access-loss-remove-members.sql",
 ) {
   return run(
     process.execPath,
@@ -51,8 +54,7 @@ test.beforeAll(async () => {
 });
 test.afterAll(cleanup);
 
-test("#505 C-240-5: アーカイブすると参加者のチャンネルとスレッド一覧から閲覧中の本文が消える", async ({
-  page: admin,
+test("#505 C-240-5: 非公開の参加者から外すとチャンネルとスレッド一覧の閲覧中の本文が消える", async ({
   browser,
   baseURL,
   watchConsole,
@@ -67,10 +69,9 @@ test("#505 C-240-5: アーカイブすると参加者のチャンネルとスレ
       allowConsoleError(
         page,
         /Failed to load resource: the server responded with a status of 404/,
-        "アーカイブ後の部屋とスレッドの定期取得が拒否される",
+        "参加者から外した後は部屋とスレッドの定期取得が拒否される",
       );
     }
-    await login(admin, "e2euser_505_admin");
     await login(a, "e2euser_505_a");
     await login(b, "e2euser_505_b");
     const detailPath = `/channels/${ROOM}?thread=${PARENT}`;
@@ -83,25 +84,10 @@ test("#505 C-240-5: アーカイブすると参加者のチャンネルとスレ
     await b.getByRole("link", { name: /#505 親の投稿/ }).click();
     await expect(b.getByText(REPLY_BODY, { exact: true })).toBeVisible();
 
-    await admin.goto(`/channels/${ROOM}`);
-    allowConsoleError(
-      admin,
-      /Failed to load resource: the server responded with a status of 404/,
-      "自分でアーカイブした直後にチャンネルの定期取得が拒否されうる",
+    const { stdout } = await seedFile(
+      "messages-access-loss-remove-members.sql",
     );
-    await admin.getByRole("button", { name: `${CHANNEL}の操作` }).click();
-    await admin.getByRole("menuitem", { name: "アーカイブ" }).click();
-    const archive = admin.getByRole("dialog", { name: /アーカイブしますか/ });
-    await archive.getByLabel(/理由/).fill("[E2E_TEST]#505 閲覧中のアーカイブ");
-    await archive
-      .getByRole("button", { name: "アーカイブ", exact: true })
-      .click();
-    const reauth = admin.getByRole("dialog", { name: "再認証" });
-    await reauth.getByLabel("パスワード", { exact: true }).fill(PASSWORD);
-    await reauth.getByRole("button", { name: "再認証", exact: true }).click();
-    await expect(
-      admin.getByText("アーカイブしました", { exact: true }),
-    ).toBeVisible();
+    expect(stdout).toMatch(/"remaining_members":\s*0\b/);
 
     await expect(a).toHaveURL(/\/channels$/);
     await expect(
