@@ -1,4 +1,4 @@
-import { screen } from "@testing-library/react";
+import { act, screen } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import {
   SALES,
@@ -12,16 +12,21 @@ import {
   renderLeaveGuard,
 } from "../../test/leave-guard-harness";
 import { ReauthProvider } from "../auth/ReauthProvider";
+import { authKeys } from "../auth";
+import { TEST_USER } from "../../test/auth-handlers";
 import { DepartmentCreateForm } from "./DepartmentCreateForm";
 import { DepartmentRenameForm } from "./DepartmentRenameForm";
 
 it("#245 AC-1・AC-2 T-11: 部署の作成ではオーナーだけを変えても確認する", async () => {
   respondDepartments();
-  const { user } = renderLeaveGuard(
+  const { client, user } = renderLeaveGuard(
     <ReauthProvider>
       <DepartmentCreateForm />
     </ReauthProvider>,
   );
+  act(() => {
+    client.setQueryData(authKeys.session, { user: TEST_USER });
+  });
   const select = screen.getByRole("combobox", { name: "オーナー" });
   await screen.findByRole("option", {
     name: `${MEMBER_DEV.displayName}（${MEMBER_DEV.loginId}）`,

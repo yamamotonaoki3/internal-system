@@ -50,6 +50,50 @@ const ownerChangedSchema = z.object({
   version: z.number().int(),
   updatedAt: z.string(),
 });
+const deactivationStatusSchema = z.object({
+  id: z.string().min(1),
+  name: z.string(),
+  isActive: z.boolean(),
+  version: z.number().int().positive(),
+  memberCount: z.number().int().nonnegative(),
+  ownerHandedOver: z.boolean(),
+  caseCount: z.number().int().nonnegative(),
+  requestCount: z.number().int().nonnegative(),
+  canDeactivate: z.boolean(),
+});
+const deactivatedSchema = z.object({
+  id: z.string().min(1),
+  isActive: z.literal(false),
+  version: z.number().int().positive(),
+  updatedAt: z.string(),
+});
+
+export type DeactivationStatus = z.infer<typeof deactivationStatusSchema>;
+export type DeactivatedDepartment = z.infer<typeof deactivatedSchema>;
+
+export async function fetchDeactivationStatus(
+  id: string,
+  signal: AbortSignal,
+): Promise<DeactivationStatus> {
+  const response = await apiClient.get(
+    `/admin/departments/${encodeURIComponent(id)}/deactivation`,
+    { signal },
+  );
+  return deactivationStatusSchema.parse(response.data);
+}
+
+export async function deactivateDepartment(
+  id: string,
+  version: number,
+  signal: AbortSignal,
+): Promise<DeactivatedDepartment> {
+  const response = await apiClient.post(
+    `/admin/departments/${encodeURIComponent(id)}/deactivate`,
+    { version },
+    { signal },
+  );
+  return deactivatedSchema.parse(response.data);
+}
 
 export type Department = z.infer<typeof departmentSchema>;
 export type DepartmentPage = z.infer<typeof departmentPageSchema>;
@@ -63,16 +107,20 @@ export type OwnerAssignment = {
 const MAX_CANDIDATE_PAGES = 40;
 
 export async function fetchDepartments(
-  cursor?: string,
+  cursor: string | undefined,
+  signal: AbortSignal,
 ): Promise<DepartmentPage> {
   const response = await apiClient.get("/admin/departments", {
     params: { cursor },
+    signal,
   });
   return departmentPageSchema.parse(response.data);
 }
 
 /** オーナー候補（有効な社員）を、最後のページまで読み込む。選択欄に全員を出すため */
-export async function fetchOwnerCandidates(): Promise<OwnerCandidate[]> {
+export async function fetchOwnerCandidates(
+  signal: AbortSignal,
+): Promise<OwnerCandidate[]> {
   const candidates: OwnerCandidate[] = [];
   let cursor: string | undefined;
   for (let page = 0; page < MAX_CANDIDATE_PAGES; page += 1) {
@@ -80,6 +128,7 @@ export async function fetchOwnerCandidates(): Promise<OwnerCandidate[]> {
       "/admin/departments/owner-candidates",
       {
         params: { cursor },
+        signal,
       },
     );
     const parsed = candidatePageSchema.parse(response.data);
@@ -92,18 +141,21 @@ export async function fetchOwnerCandidates(): Promise<OwnerCandidate[]> {
 
 export async function createDepartment(
   input: { name: string; description: string } & Partial<OwnerAssignment>,
+  signal?: AbortSignal,
 ) {
-  const response = await apiClient.post("/departments", input);
+  const response = await apiClient.post("/departments", input, { signal });
   return createdSchema.parse(response.data);
 }
 
 export async function renameDepartment(
   id: string,
   input: { name: string; version: number },
+  signal?: AbortSignal,
 ) {
   const response = await apiClient.patch(
     `/admin/departments/${encodeURIComponent(id)}`,
     input,
+    { signal },
   );
   return renamedSchema.parse(response.data);
 }
@@ -115,10 +167,12 @@ export async function changeDepartmentOwner(
     expectedOwnerDepartmentId?: string | null;
     expectedOwnerIsGlobalAdmin?: boolean;
   },
+  signal?: AbortSignal,
 ) {
   const response = await apiClient.put(
     `/departments/${encodeURIComponent(id)}/owner`,
     input,
+    { signal },
   );
   return ownerChangedSchema.parse(response.data);
 }

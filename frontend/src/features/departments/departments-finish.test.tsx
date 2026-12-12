@@ -2,6 +2,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse } from "msw";
 import { useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { TEST_USER } from "../../test/auth-handlers";
 import {
   installDomStubs,
   pressEscapeOn,
@@ -27,6 +28,7 @@ import {
   renderLeaveGuard,
 } from "../../test/leave-guard-harness";
 import { ReauthProvider } from "../auth/ReauthProvider";
+import { authKeys } from "../auth";
 import { DepartmentCreateForm } from "./DepartmentCreateForm";
 import { DepartmentsManager } from "./DepartmentsManager";
 import { departmentKeys } from "./query-keys";
@@ -216,11 +218,14 @@ describe("#462 オーナーの検索と確認", () => {
 
   it("#462 AC-1: 検索語だけを入れて画面を離れても確認しない", async () => {
     const { sent } = respondDepartments();
-    const { user } = renderLeaveGuard(
+    const { client, user } = renderLeaveGuard(
       <ReauthProvider>
         <DepartmentCreateForm />
       </ReauthProvider>,
     );
+    act(() => {
+      client.setQueryData(authKeys.session, { user: TEST_USER });
+    });
     await screen.findByRole("option", {
       name: "テスト開発メンバー（testuser_dept_member_dev）",
     });
@@ -476,7 +481,9 @@ describe("#462 AC-2（D-4）: 確認中の更新と再確認", () => {
     });
     const form = await openOwner();
     await act(() =>
-      form.client.refetchQueries({ queryKey: departmentKeys.list() }),
+      form.client.refetchQueries({
+        queryKey: departmentKeys.list(TEST_USER.id),
+      }),
     );
     await form.click("内容を確認");
     expect((await screen.findByText(goneMessage)).getAttribute("role")).toBe(
@@ -530,7 +537,7 @@ describe("#462 AC-2（D-4）: 確認中の更新と再確認", () => {
       const refetch = () =>
         act(() =>
           form.client.refetchQueries({
-            queryKey: departmentKeys.ownerCandidates,
+            queryKey: departmentKeys.ownerCandidates(TEST_USER.id),
           }),
         );
       await refetch();

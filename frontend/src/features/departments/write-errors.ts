@@ -18,6 +18,10 @@ export function isApiError(error: unknown): error is ApiError {
   );
 }
 
+export function isDepartmentAccessDenied(error: unknown): boolean {
+  return isApiError(error) && error.code === "FORBIDDEN";
+}
+
 /** 想定できる失敗は文にし、想定外のエラーは null（呼び出し側が再送出する） */
 export function describeWriteError(error: unknown): string | null {
   if (error instanceof NotSentError) return error.message;

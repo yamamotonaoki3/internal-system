@@ -88,8 +88,8 @@ test("#462 AC-1・AC-2・AC-5・AC-6・AC-7: 部署の作成、改名、オー�
   ).toBeVisible();
   // 指名しなければ、作った全体管理者がオーナー
   await expect(created).toContainText("E2E部署管理者");
-  // 部署の削除・無効化の操作は出さない（2-1 AC-14）
-  await expect(page.getByRole("button", { name: /削除|無効/ })).toHaveCount(0);
+  // 部署の削除の操作は出さない（2-1 AC-14）
+  await expect(page.getByRole("button", { name: /削除/ })).toHaveCount(0);
 
   // 改名（再認証の有効期間内なので、ダイアログは出ない）
   const joined = nav

@@ -57,11 +57,14 @@ describe("#196 AC-4 部署の一覧（S-24）", () => {
     expect(row.textContent).toContain("有効");
   });
 
-  it("#196 AC-4（2-1 AC-14）: 部署の削除・無効化の操作は出さない", async () => {
+  it("#196 AC-4（2-1 AC-14）・#154: 部署の削除の操作は出さず、有効な部署は無効化できる", async () => {
     respondDepartments();
     renderManager();
     await rowOf(SALES.name);
-    expect(screen.queryByRole("button", { name: /削除|無効/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /削除/ })).toBeNull();
+    expect(
+      screen.getByRole("button", { name: `${SALES.name}を無効化` }),
+    ).toBeTruthy();
   });
 
   it("#196 AC-4: 作成の画面へのリンクがある", async () => {

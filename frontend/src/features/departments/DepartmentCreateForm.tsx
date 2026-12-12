@@ -1,7 +1,7 @@
 // 部署作成の入力（S-08）。オーナーを指名しなければ、作った全体管理者がオーナーになる。成功したら一覧へ移る。
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { useNavigate } from "react-router";
 import { z } from "zod";
@@ -13,12 +13,13 @@ import { Alert } from "../../components/Alert";
 import { Button } from "../../components/Button";
 import { useLeaveGuard } from "../leave-guard";
 import { TextField } from "../../components/TextField";
+import { useSignedInUserId } from "../auth";
 import { fetchOwnerCandidates } from "./department-api";
 import { needsSuccessor } from "./owner-selection";
 import { OwnerSelectFields } from "./OwnerSelectFields";
 import { departmentKeys } from "./query-keys";
 import { useDepartmentMutations } from "./useDepartmentMutations";
-import { describeWriteError } from "./write-errors";
+import { describeWriteError, isDepartmentAccessDenied } from "./write-errors";
 
 const formSchema = z.object({
   name: departmentNameSchema,
@@ -28,18 +29,31 @@ type FormValues = z.infer<typeof formSchema>;
 
 export const DEPARTMENT_CREATED_STATE = { departmentCreated: true } as const;
 
-export function DepartmentCreateForm() {
+export function DepartmentCreateForm({
+  onForbidden,
+}: { onForbidden?: () => void } = {}) {
   const navigate = useNavigate();
+  const userId = useSignedInUserId();
   const { create } = useDepartmentMutations();
   const candidates = useQuery({
-    queryKey: departmentKeys.ownerCandidates,
-    queryFn: fetchOwnerCandidates,
+    queryKey: departmentKeys.ownerCandidates(userId),
+    queryFn: ({ signal }) => fetchOwnerCandidates(signal),
+    enabled: userId !== undefined,
     retry: false,
   });
   const [ownerUserId, setOwnerUserId] = useState("");
   const [successorUserId, setSuccessorUserId] = useState("");
   const [successorError, setSuccessorError] = useState<string>();
   const [serverError, setServerError] = useState<string>();
+  const [writeDenied, setWriteDenied] = useState(false);
+  const pendingCreate = useRef<AbortController | null>(null);
+  const readDenied = isDepartmentAccessDenied(candidates.error);
+  useLayoutEffect(() => () => pendingCreate.current?.abort(), []);
+  useLayoutEffect(() => {
+    if (!readDenied) return;
+    pendingCreate.current?.abort();
+    onForbidden?.();
+  }, [readDenied, onForbidden]);
   const {
     register,
     handleSubmit,
@@ -64,27 +78,40 @@ export function DepartmentCreateForm() {
       return;
     }
     setSuccessorError(undefined);
+    const operation = new AbortController();
+    pendingCreate.current = operation;
     try {
       await create.mutateAsync({
         name: values.name,
         description: values.description,
+        signal: operation.signal,
         ...(ownerUserId === "" ? {} : { ownerUserId }),
         ...(successorUserId === ""
           ? {}
           : { previousDepartmentSuccessorUserId: successorUserId }),
       });
     } catch (error) {
+      if (operation.signal.aborted) return;
+      if (isDepartmentAccessDenied(error)) {
+        setWriteDenied(true);
+        onForbidden?.();
+        return;
+      }
       const message = describeWriteError(error);
       if (message === null) throw error;
       setServerError(message);
       return;
+    } finally {
+      pendingCreate.current = null;
     }
+    if (operation.signal.aborted) return;
     release();
     await navigate("/departments", { state: DEPARTMENT_CREATED_STATE });
   };
 
+  if (readDenied || writeDenied) return null;
   return (
-    <form onSubmit={handleSubmit(submit)} noValidate>
+    <form onSubmit={(event) => void handleSubmit(submit)(event)} noValidate>
       <TextField
         label="部署名"
         maxLength={50}

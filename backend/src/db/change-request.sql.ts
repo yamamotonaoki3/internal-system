@@ -22,6 +22,7 @@ import {
 } from "./announcement-moderation.sql";
 import type { AuditDetail } from "./audit-log.repository";
 import type { Database } from "./database";
+import { announcementDepartmentMessages } from "./department-deactivation.sql";
 import { emergencyDeletionMarksSql } from "./emergency-deletion.sql";
 import { roomViewableBy } from "./room-visibility.sql";
 
@@ -187,6 +188,25 @@ export function resolvePendingChangeRequests(
     .update(messageChangeRequests)
     .set({ status: "resolved", resolvedAt: input.resolvedAt })
     .where(sql`${pendingOf(input.messageId)} AND ${input.onlyWhen}`);
+}
+
+function pendingDepartmentChangeRequests(id: string): SQL {
+  return sql`message_id IN (${announcementDepartmentMessages(id)}) AND status = 'pending'`;
+}
+
+export function pendingDepartmentChangeRequestCount(id: string): SQL {
+  return sql`(SELECT count(*) FROM message_change_requests WHERE ${pendingDepartmentChangeRequests(id)})`;
+}
+
+export function voidPendingChangeRequestsOfDepartment(
+  db: Database,
+  id: string,
+  closedAt: string,
+) {
+  return db
+    .update(messageChangeRequests)
+    .set({ status: "void", closedAt })
+    .where(pendingDepartmentChangeRequests(id));
 }
 
 export function resolvedRequestIdsDetail(

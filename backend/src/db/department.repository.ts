@@ -48,6 +48,9 @@ export class DuplicateDepartmentError extends Error {
 export type ConflictReason =
   | "version"
   | "inactive_department"
+  | "members_remain"
+  | "owner_not_handed_over"
+  | "targets_remain"
   | "owner_not_found"
   | "owner_inactive"
   | "already_owner"
@@ -149,7 +152,7 @@ function autoChannelCount(departmentId: string, purpose: string): SQL {
 }
 
 /** 条件が崩れていたら NOT NULL 違反で batch 全体を失敗させる文（部署の版の列を、そのままか NULL にする） */
-function assertStatement(
+export function assertStatement(
   db: Database,
   departmentId: string,
   conditions: SQL[],
@@ -163,13 +166,13 @@ function assertStatement(
 }
 
 /** 版と有効かを確かめながら版を進める文。版が違う・無効なら NOT NULL 違反で batch 全体が失敗する */
-function bumpVersion(expected: number): SQL {
+export function bumpVersion(expected: number): SQL {
   return sql`CASE WHEN ${departments.version} = ${expected} AND ${departments.isActive} = 1 THEN ${departments.version} + 1 ELSE NULL END`;
 }
 
 type Constraint = { kind: "unique" | "not_null"; target: string };
 
-function constraintOf(error: unknown): Constraint | null {
+export function constraintOf(error: unknown): Constraint | null {
   let current: unknown = error;
   for (let depth = 0; depth < 5 && current instanceof Error; depth += 1) {
     const match = /(UNIQUE|NOT NULL) constraint failed: ([\w.]+)/i.exec(
@@ -186,7 +189,7 @@ function constraintOf(error: unknown): Constraint | null {
 }
 
 /** 一意制約・前提確認の失敗だけを専用エラーにし、それ以外（未知のDBエラー）は変えずに返す */
-function translateError(error: unknown): unknown {
+export function translateError(error: unknown): unknown {
   const constraint = constraintOf(error);
   if (constraint === null) return error;
   if (constraint.target === "departments.name_normalized")

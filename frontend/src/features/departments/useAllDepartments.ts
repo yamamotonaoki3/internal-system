@@ -2,12 +2,16 @@ import { useQuery } from "@tanstack/react-query";
 import { fetchDepartments, type Department } from "./department-api";
 import { departmentKeys } from "./query-keys";
 
-async function fetchAllDepartments(): Promise<Department[]> {
+async function fetchAllDepartments({
+  signal,
+}: {
+  signal: AbortSignal;
+}): Promise<Department[]> {
   const items: Department[] = [];
   const cursors = new Set<string>();
   let cursor: string | undefined;
   for (;;) {
-    const page = await fetchDepartments(cursor);
+    const page = await fetchDepartments(cursor, signal);
     items.push(...page.items);
     if (page.nextCursor === null) return items;
     if (cursors.has(page.nextCursor))

@@ -2723,6 +2723,139 @@
         }
       }
     },
+    "/api/admin/departments/{id}/deactivation": {
+      "get": {
+        "operationId": "getDepartmentDeactivationStatus",
+        "summary": "部署の無効化に必要な条件を確認する",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "部署と無効化の条件",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DepartmentDeactivationStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "会社の範囲で部署を管理する権限がありません（FORBIDDEN）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "部署が見つかりません",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "$ref": "#/components/responses/SessionUserMismatch"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          }
+        }
+      }
+    },
+    "/api/admin/departments/{id}/deactivate": {
+      "post": {
+        "operationId": "deactivateDepartment",
+        "summary": "部署を無効化し、未処理のお知らせの依頼と緊急削除の申請を無効にする（EP-2-35）",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DepartmentDeactivate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "無効化した部署",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DepartmentDeactivated"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "部署を管理する権限がない（FORBIDDEN）、再認証が必要（REAUTH_REQUIRED）、または送信元が許可されていない（FORBIDDEN_ORIGIN）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "部署が見つかりません",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "無効化の条件を満たさないか、版または状態が変わりました（CONFLICT）。画面の想定する利用者とセッションの利用者が食い違う場合も 409 になります（SESSION_USER_MISMATCH、Cache-Control: no-store）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          }
+        }
+      }
+    },
     "/api/departments": {
       "post": {
         "operationId": "createDepartment",
@@ -15110,6 +15243,94 @@
           }
         }
       },
+      "DepartmentDeactivationStatus": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "isActive",
+          "version",
+          "memberCount",
+          "ownerHandedOver",
+          "caseCount",
+          "requestCount",
+          "canDeactivate"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+          },
+          "name": {
+            "type": "string"
+          },
+          "isActive": {
+            "type": "boolean"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "memberCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "ownerHandedOver": {
+            "type": "boolean"
+          },
+          "caseCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "requestCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "canDeactivate": {
+            "type": "boolean"
+          }
+        }
+      },
+      "DepartmentDeactivate": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "version"
+        ],
+        "properties": {
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      },
+      "DepartmentDeactivated": {
+        "type": "object",
+        "required": [
+          "id",
+          "isActive",
+          "version",
+          "updatedAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+          },
+          "isActive": {
+            "type": "boolean",
+            "const": false
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
       "DepartmentRename": {
         "type": "object",
         "required": [
@@ -17134,6 +17355,7 @@
               "client.deactivate",
               "department.create",
               "department.rename",
+              "department.deactivate",
               "department.owner_change",
               "department.channel_backfill",
               "account.create",
@@ -17271,6 +17493,7 @@
               "client.deactivate",
               "department.create",
               "department.rename",
+              "department.deactivate",
               "department.owner_change",
               "department.channel_backfill",
               "account.create",
