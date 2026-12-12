@@ -4,6 +4,8 @@ import { env } from "cloudflare:workers";
 import { AUDIT_ACTIONS } from "../lib/audit-actions";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { apiRequest } from "../../test/api-request";
+import { makeOwner } from "../../test/department-fixtures";
+import { ROLE_IDS } from "../lib/permissions";
 import {
   FOLDER_MESSAGES,
   FOLDER_NOW,
@@ -32,6 +34,49 @@ beforeEach(async () => {
   s = await folderScenario();
 });
 afterEach(cleanupFolderScenario);
+
+it("#154 C-143(2)・2-7 AC-1: 実際に無効化した後も、全体管理者は共通フォルダを作成・改名・削除できる", async () => {
+  await env.DB.batch([
+    env.DB.prepare("UPDATE users SET department_id = ? WHERE id = ?").bind(
+      s.a.id,
+      s.otherOwner.userId,
+    ),
+    env.DB.prepare(
+      "DELETE FROM user_role_assignments WHERE department_id = ? AND role_id = ?",
+    ).bind(s.b.id, ROLE_IDS.owner),
+    env.DB.prepare(
+      "UPDATE sessions SET reauthenticated_at = ? WHERE user_id = ?",
+    ).bind(new Date().toISOString(), s.admin.userId),
+  ]);
+  await makeOwner(s.admin.userId, s.b.id);
+  const disabled = await apiRequest(
+    "POST",
+    `/api/admin/departments/${s.b.id}/deactivate`,
+    {
+      token: s.admin.token,
+      body: { version: 1 },
+    },
+  );
+  expect(disabled.status).toBe(200);
+  const folder = await createFolder(s.b.id, s.admin.token, "無効化後154");
+  const renamed = await rename(
+    folder,
+    `${FOLDER_TAG}無効化後154改名`,
+    s.admin.token,
+  );
+  expect(renamed.status).toBe(200);
+  expect(await folderRow(folder.id)).toMatchObject({
+    name: `${FOLDER_TAG}無効化後154改名`,
+  });
+  expect(
+    (
+      await apiRequest("DELETE", folderPath(folder.id), {
+        token: s.admin.token,
+      })
+    ).status,
+  ).toBe(204);
+  expect(await folderRow(folder.id)).toBeNull();
+});
 
 const rename = (
   folder: Folder,

@@ -22,6 +22,7 @@ import {
 } from "../../test/role-fixtures";
 import {
   AccountConflictError,
+  AccountDepartmentUnavailableError,
   CompanyGeneralChannelMissingError,
   withAccounts,
   type AccountCreateInput,
@@ -147,15 +148,43 @@ describe("#200 AC-1 アカウントの Repository のエラー変換", () => {
     expect(row?.n).toBe(0);
   });
 
-  it("#200 AC-1: 制約違反でない DB エラー（存在しない部署への外部キー違反）は、変換せず元のエラーのまま投げる", async () => {
-    const error = await create(input({ departmentId: testId("NODEPT") })).catch(
+  it("#200 AC-1: 想定外の外部キー違反（存在しない操作者）は、変換せず元のエラーのまま投げる", async () => {
+    const error = await create(input({ actorId: testId("NOACTOR") })).catch(
       (e: unknown) => e,
     );
     expect(error).toBeInstanceOf(Error);
     expect(error).not.toBeInstanceOf(CompanyGeneralChannelMissingError);
     expect(error).not.toBeInstanceOf(AccountConflictError);
+    expect(error).not.toBeInstanceOf(AccountDepartmentUnavailableError);
     // 変換処理が壊れたときの TypeError ではなく、DB のエラーそのもの
     expect(error).not.toBeInstanceOf(TypeError);
     expect((error as Error).message).toMatch(/FOREIGN KEY|constraint|SQLITE/i);
   });
+
+  it.each(["存在しない", "無効な"])(
+    "#154 2-1 AC-14: %s所属部署は専用のエラーにして発行を取り消す",
+    async (condition) => {
+      const destination =
+        condition === "存在しない"
+          ? testId("NODEPT")
+          : (
+              await insertDepartmentWithChannels("無効な部署154", {
+                isActive: false,
+              })
+            ).id;
+      const value = input({
+        departmentId: destination,
+        loginId: "testuser_154_account_error",
+        email: "testuser_154_account_error@example.com",
+      });
+      const error = await create(value).catch((cause: unknown) => cause);
+      expect(error).toBeInstanceOf(AccountDepartmentUnavailableError);
+      expect(error).toHaveProperty("cause", expect.any(Error));
+      expect(
+        await env.DB.prepare("SELECT id FROM users WHERE id = ?")
+          .bind(value.id)
+          .first(),
+      ).toBeNull();
+    },
+  );
 });
