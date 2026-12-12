@@ -172,7 +172,7 @@ export function bumpVersion(expected: number): SQL {
 
 type Constraint = { kind: "unique" | "not_null"; target: string };
 
-function constraintOf(error: unknown): Constraint | null {
+export function constraintOf(error: unknown): Constraint | null {
   let current: unknown = error;
   for (let depth = 0; depth < 5 && current instanceof Error; depth += 1) {
     const match = /(UNIQUE|NOT NULL) constraint failed: ([\w.]+)/i.exec(

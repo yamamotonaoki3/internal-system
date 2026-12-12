@@ -13,6 +13,7 @@ import { Alert } from "../../components/Alert";
 import { Button } from "../../components/Button";
 import { useLeaveGuard } from "../leave-guard";
 import { TextField } from "../../components/TextField";
+import { useSignedInUserId } from "../auth";
 import { fetchOwnerCandidates } from "./department-api";
 import { needsSuccessor } from "./owner-selection";
 import { OwnerSelectFields } from "./OwnerSelectFields";
@@ -30,10 +31,12 @@ export const DEPARTMENT_CREATED_STATE = { departmentCreated: true } as const;
 
 export function DepartmentCreateForm() {
   const navigate = useNavigate();
+  const userId = useSignedInUserId();
   const { create } = useDepartmentMutations();
   const candidates = useQuery({
-    queryKey: departmentKeys.ownerCandidates,
-    queryFn: fetchOwnerCandidates,
+    queryKey: departmentKeys.ownerCandidates(userId),
+    queryFn: ({ signal }) => fetchOwnerCandidates(signal),
+    enabled: userId !== undefined,
     retry: false,
   });
   const [ownerUserId, setOwnerUserId] = useState("");

@@ -1,4 +1,5 @@
 import {
+  DepartmentDeactivationAuthorityChanged,
   withDepartmentDeactivation,
   type DepartmentDeactivationRepository,
 } from "../db/department-deactivation.repository";
@@ -41,15 +42,19 @@ export function createDepartmentDeactivationService(
     });
   }
 
-  async function rejectStatus(
-    actor: DepartmentActor,
-    kind: "forbidden" | "not_found",
-  ): Promise<never> {
-    if (kind === "not_found")
-      throw new AppError("NOT_FOUND", "部署が見つかりません");
-    // 読み取りと同じ時点の判定を使う。再取得して役割が戻っても、この拒否は監査に残す。
+  async function denyAccess(actor: DepartmentActor): Promise<never> {
+    // 読み取りや書き込みの時点の判定を使う。役割が戻っても、この拒否は監査に残す。
     await authorize(actor, { findByUserId: async () => null });
     throw new Error("部署の閲覧拒否が認可に通りました");
+  }
+
+  function rejectStatus(
+    actor: DepartmentActor,
+    kind: "forbidden" | "not_found",
+  ) {
+    if (kind === "not_found")
+      throw new AppError("NOT_FOUND", "部署が見つかりません");
+    return denyAccess(actor);
   }
 
   return {
@@ -74,6 +79,8 @@ export function createDepartmentDeactivationService(
         if (typeof result !== "string") return result;
         return rejectStatus(actor, result);
       } catch (error) {
+        if (error instanceof DepartmentDeactivationAuthorityChanged)
+          return denyAccess(actor);
         const message =
           error instanceof DepartmentConflictError
             ? messages[error.reason]

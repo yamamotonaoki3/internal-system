@@ -1,10 +1,22 @@
 // 部署の一覧・改名・オーナー変更・無効化の入口（S-24）。
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { Alert } from "../../components/Alert";
 import { Button } from "../../components/Button";
-import { authKeys, useSignedInUserId } from "../auth";
+import { refetchAnswerOf } from "../../lib/refetch-answer";
+import {
+  authKeys,
+  useSession,
+  useSignedInUserId,
+  type SessionInfo,
+} from "../auth";
 import { fetchDepartments, type Department } from "./department-api";
 import { DEPARTMENT_CREATED_STATE } from "./DepartmentCreateForm";
 import { DepartmentDeactivateDialog } from "./DepartmentDeactivateDialog";
@@ -12,6 +24,7 @@ import { DepartmentRenameForm } from "./DepartmentRenameForm";
 import { OwnerChangeDialog } from "./OwnerChangeDialog";
 import { departmentKeys } from "./query-keys";
 import { useDepartmentMutations } from "./useDepartmentMutations";
+import { isDepartmentAccessDenied } from "./write-errors";
 
 export const DEPARTMENT_ACCESS_LOST_STATE = {
   departmentAccessLost: true,
@@ -66,19 +79,95 @@ function isDepartmentCreatedState(
 }
 
 export function DepartmentsManager() {
+  const userId = useSignedInUserId();
+  if (userId === undefined) return null;
+  return <DepartmentManagementGate key={userId} userId={userId} />;
+}
+
+function DepartmentManagementGate({ userId }: { userId: string }) {
+  const queryClient = useQueryClient();
+  const navigate = useNavigate();
+  const session = useSession();
+  const [leaving, setLeaving] = useState(false);
+  const access = useQuery({
+    queryKey: departmentKeys.managementAccess(userId),
+    enabled: false,
+    gcTime: Infinity,
+    retry: false,
+    async queryFn() {
+      const filters = { queryKey: authKeys.session, exact: true };
+      await queryClient.cancelQueries(filters);
+      const query = queryClient.getQueryCache().find(filters);
+      if (query === undefined) return false;
+      // キャッシュの書き換えや古い要求の取り消しだけでは再表示しない。
+      const answer = await refetchAnswerOf<SessionInfo>(
+        queryClient,
+        query,
+        () => queryClient.refetchQueries(filters),
+      );
+      return (
+        answer.kind === "data" &&
+        answer.data?.user.id === userId &&
+        answer.data.permissions?.includes("perm.workspace.create") === true
+      );
+    },
+  });
+  const { refetch: verifyAccess } = access;
+  const loseDepartmentAccess = useCallback(() => {
+    const key = departmentKeys.managementAccess(userId);
+    if (queryClient.getQueryData(key) === false) return;
+    if (
+      queryClient.getQueryData<SessionInfo>(authKeys.session)?.user.id !==
+      userId
+    )
+      return;
+    queryClient.setQueryData(key, false);
+    const filters = { queryKey: departmentKeys.management(userId) };
+    void queryClient.cancelQueries(filters);
+    setLeaving(true);
+  }, [queryClient, userId]);
+
+  useEffect(() => {
+    if (!leaving) return;
+    // 子の購読と離脱確認を外してからキャッシュを捨て、ホームに移る。
+    const filters = { queryKey: departmentKeys.management(userId) };
+    queryClient.removeQueries(filters);
+    void navigate("/", { replace: true, state: DEPARTMENT_ACCESS_LOST_STATE });
+    void verifyAccess();
+  }, [leaving, navigate, queryClient, userId, verifyAccess]);
+
+  if (leaving) return null;
+  if (access.data === false || access.isError) {
+    return access.isFetching ? (
+      <p role="status">部署を管理する権限を確認しています</p>
+    ) : (
+      <Button variant="secondary" onClick={() => void verifyAccess()}>
+        部署を管理する権限をもう一度確認する
+      </Button>
+    );
+  }
+  if (session.data?.permissions?.includes("perm.workspace.create") !== true)
+    return null;
+  return (
+    <DepartmentManagement userId={userId} onForbidden={loseDepartmentAccess} />
+  );
+}
+
+function DepartmentManagement({
+  userId,
+  onForbidden,
+}: {
+  userId: string;
+  onForbidden: () => void;
+}) {
   const { pathname, search, hash, state } = useLocation();
   const navigate = useNavigate();
-  const queryClient = useQueryClient();
-  const userId = useSignedInUserId();
   const [cursor, setCursor] = useState<string>();
   const [renaming, setRenaming] = useState<Department | null>(null);
   const [changingOwnerId, setChangingOwnerId] = useState<string | null>(null);
-  const [deactivating, setDeactivating] = useState<{
-    id: string;
-    userId: string;
-  } | null>(null);
-  if (deactivating !== null && deactivating.userId !== userId)
-    setDeactivating(null);
+  const [deactivating, setDeactivating] = useState<string | null>(null);
+  const pendingRename = useRef<AbortController | null>(null);
+  useLayoutEffect(() => () => pendingRename.current?.abort(), []);
   const [notice, setNotice] = useState<string | undefined>(() =>
     isDepartmentCreatedState(state) ? "部署を作成しました" : undefined,
   );
@@ -89,10 +178,14 @@ export function DepartmentsManager() {
   }, [hash, navigate, pathname, search, state]);
   const { rename } = useDepartmentMutations();
   const departments = useQuery({
-    queryKey: departmentKeys.list(cursor),
-    queryFn: () => fetchDepartments(cursor),
+    queryKey: departmentKeys.list(userId, cursor),
+    queryFn: ({ signal }) => fetchDepartments(cursor, signal),
     retry: false,
   });
+  const forbidden = isDepartmentAccessDenied(departments.error);
+  useLayoutEffect(() => {
+    if (forbidden) onForbidden();
+  }, [forbidden, onForbidden]);
   const ownerTarget =
     departments.data?.items.find((item) => item.id === changingOwnerId) ?? null;
 
@@ -103,15 +196,24 @@ export function DepartmentsManager() {
     );
   }
 
-  function loseDepartmentAccess() {
-    const filters = { queryKey: departmentKeys.deactivationScope(userId) };
-    void queryClient.cancelQueries(filters);
-    queryClient.removeQueries(filters);
-    setDeactivating(null);
-    void navigate("/", { replace: true, state: DEPARTMENT_ACCESS_LOST_STATE });
-    void queryClient.invalidateQueries({ queryKey: authKeys.session });
+  async function saveName(department: Department, name: string) {
+    const operation = new AbortController();
+    pendingRename.current = operation;
+    try {
+      await rename.mutateAsync({ department, name, signal: operation.signal });
+      if (operation.signal.aborted) return;
+      setRenaming(null);
+      setNotice("部署名を変更しました");
+    } catch (error) {
+      if (operation.signal.aborted) return;
+      if (!isDepartmentAccessDenied(error)) throw error;
+      onForbidden();
+    } finally {
+      pendingRename.current = null;
+    }
   }
 
+  if (forbidden) return null;
   return (
     <section className="rounded-lg bg-surface p-4 md:p-6">
       <div className="mb-4">
@@ -136,11 +238,7 @@ export function DepartmentsManager() {
           <DepartmentRenameForm
             key={renaming.id}
             department={renaming}
-            onSave={async (name) => {
-              await rename.mutateAsync({ department: renaming, name });
-              setRenaming(null);
-              setNotice("部署名を変更しました");
-            }}
+            onSave={(name) => saveName(renaming, name)}
             onCancel={() => setRenaming(null)}
           />
         </section>
@@ -255,18 +353,16 @@ export function DepartmentsManager() {
                         >
                           オーナーを変更
                         </Button>
-                        {userId !== undefined && (
-                          <Button
-                            variant="ghost"
-                            aria-label={`${department.name}を無効化`}
-                            onClick={() => {
-                              setNotice(undefined);
-                              setDeactivating({ id: department.id, userId });
-                            }}
-                          >
-                            無効化
-                          </Button>
-                        )}
+                        <Button
+                          variant="ghost"
+                          aria-label={`${department.name}を無効化`}
+                          onClick={() => {
+                            setNotice(undefined);
+                            setDeactivating(department.id);
+                          }}
+                        >
+                          無効化
+                        </Button>
                       </div>
                     )}
                   </td>
@@ -291,6 +387,8 @@ export function DepartmentsManager() {
         <OwnerChangeDialog
           key={changingOwnerId}
           department={ownerTarget}
+          userId={userId}
+          onForbidden={onForbidden}
           reloadTarget={reloadTarget}
           onClose={() => setChangingOwnerId(null)}
           onDone={() => {
@@ -303,10 +401,10 @@ export function DepartmentsManager() {
           }}
         />
       )}
-      {deactivating !== null && deactivating.userId === userId && (
+      {deactivating !== null && (
         <DepartmentDeactivateDialog
-          id={deactivating.id}
-          userId={deactivating.userId}
+          id={deactivating}
+          userId={userId}
           onClose={() => setDeactivating(null)}
           onDone={() => {
             setDeactivating(null);
@@ -317,7 +415,7 @@ export function DepartmentsManager() {
             setNotice(MISSING_DEPARTMENT);
             void departments.refetch();
           }}
-          onForbidden={loseDepartmentAccess}
+          onForbidden={onForbidden}
         />
       )}
     </section>

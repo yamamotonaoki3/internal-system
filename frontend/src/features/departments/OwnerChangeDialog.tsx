@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useRef, useState, type Ref } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type Ref } from "react";
 import { Alert } from "../../components/Alert";
 import { Button } from "../../components/Button";
 import { isConflictError } from "../../services/api-client";
@@ -12,10 +12,16 @@ import { needsSuccessor, reviewOwnerChange } from "./owner-selection";
 import { OwnerSelectFields } from "./OwnerSelectFields";
 import { departmentKeys } from "./query-keys";
 import { useDepartmentMutations } from "./useDepartmentMutations";
-import { describeWriteError, isApiError } from "./write-errors";
+import {
+  describeWriteError,
+  isApiError,
+  isDepartmentAccessDenied,
+} from "./write-errors";
 
 type Props = {
   department: Department | null;
+  userId: string;
+  onForbidden: () => void;
   reloadTarget: () => Promise<Department | null>;
   onClose: () => void;
   onDone: () => void;
@@ -109,6 +115,8 @@ function OwnerConfirmation({
 
 export function OwnerChangeDialog({
   department,
+  userId,
+  onForbidden,
   reloadTarget,
   onClose,
   onDone,
@@ -118,10 +126,11 @@ export function OwnerChangeDialog({
   const headingRef = useRef<HTMLHeadingElement>(null);
   const ownerRef = useRef<HTMLSelectElement>(null);
   const successorRef = useRef<HTMLSelectElement>(null);
+  const pending = useRef<AbortController | null>(null);
   const { changeOwner } = useDepartmentMutations();
   const candidates = useQuery({
-    queryKey: departmentKeys.ownerCandidates,
-    queryFn: fetchOwnerCandidates,
+    queryKey: departmentKeys.ownerCandidates(userId),
+    queryFn: ({ signal }) => fetchOwnerCandidates(signal),
     retry: false,
   });
   const [phase, setPhase] = useState<Phase>("select");
@@ -132,6 +141,12 @@ export function OwnerChangeDialog({
   const [serverError, setServerError] = useState<string>();
   const [refreshReason, setRefreshReason] = useState<RefreshReason>();
   const busy = phase === "refreshing" || changeOwner.isPending;
+  const forbidden = isDepartmentAccessDenied(candidates.error);
+
+  useLayoutEffect(() => {
+    if (forbidden) onForbidden();
+  }, [forbidden, onForbidden]);
+  useLayoutEffect(() => () => pending.current?.abort(), []);
 
   useEffect(() => {
     dialogRef.current?.showModal();
@@ -209,8 +224,9 @@ export function OwnerChangeDialog({
     const refreshed = await Promise.all([
       reloadTarget(),
       candidates.refetch({ throwOnError: true }),
-    ]).catch(() => {
-      setPhase("refreshFailed");
+    ]).catch((error: unknown) => {
+      if (isDepartmentAccessDenied(error)) onForbidden();
+      else setPhase("refreshFailed");
       return null;
     });
     if (refreshed === null) return;
@@ -235,6 +251,8 @@ export function OwnerChangeDialog({
     const { department: target, owner, successor } = confirmed;
     setRefreshReason(undefined);
     setServerError(undefined);
+    const operation = new AbortController();
+    pending.current = operation;
     try {
       await changeOwner.mutateAsync({
         department: { id: target.id, version: target.version },
@@ -248,8 +266,14 @@ export function OwnerChangeDialog({
           ownerDepartmentId: owner.departmentId,
           ownerIsGlobalAdmin: owner.isGlobalAdmin,
         },
+        signal: operation.signal,
       });
     } catch (error) {
+      if (operation.signal.aborted) return;
+      if (isDepartmentAccessDenied(error)) {
+        onForbidden();
+        return;
+      }
       const message = describeWriteError(error);
       if (message === null) throw error;
       const reason = refreshReasonFor(error, message);
@@ -259,8 +283,10 @@ export function OwnerChangeDialog({
         setServerError(message);
       }
       return;
+    } finally {
+      pending.current = null;
     }
-    onDone();
+    if (!operation.signal.aborted) onDone();
   }
 
   function renderSelection() {
@@ -346,6 +372,7 @@ export function OwnerChangeDialog({
     );
   }
 
+  if (forbidden) return null;
   return (
     <dialog
       ref={dialogRef}

@@ -14,6 +14,7 @@ import {
 } from "./department-deactivation.sql";
 import {
   bumpVersion,
+  constraintOf,
   DepartmentConflictError,
   translateError,
 } from "./department.repository";
@@ -59,6 +60,12 @@ type DeactivateInput = {
   now: string;
 };
 
+export class DepartmentDeactivationAuthorityChanged extends DepartmentConflictError {
+  constructor(cause: unknown) {
+    super("state_changed", { cause });
+  }
+}
+
 function blocker(status: z.infer<typeof statusSchema>, version: number) {
   if (!status.isActive) return "inactive_department";
   if (status.version !== version) return "version";
@@ -99,15 +106,17 @@ export function createDepartmentDeactivationRepository(db: Database) {
       if (reason !== null) throw new DepartmentConflictError(reason);
       const { memberCount, ownerHandedOver, caseCount, requestCount } =
         deactivationConditions(id);
+      const authorized = globalAdminSql(actorId);
       try {
         const [updated] = await db.batch([
           db
             .update(departments)
             .set({
-              isActive: false,
+              // 認可の失敗は専用の列で区別する。同時にほかの条件が崩れても拒否を監査できる。
+              isActive: sql`CASE WHEN ${authorized} THEN 0 ELSE NULL END`,
               updatedAt: now,
-              version: sql`CASE WHEN ${globalAdminSql(actorId)}
-                AND ${memberCount} = 0 AND ${ownerHandedOver}
+              version: sql`CASE WHEN NOT (${authorized}) THEN ${departments.version}
+                WHEN ${memberCount} = 0 AND ${ownerHandedOver}
                 AND ${caseCount} = 0 AND ${requestCount} = 0
                 THEN ${bumpVersion(version)} ELSE NULL END`,
             })
@@ -148,6 +157,12 @@ export function createDepartmentDeactivationRepository(db: Database) {
           updatedAt: row.updatedAt ?? now,
         };
       } catch (error) {
+        const constraint = constraintOf(error);
+        if (
+          constraint?.kind === "not_null" &&
+          constraint.target === "departments.is_active"
+        )
+          throw new DepartmentDeactivationAuthorityChanged(error);
         throw translateError(error);
       }
     },

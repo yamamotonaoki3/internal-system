@@ -72,12 +72,24 @@ export function useDepartmentMutations() {
       onSuccess: onSuccessWithChannels,
     }),
     rename: useMutation({
-      mutationFn: (input: { department: Department; name: string }) =>
-        sendWithReauth(withReauth, "部署名の変更", () =>
-          renameDepartment(input.department.id, {
-            name: input.name,
-            version: input.department.version,
-          }),
+      mutationFn: (input: {
+        department: Department;
+        name: string;
+        signal?: AbortSignal;
+      }) =>
+        sendWithReauth(
+          withReauth,
+          "部署名の変更",
+          () =>
+            renameDepartment(
+              input.department.id,
+              {
+                name: input.name,
+                version: input.department.version,
+              },
+              input.signal,
+            ),
+          input.signal,
         ),
       onSuccess: onSuccessWithChannels,
     }),
@@ -85,22 +97,33 @@ export function useDepartmentMutations() {
       mutationFn: (input: {
         department: Pick<Department, "id" | "version">;
         assignment: OwnerAssignment;
+        signal?: AbortSignal;
         expected?: {
           ownerDepartmentId: string | null;
           ownerIsGlobalAdmin: boolean;
         };
       }) =>
-        sendWithReauth(withReauth, "オーナーの変更", () =>
-          changeDepartmentOwner(input.department.id, {
-            ...input.assignment,
-            version: input.department.version,
-            ...(input.expected === undefined
-              ? {}
-              : {
-                  expectedOwnerDepartmentId: input.expected.ownerDepartmentId,
-                  expectedOwnerIsGlobalAdmin: input.expected.ownerIsGlobalAdmin,
-                }),
-          }),
+        sendWithReauth(
+          withReauth,
+          "オーナーの変更",
+          () =>
+            changeDepartmentOwner(
+              input.department.id,
+              {
+                ...input.assignment,
+                version: input.department.version,
+                ...(input.expected === undefined
+                  ? {}
+                  : {
+                      expectedOwnerDepartmentId:
+                        input.expected.ownerDepartmentId,
+                      expectedOwnerIsGlobalAdmin:
+                        input.expected.ownerIsGlobalAdmin,
+                    }),
+              },
+              input.signal,
+            ),
+          input.signal,
         ),
       onSuccess: onSuccessWithChannels,
     }),
@@ -126,7 +149,7 @@ export function useDepartmentMutations() {
           queryClient.invalidateQueries({
             queryKey: departmentKeys.all,
             // 完了するダイアログの確認をもう一度開かず、一覧・他画面を更新する。
-            predicate: ({ queryKey }) => queryKey[1] !== "deactivation",
+            predicate: ({ queryKey }) => queryKey[3] !== "deactivation",
           }),
           ...[
             channelKeys.all,
