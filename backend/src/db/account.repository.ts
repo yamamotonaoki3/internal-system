@@ -89,6 +89,13 @@ export class AccountConflictError extends Error {
   }
 }
 
+export class AccountDepartmentUnavailableError extends Error {
+  constructor(options: { cause: unknown }) {
+    super("アカウントの所属部署が見つからないか、無効です", options);
+    this.name = "AccountDepartmentUnavailableError";
+  }
+}
+
 // 一意の制約に違反した列（D1 のメッセージ "UNIQUE constraint failed: <表>.<列>"）→ 競合の理由
 const CONFLICT_BY_COLUMN: Record<string, AccountConflictReason> = {
   "users.login_id_normalized": "login_id",
@@ -425,7 +432,10 @@ export function createAccountRepository(db: Database) {
           db.insert(users).values({
             id: input.id,
             loginId: input.loginId,
-            loginIdNormalized: input.loginId.toLowerCase(),
+            // 発行前に確認した部署が無効になった場合は、初期参加と監査を含めて取り消す。
+            loginIdNormalized: sql`CASE WHEN EXISTS (
+              SELECT 1 FROM departments d WHERE d.id = ${input.departmentId} AND d.is_active = 1
+            ) THEN ${input.loginId.toLowerCase()} ELSE NULL END`,
             displayName: input.displayName,
             legalName: input.legalNameEncrypted,
             email: input.email,
@@ -465,6 +475,12 @@ export function createAccountRepository(db: Database) {
           }),
         ]);
       } catch (error) {
+        const constraint = constraintOf(error);
+        if (
+          constraint?.kind === "not_null" &&
+          constraint.target === "users.login_id_normalized"
+        )
+          throw new AccountDepartmentUnavailableError({ cause: error });
         throw translateError(error);
       }
     },

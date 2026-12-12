@@ -2,10 +2,13 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useReauth } from "../auth/hooks/useReauth";
 import { channelKeys } from "../channels";
 import { channelFolderKeys } from "../channel-folders/keys";
+import { caseRequestChoiceKeys, caseRequestKeys } from "../case-requests";
+import { caseKeys } from "../cases/keys";
 import { profileKeys } from "../profile";
 import {
   changeDepartmentOwner,
   createDepartment,
+  deactivateDepartment,
   renameDepartment,
   type Department,
   type OwnerAssignment,
@@ -15,16 +18,25 @@ import { NotSentError } from "./write-errors";
 
 /** 再認証（必要なら）を挟んで書き込む。再認証が完了しなかった場合は、要求を送らずに NotSentError にする */
 async function sendWithReauth<T>(
-  withReauth: <R>(title: string, operation: () => Promise<R>) => Promise<R>,
+  withReauth: <R>(
+    title: string,
+    operation: () => Promise<R>,
+    signal?: AbortSignal,
+  ) => Promise<R>,
   title: string,
   operation: () => Promise<T>,
+  signal?: AbortSignal,
 ): Promise<T> {
   let sent = false;
   try {
-    return await withReauth(title, () => {
-      sent = true;
-      return operation();
-    });
+    return await withReauth(
+      title,
+      () => {
+        sent = true;
+        return operation();
+      },
+      signal,
+    );
   } catch (error) {
     if (sent) throw error;
     throw new NotSentError({ cause: error });
@@ -91,6 +103,40 @@ export function useDepartmentMutations() {
           }),
         ),
       onSuccess: onSuccessWithChannels,
+    }),
+    deactivate: useMutation({
+      mutationFn: ({
+        id,
+        version,
+        signal,
+      }: {
+        id: string;
+        version: number;
+        signal: AbortSignal;
+      }) =>
+        sendWithReauth(
+          withReauth,
+          "部署の無効化",
+          () => deactivateDepartment(id, version, signal),
+          signal,
+        ),
+      retry: false,
+      async onSuccess() {
+        await Promise.all([
+          queryClient.invalidateQueries({
+            queryKey: departmentKeys.all,
+            // 完了するダイアログの確認をもう一度開かず、一覧・他画面を更新する。
+            predicate: ({ queryKey }) => queryKey[1] !== "deactivation",
+          }),
+          ...[
+            channelKeys.all,
+            channelFolderKeys.all,
+            caseKeys.all,
+            caseRequestKeys.all,
+            caseRequestChoiceKeys.departments,
+          ].map((queryKey) => queryClient.invalidateQueries({ queryKey })),
+        ]);
+      },
     }),
   };
 }

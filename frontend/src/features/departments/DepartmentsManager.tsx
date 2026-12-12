@@ -1,15 +1,50 @@
-// 部署の一覧・改名・オーナー変更の入口（S-24）。部署の削除・無効化の操作は置かない（2-1 AC-14）。
-import { useQuery } from "@tanstack/react-query";
+// 部署の一覧・改名・オーナー変更・無効化の入口（S-24）。
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { Alert } from "../../components/Alert";
 import { Button } from "../../components/Button";
+import { authKeys, useSignedInUserId } from "../auth";
 import { fetchDepartments, type Department } from "./department-api";
 import { DEPARTMENT_CREATED_STATE } from "./DepartmentCreateForm";
+import { DepartmentDeactivateDialog } from "./DepartmentDeactivateDialog";
 import { DepartmentRenameForm } from "./DepartmentRenameForm";
 import { OwnerChangeDialog } from "./OwnerChangeDialog";
 import { departmentKeys } from "./query-keys";
 import { useDepartmentMutations } from "./useDepartmentMutations";
+
+export const DEPARTMENT_ACCESS_LOST_STATE = {
+  departmentAccessLost: true,
+} as const;
+const MISSING_DEPARTMENT =
+  "対象の部署が見つからないか、無効になりました。一覧を確かめてください";
+
+function cameFromDepartmentAccessLoss(state: unknown): boolean {
+  return (
+    typeof state === "object" &&
+    state !== null &&
+    "departmentAccessLost" in state &&
+    state.departmentAccessLost ===
+      DEPARTMENT_ACCESS_LOST_STATE.departmentAccessLost
+  );
+}
+
+export function DepartmentAccessDeniedNotice() {
+  const { pathname, search, hash, state } = useLocation();
+  const navigate = useNavigate();
+  const [show] = useState(() => cameFromDepartmentAccessLoss(state));
+  useEffect(() => {
+    if (cameFromDepartmentAccessLoss(state)) {
+      void navigate({ pathname, search, hash }, { replace: true, state: null });
+    }
+  }, [hash, navigate, pathname, search, state]);
+  if (!show) return null;
+  return (
+    <Alert tone="info" role="status">
+      部署を管理する権限がなくなったため、ホームに移りました。
+    </Alert>
+  );
+}
 
 function CellLabel({ children }: { children: string }) {
   return (
@@ -33,9 +68,17 @@ function isDepartmentCreatedState(
 export function DepartmentsManager() {
   const { pathname, search, hash, state } = useLocation();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const userId = useSignedInUserId();
   const [cursor, setCursor] = useState<string>();
   const [renaming, setRenaming] = useState<Department | null>(null);
   const [changingOwnerId, setChangingOwnerId] = useState<string | null>(null);
+  const [deactivating, setDeactivating] = useState<{
+    id: string;
+    userId: string;
+  } | null>(null);
+  if (deactivating !== null && deactivating.userId !== userId)
+    setDeactivating(null);
   const [notice, setNotice] = useState<string | undefined>(() =>
     isDepartmentCreatedState(state) ? "部署を作成しました" : undefined,
   );
@@ -58,6 +101,15 @@ export function DepartmentsManager() {
     return (
       result.data?.items.find((item) => item.id === changingOwnerId) ?? null
     );
+  }
+
+  function loseDepartmentAccess() {
+    const filters = { queryKey: departmentKeys.deactivationScope(userId) };
+    void queryClient.cancelQueries(filters);
+    queryClient.removeQueries(filters);
+    setDeactivating(null);
+    void navigate("/", { replace: true, state: DEPARTMENT_ACCESS_LOST_STATE });
+    void queryClient.invalidateQueries({ queryKey: authKeys.session });
   }
 
   return (
@@ -203,6 +255,18 @@ export function DepartmentsManager() {
                         >
                           オーナーを変更
                         </Button>
+                        {userId !== undefined && (
+                          <Button
+                            variant="ghost"
+                            aria-label={`${department.name}を無効化`}
+                            onClick={() => {
+                              setNotice(undefined);
+                              setDeactivating({ id: department.id, userId });
+                            }}
+                          >
+                            無効化
+                          </Button>
+                        )}
                       </div>
                     )}
                   </td>
@@ -235,10 +299,25 @@ export function DepartmentsManager() {
           }}
           onGone={() => {
             setChangingOwnerId(null);
-            setNotice(
-              "対象の部署が見つからないか、無効になりました。一覧を確かめてください",
-            );
+            setNotice(MISSING_DEPARTMENT);
           }}
+        />
+      )}
+      {deactivating !== null && deactivating.userId === userId && (
+        <DepartmentDeactivateDialog
+          id={deactivating.id}
+          userId={deactivating.userId}
+          onClose={() => setDeactivating(null)}
+          onDone={() => {
+            setDeactivating(null);
+            setNotice("部署を無効にしました");
+          }}
+          onGone={() => {
+            setDeactivating(null);
+            setNotice(MISSING_DEPARTMENT);
+            void departments.refetch();
+          }}
+          onForbidden={loseDepartmentAccess}
         />
       )}
     </section>

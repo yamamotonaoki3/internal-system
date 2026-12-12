@@ -21,6 +21,7 @@ import {
   globalAdminSql,
 } from "./announcement-moderation.sql";
 import type { Database } from "./database";
+import { announcementDepartmentMessages } from "./department-deactivation.sql";
 import { globalAdminRecipientsUnchanged } from "./global-admin-recipients.sql";
 import { fromStoredBody } from "./message-body";
 import { roomViewableBy } from "./room-visibility.sql";
@@ -108,9 +109,39 @@ export function voidPendingEmergencyRequests(
     onlyWhen,
   }: { messageId: string; closedAt: string; onlyWhen: SQL },
 ) {
-  return db.update(emergencyDeletionRequests).set({ status: "void", closedAt })
-    .where(sql`${emergencyDeletionRequests.messageId} = ${messageId}
-      AND ${emergencyDeletionRequests.status} = 'pending' AND ${onlyWhen}`);
+  return voidEmergencyRequests(
+    db,
+    closedAt,
+    sql`message_id = ${messageId} AND ${onlyWhen}`,
+  );
+}
+
+function pendingEmergencyRequests(scope: SQL): SQL {
+  return sql`status = 'pending' AND (${scope})`;
+}
+
+function voidEmergencyRequests(db: Database, closedAt: string, scope: SQL) {
+  return db
+    .update(emergencyDeletionRequests)
+    .set({ status: "void", closedAt })
+    .where(pendingEmergencyRequests(scope));
+}
+
+function emergencyDepartmentScope(id: string): SQL {
+  return sql`message_id IN (${announcementDepartmentMessages(id)})`;
+}
+
+export function pendingDepartmentEmergencyDeletionCount(id: string): SQL {
+  return sql`(SELECT count(*) FROM emergency_deletion_requests WHERE
+    ${pendingEmergencyRequests(emergencyDepartmentScope(id))})`;
+}
+
+export function voidPendingEmergencyRequestsOfDepartment(
+  db: Database,
+  id: string,
+  closedAt: string,
+) {
+  return voidEmergencyRequests(db, closedAt, emergencyDepartmentScope(id));
 }
 
 export function emergencyDeletionMarksSql(

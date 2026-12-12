@@ -11,6 +11,7 @@ import { cursorQuerySchema, PAGE_LIMIT } from "../lib/cursor";
 import { traceIdOf } from "../lib/trace-id";
 import { isUlid } from "../lib/ulid";
 import { validate } from "../lib/validation";
+import { withDepartmentDeactivationService } from "../services/department-deactivation.service";
 import {
   withDepartmentService,
   type DepartmentActor,
@@ -50,6 +51,7 @@ const createSchema = z
 const renameSchema = z
   .object({ name: departmentNameSchema, version: versionSchema })
   .strict();
+const deactivateSchema = z.object({ version: versionSchema }).strict();
 const changeOwnerSchema = z
   .object({
     ownerUserId: idSchema,
@@ -134,6 +136,31 @@ export function adminDepartmentRoutes() {
           service.listOwnerCandidates(actor, c.req.valid("query")),
         );
         return c.json(page);
+      },
+    )
+    .get("/:id/deactivation", validate("param", idParamSchema), async (c) => {
+      const actor = actorOf(c);
+      const status = await withDepartmentDeactivationService(c.env, (service) =>
+        service.status(actor, c.req.valid("param").id),
+      );
+      return c.json(status);
+    })
+    .post(
+      "/:id/deactivate",
+      validate("param", idParamSchema),
+      validate("json", deactivateSchema),
+      async (c) => {
+        const actor = actorOf(c);
+        const updated = await withDepartmentDeactivationService(
+          c.env,
+          (service) =>
+            service.deactivate(
+              actor,
+              c.req.valid("param").id,
+              c.req.valid("json").version,
+            ),
+        );
+        return c.json(updated);
       },
     )
     .patch(

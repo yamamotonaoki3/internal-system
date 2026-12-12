@@ -5,6 +5,7 @@
 import {
   ACCOUNT_INFO_FIELDS,
   AccountConflictError,
+  AccountDepartmentUnavailableError,
   AccountStateChangedError,
   CompanyGeneralChannelMissingError,
   withAccounts,
@@ -29,6 +30,15 @@ import { BUSY_MESSAGE, MAX_ID_RETRIES } from "./case-todo.service";
 import { assertRecentReauth } from "./credentials.service";
 
 export type AccountActor = { userId: string; traceId: string };
+
+function invalidAccountDepartment(cause?: unknown): AppError {
+  return new AppError(
+    "VALIDATION_ERROR",
+    "入力内容を確かめてください",
+    { fields: ["departmentId"] },
+    { cause },
+  );
+}
 
 /** 無効化・再有効化の操作者。再認証の時刻をセッションから受け取る */
 export type AccountLifecycleActor = AccountActor & {
@@ -325,11 +335,7 @@ export function createAccountService(
       const department = await repository.findActiveDepartment(
         input.departmentId,
       );
-      if (department === null) {
-        throw new AppError("VALIDATION_ERROR", "入力内容を確かめてください", {
-          fields: ["departmentId"],
-        });
-      }
+      if (department === null) throw invalidAccountDepartment();
 
       const id = newUlid();
       const initialPassword = generateInitialPassword();
@@ -355,6 +361,8 @@ export function createAccountService(
           traceId: actor.traceId,
         });
       } catch (error) {
+        if (error instanceof AccountDepartmentUnavailableError)
+          throw invalidAccountDepartment(error);
         if (error instanceof AccountConflictError) {
           throw new AppError(
             "CONFLICT",

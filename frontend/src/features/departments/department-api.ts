@@ -50,6 +50,50 @@ const ownerChangedSchema = z.object({
   version: z.number().int(),
   updatedAt: z.string(),
 });
+const deactivationStatusSchema = z.object({
+  id: z.string().min(1),
+  name: z.string(),
+  isActive: z.boolean(),
+  version: z.number().int().positive(),
+  memberCount: z.number().int().nonnegative(),
+  ownerHandedOver: z.boolean(),
+  caseCount: z.number().int().nonnegative(),
+  requestCount: z.number().int().nonnegative(),
+  canDeactivate: z.boolean(),
+});
+const deactivatedSchema = z.object({
+  id: z.string().min(1),
+  isActive: z.literal(false),
+  version: z.number().int().positive(),
+  updatedAt: z.string(),
+});
+
+export type DeactivationStatus = z.infer<typeof deactivationStatusSchema>;
+export type DeactivatedDepartment = z.infer<typeof deactivatedSchema>;
+
+export async function fetchDeactivationStatus(
+  id: string,
+  signal: AbortSignal,
+): Promise<DeactivationStatus> {
+  const response = await apiClient.get(
+    `/admin/departments/${encodeURIComponent(id)}/deactivation`,
+    { signal },
+  );
+  return deactivationStatusSchema.parse(response.data);
+}
+
+export async function deactivateDepartment(
+  id: string,
+  version: number,
+  signal: AbortSignal,
+): Promise<DeactivatedDepartment> {
+  const response = await apiClient.post(
+    `/admin/departments/${encodeURIComponent(id)}/deactivate`,
+    { version },
+    { signal },
+  );
+  return deactivatedSchema.parse(response.data);
+}
 
 export type Department = z.infer<typeof departmentSchema>;
 export type DepartmentPage = z.infer<typeof departmentPageSchema>;
