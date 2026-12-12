@@ -213,20 +213,27 @@ export function createChannelService(
     };
   }
 
-  // 見えるチャンネルだけを返す。見えないものは、理由を区別せず 404 にする
+  async function rejectRead(
+    roomId: string,
+    actor: ChannelActor,
+  ): Promise<never> {
+    if (await repository.isDeletedForViewer(roomId, actor.userId))
+      throw new AppError("CHANNEL_DELETED", CHANNEL_DELETED_MESSAGE);
+    throw new AppError("NOT_FOUND", NOT_FOUND_MESSAGE);
+  }
+
   async function requireVisible(
     roomId: string,
     actor: ChannelActor,
     operation: "read" | "join",
   ) {
-    const channel = await repository.findForViewer(roomId, actor.userId);
+    const channel =
+      operation === "read"
+        ? await repository.findForViewer(roomId, actor.userId, true)
+        : await repository.findForViewer(roomId, actor.userId);
     const canSee = operation === "read" ? canReadChannel : canViewChannel;
     if (channel === null || !canSee(channel, channel.joinedAt !== null)) {
-      if (
-        operation === "read" &&
-        (await repository.isDeletedForViewer(roomId, actor.userId))
-      )
-        throw new AppError("CHANNEL_DELETED", CHANNEL_DELETED_MESSAGE);
+      if (operation === "read") return rejectRead(roomId, actor);
       throw new AppError("NOT_FOUND", NOT_FOUND_MESSAGE);
     }
     return channel;
@@ -311,15 +318,17 @@ export function createChannelService(
       } as const;
       if (channel.joinedAt === null)
         return { ...base, joined: false, canPost: false };
-      const [memberCount, members, canPostByRole] = await Promise.all([
-        repository.countMembers(roomId, actor.userId),
-        repository.listMembers(roomId, MEMBERS_PREVIEW_LIMIT, actor.userId),
+      const [memberPreview, canPostByRole] = await Promise.all([
+        repository.readMemberPreview(
+          roomId,
+          MEMBERS_PREVIEW_LIMIT,
+          actor.userId,
+        ),
         isAnnouncement
           ? canPostAnnouncement(actor, channel.departmentId)
           : Promise.resolve(false),
       ]);
-      // 閲覧者本人が有効な参加者なら1以上になる。0 は、確認の後に資格を失ったこと（見えないものと同じ 404）
-      if (memberCount === 0) throw new AppError("NOT_FOUND", NOT_FOUND_MESSAGE);
+      if (memberPreview === null) return rejectRead(roomId, actor);
       const canPost =
         !archived &&
         canPostToChannel({
@@ -327,7 +336,7 @@ export function createChannelService(
           isMember: true,
           canPostAnnouncement: canPostByRole,
         });
-      return { ...base, joined: true, canPost, memberCount, members };
+      return { ...base, joined: true, canPost, ...memberPreview };
     },
     async join(actor: ChannelActor, roomId: string): Promise<ChannelJoined> {
       const channel = await requireVisible(roomId, actor, "join");

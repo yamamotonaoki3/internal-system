@@ -13441,6 +13441,11 @@
             "type": "boolean",
             "description": "部屋が書き込める状態か（チャンネルは参加中・未アーカイブ・部署が有効、DM は当事者で相手が有効なら真。未参加は偽）。replyBlockedReason の優先順（deleted_parent など）に関係なく決まる。表示の制御だけで、認可は投稿（POST）で改めて行う"
           },
+          "archived": {
+            "type": "boolean",
+            "const": true,
+            "description": "返信ページの取得時点でアーカイブ中のチャンネルなら真。使用中のチャンネルとDMでは省略し、アーカイブ中の既読要求を抑止するために使う"
+          },
           "joined": {
             "type": "boolean",
             "description": "今その部屋に参加しているか（チャンネルは参加中なら真、DM は当事者なら真。相手が無効でも真）。表示の制御だけで、認可は投稿（POST）で改めて行う"
@@ -13506,6 +13511,11 @@
           "roomWritable": {
             "type": "boolean",
             "description": "部屋が書き込める状態か（チャンネルは参加中・未アーカイブ・部署が有効、DM は当事者で相手が有効なら真。未参加は偽）。replyBlockedReason の優先順（deleted_parent など）に関係なく決まる。表示の制御だけで、認可は投稿（POST）で改めて行う"
+          },
+          "archived": {
+            "type": "boolean",
+            "const": true,
+            "description": "返信ページの取得時点でアーカイブ中のチャンネルなら真。使用中のチャンネルとDMでは省略し、アーカイブ中の既読要求を抑止するために使う"
           },
           "joined": {
             "type": "boolean",

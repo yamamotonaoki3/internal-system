@@ -36,6 +36,7 @@ import {
   channelPurgingSql,
 } from "./channel-purge.sql";
 import { withDatabase, type Database } from "./database";
+import { roomReadableBy } from "./room-visibility.sql";
 
 export type ChannelListOptions = {
   limit: number;
@@ -185,6 +186,27 @@ function cursorFor(row: { roomId: string; nameNormalized: string }) {
 }
 
 export function createChannelRepository(db: Database) {
+  const activeMemberRows = (roomId: string, viewerId: string) =>
+    and(
+      eq(channelMembers.channelId, roomId),
+      eq(users.isActive, true),
+      activeChannelMember(sql`${roomId}`, viewerId),
+      roomReadableBy(sql`${roomId}`, viewerId),
+    );
+  const countMemberRows = (roomId: string, viewerId: string) =>
+    db
+      .select({ n: sql<number>`COUNT(*)`.mapWith(Number) })
+      .from(channelMembers)
+      .innerJoin(users, eq(users.id, channelMembers.userId))
+      .where(activeMemberRows(roomId, viewerId));
+  const memberPreviewRows = (roomId: string, limit: number, viewerId: string) =>
+    db
+      .select({ id: users.id, displayName: users.displayName })
+      .from(channelMembers)
+      .innerJoin(users, eq(users.id, channelMembers.userId))
+      .where(activeMemberRows(roomId, viewerId))
+      .orderBy(asc(users.id))
+      .limit(limit);
   return {
     async isDeletedForViewer(
       roomId: string,
@@ -267,10 +289,11 @@ export function createChannelRepository(db: Database) {
       }));
       return { items, nextCursor: page.nextCursor };
     },
-    // アーカイブ済みも返す（見てよいかの判定は Service が channel-rules で行う）
+    // 詳細を読むときは、名前・説明を取得する時点の資格も確かめる。
     async findForViewer(
       roomId: string,
       viewerId: string,
+      readDetail = false,
     ): Promise<ChannelViewRow | null> {
       const rows = await db
         .select({
@@ -302,24 +325,21 @@ export function createChannelRepository(db: Database) {
           channelMembers,
           activeMembershipJoin(channels.roomId, viewerId),
         )
-        .where(eq(channels.roomId, roomId))
+        .where(
+          and(
+            eq(channels.roomId, roomId),
+            readDetail
+              ? roomReadableBy(sql`${channels.roomId}`, viewerId)
+              : undefined,
+          ),
+        )
         .limit(1);
       return rows[0] ?? null;
     },
     // 参加者は有効な社員だけ。無効にした社員は、参加者の表示にも数にも含めない。
     // 閲覧者がいま有効な参加者でなければ何も返さない（資格の確認の後に無効化が確定しても、参加者を返さない。C-182(10)）
     async countMembers(roomId: string, viewerId: string): Promise<number> {
-      const rows = await db
-        .select({ n: sql<number>`COUNT(*)`.mapWith(Number) })
-        .from(channelMembers)
-        .innerJoin(users, eq(users.id, channelMembers.userId))
-        .where(
-          and(
-            eq(channelMembers.channelId, roomId),
-            eq(users.isActive, true),
-            activeChannelMember(sql`${roomId}`, viewerId),
-          ),
-        );
+      const rows = await countMemberRows(roomId, viewerId);
       return rows[0]?.n ?? 0;
     },
     async listMembers(
@@ -327,19 +347,16 @@ export function createChannelRepository(db: Database) {
       limit: number,
       viewerId: string,
     ): Promise<ChannelMember[]> {
-      return db
-        .select({ id: users.id, displayName: users.displayName })
-        .from(channelMembers)
-        .innerJoin(users, eq(users.id, channelMembers.userId))
-        .where(
-          and(
-            eq(channelMembers.channelId, roomId),
-            eq(users.isActive, true),
-            activeChannelMember(sql`${roomId}`, viewerId),
-          ),
-        )
-        .orderBy(asc(users.id))
-        .limit(limit);
+      return memberPreviewRows(roomId, limit, viewerId);
+    },
+    async readMemberPreview(roomId: string, limit: number, viewerId: string) {
+      const [counts, members] = await db.batch([
+        countMemberRows(roomId, viewerId),
+        memberPreviewRows(roomId, limit, viewerId),
+      ]);
+      const memberCount = counts[0]?.n ?? 0;
+      // 数には閲覧者自身が含まれる。0 はこの取得時点で名簿の閲覧資格を失ったことを示す。
+      return memberCount === 0 ? null : { memberCount, members };
     },
     // 招待の相手（#135）。社員が存在しなければ null。無効な社員の参加の行が残っている場合も joined を返す
     async findInvitee(

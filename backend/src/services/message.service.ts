@@ -242,7 +242,19 @@ export function createMessageService(
     throw new AppError("CONFLICT", message);
   }
 
-  // 一覧で見てよい部屋の規則。添付の配信の条件（db/attachment-visibility.sql.ts）も同じ規則なので、変えるときは両方を直す
+  async function rejectRoom(
+    roomId: string,
+    actor: MessageActor,
+    reportDeletion: boolean,
+  ): Promise<never> {
+    if (
+      reportDeletion &&
+      (await repository.isDeletedForViewer(roomId, actor.userId))
+    )
+      throw new AppError("CHANNEL_DELETED", CHANNEL_DELETED_MESSAGE);
+    throw new AppError("NOT_FOUND", NOT_FOUND_MESSAGE);
+  }
+
   // メッセージ一覧と部屋の印はアーカイブ中も読める。依頼・申請の操作は使用中の部屋を要求する。
   async function requireAccessibleRoom(
     roomId: string,
@@ -255,14 +267,8 @@ export function createMessageService(
       room === null ||
       (room.kind === "channel" &&
         !canSee(room.channel, room.channel.joinedAt !== null))
-    ) {
-      if (
-        reportDeletion &&
-        (await repository.isDeletedForViewer(roomId, actor.userId))
-      )
-        throw new AppError("CHANNEL_DELETED", CHANNEL_DELETED_MESSAGE);
-      throw new AppError("NOT_FOUND", NOT_FOUND_MESSAGE);
-    }
+    )
+      return rejectRoom(roomId, actor, reportDeletion);
     if (room.kind === "direct") {
       await authorizeDm(actor, "perm.dm.message.view");
       return room;
@@ -406,14 +412,14 @@ export function createMessageService(
 
   // 部屋の側の状態（親の削除は含めない）。joined・roomWritable・部屋が原因の理由を、同じ材料から1か所で求める。
   // アーカイブ中は参加の有無にかかわらず read_only。親が削除済みなら呼び出し側で deleted_parent を優先する。
-  async function roomReplyState(room: FoundRoom) {
+  async function roomReplyState(room: FoundRoom, archived: boolean) {
     if (room.kind === "direct") {
       const reason = room.partnerIsActive
         ? null
         : REPLY_BLOCKED_REASONS.partnerInactive;
       return { joined: true, roomWritable: reason === null, reason };
     }
-    if (room.channel.deletedAt !== null)
+    if (archived)
       return {
         joined: room.channel.joinedAt !== null,
         roomWritable: false,
@@ -885,19 +891,22 @@ export function createMessageService(
     },
     async list(actor: MessageActor, roomId: string, query: MessageListQuery) {
       await requireRoomReadable(roomId, actor, true);
-      if ("after" in query)
-        return repository.listAfter(
-          roomId,
-          query.after,
-          query.limit,
-          actor.userId,
-        );
-      return repository.listLatest(
-        roomId,
-        query.limit,
-        query.cursor,
-        actor.userId,
-      );
+      const { readState, ...page } =
+        "after" in query
+          ? await repository.listAfter(
+              roomId,
+              query.after,
+              query.limit,
+              actor.userId,
+            )
+          : await repository.listLatest(
+              roomId,
+              query.limit,
+              query.cursor,
+              actor.userId,
+            );
+      if (readState === null) return rejectRoom(roomId, actor, true);
+      return page;
     },
     async listReplies(
       actor: MessageActor,
@@ -908,12 +917,7 @@ export function createMessageService(
       const parentItem = await repository.findItem(parentId, actor.userId);
       if (parentItem === null)
         throw new AppError("NOT_FOUND", NOT_FOUND_MESSAGE);
-      const state = await roomReplyState(room);
-      const replyBlockedReason =
-        parent.deletedAt !== null
-          ? REPLY_BLOCKED_REASONS.deletedParent
-          : state.reason;
-      const page =
+      const { readState, ...page } =
         "after" in query
           ? await repository.listRepliesAfter(
               parentId,
@@ -927,12 +931,20 @@ export function createMessageService(
               query.cursor,
               actor.userId,
             );
+      if (readState === null)
+        throw new AppError("NOT_FOUND", NOT_FOUND_MESSAGE);
+      const state = await roomReplyState(room, readState.archived);
+      const replyBlockedReason =
+        parent.deletedAt !== null
+          ? REPLY_BLOCKED_REASONS.deletedParent
+          : state.reason;
       // joined・roomWritable・caseRoom は表示の制御用（認可は postReply・アップロードが改めて行う）。caseId は、画面が資格の確認の対象を特定するための情報（#339）
       return {
         parent: parentItem,
         replyBlockedReason,
         joined: state.joined,
         roomWritable: state.roomWritable,
+        ...(readState.archived ? { archived: true as const } : {}),
         caseRoom: room.kind === "channel" && room.channel.caseId !== null,
         caseId: room.kind === "channel" ? room.channel.caseId : null,
         ...page,
