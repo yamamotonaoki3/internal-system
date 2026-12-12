@@ -236,7 +236,8 @@ function useOperations(): Record<Operation, () => Promise<unknown>> {
       }),
     renameDepartment: () =>
       departments.rename.mutateAsync({
-        department: FOLDER_DEPARTMENT,
+        id: FOLDER_DEPARTMENT.id,
+        version: FOLDER_DEPARTMENT.version,
         name: NEW_DEPARTMENT_NAME,
       }),
     changeOwner: () =>

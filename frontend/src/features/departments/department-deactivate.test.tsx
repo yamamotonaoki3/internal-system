@@ -1,9 +1,13 @@
-import type { QueryClient } from "@tanstack/react-query";
+import { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
-import { Link } from "react-router";
+import { Link, useNavigate } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { installDomStubs, type DomStubs } from "../../test/app-shell-harness";
+import {
+  installDomStubs,
+  renderApp,
+  type DomStubs,
+} from "../../test/app-shell-harness";
 import { TEST_PASSWORD, TEST_USER } from "../../test/auth-handlers";
 import {
   DEV,
@@ -18,12 +22,22 @@ import { server } from "../../test/server";
 import { authKeys } from "../auth";
 import { holdResponse, renderLeaveGuard } from "../../test/leave-guard-harness";
 import { ReauthProvider } from "../auth/ReauthProvider";
-import { DepartmentCreateForm } from "./DepartmentCreateForm";
-import { changeDepartmentOwner, renameDepartment } from "./department-api";
+import {
+  DEPARTMENT_CREATED_STATE,
+  DepartmentCreateForm,
+} from "./DepartmentCreateForm";
+import {
+  changeDepartmentOwner,
+  createDepartment,
+  renameDepartment,
+} from "./department-api";
 import {
   DepartmentAccessDeniedNotice,
   DepartmentsManager,
 } from "./DepartmentsManager";
+import { OwnerChangeDialog } from "./OwnerChangeDialog";
+import { departmentKeys } from "./query-keys";
+import { discardDepartmentMutations } from "./useDepartmentMutations";
 
 const base = `/api/admin/departments/${SALES.id}`;
 const eligible = {
@@ -39,11 +53,15 @@ const eligible = {
 };
 const allowed = () => HttpResponse.json(eligible);
 function Home() {
+  const navigate = useNavigate();
   return (
     <>
       <h1>ホーム</h1>
       <DepartmentAccessDeniedNotice />
       <Link to="/departments">部署管理を開く</Link>
+      <button type="button" onClick={() => void navigate(-1)}>
+        履歴を戻る
+      </button>
     </>
   );
 }
@@ -132,6 +150,913 @@ function managementQueries(client: QueryClient) {
       ),
   });
 }
+
+const managerSession = {
+  user: TEST_USER,
+  permissions: ["perm.workspace.create"],
+  mustChangePassword: false,
+  reauthenticatedAt: null,
+};
+
+async function confirmNewOwner(user: ReturnType<typeof setup>["user"]) {
+  const dialog = await screen.findByRole("dialog", { name: "オーナーの変更" });
+  const candidate = { name: new RegExp(MEMBER_SALES.displayName) };
+  await within(dialog).findByRole("option", candidate);
+  await user.selectOptions(
+    within(dialog).getByRole("combobox", { name: "新しいオーナー" }),
+    MEMBER_SALES.id,
+  );
+  await user.click(within(dialog).getByRole("button", { name: "内容を確認" }));
+  await user.click(within(dialog).getByRole("button", { name: "変更する" }));
+}
+
+function ownerDialog(
+  options: { reload?: () => Promise<typeof SALES>; onDone?: () => void } = {},
+) {
+  const onForbidden = vi.fn();
+  const view = renderDepartments(
+    [
+      {
+        path: "/departments",
+        element: (
+          <OwnerChangeDialog
+            department={SALES}
+            reloadTarget={options.reload ?? (async () => SALES)}
+            userId={TEST_USER.id}
+            onForbidden={onForbidden}
+            onClose={vi.fn()}
+            onDone={options.onDone ?? vi.fn()}
+            onGone={vi.fn()}
+          />
+        ),
+      },
+    ],
+    { at: "/departments", reauthenticatedAt: new Date().toISOString() },
+  );
+  return { ...view, onForbidden };
+}
+
+const noticeOfDenied =
+  "部署を管理する権限がなくなったため、ホームに移りました。";
+
+function startManagement(path: string) {
+  const responses = respondDepartments([SALES], [MEMBER_SALES]);
+  server.use(
+    http.get("/api/auth/session", () =>
+      HttpResponse.json({
+        ...managerSession,
+        reauthenticatedAt: new Date().toISOString(),
+      }),
+    ),
+  );
+  return { ...renderApp(path), responses };
+}
+
+describe("#154 コードレビュー2回目・S-24とS-08の資格喪失", () => {
+  it.each([
+    ["/departments", "部署管理"],
+    ["/departments/new", "部署作成"],
+  ])(
+    "開いている %s のセッションで資格を失ったら管理キャッシュを捨ててホームに移る",
+    async (path, heading) => {
+      const { client } = startManagement(path);
+      await screen.findByRole("heading", { name: heading });
+      if (path === "/departments")
+        await screen.findByText(SALES.ownerDisplayName);
+      else
+        await screen.findByRole("option", {
+          name: new RegExp(MEMBER_SALES.displayName),
+        });
+      server.use(
+        http.get("/api/auth/session", () =>
+          HttpResponse.json({ ...managerSession, permissions: [] }),
+        ),
+      );
+      await act(() =>
+        client.refetchQueries({ queryKey: authKeys.session, exact: true }),
+      );
+      expect(await screen.findByText(noticeOfDenied)).toBeTruthy();
+      expect(screen.getByRole("heading", { name: "ホーム" })).toBeTruthy();
+      expect(screen.queryByRole("heading", { name: heading })).toBeNull();
+      expect(managementQueries(client)).toEqual([]);
+    },
+  );
+
+  it.each(["候補の取得", "作成の送信"])(
+    "作成画面で%sが403になったら候補、選択、入力、再認証を捨てる",
+    async (operation) => {
+      const { client, user, responses } = startManagement("/departments/new");
+      const option = { name: new RegExp(MEMBER_SALES.displayName) };
+      await screen.findByRole("option", option);
+      await user.selectOptions(
+        screen.getByRole("combobox", { name: "オーナー" }),
+        MEMBER_SALES.id,
+      );
+      const input = screen.getByRole("textbox", { name: "部署名" });
+      await user.type(input, "テスト154の作成中の部署");
+      const forbidden = () =>
+        failure(403, "FORBIDDEN", "部署を管理する権限がありません");
+      if (operation === "候補の取得") {
+        act(() => {
+          client.setQueryData(authKeys.session, managerSession);
+        });
+        await user.click(screen.getByRole("button", { name: "作成" }));
+        await screen.findByRole("dialog", { name: "再認証" });
+        server.use(
+          http.get("/api/admin/departments/owner-candidates", forbidden),
+        );
+        await act(() =>
+          client.refetchQueries({
+            queryKey: departmentKeys.ownerCandidates(TEST_USER.id),
+          }),
+        );
+        expect(responses.sent).toEqual([]);
+      } else {
+        server.use(http.post("/api/departments", forbidden));
+        await user.click(screen.getByRole("button", { name: "作成" }));
+      }
+      expect(await screen.findByText(noticeOfDenied)).toBeTruthy();
+      expect(screen.queryByRole("option", option)).toBeNull();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(input.isConnected).toBe(false);
+      expect(managementQueries(client)).toEqual([]);
+      expect(client.getMutationCache().getAll()).toEqual([]);
+    },
+  );
+
+  it("改名に必要な値だけを保持し、資格喪失で完了済みと終了後の管理操作だけを捨てる", async () => {
+    const { client, user } = startManagement("/departments");
+    async function rename(before: string, name: string) {
+      await user.click(
+        await screen.findByRole("button", { name: `${before}の名前を変更` }),
+      );
+      const input = screen.getByRole("textbox", { name: "部署名" });
+      await user.clear(input);
+      await user.type(input, name);
+      await user.click(screen.getByRole("button", { name: "保存" }));
+    }
+    const first = "テスト154の改名済み";
+    const pending = "テスト154の送信中";
+    await rename(SALES.name, first);
+    await screen.findByText("部署名を変更しました");
+    const cache = client.getMutationCache();
+    const completed = cache.getAll()[0];
+    const other = cache.build(client, {
+      mutationKey: ["other-testuser_154"],
+      mutationFn: async () => "別の処理の結果",
+    });
+    await other.execute("別の処理");
+    const otherUser = cache.build(client, {
+      mutationKey: departmentKeys.write("testuser_154_other_admin"),
+      mutationFn: async () => "別の利用者の処理の結果",
+    });
+    await otherUser.execute("別の利用者の処理");
+    const refreshStarted = holdResponse();
+    const refreshAnswer = holdResponse();
+    const invalidate = client.invalidateQueries.bind(client);
+    vi.spyOn(client, "invalidateQueries").mockImplementationOnce(
+      async (...args) => {
+        refreshStarted.resolve();
+        await refreshAnswer.promise;
+        await invalidate(...args);
+      },
+    );
+    try {
+      await rename(first, pending);
+      await refreshStarted.promise;
+      const ongoing = cache
+        .getAll()
+        .find((mutation) => mutation.state.status === "pending");
+      expect(ongoing).toBeDefined();
+      server.use(
+        http.get("/api/auth/session", () =>
+          HttpResponse.json({ ...managerSession, permissions: [] }),
+        ),
+      );
+      await act(() =>
+        client.refetchQueries({ queryKey: authKeys.session, exact: true }),
+      );
+      expect(await screen.findByText(noticeOfDenied)).toBeTruthy();
+      expect(cache.getAll()).not.toContain(completed);
+      expect(cache.getAll()).toContain(ongoing);
+      expect(cache.getAll()).toContain(other);
+      expect(cache.getAll()).toContain(otherUser);
+      for (const [mutation, name, version] of [
+        [completed, first, SALES.version],
+        [ongoing, pending, SALES.version + 1],
+      ] as const) {
+        expect(mutation?.state.variables).toMatchObject({
+          id: SALES.id,
+          name,
+          version,
+        });
+        expect(mutation?.state.variables).not.toHaveProperty("department");
+      }
+    } finally {
+      refreshAnswer.resolve();
+    }
+    await waitFor(() => expect(cache.getAll()).toEqual([other, otherUser]));
+  });
+});
+
+describe("#154 S-24・資格と画面の終了", () => {
+  it("資格を確認して一覧を開いた後は、先に作られた別のクエリがあってもセッションの拒否を検知する", async () => {
+    const responses = respondDepartments([SALES]);
+    const view = renderDepartments(
+      [
+        { path: "/", element: <Home /> },
+        { path: "/departments", element: <DepartmentsManager /> },
+      ],
+      { at: "/" },
+    );
+    const answer = holdResponse();
+    server.use(
+      http.get("/api/auth/session", async () => {
+        await answer.promise;
+        return HttpResponse.json(managerSession);
+      }),
+    );
+    act(() => {
+      view.client.removeQueries({ queryKey: authKeys.session, exact: true });
+      view.client.setQueryData(["profile", TEST_USER.id], {
+        name: "テスト154",
+      });
+      view.client.setQueryData(authKeys.session, {
+        ...managerSession,
+        permissions: undefined,
+      });
+    });
+    try {
+      await view.user.click(
+        screen.getByRole("link", { name: "部署管理を開く" }),
+      );
+      expect(screen.queryByText(SALES.ownerDisplayName)).toBeNull();
+      expect(responses.listCalls()).toBe(0);
+    } finally {
+      answer.resolve();
+    }
+    await screen.findByText(SALES.ownerDisplayName);
+    server.use(
+      http.get("/api/auth/session", () =>
+        HttpResponse.json({ ...managerSession, permissions: [] }),
+      ),
+    );
+    await act(() =>
+      view.client.refetchQueries({ queryKey: authKeys.session, exact: true }),
+    );
+    expect(await screen.findByText(noticeOfDenied)).toBeTruthy();
+    expect(managementQueries(view.client)).toEqual([]);
+    expect(view.client.getQueryData(["profile", TEST_USER.id])).toEqual({
+      name: "テスト154",
+    });
+  });
+
+  it("終了済みの操作だけを捨てる場合は操作のキャッシュを購読し続けない", async () => {
+    const client = new QueryClient();
+    const cache = client.getMutationCache();
+    const mutation = cache.build(client, {
+      mutationKey: departmentKeys.write(TEST_USER.id),
+      mutationFn: async () => "完了",
+    });
+    await mutation.execute("テスト154の部署");
+    discardDepartmentMutations(client, TEST_USER.id);
+    expect(cache.getAll()).toEqual([]);
+    expect(cache.hasListeners()).toBe(false);
+  });
+
+  it("管理操作の再試行中は記録を保ち、対象外の完了を保ったまま最後の対象まで片付ける", async () => {
+    const client = new QueryClient();
+    const cache = client.getMutationCache();
+    const key = departmentKeys.write(TEST_USER.id);
+    const failing = holdResponse();
+    const retrying = holdResponse();
+    const retried = holdResponse();
+    let first = true;
+    const retry = cache.build(client, {
+      mutationKey: key,
+      retry: 1,
+      retryDelay: 0,
+      mutationFn: async () => {
+        if (first) {
+          first = false;
+          await failing.promise;
+          throw new Error("テスト154の一時的な失敗");
+        }
+        retrying.resolve();
+        await retried.promise;
+        return "完了";
+      },
+    });
+    const withdrawn = holdResponse();
+    const remove = cache.build(client, {
+      mutationKey: key,
+      mutationFn: async () => withdrawn.promise,
+    });
+    const finishing = holdResponse();
+    const last = cache.build(client, {
+      mutationKey: key,
+      mutationFn: async () => finishing.promise,
+    });
+    const other = cache.build(client, {
+      mutationKey: departmentKeys.write("testuser_154_other_admin"),
+      mutationFn: async () => "別の処理の完了",
+    });
+    let removed = 0;
+    const observe = cache.subscribe((event) => {
+      if (event.type === "removed" && event.mutation === remove) removed += 1;
+    });
+    const retryExecution = retry.execute("再試行する部署");
+    const removeExecution = remove.execute("外で取り消す部署");
+    const lastExecution = last.execute("最後に完了する部署");
+    try {
+      discardDepartmentMutations(client, TEST_USER.id);
+      failing.resolve();
+      await retrying.promise;
+      expect(cache.getAll()).toContain(retry);
+      await other.execute("別の利用者の操作");
+      expect(cache.getAll()).toContain(other);
+      cache.remove(remove);
+      expect(removed).toBe(1);
+      retried.resolve();
+      await retryExecution;
+      expect(cache.getAll()).not.toContain(retry);
+      expect(cache.getAll()).toContain(last);
+      finishing.resolve();
+      await lastExecution;
+      expect(cache.getAll()).toEqual([other]);
+      observe();
+      expect(cache.hasListeners()).toBe(false);
+    } finally {
+      failing.resolve();
+      retried.resolve();
+      finishing.resolve();
+      withdrawn.resolve();
+      observe();
+    }
+    await removeExecution;
+    expect(cache.hasListeners()).toBe(false);
+  });
+
+  it("作成の再認証を待っている間にセッションの資格を失ったら作成しない", async () => {
+    const { client, user, responses } = startManagement("/departments/new");
+    await screen.findByRole("heading", { name: "部署作成" });
+    server.use(
+      http.get("/api/auth/session", () => HttpResponse.json(managerSession)),
+    );
+    await act(async () => {
+      await client.cancelQueries({ queryKey: authKeys.session, exact: true });
+      client.setQueryData(authKeys.session, managerSession);
+    });
+    await user.type(
+      screen.getByRole("textbox", { name: "部署名" }),
+      "テスト154の作成",
+    );
+    await user.click(screen.getByRole("button", { name: "作成" }));
+    const confirmation = await screen.findByRole("dialog", { name: "再認証" });
+    expect(
+      within(confirmation).getByRole("heading", { name: "部署の作成の再認証" }),
+    ).toBeTruthy();
+    const pending = client.getMutationCache().getAll()[0];
+    expect(pending?.state.variables).toMatchObject({
+      signal: { aborted: false },
+    });
+    server.use(
+      http.get("/api/auth/session", () =>
+        HttpResponse.json({ ...managerSession, permissions: [] }),
+      ),
+    );
+    await act(() =>
+      client.refetchQueries({ queryKey: authKeys.session, exact: true }),
+    );
+    expect(await screen.findByText(noticeOfDenied)).toBeTruthy();
+    expect(pending?.state.variables).toMatchObject({
+      signal: { aborted: true },
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(responses.sent).toEqual([]);
+  });
+
+  it.each(["候補", "送信"])(
+    "作成画面で%sが拒否されたら移動を待たず入力と候補を描画しない",
+    async (operation) => {
+      respondDepartments([SALES], [MEMBER_SALES]);
+      const { client, user } = renderDepartments(
+        [{ path: "/departments/new", element: <DepartmentCreateForm /> }],
+        { at: "/departments/new", reauthenticatedAt: new Date().toISOString() },
+      );
+      await screen.findByRole("option", {
+        name: new RegExp(MEMBER_SALES.displayName),
+      });
+      const input = screen.getByRole("textbox", { name: "部署名" });
+      await user.type(input, "テスト154の作成");
+      const denied = () =>
+        failure(403, "FORBIDDEN", "部署を管理する権限がありません");
+      if (operation === "候補") {
+        server.use(http.get("/api/admin/departments/owner-candidates", denied));
+        await act(() =>
+          client.refetchQueries({
+            queryKey: departmentKeys.ownerCandidates(TEST_USER.id),
+          }),
+        );
+      } else {
+        server.use(http.post("/api/departments", denied));
+        await user.click(screen.getByRole("button", { name: "作成" }));
+      }
+      await waitFor(() => expect(input.isConnected).toBe(false));
+      expect(screen.queryByRole("combobox", { name: "オーナー" })).toBeNull();
+    },
+  );
+
+  it("作成の反映中に資格を失ったら処理が終わっても部署一覧へ移らない", async () => {
+    const { client, user, responses } = startManagement("/departments/new");
+    const updating = holdResponse();
+    const finish = holdResponse();
+    const invalidate = client.invalidateQueries.bind(client);
+    vi.spyOn(client, "invalidateQueries").mockImplementationOnce(
+      async (...args) => {
+        updating.resolve();
+        await finish.promise;
+        await invalidate(...args);
+      },
+    );
+    try {
+      const input = await screen.findByRole("textbox", { name: "部署名" });
+      await user.type(input, "テスト154の作成");
+      await user.click(screen.getByRole("button", { name: "作成" }));
+      await updating.promise;
+      expect(responses.sent).toHaveLength(1);
+      server.use(
+        http.get("/api/auth/session", () =>
+          HttpResponse.json({ ...managerSession, permissions: [] }),
+        ),
+      );
+      await act(() =>
+        client.refetchQueries({ queryKey: authKeys.session, exact: true }),
+      );
+      expect(await screen.findByText(noticeOfDenied)).toBeTruthy();
+    } finally {
+      finish.resolve();
+    }
+    await waitFor(() => expect(client.getMutationCache().getAll()).toEqual([]));
+    expect(screen.getByRole("heading", { name: "ホーム" })).toBeTruthy();
+    expect(screen.getByTestId("path").textContent).toBe("/");
+  });
+
+  it("作成の送信中に資格を失うと送信を中止して遅い結果を破棄する", async () => {
+    const { client, user } = startManagement("/departments/new");
+    const sent = holdResponse();
+    const answer = holdResponse();
+    server.use(
+      http.post("/api/departments", async () => {
+        sent.resolve();
+        await answer.promise;
+        return failure(403, "FORBIDDEN", "部署を管理する権限がありません");
+      }),
+    );
+    try {
+      const input = await screen.findByRole("textbox", { name: "部署名" });
+      await user.type(input, "テスト154の作成");
+      await user.click(screen.getByRole("button", { name: "作成" }));
+      await sent.promise;
+      const pending = client.getMutationCache().getAll()[0];
+      server.use(
+        http.get("/api/auth/session", () =>
+          HttpResponse.json({ ...managerSession, permissions: [] }),
+        ),
+      );
+      await act(() =>
+        client.refetchQueries({ queryKey: authKeys.session, exact: true }),
+      );
+      expect(await screen.findByText(noticeOfDenied)).toBeTruthy();
+      expect(pending?.state.variables).toMatchObject({
+        signal: { aborted: true },
+      });
+    } finally {
+      answer.resolve();
+    }
+    await waitFor(() => expect(client.getMutationCache().getAll()).toEqual([]));
+    expect(screen.getByTestId("path").textContent).toBe("/");
+  });
+
+  it("中止済みの部署作成を送信しない", async () => {
+    const responses = respondDepartments();
+    const abort = new AbortController();
+    abort.abort();
+    await expect(
+      createDepartment({ name: "テスト154", description: "" }, abort.signal),
+    ).rejects.toBeDefined();
+    expect(responses.sent).toEqual([]);
+  });
+
+  it.each(["改名", "交代"])(
+    "送信した%sの応答が資格喪失の後に来ても処理を再開しない",
+    async (operation) => {
+      const view = setup();
+      const sent = holdResponse();
+      const answer = holdResponse();
+      const response = async () => {
+        sent.resolve();
+        await answer.promise;
+        return failure(403, "FORBIDDEN", "部署を管理する権限がありません");
+      };
+      server.use(
+        http.get("/api/admin/departments/owner-candidates", () =>
+          HttpResponse.json({ items: [MEMBER_SALES], nextCursor: null }),
+        ),
+        http.patch(base, response),
+        http.put(`/api/departments/${SALES.id}/owner`, response),
+      );
+      try {
+        if (operation === "改名") {
+          await view.user.click(
+            await screen.findByRole("button", {
+              name: `${SALES.name}の名前を変更`,
+            }),
+          );
+          await view.user.type(
+            screen.getByRole("textbox", { name: "部署名" }),
+            "テスト154",
+          );
+          await view.user.click(screen.getByRole("button", { name: "保存" }));
+        } else {
+          await view.user.click(
+            await screen.findByRole("button", {
+              name: `${SALES.name}のオーナーを変更`,
+            }),
+          );
+          await confirmNewOwner(view.user);
+        }
+        await sent.promise;
+        const submitted = view.client.getMutationCache().getAll()[0];
+        expect(submitted?.state.variables).toMatchObject({
+          signal: { aborted: false },
+        });
+        server.use(
+          http.get("/api/auth/session", () =>
+            HttpResponse.json({ ...managerSession, permissions: [] }),
+          ),
+        );
+        await act(() =>
+          view.client.refetchQueries({
+            queryKey: authKeys.session,
+            exact: true,
+          }),
+        );
+        expect(await screen.findByText(noticeOfDenied)).toBeTruthy();
+        expect(submitted?.state.variables).toMatchObject({
+          signal: { aborted: true },
+        });
+      } finally {
+        answer.resolve();
+      }
+      expect(screen.getByRole("heading", { name: "ホーム" })).toBeTruthy();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      await waitFor(() =>
+        expect(view.client.getMutationCache().getAll()).toEqual([]),
+      );
+    },
+  );
+
+  it("再確認で資格を回復した後の新しい拒否も処理する", async () => {
+    const view = setup({
+      read: () => failure(403, "FORBIDDEN", "部署を管理する権限がありません"),
+    });
+    const open = async () =>
+      view.user.click(
+        await screen.findByRole("button", { name: `${SALES.name}を無効化` }),
+      );
+    await open();
+    await screen.findByText(noticeOfDenied);
+    await view.user.click(screen.getByRole("link", { name: "部署管理を開く" }));
+    await open();
+    expect(await screen.findByText(noticeOfDenied)).toBeTruthy();
+    expect(managementQueries(view.client)).toEqual([]);
+  });
+
+  it.each(["未確定", "権限なし"])(
+    "ログインが分からない間と資格が%sの間は管理一覧を取得しない",
+    async (state) => {
+      const responses = respondDepartments();
+      const { client } = renderLeaveGuard(
+        <ReauthProvider>
+          <DepartmentsManager />
+        </ReauthProvider>,
+      );
+      expect(client.getQueryState(authKeys.session)).toBeUndefined();
+      const withoutPermission = { ...managerSession, permissions: [] };
+      server.use(
+        http.get("/api/auth/session", () =>
+          HttpResponse.json(withoutPermission),
+        ),
+      );
+      await act(async () => {
+        client.setQueryData(
+          authKeys.session,
+          state === "未確定"
+            ? { ...managerSession, permissions: undefined }
+            : withoutPermission,
+        );
+        await client.refetchQueries({ queryKey: authKeys.session });
+      });
+      expect(screen.queryByRole("link", { name: "部署を作成" })).toBeNull();
+      expect(screen.queryByText(SALES.ownerDisplayName)).toBeNull();
+      expect(responses.listCalls()).toBe(0);
+    },
+  );
+
+  it("通常の一覧表示では拒否後に使う資格の再確認を開始しない", async () => {
+    respondDepartments([SALES]);
+    const answer = holdResponse();
+    server.use(
+      http.get("/api/auth/session", async () => {
+        await answer.promise;
+        return HttpResponse.json(managerSession);
+      }),
+    );
+    const { client } = renderLeaveGuard(
+      <ReauthProvider>
+        <DepartmentsManager />
+      </ReauthProvider>,
+    );
+    try {
+      act(() => {
+        client.setQueryData(authKeys.session, managerSession);
+      });
+      expect(await screen.findByText(SALES.ownerDisplayName)).toBeTruthy();
+      expect(
+        client.isFetching({
+          queryKey: departmentKeys.managementAccess(TEST_USER.id),
+        }),
+      ).toBe(0);
+    } finally {
+      answer.resolve();
+    }
+  });
+
+  it("一覧から資格を失うと拒否前の画面を履歴から外し、管理と関係のない取得は続ける", async () => {
+    const view = setup();
+    await screen.findByText(SALES.ownerDisplayName);
+    const response = holdResponse();
+    const unrelated = view.client
+      .fetchQuery({
+        queryKey: ["profile", "testuser_154"],
+        queryFn: async ({ signal }) => {
+          await response.promise;
+          return signal.aborted ? "中止" : "完了";
+        },
+      })
+      .catch((error: unknown) => error);
+    server.use(
+      http.get("/api/admin/departments", () =>
+        failure(403, "FORBIDDEN", "部署を管理する権限がありません"),
+      ),
+    );
+    try {
+      await act(() =>
+        view.client.refetchQueries({
+          predicate: ({ queryKey }) =>
+            queryKey[0] === "departments" && queryKey.includes("list"),
+        }),
+      );
+      await screen.findByRole("heading", { name: "ホーム" });
+      await view.user.click(screen.getByRole("button", { name: "履歴を戻る" }));
+      expect(screen.getByRole("heading", { name: "ホーム" })).toBeTruthy();
+      expect(managementQueries(view.client)).toEqual([]);
+    } finally {
+      response.resolve();
+    }
+    expect(await unrelated).toBe("完了");
+  });
+
+  it("別の利用者の管理資格では元の利用者の拒否を解除しない", async () => {
+    const view = setup({
+      read: () => failure(403, "FORBIDDEN", "部署を管理する権限がありません"),
+    });
+    await screen.findByText(SALES.ownerDisplayName);
+    const other = {
+      ...managerSession,
+      user: {
+        id: "01JTESTUSER000000000000155",
+        displayName: "テスト管理者155",
+        loginId: "testuser_154_other",
+      },
+    };
+    server.use(http.get("/api/auth/session", () => HttpResponse.json(other)));
+    await view.user.click(
+      screen.getByRole("button", { name: `${SALES.name}を無効化` }),
+    );
+    await screen.findByRole("heading", { name: "ホーム" });
+    await waitFor(() =>
+      expect(view.client.getQueryData(authKeys.session)).toMatchObject({
+        user: { id: other.user.id },
+      }),
+    );
+    const deferred = holdResponse();
+    server.use(
+      http.get("/api/auth/session", async () => {
+        await deferred.promise;
+        return HttpResponse.json(managerSession);
+      }),
+    );
+    try {
+      act(() => {
+        view.client.setQueryData(authKeys.session, managerSession);
+      });
+      await view.user.click(
+        screen.getByRole("link", { name: "部署管理を開く" }),
+      );
+      expect(
+        await screen.findByRole("button", {
+          name: "部署を管理する権限をもう一度確認する",
+        }),
+      ).toBeTruthy();
+      expect(screen.queryByText(SALES.ownerDisplayName)).toBeNull();
+    } finally {
+      deferred.resolve();
+    }
+  });
+
+  it("画面を移る前にセッションの資格を失ったら改名の再認証を取り消す", async () => {
+    const view = setup({ recent: false });
+    const reauthRequests = respondReauth();
+    const sends = vi.fn();
+    server.use(
+      http.patch(base, () => {
+        sends();
+        return HttpResponse.json({
+          id: SALES.id,
+          name: SALES.name,
+          version: 4,
+          updatedAt: new Date().toISOString(),
+        });
+      }),
+    );
+    await view.user.click(
+      await screen.findByRole("button", { name: `${SALES.name}の名前を変更` }),
+    );
+    const input = screen.getByRole("textbox", { name: "部署名" });
+    await view.user.type(input, "改名テスト154");
+    await view.user.click(screen.getByRole("button", { name: "保存" }));
+    await screen.findByRole("dialog", { name: "再認証" });
+    const operation = view.client
+      .getMutationCache()
+      .getAll()
+      .find((mutation) => mutation.state.status === "pending");
+    expect(operation?.state.variables).toMatchObject({
+      signal: { aborted: false },
+    });
+    act(() => {
+      view.client.setQueryData(authKeys.session, {
+        ...managerSession,
+        permissions: [],
+      });
+    });
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "再認証" })).toBeNull(),
+    );
+    expect(operation?.state.variables).toMatchObject({
+      signal: { aborted: true },
+    });
+    expect(sends).not.toHaveBeenCalled();
+    expect(reauthRequests.calls()).toBe(0);
+  });
+
+  it("資格の再確認中にセッションが消えたら、キャッシュの復元だけでは拒否を解除しない", async () => {
+    const view = setup({
+      read: () => failure(403, "FORBIDDEN", "部署を管理する権限がありません"),
+    });
+    await screen.findByText(SALES.ownerDisplayName);
+    const cancelling = holdResponse();
+    const cancelled = holdResponse();
+    const cancelQueries = view.client.cancelQueries.bind(view.client);
+    vi.spyOn(view.client, "cancelQueries").mockImplementation(
+      async (filters, options) => {
+        if (filters?.queryKey === authKeys.session) {
+          cancelling.resolve();
+          await cancelled.promise;
+        }
+        await cancelQueries(filters, options);
+      },
+    );
+    try {
+      await view.user.click(
+        screen.getByRole("button", { name: `${SALES.name}を無効化` }),
+      );
+      await screen.findByRole("heading", { name: "ホーム" });
+      await cancelling.promise;
+      act(() => {
+        view.client.removeQueries({ queryKey: authKeys.session, exact: true });
+      });
+    } finally {
+      cancelled.resolve();
+    }
+    await waitFor(() =>
+      expect(
+        view.client.isFetching({
+          queryKey: departmentKeys.managementAccess(TEST_USER.id),
+        }),
+      ).toBe(0),
+    );
+    act(() => {
+      view.client.setQueryData(authKeys.session, managerSession);
+    });
+    await view.user.click(screen.getByRole("link", { name: "部署管理を開く" }));
+    expect(
+      await screen.findByRole("button", {
+        name: "部署を管理する権限をもう一度確認する",
+      }),
+    ).toBeTruthy();
+    expect(screen.queryByText(SALES.ownerDisplayName)).toBeNull();
+  });
+
+  it("無効化を開いたときに一つ前の操作の案内を消す", async () => {
+    respondDepartments([SALES]);
+    server.use(http.get(`${base}/deactivation`, allowed));
+    const { user } = renderDepartments(
+      [{ path: "/departments", element: <DepartmentsManager /> }],
+      {
+        at: "/departments",
+        initialState: DEPARTMENT_CREATED_STATE,
+      },
+    );
+    expect(await screen.findByText("部署を作成しました")).toBeTruthy();
+    await user.click(
+      await screen.findByRole("button", { name: `${SALES.name}を無効化` }),
+    );
+    await screen.findByRole("dialog", { name: "部署の無効化" });
+    expect(screen.queryByText("部署を作成しました")).toBeNull();
+  });
+
+  it("オーナー変更を再確認するときの拒否を親画面に伝える", async () => {
+    respondDepartments([SALES], [MEMBER_SALES], { conflictAt: 1 });
+    const view = ownerDialog({
+      reload: async () => {
+        throw {
+          status: 403,
+          code: "FORBIDDEN",
+          message: "部署を管理する権限がありません",
+        };
+      },
+    });
+    await confirmNewOwner(view.user);
+    await waitFor(() => expect(view.onForbidden).toHaveBeenCalledOnce());
+    expect(
+      screen.getByRole("button", { name: "変更する" }).hasAttribute("disabled"),
+    ).toBe(true);
+  });
+
+  it("オーナー候補が拒否されたら遷移の前にもダイアログを描画しない", async () => {
+    respondDepartments([SALES], [MEMBER_SALES]);
+    server.use(
+      http.get("/api/admin/departments/owner-candidates", () =>
+        failure(403, "FORBIDDEN", "部署を管理する権限がありません"),
+      ),
+    );
+    const view = ownerDialog();
+    await waitFor(() => expect(view.onForbidden).toHaveBeenCalledOnce());
+    expect(screen.queryByRole("dialog", { name: "オーナーの変更" })).toBeNull();
+    expect(
+      screen.queryByRole("option", {
+        name: new RegExp(MEMBER_SALES.displayName),
+      }),
+    ).toBeNull();
+  });
+
+  it("オーナー変更の反映を待つ間に画面を閉じたら完了処理を呼ばない", async () => {
+    const responses = respondDepartments([SALES], [MEMBER_SALES]);
+    const onDone = vi.fn();
+    const view = ownerDialog({ onDone });
+    const updating = holdResponse();
+    const refresh = holdResponse();
+    const completed = holdResponse();
+    const invalidate = view.client.invalidateQueries.bind(view.client);
+    vi.spyOn(view.client, "invalidateQueries").mockImplementationOnce(
+      async (...args) => {
+        updating.resolve();
+        await refresh.promise;
+        await invalidate(...args);
+      },
+    );
+    const unsubscribe = view.client.getMutationCache().subscribe((event) => {
+      if (event.type === "updated" && event.mutation.state.status === "success")
+        completed.resolve();
+    });
+    try {
+      await confirmNewOwner(view.user);
+      await updating.promise;
+      expect(responses.sent).toHaveLength(1);
+      view.unmount();
+      await act(async () => {
+        refresh.resolve();
+        await completed.promise;
+      });
+      expect(onDone).not.toHaveBeenCalled();
+    } finally {
+      refresh.resolve();
+      unsubscribe();
+    }
+  });
+});
 
 describe("#154 S-24・部署の無効化", () => {
   it("有効な部署だけに無効化の操作があり、開くたびに未達の条件を確認する", async () => {
