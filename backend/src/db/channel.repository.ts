@@ -484,8 +484,8 @@ export function createChannelRepository(db: Database) {
       return inserted[0]?.joinedAt ?? null;
     },
     // 監査ログは参加の行がまだないときだけ書く。参加の挿入より前に置く（後ろだと、挿入済みで常に条件が偽になる）
-    // 参加と監査は、公開・未アーカイブ・部署が有効という同じ条件で実行する。
-    // 参加の行が作られず既存の行もないときは null を返し、呼び出し側で理由を読み直す。
+    // 参加・監査・参加日時の取得を、同じ batch で同じ資格の条件に従って行う。
+    // 資格がなく参加日時を取得できなければ null を返し、呼び出し側で理由を読み直す。
     async join(input: ChannelJoinInput): Promise<string | null> {
       // 本人が有効であることも条件にする（無効化と同時の参加で、無効な社員の参加の行を作らない）
       const joinable = sql`EXISTS (
@@ -493,7 +493,7 @@ export function createChannelRepository(db: Database) {
         WHERE c.room_id = ${input.roomId} AND c.deleted_at IS NULL AND c.visibility = 'public'
           AND ${departmentWritable(sql`c.department_id`)}
       ) AND EXISTS (SELECT 1 FROM users WHERE id = ${input.userId} AND is_active = 1)`;
-      await db.batch([
+      const [, , rows] = await db.batch([
         auditLogInsert(
           db,
           {
@@ -511,17 +511,17 @@ export function createChannelRepository(db: Database) {
         db.insert(channelMembers).select(sql`
           SELECT ${input.roomId}, ${input.userId}, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
           WHERE ${joinable} AND NOT EXISTS (SELECT 1 FROM channel_members WHERE channel_id = ${input.roomId} AND user_id = ${input.userId})`),
-      ]);
-      const rows = await db
-        .select({ joinedAt: channelMembers.joinedAt })
-        .from(channelMembers)
-        .where(
-          and(
-            eq(channelMembers.channelId, input.roomId),
-            eq(channelMembers.userId, input.userId),
+        db
+          .select({ joinedAt: channelMembers.joinedAt })
+          .from(channelMembers)
+          .where(
+            and(
+              eq(channelMembers.channelId, input.roomId),
+              eq(channelMembers.userId, input.userId),
+              joinable,
+            ),
           ),
-        )
-        .limit(1);
+      ]);
       return rows[0]?.joinedAt ?? null;
     },
   };

@@ -2,12 +2,13 @@
 // 管理できる人には、ヘッダーの「⋯」から名前・説明の編集とアーカイブを出す（#143）。アーカイブしたら、チャンネルの一覧へ移る。
 // 案件専用チャンネル（#148）は、案件の画面（S-17）へ置き換えて移る（?thread= は引き継ぐ）。通知・スレッドの一覧・未読のリンクなど、
 // /channels/<部屋> を作るどの入口からでも案件の画面で開くため。案件の ID は応答の値で受け取り、features/cases を参照しない。
-import { useIsMutating } from "@tanstack/react-query";
+import { useIsMutating, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router";
 import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
 import { isTransientReadFailure } from "../../../lib/read-failure";
+import { isConflictError } from "../../../services/api-client";
 import { useSession, useSignedInUserId } from "../../auth";
 import { StartDmButton } from "../../dms";
 import {
@@ -21,6 +22,7 @@ import { RegisterToPersonalSpaceButton } from "../../personal-space";
 import { ThreadLayout, useThreadParam } from "../../threads";
 import { useMarkRoomRead } from "../../unread";
 import type { ChannelDetail } from "../api/channel-api";
+import { channelKeys } from "../api/query-keys";
 import { describeError, isApiError } from "../describe-error";
 import { useChannelDetail } from "../hooks/useChannelDetail";
 import { useForgetDeletedChannel } from "../hooks/useForgetDeletedChannel";
@@ -202,6 +204,7 @@ function ChannelDetailContent({
   channelNotice: ReactNode;
 }) {
   const session = useSession();
+  const queryClient = useQueryClient();
   const selfId = session.data?.user.id;
   const moderationSelfId = useSignedInUserId();
   const read = useMarkRoomRead(data.id);
@@ -217,6 +220,17 @@ function ChannelDetailContent({
   const scopeKey = `${data.roomId}:${moderationSelfId ?? "anonymous"}`;
   const marksNotice =
     data.isAnnouncement === true ? <ChangeRequestMarksNotice /> : null;
+
+  function handleWriteError(error: unknown) {
+    // 添付のアップロードに失敗した場合は、cause に API の応答がある。
+    const cause = error instanceof Error ? error.cause : undefined;
+    if (!isConflictError(error) && !isConflictError(cause)) return;
+    void queryClient.invalidateQueries({
+      queryKey: channelKeys.detail(data.id),
+      exact: true,
+    });
+  }
+
   return (
     <RoomChangeRequestsProvider
       roomId={data.roomId}
@@ -276,7 +290,7 @@ function ChannelDetailContent({
                 (readOnly ? (
                   <Alert tone="info">{readOnlyNotice}</Alert>
                 ) : (
-                  <ChannelJoin channelId={data.id} />
+                  <ChannelJoin channelId={data.id} onError={handleWriteError} />
                 ))}
               <RoomMessagesContent
                 roomId={data.roomId}
@@ -286,6 +300,7 @@ function ChannelDetailContent({
                 {...(readOnly ? { cannotPostText: readOnlyNotice } : {})}
                 // 自分の投稿の編集・削除は、投稿の権限（お知らせ専用など）とは別。参加中で、読み取り専用でなければ出す
                 canModifyOwn={canModifyOwn}
+                onPostError={handleWriteError}
                 // 未読の対象は使用中の参加チャンネル。
                 onLatestMessageIdChange={
                   canMarkRead ? read.markRead : undefined
@@ -315,11 +330,20 @@ function ChannelDetailContent({
   );
 }
 
-function ChannelJoin({ channelId }: { channelId: string }) {
+function ChannelJoin({
+  channelId,
+  onError,
+}: {
+  channelId: string;
+  onError: (error: unknown) => void;
+}) {
   const join = useJoinChannel();
   return (
     <div className="mb-4">
-      <Button disabled={join.isPending} onClick={() => join.mutate(channelId)}>
+      <Button
+        disabled={join.isPending}
+        onClick={() => join.mutate(channelId, { onError })}
+      >
         参加する
       </Button>
       {join.isError && (
