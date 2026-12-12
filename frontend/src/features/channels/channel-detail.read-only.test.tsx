@@ -1,9 +1,10 @@
 import { screen } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { message, respondMessages } from "../../test/message-handlers";
 import { server } from "../../test/server";
 import { SELF, renderInApp, respondSelf } from "../../test/thread-harness";
+import { channelKeys } from "./api/query-keys";
 import { ChannelDetailView } from "./index";
 
 const ROOM = "01JTESTROOM000000000000154";
@@ -22,13 +23,11 @@ function showChannel({
   archived?: boolean;
 }) {
   const state = { readOnly, canPost: joined };
-  let detailReads = 0;
   respondSelf();
   respondMessages([message(1, { roomId: ROOM, body: BODY, author: SELF })]);
   server.use(
-    http.get(`/api/channels/${ROOM}`, () => {
-      detailReads += 1;
-      return HttpResponse.json({
+    http.get(`/api/channels/${ROOM}`, () =>
+      HttpResponse.json({
         id: ROOM,
         roomId: ROOM,
         name: "[E2E_TEST] 154a チャンネル",
@@ -48,19 +47,19 @@ function showChannel({
           canArchive: false,
         },
         ...(joined ? { memberCount: 1, members: [SELF] } : {}),
-      });
-    }),
+      }),
+    ),
     http.put(
       `/api/rooms/${ROOM}/read-position`,
       () => new HttpResponse(null, { status: 204 }),
     ),
   );
-  const { user } = renderInApp(<ChannelDetailView channelId={ROOM} />, {
+  const { user, client } = renderInApp(<ChannelDetailView channelId={ROOM} />, {
     path: `/channels/${ROOM}`,
   });
   return {
     user,
-    detailReadCount: () => detailReads,
+    client,
     disableDepartment() {
       state.readOnly = true;
       state.canPost = false;
@@ -110,7 +109,7 @@ it.each([
 ] as const)(
   "#154 AC-1（コードレビュー1回目 2）: 投稿が %i なら従来のエラーを表示し、詳細を取り直さない",
   async (status, code) => {
-    const { user, detailReadCount } = showChannel({
+    const { user, client } = showChannel({
       joined: true,
       readOnly: false,
     });
@@ -125,9 +124,16 @@ it.each([
       screen.getByRole("textbox", { name: "メッセージ" }),
       "[UNIT_TEST] 送信前の本文",
     );
+    const invalidate = vi.spyOn(client, "invalidateQueries");
     await user.click(screen.getByRole("button", { name: "送信" }));
     expect(await screen.findByText(errorText)).toBeDefined();
-    expect(detailReadCount()).toBe(1);
+    expect(
+      invalidate.mock.calls.filter(
+        ([filters]) =>
+          filters?.queryKey === undefined ||
+          filters.queryKey[0] === channelKeys.all[0],
+      ),
+    ).toHaveLength(0);
   },
 );
 
