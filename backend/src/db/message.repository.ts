@@ -5,19 +5,30 @@ import {
   syncAttachmentIndexStatements,
   syncMessageIndexStatements,
 } from "./search-index.sql";
-import { and, asc, desc, eq, isNull, ne, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  isNull,
+  ne,
+  sql,
+  type SQLWrapper,
+} from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import {
+  channels as channelTable,
   conversationMembers,
   departments,
   messages,
+  rooms,
   users,
 } from "../../db/schema";
 import { afterCursor, afterId, toAfterIdPage, toPage } from "../lib/cursor";
 import type { CursorPayload } from "../lib/cursor";
 import type { Mention } from "../../../shared/message-rules";
 import { createProfileRepository } from "./profile.repository";
-import { roomViewableBy } from "./room-visibility.sql";
+import { roomReadableBy, roomViewableBy } from "./room-visibility.sql";
 import {
   activeMentionNames,
   guardInsertedMessage,
@@ -117,7 +128,10 @@ export type MessageInsert = {
 };
 
 /** 通常の投稿への返信の件数（削除済みも数える）。messages_parent_message_id_id_idx で数える。1つの SELECT に入れるので、項目の数でクエリは増えない */
-const replyCountColumn = sql<number>`(SELECT COUNT(*) FROM messages r WHERE r.parent_message_id = ${messages.id})`;
+const replyCountColumn =
+  sql<number>`(SELECT COUNT(*) FROM messages r WHERE r.parent_message_id = ${messages.id})`.as(
+    "reply_count",
+  );
 
 /** 返信の部屋（親の部屋）。親を主キーで1回引く */
 const parentRoomOf = (parentMessageId: string) =>
@@ -138,7 +152,11 @@ const messageColumns = {
 };
 
 /** 返信の一覧の項目。返信への返信はないので、件数は数えずに 0 とする */
-const replyColumns = { ...messageColumns, replyCount: sql<number>`0` };
+// D1 の batch は列名を持つ行を返すので、整数名の列が先頭へ並び替わらないように別名を付ける。
+const replyColumns = {
+  ...messageColumns,
+  replyCount: sql<number>`0`.as("reply_count"),
+};
 
 /** DB の行から API の項目を作る（スレッド一覧の親の項目も同じ形） */
 export function toItem(
@@ -189,6 +207,19 @@ export function createMessageRepository(db: Database) {
   const channels = createChannelRepository(db);
   const profiles = createProfileRepository(db);
   const partnerMember = alias(conversationMembers, "partner_member");
+  // 部屋の読み取り資格・状態とページを同じ batch で読み、拒否と正常な空のページを区別する。
+  const roomReadState = (roomId: SQLWrapper, viewerId: string) =>
+    db
+      .select({
+        archived: sql<boolean>`${channelTable.deletedAt} IS NOT NULL`.mapWith(
+          Boolean,
+        ),
+      })
+      .from(rooms)
+      .leftJoin(channelTable, eq(channelTable.roomId, rooms.id))
+      .where(
+        and(eq(rooms.id, roomId), roomReadableBy(sql`${rooms.id}`, viewerId)),
+      );
   // messages.sender_id は NOT NULL の外部キーなので、INNER JOIN で行は減らない（users は主キーで引く）
   const selectWithAuthor = () =>
     db
@@ -201,7 +232,7 @@ export function createMessageRepository(db: Database) {
       .from(messages)
       .innerJoin(users, eq(users.id, messages.senderId));
   return {
-    // 見てよいかの判定は Service が行う（チャンネルの Repository の読み取りを使う）。中身を読む関数は、同じ規則（roomViewableBy）を SQL にも入れる
+    // Service が資格を判定し、中身を読む SQL は取得時点の資格を roomReadableBy で確かめる。
     findRoomForViewer: channels.findForViewer,
     isDeletedForViewer: channels.isDeletedForViewer,
     /** 名簿を読む SQL に、閲覧者（visibleTo）がこの部屋をいま見てよい条件を入れる（資格の確認の後に無効化が確定しても、名簿を返さない） */
@@ -310,7 +341,7 @@ export function createMessageRepository(db: Database) {
         .where(
           and(
             eq(messages.id, messageId),
-            roomViewableBy(messages.roomId, viewerId),
+            roomReadableBy(sql`${messages.roomId}`, viewerId),
           ),
         )
         .limit(1);
@@ -375,29 +406,34 @@ export function createMessageRepository(db: Database) {
       cursor: CursorPayload | undefined,
       viewerId: string,
     ) {
-      const rows = await selectWithAuthor()
-        .where(
-          and(
-            eq(messages.roomId, roomId),
-            isNull(messages.parentMessageId),
-            roomViewableBy(sql`${roomId}`, viewerId),
-            cursor === undefined
-              ? undefined
-              : afterCursor(
-                  { sort: messages.id, id: messages.id },
-                  cursor,
-                  "desc",
-                ),
-          ),
-        )
-        .orderBy(desc(messages.id))
-        .limit(limit + 1);
+      const targetRoom = sql`${roomId}`;
+      const [readState, rows] = await db.batch([
+        roomReadState(targetRoom, viewerId),
+        selectWithAuthor()
+          .where(
+            and(
+              eq(messages.roomId, roomId),
+              isNull(messages.parentMessageId),
+              roomReadableBy(targetRoom, viewerId),
+              cursor === undefined
+                ? undefined
+                : afterCursor(
+                    { sort: messages.id, id: messages.id },
+                    cursor,
+                    "desc",
+                  ),
+            ),
+          )
+          .orderBy(desc(messages.id))
+          .limit(limit + 1),
+      ]);
       const page = toPage(rows, limit, cursorFor);
       const ids = page.items.map((row) => row.id);
       const mentions = await loadMessageMentions(db, ids, viewerId);
       const reactions = await loadMessageReactions(db, ids, viewerId);
       const attachments = await loadMessageAttachments(db, ids, viewerId);
       return {
+        readState: readState[0] ?? null,
         items: page.items.map((row) =>
           toItem(
             row,
@@ -416,23 +452,28 @@ export function createMessageRepository(db: Database) {
       limit: number,
       viewerId: string,
     ) {
-      const rows = await selectWithAuthor()
-        .where(
-          and(
-            eq(messages.roomId, roomId),
-            isNull(messages.parentMessageId),
-            roomViewableBy(sql`${roomId}`, viewerId),
-            afterId(messages.id, after),
-          ),
-        )
-        .orderBy(asc(messages.id))
-        .limit(limit + 1);
+      const targetRoom = sql`${roomId}`;
+      const [readState, rows] = await db.batch([
+        roomReadState(targetRoom, viewerId),
+        selectWithAuthor()
+          .where(
+            and(
+              eq(messages.roomId, roomId),
+              isNull(messages.parentMessageId),
+              roomReadableBy(targetRoom, viewerId),
+              afterId(messages.id, after),
+            ),
+          )
+          .orderBy(asc(messages.id))
+          .limit(limit + 1),
+      ]);
       const page = toAfterIdPage(rows, limit);
       const ids = page.items.map((row) => row.id);
       const mentions = await loadMessageMentions(db, ids, viewerId);
       const reactions = await loadMessageReactions(db, ids, viewerId);
       const attachments = await loadMessageAttachments(db, ids, viewerId);
       return {
+        readState: readState[0] ?? null,
         items: page.items.map((row) =>
           toItem(
             row,
@@ -451,28 +492,33 @@ export function createMessageRepository(db: Database) {
       cursor: CursorPayload | undefined,
       viewerId: string,
     ) {
-      const rows = await selectReplyWithAuthor()
-        .where(
-          and(
-            eq(messages.parentMessageId, parentMessageId),
-            roomViewableBy(parentRoomOf(parentMessageId), viewerId),
-            cursor === undefined
-              ? undefined
-              : afterCursor(
-                  { sort: messages.id, id: messages.id },
-                  cursor,
-                  "desc",
-                ),
-          ),
-        )
-        .orderBy(desc(messages.id))
-        .limit(limit + 1);
+      const targetRoom = parentRoomOf(parentMessageId);
+      const [readState, rows] = await db.batch([
+        roomReadState(targetRoom, viewerId),
+        selectReplyWithAuthor()
+          .where(
+            and(
+              eq(messages.parentMessageId, parentMessageId),
+              roomReadableBy(targetRoom, viewerId),
+              cursor === undefined
+                ? undefined
+                : afterCursor(
+                    { sort: messages.id, id: messages.id },
+                    cursor,
+                    "desc",
+                  ),
+            ),
+          )
+          .orderBy(desc(messages.id))
+          .limit(limit + 1),
+      ]);
       const page = toPage(rows, limit, cursorFor);
       const ids = page.items.map((row) => row.id);
       const mentions = await loadMessageMentions(db, ids, viewerId);
       const reactions = await loadMessageReactions(db, ids, viewerId);
       const attachments = await loadMessageAttachments(db, ids, viewerId);
       return {
+        readState: readState[0] ?? null,
         items: page.items.map((row) =>
           toItem(
             row,
@@ -491,22 +537,27 @@ export function createMessageRepository(db: Database) {
       limit: number,
       viewerId: string,
     ) {
-      const rows = await selectReplyWithAuthor()
-        .where(
-          and(
-            eq(messages.parentMessageId, parentMessageId),
-            roomViewableBy(parentRoomOf(parentMessageId), viewerId),
-            afterId(messages.id, after),
-          ),
-        )
-        .orderBy(asc(messages.id))
-        .limit(limit + 1);
+      const targetRoom = parentRoomOf(parentMessageId);
+      const [readState, rows] = await db.batch([
+        roomReadState(targetRoom, viewerId),
+        selectReplyWithAuthor()
+          .where(
+            and(
+              eq(messages.parentMessageId, parentMessageId),
+              roomReadableBy(targetRoom, viewerId),
+              afterId(messages.id, after),
+            ),
+          )
+          .orderBy(asc(messages.id))
+          .limit(limit + 1),
+      ]);
       const page = toAfterIdPage(rows, limit);
       const ids = page.items.map((row) => row.id);
       const mentions = await loadMessageMentions(db, ids, viewerId);
       const reactions = await loadMessageReactions(db, ids, viewerId);
       const attachments = await loadMessageAttachments(db, ids, viewerId);
       return {
+        readState: readState[0] ?? null,
         items: page.items.map((row) =>
           toItem(
             row,

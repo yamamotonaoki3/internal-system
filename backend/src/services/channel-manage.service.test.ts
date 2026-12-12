@@ -316,20 +316,14 @@ describe("#143 a-AC-1・a-AC-4 名前・説明の変更の判定の順", () => {
     );
   });
 
-  it.each([
-    ["存在しない", null],
-    ["アーカイブ済み", archivedRow()],
-  ])(
-    "#143 a-AC-1（EP-2-36）: %sチャンネルは、管理できる人にも 404。権限を確かめず、書き込まない",
-    async (_label, target) => {
-      const fake = fakeRepository({ rows: [target] });
-      const authorizer = fakeAuthorizer(true);
-      const { error } = await doUpdate(fake, authorizer);
-      expectAppError(error, "NOT_FOUND");
-      expect(authorizeCalls(authorizer)).toEqual([]);
-      expect(fake.update).not.toHaveBeenCalled();
-    },
-  );
+  it("#143 a-AC-1（EP-2-36）: 存在しないチャンネルは権限を調べず404", async () => {
+    const fake = fakeRepository({ rows: [null] });
+    const authorizer = fakeAuthorizer(true);
+    const { error } = await doUpdate(fake, authorizer);
+    expectAppError(error, "NOT_FOUND");
+    expect(authorizeCalls(authorizer)).toEqual([]);
+    expect(fake.update).not.toHaveBeenCalled();
+  });
 
   it("#143 a-AC-4（security）: 参加していない非公開を管理できない人には 404。authorize を呼ばない（拒否の監査に残さない）", async () => {
     const fake = fakeRepository({
@@ -456,7 +450,10 @@ describe("#143 a-AC-2・a-AC-4 アーカイブの判定の順", () => {
 
   it.each([
     ["参加していない非公開", row({ visibility: "private" })],
-    ["アーカイブ済み（誰にも見えない）", archivedRow()],
+    [
+      "アーカイブ中の参加していない非公開",
+      archivedRow({ visibility: "private", isMember: false }),
+    ],
   ])(
     "#143 a-AC-4（security）: %sを管理できない人には、再認証がなくても 404。authorize を呼ばない",
     async (_label, target) => {
@@ -660,14 +657,14 @@ describe("#143 a-AC-3 復元の判定の順", () => {
     );
   });
 
-  it("#143 a-AC-4（security）: アーカイブ済みを管理できない人（参加者でも）には、再認証がなくても 404", async () => {
+  it("#499 AC-3: アーカイブ中の公開の復元は、管理できない参加者には再認証の前に403", async () => {
     const fake = fakeRepository({ rows: [archivedRow({ isMember: true })] });
     const authorizer = fakeAuthorizer(false);
     const { error } = await doRestore(fake, authorizer, {
       reauthenticatedAt: null,
     });
-    expectAppError(error, "NOT_FOUND");
-    expect(authorizeCalls(authorizer)).toEqual([]);
+    expectAppError(error, "FORBIDDEN");
+    expect(authorizeCalls(authorizer)).toHaveLength(1);
   });
 
   it("#143 a-AC-3（2-6 AC-6）: 管理できる人でも、再認証がなければ 403 REAUTH_REQUIRED", async () => {
@@ -722,13 +719,15 @@ describe("#143 a-AC-3 復元の判定の順", () => {
 });
 
 describe("#143 同時の操作：書き込みの後の読み直し（名前・説明）", () => {
-  it("#143 同時の操作: 前提の確認の失敗の後、読み直しでアーカイブ済みなら 404（EP-2-36）", async () => {
+  it("#499 AC-3: 前提の確認の失敗の後、アーカイブで版が変わっていれば409", async () => {
     const fake = fakeRepository({
-      rows: [row(), archivedRow()],
+      rows: [row(), archivedRow({ version: 4 })],
       writes: ["conflict"],
     });
     const { error } = await doUpdate(fake, fakeAuthorizer(true));
-    expectAppError(error, "NOT_FOUND");
+    expect(expectAppError(error, "CONFLICT").userMessage).toBe(
+      MESSAGES.versionMismatch,
+    );
   });
 
   it("#143 同時の操作: 前提の確認の失敗の後、版が変わっていれば 409（版の文言）", async () => {

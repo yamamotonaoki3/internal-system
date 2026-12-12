@@ -1,8 +1,8 @@
 // Repository：案件の添付の一覧（#148 の 148-B-1。EP-5-19）。DB へのアクセスはこの層に閉じ込める。
 // 読み取り：中身（ファイル名・投稿者）を読む文に、その時点の閲覧の資格（閲覧者が有効な参加者で、部屋を見てよい）を入れる。
 // 確かめてから別の文で読まない（#196）。資格の確認と一覧は1つの batch で読み、資格がなければ中身を捨てる。
-// 一覧の範囲は配信（attachment-visibility.sql.ts の attachmentVisible）と同じ規則。どちらかを変えるときは、両方を直す。
-//   部屋は roomViewableBy、投稿に結び付いた添付だけ（未投稿は結合で除く）、メッセージが削除されていない（返信の親の削除は見ない）。
+//   案件の一覧は roomViewableBy を使う。投稿に結び付いた未削除メッセージの添付が対象（返信の親の削除は見ない）。
+//   配信には attachmentReadable を使う。アーカイブ中も読める通常のチャンネルの投稿済み添付を含む。
 // 公開範囲の変更（EP-1-23）：最初の判定の材料（findVisibilityFacts）の条件を、書き込みの条件（visibilityChangeCondition。独立した EXISTS）に
 // 全部入れ、UPDATE と監査を同じ batch に入れる（監査が先。両方が同じ「更新前」の時点の条件を見る）。0行なら AttachmentStateChangedError。
 import { and, desc, eq, isNull, lt, sql, type SQL } from "drizzle-orm";

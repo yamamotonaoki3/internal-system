@@ -190,7 +190,7 @@ describe("#143-b b-AC-1 S-39 の絞り込みと列（F1）", () => {
 });
 
 describe("#143-b b-AC-1 行の「⋯」（F2）", () => {
-  it("#143-b b-AC-1（F2・D-1）: 通常は編集とアーカイブ、部署の専用・お知らせ専用・全社連絡は編集だけ、アーカイブ中は復元だけ。物理削除の項目はない", async () => {
+  it("#499 AC-3: 管理対象のアーカイブ中の通常チャンネルでは編集と復元を選べる", async () => {
     respondAdminChannels(() =>
       page([
         adminChannel(1),
@@ -207,7 +207,14 @@ describe("#143-b b-AC-1 行の「⋯」（F2）", () => {
           department: null,
           manage: DESCRIPTION_ONLY_MANAGE,
         }),
-        archivedAdminChannel(5),
+        archivedAdminChannel(5, {
+          manage: {
+            canRename: true,
+            canEditDescription: true,
+            canArchive: false,
+            canRestore: true,
+          },
+        }),
       ]),
     );
     const { user } = renderPage();
@@ -216,7 +223,7 @@ describe("#143-b b-AC-1 行の「⋯」（F2）", () => {
       [2, ["名前・説明を編集"]],
       [3, ["名前・説明を編集"]],
       [4, ["名前・説明を編集"]],
-      [5, ["復元"]],
+      [5, ["名前・説明を編集", "復元"]],
     ];
     for (const [n, labels] of expected) {
       const menu = await openRowMenu(user, adminChannelName(n));

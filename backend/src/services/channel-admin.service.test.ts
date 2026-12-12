@@ -404,7 +404,11 @@ describe("#143-b b-AC-1・b-AC-2 応答の形と manage（S4）", () => {
       }),
       { ...NONE, canEditDescription: true },
     ],
-    ["通常・アーカイブ中", archivedRow(), { ...NONE, canRestore: true }],
+    [
+      "通常・アーカイブ中",
+      archivedRow(),
+      { ...NONE, canRename: true, canEditDescription: true, canRestore: true },
+    ],
   ] as const)(
     "#143-b b-AC-1（S4・D-1）: %s の manage は種類と状態だけで決まる",
     async (_label, found, manage) => {

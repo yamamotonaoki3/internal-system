@@ -57,6 +57,7 @@ function respondChannelDetail() {
         },
         canPost: true,
         readOnly: false,
+        archived: false,
         memberCount: 1,
         members: [{ id: SHELL_USER.id, displayName: SHELL_USER.displayName }],
       }),

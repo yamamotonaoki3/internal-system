@@ -30,7 +30,10 @@ import {
   type AttachmentDeletion,
   type PurgeCursor,
 } from "./attachment-delete.sql";
-import { attachmentVisible } from "./attachment-visibility.sql";
+import {
+  attachmentReadable,
+  attachmentVisible,
+} from "./attachment-visibility.sql";
 import {
   attachmentUploadReservedSql,
   finishAttachmentUpload,
@@ -45,7 +48,7 @@ import {
   announcementPostable,
 } from "./channel-member.sql";
 import { withDatabase, type Database } from "./database";
-import { messageViewableBy } from "./room-visibility.sql";
+import { messageReadableBy } from "./room-visibility.sql";
 
 /** API で返す添付の項目（保存先のキーは含めない） */
 export type AttachmentView = {
@@ -204,7 +207,7 @@ export async function loadMessageAttachments(
     .where(
       sql`${messageAttachments.messageId} IN (SELECT value FROM json_each(${JSON.stringify(messageIds)}))
         AND ${messageAttachments.deletedAt} IS NULL
-        AND ${messageViewableBy(sql`${messageAttachments.messageId}`, viewerId)}`,
+        AND ${messageReadableBy(sql`${messageAttachments.messageId}`, viewerId)}`,
     )
     .orderBy(asc(messageAttachments.messageId), asc(messageAttachments.id));
   for (const { messageId, ...row } of rows) {
@@ -266,7 +269,7 @@ export function createAttachmentRepository(db: Database) {
         .where(
           and(
             eq(messageAttachments.id, attachmentId),
-            attachmentVisible(viewerId),
+            attachmentReadable(viewerId),
           ),
         )
         .limit(1);

@@ -29,6 +29,9 @@ import { archiveChannelMutationKey } from "../hooks/useManageChannel";
 import { ChannelInviteDialog } from "./ChannelInviteDialog";
 import { ChannelManageMenu } from "./ChannelManageMenu";
 
+const ARCHIVED_NOTICE =
+  "このチャンネルはアーカイブされています。読むことだけできます";
+
 /** アーカイブの後に移る一覧へ渡す、完了の表示の印（pages/ChannelsPage.tsx が読む） */
 export const CHANNEL_ARCHIVED_STATE = { channelArchived: true } as const;
 export const CHANNEL_ACCESS_LOST_STATE = { roomAccessLost: "channel" } as const;
@@ -143,7 +146,7 @@ function ChannelDetailQueries({
   if (channel.isPending || !channel.isFetchedAfterMount)
     return <p role="status">読み込み中です</p>;
   if (data === undefined || (channel.isError && !refreshFailed)) {
-    // 非公開で未参加・アーカイブ済み・存在しないものは、区別せず 404 になる
+    // 閲覧資格がないときは存在しないチャンネルと同じ 404 になる。
     if (isApiError(channel.error) && channel.error.status === 404)
       return <p>チャンネルが見つかりません</p>;
     if (retryNotice !== null) return retryNotice;
@@ -196,13 +199,16 @@ function ChannelDetailContent({
   onArchived: () => void;
   channelNotice: ReactNode;
 }) {
-  const join = useJoinChannel();
   const session = useSession();
   const selfId = session.data?.user.id;
   const moderationSelfId = useSignedInUserId();
   const read = useMarkRoomRead(data.id);
   const thread = useThreadParam();
-  const canModerate = data.moderation !== null && !data.readOnly;
+  const canModifyOwn = data.joined && !data.readOnly && !data.archived;
+  const canPost = data.canPost && !data.archived;
+  const canMarkRead = data.joined && !data.archived;
+  const canModerate =
+    data.moderation !== null && !data.readOnly && !data.archived;
   const scopeKey = `${data.roomId}:${moderationSelfId ?? "anonymous"}`;
   const marksNotice =
     data.isAnnouncement === true ? <ChangeRequestMarksNotice /> : null;
@@ -221,6 +227,7 @@ function ChannelDetailContent({
         {({ notice, dialog }) => (
           <ThreadLayout
             roomId={data.roomId}
+            markRead={!data.archived}
             threadNotice={
               <>
                 {notice}
@@ -233,12 +240,14 @@ function ChannelDetailContent({
               <div className="mb-2 flex flex-wrap items-start justify-between gap-2">
                 <h1 className="text-2xl font-bold">{data.name}</h1>
                 <div className="flex flex-wrap items-start gap-2">
-                  <RegisterToPersonalSpaceButton
-                    key={data.id}
-                    targetType="channel"
-                    targetId={data.id}
-                    targetLabel={`チャンネル「${data.name}」`}
-                  />
+                  {!data.archived && (
+                    <RegisterToPersonalSpaceButton
+                      key={data.id}
+                      targetType="channel"
+                      targetId={data.id}
+                      targetLabel={`チャンネル「${data.name}」`}
+                    />
+                  )}
                   <ChannelManageMenu channel={data} onArchived={onArchived} />
                 </div>
               </div>
@@ -253,37 +262,25 @@ function ChannelDetailContent({
                 {data.visibility === "private"
                   ? "非公開のチャンネル"
                   : "公開チャンネル"}
+                {data.archived && "（アーカイブ中）"}
               </p>
               {data.description !== "" && (
                 <p className="mb-4">{data.description}</p>
               )}
               {!data.joined && (
-                <div className="mb-4">
-                  <Button
-                    disabled={join.isPending}
-                    onClick={() => join.mutate(data.id)}
-                  >
-                    参加する
-                  </Button>
-                  {join.isError && (
-                    <div className="mt-2">
-                      <Alert tone="error" role="alert">
-                        {describeError(join.error)}
-                      </Alert>
-                    </div>
-                  )}
-                </div>
+                <ChannelJoin channelId={data.id} archived={data.archived} />
               )}
               <RoomMessagesContent
                 roomId={data.roomId}
                 read={roomRead}
-                canPost={data.canPost}
+                canPost={canPost}
                 joined={data.joined}
+                {...(data.archived ? { cannotPostText: ARCHIVED_NOTICE } : {})}
                 // 自分の投稿の編集・削除は、投稿の権限（お知らせ専用など）とは別。参加中で、読み取り専用でなければ出す
-                canModifyOwn={data.joined && !data.readOnly}
-                // 参加中のときだけ既読にする（公開チャンネルを未参加で読んでいるだけでは、未読の対象ではない）
+                canModifyOwn={canModifyOwn}
+                // 未読の対象は使用中の参加チャンネル。
                 onLatestMessageIdChange={
-                  data.joined ? read.markRead : undefined
+                  canMarkRead ? read.markRead : undefined
                 }
                 onOpenThread={thread.open}
                 renderAuthorProfileActions={(author) =>
@@ -307,6 +304,31 @@ function ChannelDetailContent({
         )}
       </AnnouncementModerationProvider>
     </RoomChangeRequestsProvider>
+  );
+}
+
+function ChannelJoin({
+  channelId,
+  archived,
+}: {
+  channelId: string;
+  archived: boolean;
+}) {
+  const join = useJoinChannel();
+  if (archived) return <Alert tone="info">{ARCHIVED_NOTICE}</Alert>;
+  return (
+    <div className="mb-4">
+      <Button disabled={join.isPending} onClick={() => join.mutate(channelId)}>
+        参加する
+      </Button>
+      {join.isError && (
+        <div className="mt-2">
+          <Alert tone="error" role="alert">
+            {describeError(join.error)}
+          </Alert>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -336,7 +358,7 @@ function ChannelMembers({
         ))}
       </ul>
       {/* 表示の制御だけ。招待してよいかはサーバーが判定する */}
-      {!channel.readOnly && (
+      {!channel.readOnly && !channel.archived && (
         <Button variant="secondary" onClick={() => setInviting(true)}>
           招待
         </Button>

@@ -1,12 +1,9 @@
 // 「この部屋を、この閲覧者が、いま見てよいか」の SQL の部品（#147 C-182(10)）。中身を読む SQL そのものの条件に入れ、
 // 資格の確認と中身の取得の間に無効化が確定しても、非公開の中身を返さないようにする。
-// 規則は Service の見える判定（lib/channel-rules.ts の canViewChannel と、DM の当事者の確認）と同じ：
-//   閲覧者が有効で、かつ次のどちらか
-//     チャンネル：未アーカイブで、公開か、閲覧者が参加中の非公開
-//     DM：閲覧者が当事者
-// 閲覧者の有効性は主キーで1回、参加の行・当事者の行は主キーで引く。
-// メッセージの付随情報（メンション・リアクション・添付）と未読の数の読み取りにも使う（#297。本文の読み取りの後の別の文でも、その時点の資格で絞る）。
+// roomViewableBy は書き込み・一覧・未読や通知向け（使用中だけ）、roomReadableBy は本文・付随情報と検索向け（#499）。
+// どちらも有効な社員のうち、公開チャンネルの閲覧者、非公開チャンネルの参加者、DM の当事者に絞る。
 import { sql, type SQL, type SQLWrapper } from "drizzle-orm";
+import { channelPurgingSql } from "./channel-purge.sql";
 
 function activeViewerSql(viewerId: string): SQL {
   return sql`EXISTS (SELECT 1 FROM users vu WHERE vu.id = ${viewerId} AND vu.is_active = 1)`;
@@ -22,10 +19,22 @@ function directMemberSql(roomId: SQLWrapper, viewerId: string): SQL {
     WHERE vv.conversation_id = ${roomId} AND vv.user_id = ${viewerId})`;
 }
 
-export function roomViewableBy(roomId: SQLWrapper, viewerId: string): SQL {
+function roomAudience(roomId: SQLWrapper, viewerId: string, state: SQL): SQL {
   return sql`(${activeViewerSql(viewerId)} AND (EXISTS (
-    SELECT 1 FROM channels vc WHERE vc.room_id = ${roomId} AND vc.deleted_at IS NULL
+    SELECT 1 FROM channels vc WHERE vc.room_id = ${roomId} AND ${state}
       AND ${channelAudienceSql(viewerId)}) OR ${directMemberSql(roomId, viewerId)}))`;
+}
+
+export function roomViewableBy(roomId: SQLWrapper, viewerId: string): SQL {
+  return roomAudience(roomId, viewerId, sql`vc.deleted_at IS NULL`);
+}
+
+export function roomReadableBy(roomId: SQLWrapper, viewerId: string): SQL {
+  return roomAudience(
+    roomId,
+    viewerId,
+    sql`(vc.deleted_at IS NULL OR (vc.purpose <> 'case' AND NOT ${channelPurgingSql(sql`vc.room_id`)}))`,
+  );
 }
 
 /** 状態を表示できる相手だけにアーカイブを知らせる。 */
@@ -45,6 +54,15 @@ export function messageViewableBy(
 ): SQL {
   return sql`EXISTS (SELECT 1 FROM messages vmsg
     WHERE vmsg.id = ${messageId} AND ${roomViewableBy(sql`vmsg.room_id`, viewerId)})`;
+}
+
+/** 本文と付随情報を、その時点で部屋を読める相手だけに返す。 */
+export function messageReadableBy(
+  messageId: SQLWrapper,
+  viewerId: string,
+): SQL {
+  return sql`EXISTS (SELECT 1 FROM messages vmsg
+    WHERE vmsg.id = ${messageId} AND ${roomReadableBy(sql`vmsg.room_id`, viewerId)})`;
 }
 
 /**

@@ -67,6 +67,7 @@ function respondDetail() {
           canArchive: false,
         },
         readOnly: false,
+        archived: false,
         joined: true,
         canPost: true,
         memberCount: 1,

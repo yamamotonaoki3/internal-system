@@ -173,9 +173,11 @@ function useThreadRead(
   useLayoutEffect(() => {
     if (notFound) detailsStore?.expireSurface(`thread:${parentMessageId}`);
   }, [detailsStore, notFound, parentMessageId]);
-  // 参加している部屋で、表示した最新の返信だけを既読の対象にする。
+  // 応答の時点で使用中の部屋に参加している場合に、最新の返信を既読にする。
   const latestId =
-    visibleData?.joined === true ? visibleData.replies.at(-1)?.id : undefined;
+    visibleData?.joined === true && visibleData.archived !== true
+      ? visibleData.replies.at(-1)?.id
+      : undefined;
   useEffect(() => {
     if (latestId !== undefined) onLatestReplyIdChange?.(latestId);
   }, [latestId, onLatestReplyIdChange]);

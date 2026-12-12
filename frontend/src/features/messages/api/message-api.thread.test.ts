@@ -30,6 +30,39 @@ import {
 
 const PARENT = message(1, { replyCount: 2 });
 
+it.each([true, false, undefined])(
+  "#499 レビュー4: 返信の最新と差分で archived が %s の応答を検証する",
+  async (archived) => {
+    server.use(
+      http.get("/api/messages/:messageId/replies", () =>
+        HttpResponse.json({
+          parent: PARENT,
+          items: [],
+          nextCursor: null,
+          hasMore: false,
+          joined: true,
+          roomWritable: archived !== true,
+          replyBlockedReason: archived === true ? "read_only" : null,
+          caseRoom: false,
+          caseId: null,
+          archived,
+        }),
+      ),
+    );
+    for (const read of [
+      () => fetchLatestReplies(PARENT.id),
+      () => fetchRepliesAfter(PARENT.id, "0"),
+    ]) {
+      if (archived === false) {
+        await expect(read()).rejects.toMatchObject({ name: "ZodError" });
+      } else {
+        const page = await read();
+        expect(page.archived).toBe(archived);
+      }
+    }
+  },
+);
+
 describe("#137 AC-1（1-4 AC-1）部屋の一覧の parentMessageId・replyCount", () => {
   it("#137 AC-1: 親の投稿の replyCount（削除済みの親も）と、常に null の parentMessageId をそのまま受け取る", async () => {
     respondMessages([

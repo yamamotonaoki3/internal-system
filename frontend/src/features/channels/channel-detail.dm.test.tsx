@@ -51,6 +51,7 @@ function respondDetail() {
         canPost: true,
         // #134：詳細の応答に readOnly（部署が無効）が加わった
         readOnly: false,
+        archived: false,
         memberCount: 2,
         members: [
           { id: SHELL_USER.id, displayName: SHELL_USER.displayName },

@@ -27,6 +27,7 @@ type ThreadPaneProps = {
   parentMessageId: string;
   /** 今開いている部屋（チャンネル・DM の画面）。その部屋のスレッドでなければ「見つかりません」を出す。スレッド一覧では渡さない */
   roomId?: string;
+  markRead?: boolean;
   /** 表示名に「退職者」を併記する投稿者の利用者ID（DM の相手が無効のとき） */
   retiredAuthorIds?: readonly string[];
   /** 自分の返信が成功したあとに呼ぶ（画面ごとの取り直しのため。省略できる） */
@@ -42,6 +43,7 @@ type ThreadPaneProps = {
 function OpenThreadPane({
   parentMessageId,
   roomId,
+  markRead = true,
   retiredAuthorIds,
   onReplied,
   onDeleted,
@@ -124,7 +126,7 @@ function OpenThreadPane({
         onTargetSettled={focusTarget}
         roomId={roomId}
         retiredAuthorIds={retiredAuthorIds}
-        onLatestReplyIdChange={read.markRead}
+        onLatestReplyIdChange={markRead ? read.markRead : undefined}
         onDeleted={onDeleted}
         onConfirmedDenial={closeOnAccessLoss ? forgetSummaryRow : undefined}
         onAccessLost={closeOnAccessLoss ? closeAfterAccessLoss : undefined}

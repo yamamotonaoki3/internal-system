@@ -16,13 +16,32 @@ export type ChannelVisibility = "public" | "private";
 
 type ChannelState = { visibility: ChannelVisibility; deletedAt: string | null };
 
+function canSeeChannelAudience(
+  channel: Pick<ChannelState, "visibility">,
+  isMember: boolean,
+): boolean {
+  return channel.visibility === "public" || isMember;
+}
+
 /** 見てよい：アーカイブされていない、公開または参加中の非公開 */
 export function canViewChannel(
   channel: ChannelState,
   isMember: boolean,
 ): boolean {
   if (channel.deletedAt !== null) return false;
-  return channel.visibility === "public" || isMember;
+  return canSeeChannelAudience(channel, isMember);
+}
+
+/** 保存された中身を読めるか。削除中・アーカイブ中の案件専用は閲覧できない。 */
+export function canReadChannel(
+  channel: ChannelState & { purging: boolean; purpose: ChannelPurpose },
+  isMember: boolean,
+): boolean {
+  return (
+    !channel.purging &&
+    (channel.deletedAt === null || channel.purpose !== "case") &&
+    canSeeChannelAudience(channel, isMember)
+  );
 }
 
 /** 自分で参加してよい：アーカイブされていない公開チャンネル */
@@ -65,7 +84,7 @@ export type ChannelManageActions = {
 /**
  * 種類と状態から「種類として」できる管理の操作（#143。権限は別に判定する）。
  * 名前の変更・アーカイブ・復元は通常のチャンネルだけ（D-2）。部署の専用・お知らせ専用・全社連絡は説明の変更だけ。
- * 案件専用は案件と連動するため、どれもできない。アーカイブ済みは復元だけ（通常のチャンネル以外がアーカイブ済みの行は異常なので何もさせない）
+ * 案件専用は案件と連動する。アーカイブ中の通常のチャンネルは名前・説明の変更と復元ができる（C-239）。
  */
 export function channelManageActions(channel: {
   purpose: ChannelPurpose;
@@ -74,8 +93,8 @@ export function channelManageActions(channel: {
   const normal = channel.purpose === "normal";
   if (channel.deletedAt !== null)
     return {
-      rename: false,
-      editDescription: false,
+      rename: normal,
+      editDescription: normal,
       archive: false,
       restore: normal,
     };

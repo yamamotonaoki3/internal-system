@@ -37,6 +37,7 @@ function respondDetail(body: Record<string, unknown>) {
         isCaseChannel: false,
         moderation: null,
         caseId: null,
+        archived: false,
         // #143：詳細の応答に version・manage（必須）が加わった
         version: 1,
         manage: {

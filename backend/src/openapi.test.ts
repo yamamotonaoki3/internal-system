@@ -1109,6 +1109,8 @@ describe("API の仕様書（docs/api/openapi.json）", () => {
     ).ChannelDetail;
     expect(detail?.required).toContain("readOnly");
     expect(detail?.properties?.readOnly?.type).toBe("boolean");
+    expect(detail?.required).toContain("archived");
+    expect(detail?.properties?.archived?.type).toBe("boolean");
   });
 
   it("#148 5-2 AC-6（148-A）: チャンネルの詳細（ChannelDetail）に isCaseChannel（真偽）と caseId（必須・null を許す・ULID の pattern）がある", () => {

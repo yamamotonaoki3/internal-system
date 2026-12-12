@@ -793,6 +793,7 @@ describe("#339 AC-1 チャンネルの詳細で分かる対応（コードレビ
       caseId: caseIdValue,
       canPost: true,
       readOnly: false,
+      archived: false,
       version: 1,
       manage: {
         canRename: false,
