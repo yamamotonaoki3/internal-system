@@ -122,7 +122,7 @@ afterEach(async () => {
 });
 
 describe("#154 EP-2-35・条件の確認", () => {
-  it("無効化後は異動・案件の申請・お知らせの依頼と緊急削除の申請・承認が拒否され、行や通知を追加しない", async () => {
+  it("無効化後は異動・案件の申請・お知らせの依頼・緊急削除の承認が拒否され、オーナー資格のない社員の緊急削除の申請は403で拒否される。いずれも行や通知を追加しない", async () => {
     const employee = await insertUser("testuser_154_transfer", home.id);
     const requester = await insertUser("testuser_154_requester", home.id);
     const requesterToken = await sessionFor(requester, false);

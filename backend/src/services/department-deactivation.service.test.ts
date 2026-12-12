@@ -11,6 +11,7 @@ import {
   membersOf,
 } from "../../test/department-fixtures";
 import { newPiiKey } from "../../test/random-secrets";
+import { insertMessage } from "../../test/message-fixtures";
 import { insertUser, testId } from "../../test/role-fixtures";
 import { createAccountRepository } from "../db/account.repository";
 import { withDatabase } from "../db/database";
@@ -49,6 +50,17 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.restoreAllMocks();
   await cleanupAuthTestData();
+  await env.DB.batch([
+    env.DB.prepare(
+      "DELETE FROM emergency_deletion_requests WHERE message_id IN (SELECT id FROM messages WHERE room_id = ?)",
+    ).bind(department.announcementChannelId),
+    env.DB.prepare(
+      "DELETE FROM message_change_requests WHERE message_id IN (SELECT id FROM messages WHERE room_id = ?)",
+    ).bind(department.announcementChannelId),
+    env.DB.prepare("DELETE FROM messages WHERE room_id = ?").bind(
+      department.announcementChannelId,
+    ),
+  ]);
   await env.DB.prepare(
     "DELETE FROM audit_logs WHERE action = 'account.create' AND actor_id = ?",
   )
@@ -66,6 +78,120 @@ const request = () => ({
 });
 
 describe("#154 2-1 AC-14・認可と競合", () => {
+  it("#154 レビュー重大2: バッチ直前の資格喪失を403で拒否し、拒否監査だけを1件残す", () =>
+    withDatabase(env, async (db) => {
+      const messageId = await insertMessage({
+        roomId: department.announcementChannelId,
+        senderId: member,
+      });
+      await env.DB.batch([
+        env.DB.prepare(
+          "INSERT INTO message_change_requests (id, message_id, requested_by, kind, status, created_at) VALUES (?, ?, ?, 'edit', 'pending', ?)",
+        ).bind(testId("CHG"), messageId, admin, new Date().toISOString()),
+        env.DB.prepare(
+          "INSERT INTO emergency_deletion_requests (id, message_id, requested_by, reason, status, created_at) VALUES (?, ?, ?, 'テスト154', 'pending', ?)",
+        ).bind(testId("REQ"), messageId, member, new Date().toISOString()),
+      ]);
+      const service = createDepartmentDeactivationService(
+        createDepartmentDeactivationRepository(db),
+        createRoleAssignmentRepository(db),
+      );
+      const operator = actor();
+      const before = await departmentRow(department.id);
+      const batch = env.DB.batch.bind(env.DB);
+      vi.spyOn(env.DB, "batch").mockImplementationOnce(async (statements) => {
+        await env.DB.prepare(
+          "DELETE FROM user_role_assignments WHERE user_id = ? AND role_id = ?",
+        )
+          .bind(admin, ROLE_IDS.globalAdmin)
+          .run();
+        return batch(statements);
+      });
+      const outcome = await service
+        .deactivate(operator, department.id, 1)
+        .catch((error: unknown) => error);
+      expect(await departmentRow(department.id)).toEqual(before);
+      for (const table of [
+        "message_change_requests",
+        "emergency_deletion_requests",
+      ] as const) {
+        expect(
+          await env.DB.prepare(
+            `SELECT status, closed_at FROM ${table} WHERE message_id = ?`,
+          )
+            .bind(messageId)
+            .first(),
+        ).toEqual({ status: "pending", closed_at: null });
+      }
+      expect(
+        await env.DB.prepare(
+          "SELECT id FROM audit_logs WHERE action = 'department.deactivate' AND target_id = ?",
+        )
+          .bind(department.id)
+          .first(),
+      ).toBeNull();
+      expect(outcome).toMatchObject({ code: "FORBIDDEN", status: 403 });
+      const audits = auditLines.map((line) => JSON.parse(line) as unknown);
+      expect(audits).toEqual([
+        expect.objectContaining({
+          body: "perm.workspace.create",
+          trace_id: operator.traceId,
+          user_id: operator.userId,
+          attributes: expect.objectContaining({
+            log_type: "audit",
+            result: "failure",
+          }),
+        }),
+      ]);
+    }));
+
+  it("#154 レビュー重大2: バッチ直前の版の変更は409になり、認可の拒否として監査しない", () =>
+    withDatabase(env, async (db) => {
+      const service = createDepartmentDeactivationService(
+        createDepartmentDeactivationRepository(db),
+        createRoleAssignmentRepository(db),
+      );
+      const batch = env.DB.batch.bind(env.DB);
+      vi.spyOn(env.DB, "batch").mockImplementationOnce(async (statements) => {
+        await env.DB.prepare("UPDATE departments SET version = 2 WHERE id = ?")
+          .bind(department.id)
+          .run();
+        return batch(statements);
+      });
+      await expect(
+        service.deactivate(actor(), department.id, 1),
+      ).rejects.toMatchObject({
+        code: "CONFLICT",
+        status: 409,
+      });
+      expect(await departmentRow(department.id)).toMatchObject({
+        is_active: 1,
+        version: 2,
+      });
+      expect(auditLines).toEqual([]);
+    }));
+
+  it.each([
+    "テスト154の想定外の DB エラー",
+    "NOT NULL constraint failed: audit_logs.trace_id",
+    "UNIQUE constraint failed: departments.is_active",
+  ])(
+    "#154 レビュー重大2: バッチの別の失敗 %s を認可の拒否に変えない",
+    (message) =>
+      withDatabase(env, async (db) => {
+        const service = createDepartmentDeactivationService(
+          createDepartmentDeactivationRepository(db),
+          createRoleAssignmentRepository(db),
+        );
+        const error = new Error(message);
+        vi.spyOn(env.DB, "batch").mockRejectedValueOnce(error);
+        await expect(
+          service.deactivate(actor(), department.id, 1),
+        ).rejects.toBe(error);
+        expect(auditLines).toEqual([]);
+      }),
+  );
+
   it("Service が許可した直後に資格を失ったとき、条件や件数は返さず拒否を監査する", () =>
     withDatabase(env, async (db) => {
       const roles = createRoleAssignmentRepository(db);
