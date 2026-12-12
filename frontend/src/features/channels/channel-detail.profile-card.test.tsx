@@ -70,6 +70,7 @@ function respondDetail() {
         joined: true,
         canPost: true,
         readOnly: false,
+        archived: false,
         memberCount: 2,
         members: [SHELL_USER, OTHER],
       }),

@@ -43,6 +43,7 @@ const DETAIL = {
   version: 1,
   manage: { canRename: false, canEditDescription: false, canArchive: true },
   readOnly: false,
+  archived: false,
   joined: false,
   canPost: false,
 };
@@ -55,6 +56,45 @@ const relatedLists = [
   ["search", MEMBER, "messages", { q: "投稿" }, 1],
   ["channels", "list", {}],
 ] as const;
+
+it("#499 AC-7（#498 U-8 A）: 読んでいるアーカイブが削除されると本文を消し、戻る先を出す", async () => {
+  respondSelf();
+  let deleted = false;
+  server.use(
+    http.get(`/api/channels/${ROOM}`, () =>
+      HttpResponse.json({ ...DETAIL, archived: true }),
+    ),
+    http.get(`/api/rooms/${ROOM}/messages`, () =>
+      deleted
+        ? HttpResponse.json(
+            {
+              code: "CHANNEL_DELETED",
+              message: "このチャンネルは削除されました",
+            },
+            { status: 404 },
+          )
+        : HttpResponse.json({ items: [PARENT], nextCursor: null }),
+    ),
+  );
+  const { client } = renderInApp(<ChannelDetailView channelId={ROOM} />, {
+    path: `/channels/${ROOM}`,
+  });
+  await screen.findByText(PARENT.body);
+  deleted = true;
+  await act(async () => {
+    await client.refetchQueries({
+      queryKey: messageKeys.room(ROOM),
+      exact: true,
+    });
+  });
+  expect(
+    await screen.findByText("このチャンネルは削除されました"),
+  ).toBeDefined();
+  expect(
+    screen.getByRole("link", { name: "チャンネル一覧へ戻る" }),
+  ).toBeDefined();
+  expect(screen.queryByText(PARENT.body)).toBeNull();
+});
 
 function cachedThread(): ThreadRepliesData {
   return {

@@ -555,6 +555,7 @@ describe("#339 AC-2 実績が、チャンネルの詳細と、その部屋のメ
               caseId: CASE,
               canPost: true,
               readOnly: false,
+              archived: false,
               version: 1,
               manage: {
                 canRename: false,

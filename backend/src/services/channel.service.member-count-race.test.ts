@@ -26,6 +26,7 @@ function joinedPrivate(): ChannelViewRow {
     purpose: "normal",
     version: 1,
     deletedAt: null,
+    purging: false,
     joinedAt: "2026-11-17T03:00:00.000Z",
     departmentIsActive: true,
     // #148：案件専用チャンネルでなければ null

@@ -70,6 +70,7 @@ const detailBase = {
   canPost: false,
   // #134：詳細の応答に readOnly（部署が無効）が加わった
   readOnly: false,
+  archived: false,
 };
 
 function respondDetail(body: Record<string, unknown>) {

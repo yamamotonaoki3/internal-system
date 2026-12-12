@@ -43,6 +43,7 @@ import {
   type ModifyUser,
 } from "../../test/message-modify-fixtures";
 import { insertNotification } from "../../test/notification-fixtures";
+import { removeMember } from "../../test/read-position-fixtures";
 import { testId } from "../../test/role-fixtures";
 import { COMPANY_GENERAL_ROOM_ID } from "../lib/channel-rules";
 
@@ -413,19 +414,15 @@ describe("#143 a-AC-4 管理できない人・存在の非開示（EP-2-36）", 
     },
   );
 
-  it("#143 a-AC-4（security）: 参加していない非公開（範囲外）・存在しない・アーカイブ済み（全体管理者にも）は同じ 404 で、拒否の監査を残さない", async () => {
+  it("#499 AC-3: 管理範囲外の非公開はアーカイブ中でも存在しない部屋と同じ404で、拒否の監査を残さない", async () => {
     const hidden = await insertManagedChannel("管理他部署の非公開", {
       departmentId: deptB.id,
       visibility: "private",
       members: [ownerB.userId],
     });
-    const archived = await channelA("アーカイブ済みの変更");
-    await markArchived(archived, ownerA.userId);
     const cases: [string, string][] = [
       [hidden, ownerA.token],
       [testId("NONE"), ownerA.token],
-      [archived, admin.token],
-      [archived, ownerA.token],
     ];
     const bodies: Record<string, unknown>[] = [];
     logLines.length = 0;
@@ -443,6 +440,14 @@ describe("#143 a-AC-4 管理できない人・存在の非開示（EP-2-36）", 
       message: MANAGE_MESSAGES.notFound,
     });
     for (const body of bodies) expect(body).toEqual(bodies[0]);
+    await markArchived(hidden, ownerB.userId);
+    const archived = await patch(
+      hidden,
+      { version: 2, description: "見えない" },
+      ownerA.token,
+    );
+    expect(archived.status).toBe(404);
+    expect(await json(archived)).toEqual(bodies[0]);
     expect(permissionFailures("perm.channel.edit")).toEqual([]);
   });
 
@@ -728,7 +733,7 @@ describe("#143 a-AC-3・a-AC-5 復元（EP-2-38）", () => {
     expect(await manageSnapshot(room)).toEqual(before);
   });
 
-  it("#143 a-AC-4（security）: アーカイブ中のチャンネルを、参加者の一般の社員・他部署のオーナーが復元しようとしても 404（存在を開示しない）", async () => {
+  it("#499 AC-3: アーカイブ中の公開チャンネルを管理できない社員の復元は403", async () => {
     const room = await channelA("復元の非開示");
     await markArchived(room, ownerA.userId);
     for (const token of [member.token, ownerB.token]) {
@@ -737,7 +742,8 @@ describe("#143 a-AC-3・a-AC-5 復元（EP-2-38）", () => {
         { version: await channelVersion(room) },
         token,
       );
-      expect(response.status).toBe(404);
+      expect(response.status).toBe(403);
+      expect(await json(response)).toMatchObject({ code: "FORBIDDEN" });
     }
   });
 
@@ -927,17 +933,26 @@ describe("#143 a-AC-5（3-4 AC-5・重大3）過去の通知の reason・roomArc
     expect(byId.get(caseApproved)).toMatchObject({ roomArchived: false });
   });
 
-  it("#143 a-AC-5（security）: アーカイブ中のチャンネルの詳細・メッセージは、通知を受けた参加者にも、存在しないチャンネルと同じ 404", async () => {
-    const room = await channelA("通知の後の詳細");
+  it("#499 UC-1（C-239）: 通知を受けた参加者は詳細を読め、非公開の参加資格を失うと存在しないチャンネルと同じ404", async () => {
+    const room = await channelA("通知の後の詳細", { visibility: "private" });
     await archiveRequest(
       room,
       { version: await channelVersion(room) },
       ownerA.token,
     );
-    const archivedBody = await json(await detail(room, member.token));
-    const missingBody = await json(await detail(testId("NONE"), member.token));
-    expect(archivedBody).toEqual(missingBody);
-    expect(archivedBody).toMatchObject({ code: "NOT_FOUND" });
+    const archived = await detail(room, member.token);
+    expect(archived.status).toBe(200);
+    expect(await json(archived)).toMatchObject({
+      archived: true,
+      canPost: false,
+    });
+    await removeMember(room, member.userId);
+    for (const token of [member.token, ownerB.token]) {
+      const hidden = await detail(room, token);
+      const missing = await detail(testId("NONE"), token);
+      expect(hidden.status).toBe(404);
+      expect(await json(hidden)).toEqual(await json(missing));
+    }
   });
 });
 

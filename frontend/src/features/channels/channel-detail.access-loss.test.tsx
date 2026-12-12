@@ -22,6 +22,7 @@ const DETAIL = {
   caseId: null,
   version: 1,
   readOnly: false,
+  archived: false,
   joined: true,
   canPost: true,
   manage: { canRename: false, canEditDescription: false, canArchive: false },
