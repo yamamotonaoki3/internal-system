@@ -1,4 +1,4 @@
-// S-38 アーカイブ（#143-b。全体管理者は全件、部署のオーナーは自部署の範囲。表示の制御であり、認可はサーバーが毎回行う）。
+// S-38 アーカイブ（#499）。全社員が開ける。行と理由の範囲はサーバーが判定する。
 // 小見出し「アーカイブしたチャンネル」。並びはアーカイブした日時の新しい順（サーバーが決める）。絞り込みはない。
 // 復元のダイアログと対象はページの状態に持ち、表の外に描画する（一覧の取り直しで行が消えても、完了の表示が出るように）。
 // 「アーカイブした案件」は #151。
@@ -75,7 +75,9 @@ export function ArchivePage() {
           </Button>
         </Alert>
       );
-    if (currentItems === undefined) return <p role="status">読み込み中です</p>;
+    // この画面を開いた後の取得で閲覧資格が確かめられるまで、名前と理由を表示しない。
+    if (!channels.isFetchedAfterMount || currentItems === undefined)
+      return <p role="status">読み込み中です</p>;
     const items = currentItems.filter(({ id }) => !purgedIds.has(id));
     if (items.length === 0) return <p>アーカイブしたチャンネルはありません</p>;
     return (

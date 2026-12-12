@@ -89,23 +89,25 @@ function AuditLogsRoute() {
   return <AuditLogsPage />;
 }
 
-// チャンネル管理（S-39）とアーカイブ（S-38）。全体管理者かいずれかの部署のオーナー（#143-b）。
+// チャンネル管理（S-39）。全体管理者かいずれかの部署のオーナー（#143-b）。
 // セッション確認中は拒否せず待つ。表示の制御であり、認可はサーバーが毎回行う
-function ChannelAdminRoute({ page }: { page: "manage" | "archive" }) {
+function ChannelAdminRoute() {
   const session = useSession();
   const userId = useSignedInUserId();
   if (session.isPending) return <p role="status">確認中です</p>;
   if (session.data === undefined) return null;
-  const required =
-    page === "manage" ? "perm.channel.edit" : "perm.channel.delete";
-  if (!session.data.permissions?.includes(required)) return <NotFoundPage />;
+  if (!session.data.permissions?.includes("perm.channel.edit"))
+    return <NotFoundPage />;
   // 利用者が替わったら、ページの状態（ダイアログの対象・完了の通知・絞り込みの入力）ごと作り直す。ID が確かめられる前は描画しない
   if (userId === undefined) return <p role="status">確認中です</p>;
-  return page === "manage" ? (
-    <ChannelManagePage key={userId} />
-  ) : (
-    <ArchivePage key={userId} />
-  );
+  return <ChannelManagePage key={userId} />;
+}
+
+// アーカイブ（S-38）。利用者ごとに一覧とダイアログの状態を分ける。
+function ArchiveRoute() {
+  const userId = useSignedInUserId();
+  if (userId === undefined) return <p role="status">確認中です</p>;
+  return <ArchivePage key={userId} />;
 }
 
 function AccountManageRoute({ page }: { page: "list" | "create" }) {
@@ -160,11 +162,8 @@ export function App() {
           element={<AccountManageRoute page="create" />}
         />
         <Route path="/audit-logs" element={<AuditLogsRoute />} />
-        <Route
-          path="/channel-management"
-          element={<ChannelAdminRoute page="manage" />}
-        />
-        <Route path="/archive" element={<ChannelAdminRoute page="archive" />} />
+        <Route path="/channel-management" element={<ChannelAdminRoute />} />
+        <Route path="/archive" element={<ArchiveRoute />} />
         <Route path="/channel-folders" element={<ChannelFoldersRoute />} />
         <Route path="/channels" element={<ChannelsPage />} />
         <Route path="/channels/:channelId" element={<ChannelDetailPage />} />
