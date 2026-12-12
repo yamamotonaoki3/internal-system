@@ -27,7 +27,7 @@ Issue #121（親 #108）で実装した、ログイン後の全画面が使う�
 | 案件のセクション | 作らない（#121の時点）。**Issue #147（147-A）で作った**（サイドバーの`CaseSidebarSection`。見出し「案件」の下に参加している進行中の案件の最初の1ページを出し、件名を押すとS-17へ移る。`SidebarNav.tsx`のDMのセクションの次の1か所で呼ぶ。読み込み中・エラー・0件はこの部品の中に出し、枠全体は壊さない。[cases.md](cases.md)） | — |
 | スレッド一覧 | 作らない（#121の時点）。**Issue #137で作った**（`primaryNavItems`に「スレッド」（`/threads`、S-35）を足した。権限の条件は付けない。サイドバーに未読の合計は出さない（#240で検討）。[threads.md](threads.md)） | — |
 | 自分専用の整理スペース | 作らない | #144 |
-| アーカイブの項目（全体管理者・担当部署のオーナーだけ） | 作らない（#121の時点）。**Issue #143の143-bで作った**（サイドバーの下の方、管理メニューの外の独立した項目。`navigation.ts`の`archiveNavItem`を、`SidebarNav.tsx`が`AdminMenu`の下に、`perm.channel.delete`を持つときだけ出す。ドロワーにも同じ部品で出る。S-38を開く。[channels.md](channels.md)） | 案件のアーカイブの行は #151 |
+| アーカイブの項目 | 143-b で追加し、#499-b で全社員に広げた。`SidebarNav.tsx` が `navigation.ts` の `archiveNavItem` を管理メニューの下に表示する。サイドバーとドロワーの両方から S-38 を開ける。[channels.md](channels.md) | 案件のアーカイブの行は #151 |
 | ヘッダーの検索 | 作らない（#121の時点）。**Issue #155の155-Aで作り、Issue #337で、768px未満では出さない形にした**（`HeaderSearch`。768px以上だけ、検索欄とボタン「メッセージを検索」を出す。768px未満の入口は、ドロワーの先頭のリンク。[search.md](search.md)） | スマホ幅のヘッダーに置く、アイコンだけの検索ボタンは後の Issue |
 | ヘッダーの通知 | 作らない（#121の時点）。**Issue #124で作った**（`NotificationBell`。押すとS-14へ直接移る。[notifications.md](notifications.md)） | — |
 | 下部メニューの「通知」 | 作らない（#121の時点）。**Issue #124で作った**（ホーム → 通知 → 自分）。**Issue #136で「DM」を足した**（ホーム → DM → 通知 → 自分） | — |
@@ -92,9 +92,9 @@ Issue #121（親 #108）で実装した、ログイン後の全画面が使う�
 | 管理項目 | `navigation.ts`の`adminNavGroups`の該当するまとまり（`approval`・`account`・`department`・`master-log`）の`items`に`requires`（必要な権限ID）つきで足す。`AdminMenu`が権限で出し分ける |
 | データを取るセクション（会社・自部署・他部署のチャンネル、DM、案件） | その機能のフォルダ（`features/<機能>/components/`）に部品を作り、`SidebarNav.tsx`の「ここに差し込む」のコメントの位置に**1行で**差し込む。並び順は、会社 → 自部署 → 他部署 → DM → 案件。**実例（Issue #200）**：`features/channels/components/JoinedChannelsSection.tsx`を、`SidebarNav.tsx`の「ここに差し込む」の位置に1行で差し込んだ。リンクの見た目は枠が決めるため、`navLinkClassName`（`nav-link-classes.ts`を使う）を引数で渡し、機能から枠を参照しない。取得に失敗しても枠は壊さず、このセクションの中にエラーを出す。詳細は [channels.md](channels.md)。**実例（Issue #136）**：`features/dms/components/DmSection.tsx`を、`JoinedChannelsSection`の直後に1行で差し込んだ（見出し・「＋ 新しいDM」・DM の一覧・「DMの一覧」へのリンク。詳細は [dms.md](dms.md)）。**Issue #237で、`JoinedChannelsSection`と`DmItems`に、部屋ごとの未読の件数（`features/unread`の`RoomLinkLabel`）を足した。`SidebarNav.tsx`・`MobileNav.tsx`・`navigation.ts`・`Header.tsx`は変えていない。下部メニューに合計の件数は出さない（#240）。詳細は [unread.md](unread.md)** |
 | スレッド一覧（S-35）・整理スペース（S-33） | 固定のリンクなので、`primaryNavItems`に足す |
-| アーカイブ | 管理の外の独立した項目（全体管理者と担当部署のオーナーだけ）。区切りを置いて、管理メニューの上に出す。権限による出し分けは、アーカイブを担当するIssueで決める（細部は未決定） |
+| アーカイブ | 管理メニューの下に独立した項目として出す。ログイン済みの全社員が開ける（C-242） |
 
-- 並び順の全体：データのセクション（会社・自部署・他部署 → DM → 案件）→ スレッド一覧 → 整理スペース → （区切り）→ アーカイブ → 管理
+- 会社・自部署・他部署のチャンネル、DM、案件のセクションに続いて固定項目を表示する。その下に管理メニューと独立したアーカイブの項目を置く。
 - ルートは`frontend/src/App.tsx`のレイアウトルートの子（`<Route index ... />`の隣）に足す。画面は`frontend/src/pages/`に置く。`/login`・`/setup`のような枠なしの画面は、レイアウトルートの外に置く
 - 項目の`id`は安定した文字列にする（`key`に使う）。クラスは`nav-link-classes.ts`の表を使い、新しいクラスを文字列連結で作らない
 
@@ -131,7 +131,7 @@ Issue #121（親 #108）で実装した、ログイン後の全画面が使う�
 | 確定（Issue #131で実装した） | 「承認」のまとまりに「チャンネル承認」（`/channel-approvals`）を足した。`requires`は`perm.channel.request.approve.owner`で、全体管理者と、いずれかの部署のオーナーに出す（`GET /api/auth/session`の`permissions`が根拠。表示の制御であり、認可はサーバーが申請ごとに行う）。`navigation.ts`の`adminNavGroups`の`approval`の`items`に1件足しただけで、`AdminMenu`の出し分けの仕組みは変えていない。設計は[channel-requests.md](channel-requests.md) |
 | 確定（Issue #146の146-Bで実装した） | 「承認」のまとまりに「案件承認」（`/case-approvals`）を足した。`requires`は`perm.case.request.approve`で、全体管理者と、いずれかの部署のオーナーに出す（チャンネル承認と同じ判定の結果。`GET /api/auth/session`の`permissions`が根拠。表示の制御であり、認可はサーバーが申請ごとに行う）。`navigation.ts`の`adminNavGroups`の`approval`の`items`に1件足しただけで、`AdminMenu`の出し分けの仕組みは変えていない。権限のない人が`/case-approvals`を開くと「ページが見つかりません」。設計は[case-requests.md](case-requests.md) |
 | 確定（Issue #156で実装した。名前は#143の143-bで「マスタ・記録」に直した） | 「マスタ・ログ」（#143の143-bで「マスタ・記録」に直した）のまとまり（`navigation.ts`の`master-log`）に「監査ログ」（`/audit-logs`）を足した。`requires`は`perm.audit_log.view`で、全体管理者だけに出す（`GET /api/auth/session`の`permissions`が根拠。表示の制御であり、認可はサーバーが毎回行う）。まとまりの名前は、実装した時点ではコードのまま「マスタ・ログ」だった（`screens.md`の「マスタ・記録」との違いは、利用者に確認中）【**C-183（Issue #143の143-b）で「マスタ・記録」に決定し、コードの表示名を直した**。`id`は`master-log`のまま】。設計は[audit-logs.md](audit-logs.md) |
-| 確定（Issue #143の143-bで実装した） | 「部署」のまとまりに「チャンネル管理」（`/channel-management`。S-39。`requires`は`perm.channel.edit`で、全体管理者と、いずれかの部署のオーナーに出す。`GET /api/auth/session`の`permissions`が根拠。表示の制御であり、認可はサーバーが毎回行う）を足した。`navigation.ts`の`adminNavGroups`の`department`の`items`に1件足しただけで、`AdminMenu`の出し分けの仕組みは変えていない。サイドバーの独立した「アーカイブ」（`archiveNavItem`。管理メニューの外）は上の表。権限のない人が`/channel-management`・`/archive`を直接開いたときは、`App.tsx`の`ChannelAdminRoute`が「ページが見つかりません」を出す（確認中は「確認中です」）。下部メニュー（スマートフォン）は変えていない。設計は[channels.md](channels.md) |
+| 確定（143-b・#499-b） | 「部署」のまとまりの「チャンネル管理」（`/channel-management`、S-39）は `perm.channel.edit` を持つ全体管理者と、いずれかの部署のオーナーに表示する。`ChannelAdminRoute` はセッションの確認中に「確認中です」、権限がなければ「ページが見つかりません」を出す。独立した「アーカイブ」（`/archive`、S-38）は `ArchiveRoute` が利用者の ID を確認して開く。行と理由の認可はサーバーで行う。[channels.md](channels.md) |
 | 確定（Issue #418で実装した） | 「部署」のまとまりに「共通フォルダ」（`/channel-folders`。S-32。`requires`は`perm.channel.folder.manage`で、全体管理者と、いずれかの部署のオーナーに出す。`GET /api/auth/session`の`permissions`が根拠。表示の制御であり、認可はサーバーが毎回行う）を、「チャンネル管理」の後に足した。`navigation.ts`の`adminNavGroups`に1件足しただけで、出し分けの仕組みは変えていない。権限のない人が直接開いたときは、`NotFoundPage`（「ページが見つかりません」）を出す（2026-12-03 の利用者の決定）。サイドバーの「フォルダを管理」は#419で足す。設計は[channel-folders.md](channel-folders.md) |
 | 確定（Issue #196で実装した） | 「部署」のまとまりに「部署管理」（`/departments`。`perm.workspace.create`がある人にだけ出す）を足した。メニューの項目はS-24（一覧）の1つで、S-08（作成）は一覧の「部署を作成」から開く（下の未決定「1項目にまとめるか」は、この実装を暫定として残す）。設計は[department-management.md](department-management.md) |
 | 確定（後続が実装） | 開閉状態を社員ごとに保存する（サイドバーのセクションの開閉と同じ仕組み）／各まとまりに入る項目（承認はS-11（Issue #131で実装済み）・S-29・S-37、アカウントはS-22・S-23・S-28、部署のS-13、マスタ・記録はS-36・S-25） |

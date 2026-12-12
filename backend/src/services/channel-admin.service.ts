@@ -1,14 +1,16 @@
 // Service：S-39（チャンネル管理）・S-38（アーカイブ）の読み取り（#143-b。EP-2-42・EP-2-43・EP-2-40）。HTTP も DB のライブラリも知らない。
-// 判定の順（この順を変えない）：
+// S-39 の判定の順：
 //   assertCanOpen（ルートのミドルウェア。入力の検証より先）：会社の範囲か、本人の部署範囲の割り当てのいずれかの部署で権限を持たなければ、
 //     authorize（会社の範囲）で 403。拒否は authorize が運用ログに残す
 //   取得：行の範囲は Repository の SQL（その時点の割り当て）だけで決める。0件のときだけ資格を読み直し、失っていれば 403（空の成功に見せかけない）。
 //     資格があれば、一覧は空、1件は 404（存在しない・案件専用・範囲外で同じ文）
+// S-38 は認証と入力の検証の後、SQL が管理できる行と読める行を取得する。0件なら空の一覧を返す。
 // 読み取りだけなので、監査の記録・通知は書かない。
 import {
   withChannelAdmin,
   type AdminChannelRow,
   type AdminChannelState,
+  type ArchivedChannelRow,
   type ChannelAdminRepository,
 } from "../db/channel-admin.repository";
 import {
@@ -60,10 +62,12 @@ export type ArchivedItem = {
   deletedBy: { id: string; displayName: string };
   deletedAt: string;
   reason: string | null;
+  reasonVisible: boolean;
   version: number;
   department: Department;
   canRestore: boolean;
   canPurge: boolean;
+  canOpen: boolean;
 };
 
 type Authorizer = Pick<ReturnType<typeof createAppAuthorizer>, "authorize">;
@@ -127,7 +131,10 @@ function toAdminChannel(row: AdminChannelRow): AdminChannel {
   };
 }
 
-function toArchivedItem(row: AdminChannelRow, canPurge: boolean): ArchivedItem {
+function toArchivedItem(
+  row: ArchivedChannelRow,
+  canPurge: boolean,
+): ArchivedItem {
   const { deletedAt } = row;
   if (deletedAt === null) throw new Error("アーカイブされていない行です");
   return {
@@ -138,10 +145,12 @@ function toArchivedItem(row: AdminChannelRow, canPurge: boolean): ArchivedItem {
     deletedBy: archivedByOf({ ...row, deletedAt }),
     deletedAt,
     reason: row.archiveReason,
+    reasonVisible: row.reasonVisible,
     version: row.version,
     department: departmentOf(row),
-    canRestore: channelManageActions(row).restore,
-    canPurge: canPurge && row.purpose === "normal",
+    canOpen: row.readable,
+    canRestore: row.manageable && channelManageActions(row).restore,
+    canPurge: row.manageable && canPurge && row.purpose === "normal",
   };
 }
 
@@ -217,7 +226,6 @@ export function createChannelAdminService(
       input: { limit: number; cursor?: CursorPayload },
     ): Promise<{ items: ArchivedItem[]; nextCursor: string | null }> {
       const page = await repository.listArchived(actor.userId, input);
-      if (page.items.length === 0) await recheck(actor, "perm.channel.delete");
       return {
         items: page.items.map((row) => toArchivedItem(row, page.canPurge)),
         nextCursor: page.nextCursor,

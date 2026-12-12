@@ -6,7 +6,10 @@ import { allowSessionCheck401 } from "./session-console";
 const PASSWORD = "TestPass123!";
 const PUBLIC_ROOM = "01JTE2E0000000000000049906";
 const DELETE_ROOM = "01JTE2E0000000000000049908";
+const PRIVATE_ROOM = "01JTE2E0000000000000049907";
 const PUBLIC_NAME = "E2E_TEST_499_pub";
+const PRIVATE_NAME = "E2E_TEST_499_private";
+const HIDDEN_NAME = "E2E_TEST_499b_hidden";
 const DELETE_NAME = "E2E_TEST_499_delete";
 const PUBLIC_TERM = "公開桔梗九九";
 const PRIVATE_TERM = "非公開紫陽花九九";
@@ -34,13 +37,15 @@ async function cleanup() {
 
 async function login(
   page: Page,
-  role: "admin" | "owner" | "member" | "outsider",
+  role: "admin" | "owner" | "member" | "outsider" | "499b_member",
 ) {
   allowSessionCheck401(page);
   await page.goto("/login");
   await page
     .getByLabel("ユーザーID", { exact: true })
-    .fill(`e2euser_499_${role}`);
+    .fill(
+      role === "499b_member" ? "e2euser_499b_member" : `e2euser_499_${role}`,
+    );
   await page.getByLabel("パスワード", { exact: true }).fill(PASSWORD);
   await page.getByRole("button", { name: "ログイン", exact: true }).click();
   await expect(page).toHaveURL(/\/$/);
@@ -63,6 +68,40 @@ test.beforeAll(async () => {
   await cleanup();
   await runLocal(["seed-file", "e2e/seeds/channel-archive-read.sql"]);
   await runLocal(["search-reindex"]);
+});
+
+test("#499 2-6 AC-6（AC-1）: 一般社員はアーカイブ一覧から読めるチャンネルを開ける", async ({
+  page,
+}) => {
+  await login(page, "499b_member");
+  await page
+    .getByRole("navigation", { name: "メインメニュー" })
+    .getByRole("link", { name: "アーカイブ", exact: true })
+    .click();
+  const main = page.getByRole("main");
+  await expect(
+    main.getByRole("heading", { name: "アーカイブ", exact: true }),
+  ).toBeVisible();
+  const publicRow = main.getByRole("row").filter({ hasText: PUBLIC_NAME });
+  await expect(
+    publicRow.getByRole("link", { name: /^E2E_TEST_499_pub/ }),
+  ).toBeVisible();
+  await expect(
+    publicRow.getByRole("cell", { name: "―", exact: true }),
+  ).toBeVisible();
+  await expect(publicRow).not.toContainText("[E2E_TEST]#499 理由");
+  const privateRow = main.getByRole("row").filter({ hasText: PRIVATE_NAME });
+  await expect(privateRow).toContainText("[E2E_TEST]#499 理由");
+  await expect(main.getByText(HIDDEN_NAME)).toHaveCount(0);
+  await expect(main.getByRole("button", { name: /復元|削除/ })).toHaveCount(0);
+  await privateRow.getByRole("link", { name: PRIVATE_NAME }).click();
+  await expect(page).toHaveURL(new RegExp(`/channels/${PRIVATE_ROOM}$`));
+  await expect(main.getByRole("log")).toContainText(PRIVATE_TERM);
+  await expect(
+    main.getByText(
+      "このチャンネルはアーカイブされています。読むことだけできます",
+    ),
+  ).toBeVisible();
 });
 test.afterAll(cleanup);
 

@@ -1,5 +1,5 @@
 // Repository：S-39（チャンネル管理）・S-38（アーカイブ）の読み取り（#143-b。EP-2-42・EP-2-43・EP-2-40）。
-// 見える範囲は取得の後に取り除かず、SQL の WHERE に入れる（channelManagerSql：その時点の操作者の有効性と割り当て）。
+// SQL の WHERE で、その時点で管理できる行（S-39）と、S-38 では読める行も取得する。
 // 値の数は、行・部署・参加者の数によらず一定（操作者の ID・ロールの ID・検索語・カーソル・件数）。D1 の1文あたりの上限に当たらない。
 // 名前の検索は LIKE・GLOB を使わず instr で部分一致（D1 の LIKE はパターンの長さに上限がある。profile.repository.ts と同じ理由）。
 import { sql, type SQL } from "drizzle-orm";
@@ -11,6 +11,7 @@ import { isUlid } from "../lib/ulid";
 import { channelManagerSql } from "./channel-manage.sql";
 import { channelPurgingSql, purgerSql } from "./channel-purge.sql";
 import { withDatabase, type Database } from "./database";
+import { roomReadableBy } from "./room-visibility.sql";
 
 export const ADMIN_CHANNEL_ROW_PURPOSES = [
   "normal",
@@ -20,6 +21,8 @@ export const ADMIN_CHANNEL_ROW_PURPOSES = [
 ] as const;
 
 export type AdminChannelState = "all" | "active" | "archived";
+
+const sqlBoolean = z.union([z.literal(0), z.literal(1)]);
 
 const rowSchema = z.object({
   room_id: z.string(),
@@ -37,7 +40,10 @@ const rowSchema = z.object({
   deleted_by: z.string().nullable(),
   deleted_by_name: z.string().nullable(),
   archive_reason: z.string().nullable(),
-  purge_allowed: z.union([z.literal(0), z.literal(1)]),
+  purge_allowed: sqlBoolean,
+  manageable: sqlBoolean,
+  readable: sqlBoolean,
+  reason_visible: sqlBoolean,
 });
 
 type RawRow = z.infer<typeof rowSchema>;
@@ -59,6 +65,12 @@ export type AdminChannelRow = {
   deletedByName: string | null;
   /** 開いているアーカイブの記録の理由 */
   archiveReason: string | null;
+};
+
+export type ArchivedChannelRow = AdminChannelRow & {
+  manageable: boolean;
+  readable: boolean;
+  reasonVisible: boolean;
 };
 
 function toRow(raw: RawRow): AdminChannelRow {
@@ -101,13 +113,22 @@ function stateMatches(state: AdminChannelState): SQL {
 }
 
 export function createChannelAdminRepository(db: Database) {
-  /** 操作者が管理できる、案件専用以外のチャンネル（別名 c）の行を読む。条件と並びは呼び出し側が渡す */
+  /** 案件専用・削除中を除き、画面の範囲と呼び出し側の条件を満たす行を読む */
   async function select(
     actorId: string,
+    scope: "manage" | "archive",
     conditions: SQL[],
     tail: SQL,
-    purgePermission: SQL = sql`0`,
   ): Promise<RawRow[]> {
+    const manage = channelManagerSql(actorId);
+    const archive = scope === "archive";
+    const readable = archive ? roomReadableBy(sql`c.room_id`, actorId) : sql`0`;
+    const visible = archive ? sql`(${manage} OR ${readable})` : manage;
+    const reasonVisible = archive
+      ? sql`(${manage} OR EXISTS (SELECT 1 FROM channel_members am
+            WHERE am.channel_id = c.room_id AND am.user_id = ${actorId}))`
+      : sql`1`;
+    const purgePermission = archive ? purgerSql(actorId) : sql`0`;
     // JOIN で同じ列名（name・is_active）が重なるため、すべて別名を付ける
     const rows = await db.all(sql`
       SELECT c.room_id AS room_id, c.name AS name, c.description AS description, c.purpose AS purpose,
@@ -117,14 +138,15 @@ export function createChannelAdminRepository(db: Database) {
         (SELECT COUNT(*) FROM channel_members m JOIN users mu ON mu.id = m.user_id
           WHERE m.channel_id = c.room_id AND mu.is_active = 1) AS member_count,
         c.deleted_at AS deleted_at, c.deleted_by AS deleted_by, du.display_name AS deleted_by_name,
-        (SELECT e.reason FROM channel_archive_events e
+        CASE WHEN ${reasonVisible} THEN (SELECT e.reason FROM channel_archive_events e
           WHERE e.channel_id = c.room_id AND e.restored_at IS NULL
-          ORDER BY e.archived_at DESC, e.id DESC LIMIT 1) AS archive_reason,
-        ${purgePermission} AS purge_allowed
+          ORDER BY e.archived_at DESC, e.id DESC LIMIT 1) ELSE NULL END AS archive_reason,
+        (${manage}) AS manageable, ${readable} AS readable,
+        ${reasonVisible} AS reason_visible, ${purgePermission} AS purge_allowed
       FROM channels c
       LEFT JOIN departments d ON d.id = c.department_id
       LEFT JOIN users du ON du.id = c.deleted_by
-      WHERE c.purpose <> 'case' AND ${channelManagerSql(actorId)} AND NOT ${channelPurgingSql(sql`c.room_id`)}
+      WHERE c.purpose <> 'case' AND ${visible} AND NOT ${channelPurgingSql(sql`c.room_id`)}
         ${sql.join(
           conditions.map((condition) => sql` AND ${condition}`),
           sql``,
@@ -155,6 +177,7 @@ export function createChannelAdminRepository(db: Database) {
       }
       const rows = await select(
         actorId,
+        "manage",
         conditions,
         sql`ORDER BY c.name_normalized, c.room_id LIMIT ${options.limit + 1}`,
       );
@@ -171,6 +194,7 @@ export function createChannelAdminRepository(db: Database) {
     ): Promise<AdminChannelRow | null> {
       const rows = await select(
         actorId,
+        "manage",
         [sql`c.room_id = ${roomId}`],
         sql`LIMIT 1`,
       );
@@ -183,7 +207,7 @@ export function createChannelAdminRepository(db: Database) {
       actorId: string,
       options: { limit: number; cursor?: CursorPayload },
     ): Promise<{
-      items: AdminChannelRow[];
+      items: ArchivedChannelRow[];
       nextCursor: string | null;
       canPurge: boolean;
     }> {
@@ -196,15 +220,20 @@ export function createChannelAdminRepository(db: Database) {
       }
       const rows = await select(
         actorId,
+        "archive",
         conditions,
         sql`ORDER BY c.deleted_at DESC, c.room_id DESC LIMIT ${options.limit + 1}`,
-        purgerSql(actorId),
       );
       const page = toPage(rows, options.limit, (row) =>
         cursorOf(row.room_id, row.deleted_at),
       );
       return {
-        items: page.items.map(toRow),
+        items: page.items.map((row) => ({
+          ...toRow(row),
+          manageable: row.manageable === 1,
+          readable: row.readable === 1,
+          reasonVisible: row.reason_visible === 1,
+        })),
         nextCursor: page.nextCursor,
         // 操作者の会社範囲の権限は行によらず同じ。一覧と同じ時点の値を使う。
         canPurge: page.items[0]?.purge_allowed === 1,

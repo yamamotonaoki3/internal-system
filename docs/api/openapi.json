@@ -9307,7 +9307,7 @@
       "get": {
         "operationId": "listDeletedItems",
         "summary": "アーカイブしたものの一覧（S-38。EP-2-40）",
-        "description": "全体管理者か、いずれかの部署のオーナー（perm.channel.delete）。全体管理者は案件専用以外のすべて、部署のオーナーは自部署の案件専用以外のすべて（参加していない非公開を含む）。範囲はその時点の割り当てで決まる。会社直属は全体管理者だけ。アーカイブした日時の新しい順。いまはチャンネルだけ（案件は #151）。削除中のチャンネルは取得対象から外す。物理削除の受付が閉じているときは canPurge が全件で false になる。",
+        "description": "有効な全社員が利用できる。アーカイブ前に見られたチャンネル（公開、または現在も参加している非公開）と、現在管理できるチャンネルを返す。案件専用と削除中のチャンネルは対象外とし、アーカイブした日時の新しい順で返す。物理削除の受付が閉じているときは canPurge が全件で false になる。",
         "parameters": [
           {
             "name": "type",
@@ -9362,16 +9362,6 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "description": "全体管理者でも、いずれかの部署のオーナーでもない（対象・入力によらず同じ。入力の検証より先に判定する）",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
           },
           "409": {
             "$ref": "#/components/responses/SessionUserMismatch"
@@ -18113,10 +18103,12 @@
           "deletedBy",
           "deletedAt",
           "reason",
+          "reasonVisible",
           "version",
           "department",
           "canRestore",
-          "canPurge"
+          "canPurge",
+          "canOpen"
         ],
         "properties": {
           "type": {
@@ -18163,7 +18155,12 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "アーカイブ時に理由の入力がない場合、または現在の閲覧者が理由を見られない場合は null"
+          },
+          "reasonVisible": {
+            "type": "boolean",
+            "description": "操作者が行を管理できるか、現在の参加者であるときに真"
           },
           "version": {
             "type": "integer",
@@ -18199,11 +18196,16 @@
             "description": "部署。会社直属は null"
           },
           "canRestore": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "操作者が管理でき、復元が可能な行であるときに真"
           },
           "canPurge": {
             "type": "boolean",
-            "description": "通常のチャンネルで、操作者が会社の範囲で perm.deleted.purge を持つときに真"
+            "description": "物理削除の受付が開いていて、操作者が会社の範囲で perm.deleted.purge を持ち、管理できる通常のチャンネルであるときに真"
+          },
+          "canOpen": {
+            "type": "boolean",
+            "description": "操作者がチャンネルの詳細を読めるときに真"
           }
         }
       },

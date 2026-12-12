@@ -1,7 +1,7 @@
 // #143-b b-AC-1〜b-AC-3（2-6 AC-5①・AC-6、S-38・S-39、C-124）: /channel-management（S-39）と /archive（S-38）の入口とガードを、App を通して確かめる
 // （計画 #143-b 8.2 の F7 と、F3 (c)）。表示の制御であり、認可はサーバー（API）が行う。
 // 契約：
-//   /channel-management は perm.channel.edit、/archive は perm.channel.delete を持つ人だけが画面（h1「チャンネル管理」「アーカイブ」）を開ける。
+//   /channel-management は perm.channel.edit を持つ人だけが開ける。/archive は全社員が開ける（#499）。
 //   持たない人は「ページが見つかりません」で、一覧の API を呼ばない。セッションの確認中は誤って拒否せず「確認中です」を出す。
 //   サイドバー：管理メニューの「部署」に「チャンネル管理」、管理メニューの外（details の外）に独立の「アーカイブ」。
 //   F3 (c)：アーカイブの成功の後、一覧を先に返して行が消え、別の再取得（未読）を保留・解除した後にも、完了の表示が届く。
@@ -81,13 +81,11 @@ describe("#143-b b-AC-3 直接アクセスのガード（F7）", () => {
 
   it.each([
     ["一般メンバー（権限なし）", "/channel-management", []],
-    ["一般メンバー（権限なし）", "/archive", []],
     [
       "アーカイブの権限だけ",
       "/channel-management",
       [CHANNEL_DELETE_PERMISSION],
     ],
-    ["チャンネル管理の権限だけ", "/archive", [CHANNEL_EDIT_PERMISSION]],
     [
       "ほかの管理権限だけ",
       "/channel-management",
@@ -137,7 +135,7 @@ describe("#143-b b-AC-1・b-AC-2 サイドバーの入口（F7）", () => {
     }
   });
 
-  it("#143-b b-AC-3: 権限のない人には、どちらの入口も出ない", async () => {
+  it("#499 2-6 AC-6（AC-1）: 一般社員には「アーカイブ」の入口が出る", async () => {
     respondChannelAdminSession([]);
     renderApp("/");
     await waitFor(() =>
@@ -146,7 +144,11 @@ describe("#143-b b-AC-1・b-AC-2 サイドバーの入口（F7）", () => {
       ).toBeGreaterThan(0),
     );
     expect(screen.queryByRole("link", { name: "チャンネル管理" })).toBeNull();
-    expect(screen.queryByRole("link", { name: "アーカイブ" })).toBeNull();
+    expect(
+      (await screen.findByRole("link", { name: "アーカイブ" })).getAttribute(
+        "href",
+      ),
+    ).toBe("/archive");
   });
 
   it("#143-b b-AC-2: サイドバーの「アーカイブ」から S-38 を開ける", async () => {

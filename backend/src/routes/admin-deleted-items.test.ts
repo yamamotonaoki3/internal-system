@@ -1,6 +1,6 @@
 // #143-b b-AC-2・b-AC-3（2-6 AC-6、C-124・C-132、S-38、EP-2-40）: アーカイブしたものの一覧（GET /api/admin/deleted-items）を、
 // 実際のアプリ入口と隔離 D1 で確かめる結合テスト（計画 #143-b 8.1 の R1・R3・R4。範囲の SQL の全組は DB のテスト）。
-// 判定の順（計画 5.2）：認証 401 → 認可 403（perm.channel.delete をどの範囲でも持たなければ、入力によらず同じ 403）→ 入力 422 → 取得。
+// 判定の順（#499）：認証 401 → 入力 422 → 取得。
 // 入力：type（任意。いまは channel だけ。case は #151 で足すため 422）、limit・cursor。余分なクエリは 422。
 // 応答：{ items: ArchivedItem[], nextCursor }。行は type・id・name・caseNumber・deletedBy・deletedAt・reason・version・department・canRestore。no-store。
 // 並び：アーカイブした日時の新しい順（決定 Q2）。
@@ -29,6 +29,7 @@ import {
 
 const BASE = "/api/admin/deleted-items";
 const ITEM_KEYS = [
+  "canOpen",
   "canPurge",
   "canRestore",
   "caseNumber",
@@ -38,6 +39,7 @@ const ITEM_KEYS = [
   "id",
   "name",
   "reason",
+  "reasonVisible",
   "type",
   "version",
 ].sort();
@@ -118,23 +120,40 @@ it("#498 2-6 AC-7（AC-1）: S-38 で全体管理者だけが削除できる", a
   });
 });
 
-describe("#143-b b-AC-3 認可が入力の検証より先（R1）", () => {
-  it.each(["", "?type=channel", "?type=case", "?cursor=@@@", "?unknown=1"])(
-    "#143-b b-AC-3（2-6 AC-6・R1）: 一般メンバーは %s でも同じ 403 FORBIDDEN（422 にしない）",
-    async (query) => {
-      const response = await get(`${BASE}${query}`, member.token);
-      expect(response.status).toBe(403);
-      expect(await response.json()).toMatchObject({ code: "FORBIDDEN" });
-    },
-  );
+it("#499 2-6 AC-6（AC-1）: 物理削除の受付が閉じていると全体管理者にも削除を許す行はない", async () => {
+  const response = await apiRequest("GET", BASE, {
+    token: admin.token,
+    bindings: { CHANNEL_PURGE_ENABLED: "false" },
+  });
+  expect(response.status).toBe(200);
+  const { items } = await body(response);
+  expect(items.map(({ canPurge }) => canPurge)).toEqual([false, false]);
+  expect(items.find(({ id }) => id === aArchived)).toMatchObject({
+    canRestore: true,
+  });
+});
 
-  it("#143-b b-AC-3（R1）: 拒否は運用ログに perm.channel.delete として残る", async () => {
+describe("#499 2-6 AC-6（AC-1） 認証と入力の検査", () => {
+  it.each([
+    ["", 200],
+    ["?type=channel", 200],
+    ["?type=case", 422],
+    ["?cursor=@@@", 422],
+    ["?unknown=1", 422],
+  ])("一般メンバーの要求 %s は %s", async (query, status) => {
+    const response = await get(`${BASE}${query}`, member.token);
+    expect(response.status).toBe(status);
+    if (status === 422)
+      expect(await response.json()).toMatchObject({ code: "VALIDATION_ERROR" });
+  });
+
+  it("一般メンバーの取得で削除権限の拒否をログに記録しない", async () => {
     await get(BASE, member.token);
     expect(
       failureAuditLines(logLines).filter(
         (line) => line.body === "perm.channel.delete",
       ).length,
-    ).toBeGreaterThan(0);
+    ).toBe(0);
   });
 
   it("#143-b b-AC-2（R4）: 未ログインは 401 UNAUTHENTICATED", async () => {
@@ -171,10 +190,11 @@ describe("#143-b b-AC-2 入力の検査（R3）", () => {
 });
 
 describe("#143-b b-AC-2 範囲・並び・応答の形（R4）", () => {
-  it("#143-b b-AC-2（C-132）: オーナーには自部署のアーカイブ済み（誰がアーカイブしたものでも・参加していない非公開も）だけが出る。使用中・他部署は出ない", async () => {
+  it("#499 2-6 AC-6（AC-1）: オーナーには管理できる自部署のアーカイブと他部署の公開アーカイブが出る", async () => {
     const response = await get(BASE, ownerA.token);
     expect(response.status).toBe(200);
     expect((await body(response)).items.map((item) => item.id)).toEqual([
+      bArchived,
       aArchived,
     ]);
   });
@@ -194,7 +214,7 @@ describe("#143-b b-AC-2 範囲・並び・応答の形（R4）", () => {
     const result = await body(response);
     expect(Object.keys(result).sort()).toEqual(["items", "nextCursor"]);
     expect(result.nextCursor).toBeNull();
-    const item = result.items[0];
+    const item = result.items.find(({ id }) => id === aArchived);
     expect(Object.keys(item ?? {}).sort()).toEqual(ITEM_KEYS);
     expect(item).toMatchObject({
       type: "channel",
@@ -206,6 +226,8 @@ describe("#143-b b-AC-2 範囲・並び・応答の形（R4）", () => {
       reason: `${TEST_TAG}統合のため`,
       department: { id: deptA.id, name: deptA.name, isActive: true },
       canRestore: true,
+      canOpen: false,
+      reasonVisible: true,
     });
     expect(typeof item?.version).toBe("number");
   });

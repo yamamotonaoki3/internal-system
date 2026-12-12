@@ -244,10 +244,12 @@ const archivedChannelSchema = z.object({
   deletedBy: personSchema,
   deletedAt: z.string(),
   reason: z.string().nullable(),
+  reasonVisible: z.boolean(),
   version: z.number().int(),
   department: adminDepartmentSchema,
   canRestore: z.boolean(),
   canPurge: z.boolean(),
+  canOpen: z.boolean(),
 });
 const archivedChannelPageSchema = z.object({
   items: z.array(archivedChannelSchema),

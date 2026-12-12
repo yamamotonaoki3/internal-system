@@ -51,16 +51,14 @@ export function SidebarNav({ onNavigate }: { onNavigate?: () => void }) {
         permissions={permissions}
         onNavigate={onNavigate}
       />
-      {permissions.has(archiveNavItem.requires) && (
-        <NavLink
-          to={archiveNavItem.to}
-          end
-          onClick={onNavigate}
-          className={navLinkClassName}
-        >
-          {archiveNavItem.label}
-        </NavLink>
-      )}
+      <NavLink
+        to={archiveNavItem.to}
+        end
+        onClick={onNavigate}
+        className={navLinkClassName}
+      >
+        {archiveNavItem.label}
+      </NavLink>
     </div>
   );
 }

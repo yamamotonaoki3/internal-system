@@ -1,4 +1,4 @@
-// S-38 のアーカイブしたチャンネル（#143-b）。利用者ごとに別のキャッシュにする。利用者の ID が確かめられる前は取得しない。
+// S-38 の一覧は利用者ごとにキャッシュし、画面を開き直すたびに現在の閲覧資格で取り直す。
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { useSession, useSignedInUserId } from "../../auth";
 import { fetchArchivedChannels } from "../api/channel-api";
@@ -16,6 +16,7 @@ export function useArchivedChannels() {
     queryFn: ({ pageParam }) => fetchArchivedChannels(pageParam),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last) => last.nextCursor ?? undefined,
+    refetchOnMount: "always",
     retry: false,
   });
   return {

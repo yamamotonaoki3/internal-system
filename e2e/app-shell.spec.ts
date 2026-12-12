@@ -110,6 +110,9 @@ for (const [label, size] of [
     await expect(
       mainNav(page).getByRole("link", { name: "ホーム" }),
     ).toHaveAttribute("aria-current", "page");
+    await expect(
+      mainNav(page).getByRole("link", { name: "アーカイブ", exact: true }),
+    ).toHaveAttribute("href", "/archive");
     await expect(page.getByRole("main")).toHaveCount(1);
     await expect(
       page.getByText(`ようこそ、${READY_USER.displayName}さん`),
