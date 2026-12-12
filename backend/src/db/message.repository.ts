@@ -41,6 +41,7 @@ import {
 import { isUlid } from "../lib/ulid";
 import { createChannelRepository } from "./channel.repository";
 import { withDatabase, type Database } from "./database";
+import { departmentWritable } from "./department-writable.sql";
 import { assertBodyOrAttachments, fromStoredBody } from "./message-body";
 import {
   deleteByGlobalAdmin,
@@ -573,7 +574,8 @@ export function createMessageRepository(db: Database) {
      * 次のすべてを満たすときだけ1行を挿入し、挿入した行数（1 か 0）を返す。確認から書き込みまでに状態が変わっても条件を破る行を残さない。
      * ① ID が部屋の最大より大きい ② チャンネルが未アーカイブ ③ 投稿者が今も有効な参加者（channel-member.sql の activeChannelMember）・案件専用チャンネルなら案件が進行中（#148）
      * ④ お知らせ専用なら、投稿者がそのチャンネルの部署のオーナーか全体管理者
-     * ①のほかは、チャンネルなら②〜④、DM なら「投稿者が当事者で、当事者に無効な社員がいない」（DM の権限 perm.dm.message.send は固定ロールがすべて持つため、ここには入れず Service が確かめる）
+     * ⑤ 部署に属するチャンネルなら、その部署が有効
+     * ①のほかは、チャンネルなら②〜⑤、DM なら「投稿者が当事者で、当事者に無効な社員がいない」（DM の権限 perm.dm.message.send は固定ロールがすべて持つため、ここには入れず Service が確かめる）
      * 添付（attachmentIds）は同じ batch で結び付け、合わなければ AttachmentBindError を投げる（メッセージは作られない）
      * ④の規則は channel-member.sql.ts の announcementPostable（添付の登録と共通）
      */
@@ -584,7 +586,8 @@ export function createMessageRepository(db: Database) {
         WHERE c.room_id = ${input.roomId} AND c.deleted_at IS NULL
           AND ${activeChannelMember(sql`c.room_id`, input.senderId)}
           AND ${caseRoomOpen(sql`c.room_id`)}
-          AND ${announcementPostable({ purpose: sql`c.purpose`, departmentId: sql`c.department_id` }, input.senderId)})`;
+          AND ${announcementPostable({ purpose: sql`c.purpose`, departmentId: sql`c.department_id` }, input.senderId)}
+          AND ${departmentWritable(sql`c.department_id`)})`;
       const directPostable = sql`(
         EXISTS (SELECT 1 FROM conversation_members WHERE conversation_id = ${input.roomId} AND user_id = ${input.senderId})
         AND NOT EXISTS (SELECT 1 FROM conversation_members m JOIN users u ON u.id = m.user_id WHERE m.conversation_id = ${input.roomId} AND u.is_active = 0))`;

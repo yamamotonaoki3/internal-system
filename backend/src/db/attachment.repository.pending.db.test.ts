@@ -185,14 +185,20 @@ describe("#148 重大1 お知らせ専用の投稿の資格・返信先の部署
     ).toBe(1);
   });
 
-  it("#148 重大1(b): 返信への添付は、部屋の部署が無効なら0行、有効なら1行（部屋への添付は部署の有効性を問わない）", async () => {
+  it("#154 AC-1 A-6・#148 重大1(b): 部屋・返信への添付は、部屋の部署が無効なら0行、有効なら1行", async () => {
     const room = cw.w.deptS.dedicatedChannelId;
     const parent = await seedRoomMessage(room, cw.w.memberS2.id, 80);
     expect((await register(room, cw.w.memberS1.id, parent)).changes).toBe(1);
-    await setDepartmentActive(cw.w.deptS.id, false);
-    expect((await register(room, cw.w.memberS1.id, parent)).changes).toBe(0);
     expect((await register(room, cw.w.memberS1.id)).changes).toBe(1);
-    await setDepartmentActive(cw.w.deptS.id, true);
+    await setDepartmentActive(cw.w.deptS.id, false);
+    expect(await register(room, cw.w.memberS1.id, parent)).toMatchObject({
+      changes: 0,
+      row: null,
+    });
+    expect(await register(room, cw.w.memberS1.id)).toMatchObject({
+      changes: 0,
+      row: null,
+    });
   });
 });
 

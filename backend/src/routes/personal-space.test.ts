@@ -1,6 +1,8 @@
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { apiRequest } from "../../test/api-request";
+import { insertMember } from "../../test/department-fixtures";
+import { deactivateDepartment } from "../../test/message-modify-fixtures";
 import {
   AT,
   FOLDERS,
@@ -22,6 +24,15 @@ beforeEach(async () => {
   people = await seedPeople();
 });
 afterEach(cleanupPersonalSpace);
+
+it("#154 AC-1 A-11（C-138(4)）: 部署が無効のチャンネルも参加者は整理スペースに登録できる", async () => {
+  const roomId = await channel("154a 読み取り専用", people.department);
+  await insertMember(roomId, people.a.userId);
+  await deactivateDepartment(people.department);
+  const response = await register(people.a.token, "channel", roomId);
+  expect(response.status).toBe(201);
+  expect(await response.json()).toMatchObject({ targetId: roomId });
+});
 
 it("#420 2-8 AC-1・AC-3: 5 種類が登録でき、返信と添付には親の ID が含まれる", async () => {
   const t = await seedTargets(people);

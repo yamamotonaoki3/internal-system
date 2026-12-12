@@ -857,7 +857,7 @@
             }
           },
           "409": {
-            "description": "DM の相手のアカウントが無効になっている（CONFLICT）。案件専用チャンネルで案件が終了している（「終了した案件には添付できません」。#148）。加えて、画面の想定する利用者と Cookie のセッションの利用者が食い違うとき（要求ヘッダー X-Expected-User-Id。SESSION_USER_MISMATCH。共通の応答 SessionUserMismatch と同じ形で、Cache-Control: no-store）も 409 になる",
+            "description": "部署が無効になっている（「部署が無効になっているため、添付できません」）、または DM の相手のアカウントが無効になっている（CONFLICT）。案件専用チャンネルで案件が終了している（「終了した案件には添付できません」。#148）。加えて、画面の想定する利用者と Cookie のセッションの利用者が食い違うとき（要求ヘッダー X-Expected-User-Id。SESSION_USER_MISMATCH。共通の応答 SessionUserMismatch と同じ形で、Cache-Control: no-store）も 409 になる",
             "content": {
               "application/json": {
                 "schema": {
@@ -3109,7 +3109,22 @@
             }
           },
           "409": {
-            "$ref": "#/components/responses/SessionUserMismatch"
+            "description": "部署が無効になっている（CONFLICT、「部署が無効になっているため、参加できません」）。画面の想定する利用者と Cookie のセッションの利用者が食い違うときも 409（要求ヘッダー X-Expected-User-Id、SESSION_USER_MISMATCH。共通の応答 SessionUserMismatch と同じ形で、Cache-Control: no-store）",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           },
           "422": {
             "$ref": "#/components/responses/ValidationError"
@@ -3897,7 +3912,7 @@
             }
           },
           "409": {
-            "description": "DM の相手のアカウントが無効になっている（CONFLICT）、または添付がすでに使われている。案件専用チャンネルで案件が終了している（「終了した案件には投稿できません」。#148）。加えて、画面の想定する利用者と Cookie のセッションの利用者が食い違うとき（要求ヘッダー X-Expected-User-Id。SESSION_USER_MISMATCH。共通の応答 SessionUserMismatch と同じ形で、Cache-Control: no-store）も 409 になる",
+            "description": "部署が無効になっている（「部署が無効になっているため、投稿できません」）、DM の相手のアカウントが無効になっている（CONFLICT）、または添付がすでに使われている。案件専用チャンネルで案件が終了している（「終了した案件には投稿できません」。#148）。加えて、画面の想定する利用者と Cookie のセッションの利用者が食い違うとき（要求ヘッダー X-Expected-User-Id。SESSION_USER_MISMATCH。共通の応答 SessionUserMismatch と同じ形で、Cache-Control: no-store）も 409 になる",
             "content": {
               "application/json": {
                 "schema": {
