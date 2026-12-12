@@ -983,7 +983,7 @@
       "get": {
         "operationId": "downloadAttachment",
         "summary": "添付を取得する",
-        "description": "取得のたびに、メッセージ一覧と同じ規則で見えるかを確かめる（非公開チャンネルは参加者だけ、公開チャンネルは未参加でも可、DM は当事者だけ、削除されたメッセージの添付は不可、未投稿の添付はアップロードした本人だけ）。見えない添付は、存在しない添付と同じ 404。Content-Type は保存時の検査の結果。正しい単一の Range（bytes=a-b・a-・-n）だけ 206 で返し、それ以外の Range は無視して 200 で全体を返す（416 は返さない）。",
+        "description": "投稿済み添付の取得はメッセージ一覧と同じ規則で確かめる。公開チャンネルまたは参加中の非公開チャンネルの添付はアーカイブ中も取得でき、削除中のチャンネルや削除されたメッセージの添付は取得できない。未投稿添付は書き込み側の部屋の条件を満たすアップロード本人だけが取得できる。DM は当事者に限る。見えない添付は、存在しない添付と同じ 404。Content-Type は保存時の検査の結果。正しい単一の Range（bytes=a-b・a-・-n）だけ 206 で返し、それ以外の Range は無視して 200 で全体を返す（416 は返さない）。",
         "parameters": [
           {
             "name": "attachmentId",
@@ -2946,7 +2946,7 @@
       "get": {
         "operationId": "getChannel",
         "summary": "チャンネルを1件取得する",
-        "description": "ログイン済みの有効な社員。公開チャンネルは参加していなくても読める。参加者の数と先頭の参加者（members・memberCount）は、参加している社員にだけ返す。物理削除が確定した場合は、公開なら有効な社員、非公開なら確定時の参加者に 404 CHANNEL_DELETED を返す。アーカイブで見えない・閲覧資格がない・存在しないときは同じ 404 NOT_FOUND。メッセージは含めない。",
+        "description": "ログイン済みの有効な社員。公開チャンネルは参加していなくても読める。参加者の数と先頭の参加者（members・memberCount）は、参加している社員にだけ返す。物理削除が確定した場合は、公開なら有効な社員、非公開なら確定時の参加者に 404 CHANNEL_DELETED を返す。アーカイブ中も公開チャンネルと参加している非公開チャンネルは読める（archived は真、canPost は偽）。閲覧資格がない・存在しないときは同じ 404 NOT_FOUND。メッセージは含めない。",
         "parameters": [
           {
             "name": "channelId",
@@ -2993,7 +2993,7 @@
       "patch": {
         "operationId": "updateChannel",
         "summary": "チャンネルの名前・説明を変更する（EP-2-36）",
-        "description": "担当部署のオーナー（自部署のチャンネル）と全体管理者。判定の順：行がない・アーカイブ済み（404）→ 見えず管理もできない（404。拒否の監査に残さない）→ 権限 perm.channel.edit（403）→ 案件専用（409）、名前を送り通常のチャンネルでない（409）→ 版の不一致（409）。再認証・通知なし。監査 channel.update（detail は変えた項目の名前だけ）。応答にメッセージ・参加者を含めない。",
+        "description": "担当部署のオーナー（自部署のチャンネル）と全体管理者。アーカイブ中も通常のチャンネルの名前・説明を変えられる。判定の順：行がない、または読めず管理もできない（404。拒否の監査に残さない）→ 権限 perm.channel.edit（403）→ 削除中・操作できない種類（409）→ 版の不一致（409）。再認証・通知なし。監査 channel.update（detail は変えた項目の名前だけ）。応答にメッセージ・参加者を含めない。",
         "parameters": [
           {
             "name": "channelId",
@@ -3040,7 +3040,7 @@
             }
           },
           "404": {
-            "description": "存在しない・アーカイブ済み・見えないうえに管理できないチャンネル（区別しない）",
+            "description": "存在しない、または読めず管理もできないチャンネル（区別しない）",
             "content": {
               "application/json": {
                 "schema": {
@@ -3746,7 +3746,7 @@
       "get": {
         "operationId": "listMessages",
         "summary": "チャンネルのメッセージを取得する",
-        "description": "ログイン済みの有効な社員。公開チャンネルは参加していなくても読める。チャンネルの物理削除が確定した場合は、公開なら有効な社員、非公開なら確定時の参加者に 404 CHANNEL_DELETED を返す。アーカイブで見えない・閲覧資格がない・存在しない部屋には同じ 404 NOT_FOUND。after なしは新しい順（nextCursor で古い側へ）。after ありは、そのIDより後を ID 昇順で返す（after は含まない。hasMore が真なら続きがある）。after と cursor は同時に指定できない。DM の部屋は、当事者だけが読める（perm.dm.message.view。当事者でなければ 404、権限がなければ 403）。相手が無効になっていても、履歴は読める（200）。",
+        "description": "ログイン済みの有効な社員。公開チャンネルは参加していなくても読める。チャンネルの物理削除が確定した場合は、公開なら有効な社員、非公開なら確定時の参加者に 404 CHANNEL_DELETED を返す。アーカイブ中も閲覧資格のある人は読める。閲覧資格がない・存在しない部屋には同じ 404 NOT_FOUND。after なしは新しい順（nextCursor で古い側へ）。after ありは、そのIDより後を ID 昇順で返す（after は含まない。hasMore が真なら続きがある）。after と cursor は同時に指定できない。DM の部屋は、当事者だけが読める（perm.dm.message.view。当事者でなければ 404、権限がなければ 403）。相手が無効になっていても、履歴は読める（200）。",
         "parameters": [
           {
             "name": "roomId",
@@ -3926,7 +3926,7 @@
       "get": {
         "operationId": "listRoomChangeRequestMarks",
         "summary": "部屋で閲覧できる未処理の依頼と申請の印を取得する",
-        "description": "閲覧権限は部屋の一覧と同じ。担当部署の現在のオーナー・全体管理者・投稿者・各操作を行った本人に、対象の投稿IDと印の種類だけを返す。お知らせ専用以外の閲覧できる部屋では空を返す。種類と投稿IDの降順で、カーソルもこの組から作る。",
+        "description": "閲覧権限は部屋の一覧と同じ。担当部署の現在のオーナー・全体管理者・投稿者・各操作を行った本人に、対象の投稿IDと印の種類だけを返す。お知らせ専用以外の閲覧できる部屋では空を返す。読めるアーカイブ中のチャンネルも 200 で空を返す。種類と投稿IDの降順で、カーソルもこの組から作る。",
         "parameters": [
           {
             "name": "roomId",
@@ -6394,7 +6394,7 @@
       "get": {
         "operationId": "listReplies",
         "summary": "スレッドの返信を取得する",
-        "description": "親の投稿 {messageId}（通常の投稿）の返信と、親の1件（parent。削除済みなら deleted が真で body は null）、返信できない理由（replyBlockedReason）を返す。ログイン済みの有効な社員。公開チャンネルは参加していなくても読める（200。理由は not_joined）。見えない部屋（非公開で未参加・アーカイブ済み・当事者でない DM）の親・存在しない ID・返信の ID（返信への返信はない）は、区別せず 404。DM の親は perm.dm.message.view（なければ 403）。クエリの形は部屋のメッセージ（EP-1-01）と同じ：after なしは新しい順（nextCursor で古い側へ。既定 50）、after ありは、そのIDより後を ID 昇順で返す（hasMore が真なら続きがある）。after と cursor は同時に指定できない。削除済みの返信も一覧に残る（deleted が真・body は null）。GET で状態を変えない。",
+        "description": "親の投稿 {messageId}（通常の投稿）の返信と、親の1件（parent。削除済みなら deleted が真で body は null）、返信できない理由（replyBlockedReason）を返す。ログイン済みの有効な社員。公開チャンネルは参加していなくても読める（200）。アーカイブ中は read_only で、使用中の未参加は not_joined になる。読めない部屋（非公開で未参加・削除中・当事者でない DM など）の親・存在しない ID・返信の ID（返信への返信はない）は、区別せず 404。DM の親は perm.dm.message.view（なければ 403）。クエリの形は部屋のメッセージ（EP-1-01）と同じ：after なしは新しい順（nextCursor で古い側へ。既定 50）、after ありは、そのIDより後を ID 昇順で返す（hasMore が真なら続きがある）。after と cursor は同時に指定できない。削除済みの返信も一覧に残る（deleted が真・body は null）。GET で状態を変えない。",
         "parameters": [
           {
             "name": "messageId",
@@ -6467,7 +6467,7 @@
             }
           },
           "404": {
-            "description": "見えない親（非公開で未参加・アーカイブ済み・存在しない・当事者でない DM）、または返信の ID",
+            "description": "読めない親（非公開で未参加・削除中・存在しない・当事者でない DM など）、または返信の ID",
             "content": {
               "application/json": {
                 "schema": {
@@ -6718,7 +6718,7 @@
       "get": {
         "operationId": "searchMessages",
         "summary": "メッセージを検索する",
-        "description": "見てよい部屋（参加中の非公開・公開・当事者の DM・参加中の案件の部屋。アーカイブ済みのチャンネルは除く）の、未削除のメッセージ（返信を含む）を、記号を除いた本文で部分一致で探す。語が3文字（コードポイント）以上なら FTS5 trigram の MATCH（語全体を1つの句）、未満なら instr で探す。英字の大文字・小文字は区別しない。並びは作成日時の新しい順（同じなら ID の降順）。総件数は返さない。perm.search.message が必要（拒否は 403）。perm.dm.message.view がなければ DM を、perm.case.view がなければ案件の部屋を含めない（検索自体は 200）。見えない部屋を roomId に指定しても 200 で0件。検索語はログに出さない。回数の制限（429）は作らない（上限は #160 の実測の後に判断する）。GET で状態を変えない。",
+        "description": "見てよい部屋（参加中の非公開・公開・当事者の DM・参加中の案件の部屋。アーカイブ中の通常のチャンネルも含み、削除中は除く）の、未削除のメッセージ（返信を含む）を、記号を除いた本文や添付ファイル名で部分一致で探す。語が3文字（コードポイント）以上なら FTS5 trigram の MATCH（語全体を1つの句）、未満なら instr で探す。英字の大文字・小文字は区別しない。並びは作成日時の新しい順（同じなら ID の降順）。総件数は返さない。perm.search.message が必要（拒否は 403）。perm.dm.message.view がなければ DM を、perm.case.view がなければ案件の部屋を含めない（検索自体は 200）。見えない部屋を roomId に指定しても 200 で0件。検索語はログに出さない。回数の制限（429）は作らない（上限は #160 の実測の後に判断する）。GET で状態を変えない。",
         "parameters": [
           {
             "name": "q",
@@ -12529,6 +12529,7 @@
           "caseId",
           "canPost",
           "readOnly",
+          "archived",
           "version",
           "manage",
           "moderation"
@@ -12584,7 +12585,11 @@
           },
           "canPost": {
             "type": "boolean",
-            "description": "このチャンネルに投稿できるか。参加者で、お知らせ専用なら部署のオーナーか全体管理者のとき真"
+            "description": "このチャンネルに投稿できるか。使用中の参加者で、お知らせ専用なら部署のオーナーか全体管理者のとき真"
+          },
+          "archived": {
+            "type": "boolean",
+            "description": "チャンネルがアーカイブ中なら真。本文は閲覧でき、投稿はできない"
           },
           "readOnly": {
             "type": "boolean",
@@ -13453,7 +13458,7 @@
               "partner_inactive",
               null
             ],
-            "description": "返信できない理由。できるなら null。複数に当たるときは deleted_parent（親が削除済み）→ not_joined（チャンネルに未参加）→ case_closed（案件が終了。#148）→ read_only（部署が無効）→ partner_inactive（DM の相手が無効）の順。表示の制御だけで、認可は投稿（POST）で改めて行う"
+            "description": "返信できない理由。できるなら null。複数に当たるときは deleted_parent（親が削除済み）→ アーカイブ中は read_only → not_joined（チャンネルに未参加）→ case_closed（案件が終了。#148）→ read_only（部署が無効）→ partner_inactive（DM の相手が無効）の順。表示の制御だけで、認可は投稿（POST）で改めて行う"
           },
           "items": {
             "type": "array",
@@ -13519,7 +13524,7 @@
               "partner_inactive",
               null
             ],
-            "description": "返信できない理由。できるなら null。複数に当たるときは deleted_parent（親が削除済み）→ not_joined（チャンネルに未参加）→ case_closed（案件が終了。#148）→ read_only（部署が無効）→ partner_inactive（DM の相手が無効）の順。表示の制御だけで、認可は投稿（POST）で改めて行う"
+            "description": "返信できない理由。できるなら null。複数に当たるときは deleted_parent（親が削除済み）→ アーカイブ中は read_only → not_joined（チャンネルに未参加）→ case_closed（案件が終了。#148）→ read_only（部署が無効）→ partner_inactive（DM の相手が無効）の順。表示の制御だけで、認可は投稿（POST）で改めて行う"
           },
           "items": {
             "type": "array",

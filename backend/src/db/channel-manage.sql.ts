@@ -102,12 +102,15 @@ export function channelUpdateStatements(
   db: Database,
   input: ChannelUpdateInput & { nameKey?: string; now: string },
 ) {
-  // 名前を変えられるのは通常のチャンネルだけ。説明だけなら案件専用以外（D-2）
+  // 通常のチャンネルはアーカイブ中も編集できる。説明だけなら使用中の専用チャンネルも編集できる（C-239）。
   const state =
     input.name === undefined
-      ? sql`c.deleted_at IS NULL AND c.purpose <> 'case'`
-      : sql`c.deleted_at IS NULL AND c.purpose = 'normal'`;
-  const condition = channelMatches(input, state);
+      ? sql`(c.purpose = 'normal' OR (c.deleted_at IS NULL AND c.purpose <> 'case'))`
+      : sql`c.purpose = 'normal'`;
+  const condition = channelMatches(
+    input,
+    sql`${state} AND NOT ${channelPurgingSql(sql`c.room_id`)}`,
+  );
   const fields = [
     ...(input.name === undefined ? [] : ["name"]),
     ...(input.description === undefined ? [] : ["description"]),

@@ -17,7 +17,7 @@ import { afterCursor, afterId, toAfterIdPage, toPage } from "../lib/cursor";
 import type { CursorPayload } from "../lib/cursor";
 import type { Mention } from "../../../shared/message-rules";
 import { createProfileRepository } from "./profile.repository";
-import { roomViewableBy } from "./room-visibility.sql";
+import { roomReadableBy, roomViewableBy } from "./room-visibility.sql";
 import {
   activeMentionNames,
   guardInsertedMessage,
@@ -201,7 +201,7 @@ export function createMessageRepository(db: Database) {
       .from(messages)
       .innerJoin(users, eq(users.id, messages.senderId));
   return {
-    // 見てよいかの判定は Service が行う（チャンネルの Repository の読み取りを使う）。中身を読む関数は、同じ規則（roomViewableBy）を SQL にも入れる
+    // Service が資格を判定し、中身を読む SQL は取得時点の資格を roomReadableBy で確かめる。
     findRoomForViewer: channels.findForViewer,
     isDeletedForViewer: channels.isDeletedForViewer,
     /** 名簿を読む SQL に、閲覧者（visibleTo）がこの部屋をいま見てよい条件を入れる（資格の確認の後に無効化が確定しても、名簿を返さない） */
@@ -310,7 +310,7 @@ export function createMessageRepository(db: Database) {
         .where(
           and(
             eq(messages.id, messageId),
-            roomViewableBy(messages.roomId, viewerId),
+            roomReadableBy(sql`${messages.roomId}`, viewerId),
           ),
         )
         .limit(1);
@@ -380,7 +380,7 @@ export function createMessageRepository(db: Database) {
           and(
             eq(messages.roomId, roomId),
             isNull(messages.parentMessageId),
-            roomViewableBy(sql`${roomId}`, viewerId),
+            roomReadableBy(sql`${roomId}`, viewerId),
             cursor === undefined
               ? undefined
               : afterCursor(
@@ -421,7 +421,7 @@ export function createMessageRepository(db: Database) {
           and(
             eq(messages.roomId, roomId),
             isNull(messages.parentMessageId),
-            roomViewableBy(sql`${roomId}`, viewerId),
+            roomReadableBy(sql`${roomId}`, viewerId),
             afterId(messages.id, after),
           ),
         )
@@ -455,7 +455,7 @@ export function createMessageRepository(db: Database) {
         .where(
           and(
             eq(messages.parentMessageId, parentMessageId),
-            roomViewableBy(parentRoomOf(parentMessageId), viewerId),
+            roomReadableBy(parentRoomOf(parentMessageId), viewerId),
             cursor === undefined
               ? undefined
               : afterCursor(
@@ -495,7 +495,7 @@ export function createMessageRepository(db: Database) {
         .where(
           and(
             eq(messages.parentMessageId, parentMessageId),
-            roomViewableBy(parentRoomOf(parentMessageId), viewerId),
+            roomReadableBy(parentRoomOf(parentMessageId), viewerId),
             afterId(messages.id, after),
           ),
         )

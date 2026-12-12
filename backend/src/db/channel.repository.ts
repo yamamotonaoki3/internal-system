@@ -69,6 +69,7 @@ export type ChannelDetailRow = {
 /** 閲覧者から見たチャンネル。メッセージの投稿の判定が purpose を使う */
 export type ChannelViewRow = ChannelDetailRow & {
   purpose: ChannelPurpose;
+  purging: boolean;
   /** 管理の操作（#143）が送る版 */
   version: number;
   /** チャンネルの部署が有効か。部署のない会社直属のチャンネルは true */
@@ -281,6 +282,10 @@ export function createChannelRepository(db: Database) {
           purpose: channels.purpose,
           version: channels.version,
           deletedAt: channels.deletedAt,
+          purging:
+            sql<boolean>`${channelPurgingSql(sql`${channels.roomId}`)}`.mapWith(
+              Boolean,
+            ),
           joinedAt: channelMembers.joinedAt,
           // 会社直属のチャンネルを落とさないよう、部署は外部結合で読む
           departmentIsActive:

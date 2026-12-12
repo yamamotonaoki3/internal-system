@@ -1,6 +1,6 @@
 // Repository：メッセージの検索（#155・EP-4-01・C-152）。DB へのアクセスはこの層に閉じ込める。
 // 一致：語が3文字（コードポイント）以上なら search_fts の MATCH（語全体を1つの句にしてバインド）、未満なら instr（ADR-0010・D-3）。
-// 見える範囲：閲覧者がいま見てよい部屋（roomViewableBy）・権限で除く部屋（DM・案件）・未削除の元の行を、LIMIT より前の WHERE に入れる。
+// 閲覧者がいま読める部屋（roomReadableBy）・DMと案件の権限・未削除の元の行を、LIMIT より前の WHERE に入れる。
 //   見えない一致が件数・次の有無・抜粋に影響しない。総件数は返さない（limit+1 件で次の有無だけを判定する）。
 // 並び：メッセージの作成日時の降順、同じなら ID の降順。カーソルはメッセージの (created_at, id)。対応の表の整数の番号は並びに使わない。
 // 抜粋：資格を確かめた後のいまの本文から記号を除き、その中の一致の前後を切り出す（FTS5 の snippet() は使わない）。名前だけの一致なら本文の先頭。
@@ -15,7 +15,7 @@ import { isUlid } from "../lib/ulid";
 import { caseRoomListable } from "./case-room.sql";
 import { withDatabase, type Database } from "./database";
 import { fromStoredBody } from "./message-body";
-import { directRoomListable, roomViewableBy } from "./room-visibility.sql";
+import { directRoomListable, roomReadableBy } from "./room-visibility.sql";
 
 export type SearchMessagesOptions = {
   /** 前後の空白を除いた検索語（Service が検証済み） */
@@ -133,7 +133,7 @@ export function createSearchRepository(db: Database) {
           ${options.roomId === undefined ? sql`` : sql`AND d.room_id = ${options.roomId}`}
           ${options.createdFrom === undefined ? sql`` : sql`AND d.created_at >= ${options.createdFrom}`}
           ${options.createdBefore === undefined ? sql`` : sql`AND d.created_at < ${options.createdBefore}`}
-          AND ${roomViewableBy(sql`m.room_id`, viewerId)}
+          AND ${roomReadableBy(sql`m.room_id`, viewerId)}
           AND ${directRoomListable(sql`m.room_id`, options.includeDirect)}
           AND ${caseRoomListable(sql`m.room_id`, options.includeCase)}
           AND ${olderThan(options.cursor)}

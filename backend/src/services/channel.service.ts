@@ -27,6 +27,7 @@ import {
   MEMBERS_PREVIEW_LIMIT,
   canInviteToChannel,
   canJoinChannel,
+  canReadChannel,
   canViewChannel,
   channelManageActions,
   channelScopeOf,
@@ -55,6 +56,8 @@ export type ChannelDetail = {
   canPost: boolean;
   /** チャンネルの部署が無効で読み取り専用か（C-143(1)）。投稿の権限とは別で、編集・削除のボタンの表示に使う */
   readOnly: boolean;
+  /** アーカイブ中のチャンネルは読む操作だけを出す（C-239）。 */
+  archived: boolean;
   /** 案件専用チャンネルか（#148） */
   isCaseChannel: boolean;
   /** 案件専用チャンネルなら、その案件の ID（画面が案件の画面へ移るため。#148）。それ以外は null */
@@ -214,15 +217,13 @@ export function createChannelService(
   async function requireVisible(
     roomId: string,
     actor: ChannelActor,
-    reportDeletion = false,
+    operation: "read" | "join",
   ) {
     const channel = await repository.findForViewer(roomId, actor.userId);
-    if (
-      channel === null ||
-      !canViewChannel(channel, channel.joinedAt !== null)
-    ) {
+    const canSee = operation === "read" ? canReadChannel : canViewChannel;
+    if (channel === null || !canSee(channel, channel.joinedAt !== null)) {
       if (
-        reportDeletion &&
+        operation === "read" &&
         (await repository.isDeletedForViewer(roomId, actor.userId))
       )
         throw new AppError("CHANNEL_DELETED", CHANNEL_DELETED_MESSAGE);
@@ -282,11 +283,12 @@ export function createChannelService(
       return repository.list(actor.userId, options);
     },
     async get(actor: ChannelActor, roomId: string): Promise<ChannelDetail> {
-      const channel = await requireVisible(roomId, actor, true);
+      const channel = await requireVisible(roomId, actor, "read");
       // 案件専用チャンネルは非公開なので、ここまで来るのは参加者だけ（非参加者は 404 で、案件の存在を明かさない）
       const { caseId } = channel;
       if (caseId !== null) await authorizeCompany(actor, "perm.case.view");
       const isAnnouncement = channel.purpose === "announcement";
+      const archived = channel.deletedAt !== null;
       const [manage, moderation] = await Promise.all([
         manageOf(actor, channel),
         moderationOf(actor, channel),
@@ -301,6 +303,7 @@ export function createChannelService(
         isCaseChannel: caseId !== null,
         caseId,
         readOnly: !channel.departmentIsActive,
+        archived,
         version: channel.version,
         manage,
         moderation,
@@ -317,15 +320,17 @@ export function createChannelService(
       ]);
       // 閲覧者本人が有効な参加者なら1以上になる。0 は、確認の後に資格を失ったこと（見えないものと同じ 404）
       if (memberCount === 0) throw new AppError("NOT_FOUND", NOT_FOUND_MESSAGE);
-      const canPost = canPostToChannel({
-        purpose: channel.purpose,
-        isMember: true,
-        canPostAnnouncement: canPostByRole,
-      });
+      const canPost =
+        !archived &&
+        canPostToChannel({
+          purpose: channel.purpose,
+          isMember: true,
+          canPostAnnouncement: canPostByRole,
+        });
       return { ...base, joined: true, canPost, memberCount, members };
     },
     async join(actor: ChannelActor, roomId: string): Promise<ChannelJoined> {
-      const channel = await requireVisible(roomId, actor);
+      const channel = await requireVisible(roomId, actor, "join");
       if (channel.joinedAt !== null)
         return { channelId: roomId, roomId, joinedAt: channel.joinedAt };
       if (!canJoinChannel(channel))

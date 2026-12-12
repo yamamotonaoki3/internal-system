@@ -1,8 +1,8 @@
 // Service：チャンネルのメッセージの一覧・投稿の業務ルール（#201）。HTTP も DB のライブラリも知らない。
 // 判定の順（この順を変えない）：
-//   ① 見えるか（見えなければ 404。非公開・アーカイブ済み・存在しない・当事者でない DM を区別しない）
-//   → ② 参加者か（未参加は 403。公開チャンネルは未参加でも読める）
-//   → ③ お知らせ専用なら権限（perm.announcement.post を部署の範囲で。拒否は authorize が監査に記録する）
+//   ① 部屋の資格（閲覧は canReadChannel、書き込みは canViewChannel）。非公開の未参加や不存在は同じ 404。
+//   → ② 投稿は参加者か（使用中の公開チャンネルでも未参加での投稿は 403）
+//   → ③ お知らせ専用への投稿は権限（perm.announcement.post を部署の範囲で。拒否は authorize が監査に記録する）
 //   DM の部屋（#136）：当事者か（違えば 404。文言はチャンネルと同じ）
 //   → 権限（一覧は perm.dm.message.view、投稿は perm.dm.message.send。拒否は 403）→（投稿だけ）相手が無効なら 409。一覧は相手が無効でも読める。
 //   ※ 本文の形の検証（422）は Controller が先に行う。ただし編集の本文の空（#270・C-205）は、①〜⑤の後に edit が見える添付の件数で判定する。
@@ -10,7 +10,7 @@
 // 返信（#137。EP-1-07・EP-1-08）：親を ID で引き、部屋の判定は親の部屋で行う。
 //   postReply の判定の順（この順を変えない）：① 親が存在して見えるか（404）→ ② 親が返信でないか（404）→ ③ チャンネルで参加しているか（403）
 //   → ④ perm.message.reply（R-30。拒否は authorize が監査に記録する）→ ⑤ 親が削除済みか（409。C-59）→ ⑥ 部屋の状態（部署が無効・DM の相手が無効は 409）→ ⑦ 条件付きの INSERT。
-//   お知らせ専用の投稿権限は問わない（U-6）。listReplies は ①② まで（未参加の公開チャンネルも読める）で、返信できない理由 replyBlockedReason を添える。
+//   お知らせ専用の投稿権限は問わない（U-6）。listReplies は親の部屋の閲覧資格を確かめ、返信できない理由 replyBlockedReason を添える。
 // リアクション（#138。EP-1-12・EP-1-13）：requireReactable の判定の順（この順を変えない）
 //   ① メッセージがあり部屋が見えるか（DM は perm.dm.message.view、チャンネルは canViewChannel。見えなければ 404）→ ② 参加していない公開チャンネルは 403
 //   → ③ perm.reaction.manage.own（拒否は authorize が監査に記録する）→ ④ 削除済みは 409 → ⑤ 部署が無効・DM の相手が無効は 409 → ⑥ 条件付きの書き込み。
@@ -32,7 +32,7 @@ import {
 } from "../db/message.repository";
 import { withRoleAssignments } from "../db/role-assignment.repository";
 import { AppError, CHANNEL_DELETED_MESSAGE } from "../lib/app-error";
-import { canViewChannel } from "../lib/channel-rules";
+import { canReadChannel, canViewChannel } from "../lib/channel-rules";
 import { createLogger } from "../lib/logger/logger";
 import { newUlid, ulidAfter } from "../lib/ulid";
 import {
@@ -243,16 +243,18 @@ export function createMessageService(
   }
 
   // 一覧で見てよい部屋の規則。添付の配信の条件（db/attachment-visibility.sql.ts）も同じ規則なので、変えるときは両方を直す
-  async function requireRoomVisible(
+  // メッセージ一覧と部屋の印はアーカイブ中も読める。依頼・申請の操作は使用中の部屋を要求する。
+  async function requireAccessibleRoom(
     roomId: string,
     actor: MessageActor,
+    canSee: typeof canReadChannel,
     reportDeletion = false,
   ) {
     const room = await findRoom(roomId, actor);
     if (
       room === null ||
       (room.kind === "channel" &&
-        !canViewChannel(room.channel, room.channel.joinedAt !== null))
+        !canSee(room.channel, room.channel.joinedAt !== null))
     ) {
       if (
         reportDeletion &&
@@ -267,6 +269,18 @@ export function createMessageService(
     }
     await authorizeCase(actor, room, "perm.case.view");
     return room;
+  }
+
+  function requireRoomVisible(roomId: string, actor: MessageActor) {
+    return requireAccessibleRoom(roomId, actor, canViewChannel);
+  }
+
+  function requireRoomReadable(
+    roomId: string,
+    actor: MessageActor,
+    reportDeletion = false,
+  ) {
+    return requireAccessibleRoom(roomId, actor, canReadChannel, reportDeletion);
   }
 
   // 指名候補と新規投稿で共通の、閲覧・参加の資格（DM は送信権限・相手の有効状態も）を確かめる
@@ -382,7 +396,7 @@ export function createMessageService(
     if (room === null) throw new AppError("NOT_FOUND", NOT_FOUND_MESSAGE);
     if (room.kind === "direct")
       await authorizeDm(actor, "perm.dm.message.view");
-    else if (!canViewChannel(room.channel, room.channel.joinedAt !== null))
+    else if (!canReadChannel(room.channel, room.channel.joinedAt !== null))
       throw new AppError("NOT_FOUND", NOT_FOUND_MESSAGE);
     if (parent.parentMessageId !== null)
       throw new AppError("NOT_FOUND", NOT_FOUND_MESSAGE);
@@ -391,7 +405,7 @@ export function createMessageService(
   }
 
   // 部屋の側の状態（親の削除は含めない）。joined・roomWritable・部屋が原因の理由を、同じ材料から1か所で求める。
-  // 理由の優先順は not_joined → case_closed → read_only → partner_inactive（親が削除済みなら、呼び出し側が deleted_parent を最優先にする）
+  // アーカイブ中は参加の有無にかかわらず read_only。親が削除済みなら呼び出し側で deleted_parent を優先する。
   async function roomReplyState(room: FoundRoom) {
     if (room.kind === "direct") {
       const reason = room.partnerIsActive
@@ -399,6 +413,12 @@ export function createMessageService(
         : REPLY_BLOCKED_REASONS.partnerInactive;
       return { joined: true, roomWritable: reason === null, reason };
     }
+    if (room.channel.deletedAt !== null)
+      return {
+        joined: room.channel.joinedAt !== null,
+        roomWritable: false,
+        reason: REPLY_BLOCKED_REASONS.readOnly,
+      };
     if (room.channel.joinedAt === null)
       return {
         joined: false,
@@ -739,6 +759,7 @@ export function createMessageService(
       kind: RoomWriteKind,
     ) => requireReplyable(actor, parentId, kind),
     requireRoomVisible,
+    requireRoomReadable,
     async edit(
       actor: MessageActor,
       messageId: string,
@@ -863,7 +884,7 @@ export function createMessageService(
       });
     },
     async list(actor: MessageActor, roomId: string, query: MessageListQuery) {
-      await requireRoomVisible(roomId, actor, true);
+      await requireRoomReadable(roomId, actor, true);
       if ("after" in query)
         return repository.listAfter(
           roomId,

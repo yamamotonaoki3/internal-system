@@ -20,7 +20,7 @@ import { createMessageService, type MessageActor } from "./message.service";
 
 type RoomReader = Pick<
   ReturnType<typeof createMessageService>,
-  "requireRoomVisible"
+  "requireRoomVisible" | "requireRoomReadable"
 >;
 type Authorizer = Pick<
   ReturnType<typeof createAppAuthorizer>,
@@ -173,7 +173,7 @@ export function createChangeRequestService(
       roomId: string,
       query: { limit: number; cursor?: CursorPayload | undefined },
     ) {
-      await rooms.requireRoomVisible(roomId, actor);
+      await rooms.requireRoomReadable(roomId, actor);
       return repository.listRoomMarks({
         ...query,
         roomId,
