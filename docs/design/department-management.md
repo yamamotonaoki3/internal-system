@@ -60,11 +60,11 @@
 
 `adminDepartmentRoutes` の `GET /:id/deactivation` と `POST /:id/deactivate` は、会社範囲の `perm.workspace.create` を持つ全体管理者に限る。`department-deactivation.service.ts` は先に認可し、書き込みでは再認証を確認する。`department-deactivation.sql.ts` は現在の資格と条件を同じ SQL で読み、資格を失った場合は Service が 403 と拒否の監査を返す。
 
-`department-deactivation.repository.ts` の `deactivate` は `deactivationConditions` を使い、所属者がいないこと、残っているオーナーの割り当てが全体管理者の兼任だけであること、担当する案件と審査中の案件作成申請がいずれもないことを確かめる。版と条件、操作者の資格は書き込みの `db.batch` でも照合する。都度計算した件数を使うため、新しい表や列は要らない。
+`department-deactivation.repository.ts` の `deactivate` は `deactivationConditions` を使い、所属者がいないこと、残っているオーナーの割り当てが全体管理者の兼任だけであること、担当する案件と審査中の案件作成申請がいずれもないことを確かめる。版と条件、操作者の資格は書き込みの `db.batch` の先頭でも照合する。資格を失った失敗は、版や件数などの競合と区別し、Service が 403 と拒否の監査 1 件を返す。いずれの前提が崩れても、業務更新と成功の監査は確定しない。
 
 同じ `db.batch` で、部署の状態と版を更新し、`department.deactivate` を記録し、`voidPendingChangeRequestsOfDepartment` と `voidPendingEmergencyRequestsOfDepartment` を実行する。監査には前後の版と無効化した依頼・申請の件数を記録する。全体管理者の兼任は続き、共通フォルダの管理も引き続き行える。アカウント発行と競合する場合の確定順は [アカウントの設計](accounts.md) を参照する。
 
-`DepartmentDeactivateDialog` は開くたびに条件を読み、取得した版で再認証を挟んで送る。競合した場合は条件を取り直す。閲覧資格を失った場合は条件の取得と送信前の再認証を中止し、条件のキャッシュを破棄してホームに移る。`DepartmentAccessDeniedNotice` は履歴に入れた種類の印を消費し、案内をその場で一度表示する。
+`DepartmentDeactivateDialog` は開くたびに条件を読み、取得した版で再認証を挟んで送る。競合した場合は条件を取り直す。S-24 の取得や送信で `FORBIDDEN` を受けたときは `DepartmentsManager` が中身を隠し、選択と送信前の再認証を破棄する。利用者ごとにまとめた管理一覧の全ページ・条件・オーナー候補の取得を取り消し、キャッシュを破棄する。同じ利用者の新しいセッションが管理の資格を確認するまで、入り直しても管理データを表示しない。`DepartmentAccessDeniedNotice` は履歴に入れた種類の印を消費し、ホームで理由を一度表示する。
 
 
 #245（C-228）で、`DepartmentCreateForm.tsx` はオーナー・後任の選択も含めて離脱を確認し、作成成功から一覧へ移る前に自分の見張りを解除する。`DepartmentRenameForm.tsx` は画面を離れるときに確認し、欄のキャンセルはすぐに閉じる。 [離脱の確認の設計書](drafts.md)
