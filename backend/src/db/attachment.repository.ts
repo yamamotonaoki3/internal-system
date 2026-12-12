@@ -48,6 +48,7 @@ import {
   announcementPostable,
 } from "./channel-member.sql";
 import { withDatabase, type Database } from "./database";
+import { departmentWritable } from "./department-writable.sql";
 import { messageReadableBy } from "./room-visibility.sql";
 
 /** API で返す添付の項目（保存先のキーは含めない） */
@@ -85,7 +86,7 @@ export type AttachmentBinding = {
 /**
  * 未投稿の添付を登録してよい、保存の時点の資格（部屋の種類によらない1つの条件。Service の requirePostable・requireReplyable の拒否と同じ範囲）：
  *   チャンネル：未アーカイブで、アップロードした人が有効な参加者・案件専用チャンネルなら案件が進行中
- *     ・部屋への添付なら、お知らせ専用は部署のオーナーか全体管理者（投稿と同じ）・返信への添付なら、部署が有効（部署なしは有効。返信と同じ）
+ *     ・部署に属する場合は部署が有効。部屋への添付でお知らせ専用なら、部署のオーナーか全体管理者（投稿と同じ）
  *   DM：アップロードした人が当事者で、当事者に無効な社員がいない
  *   返信への添付なら、親が同じ部屋のトップレベルの投稿で、削除されていない
  *   参加者限定でない公開範囲は、案件専用チャンネルだけ（Service の 422 と同じ範囲の二重の守り）
@@ -106,20 +107,21 @@ function pendingInsertable(input: AttachmentStorageInput) {
 }
 
 function roomInsertable(input: AttachmentStorageInput) {
-  const context =
+  const canPostAnnouncement =
     input.threadParentId === null
       ? announcementPostable(
           { purpose: sql`c.purpose`, departmentId: sql`c.department_id` },
           input.uploaderId,
         )
-      : sql`(c.department_id IS NULL OR EXISTS (SELECT 1 FROM departments d WHERE d.id = c.department_id AND d.is_active = 1))`;
+      : sql`1`;
   const room = sql`(
     EXISTS (
       SELECT 1 FROM channels c
       WHERE c.room_id = ${input.roomId} AND c.deleted_at IS NULL
         AND ${activeChannelMember(sql`c.room_id`, input.uploaderId)}
         AND ${caseRoomOpen(sql`c.room_id`)}
-        AND ${context})
+        AND ${departmentWritable(sql`c.department_id`)}
+        AND ${canPostAnnouncement})
     OR (
       EXISTS (SELECT 1 FROM conversation_members dm WHERE dm.conversation_id = ${input.roomId} AND dm.user_id = ${input.uploaderId})
       AND NOT EXISTS (SELECT 1 FROM conversation_members cv JOIN users u ON u.id = cv.user_id WHERE cv.conversation_id = ${input.roomId} AND u.is_active = 0)))`;

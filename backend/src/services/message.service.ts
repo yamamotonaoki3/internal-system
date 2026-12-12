@@ -2,7 +2,8 @@
 // 判定の順（この順を変えない）：
 //   ① 部屋の資格（閲覧は canReadChannel、書き込みは canViewChannel）。非公開の未参加や不存在は同じ 404。
 //   → ② 投稿は参加者か（使用中の公開チャンネルでも未参加での投稿は 403）
-//   → ③ お知らせ専用への投稿は権限（perm.announcement.post を部署の範囲で。拒否は authorize が監査に記録する）
+//   → ③ 案件の書き込み権限と進行中かを確認 → ④ お知らせ専用への投稿は権限（perm.announcement.post。拒否は authorize が監査に残す）
+//   → ⑤ チャンネルの部署が無効なら 409（通常の投稿・添付のアップロード）
 //   DM の部屋（#136）：当事者か（違えば 404。文言はチャンネルと同じ）
 //   → 権限（一覧は perm.dm.message.view、投稿は perm.dm.message.send。拒否は 403）→（投稿だけ）相手が無効なら 409。一覧は相手が無効でも読める。
 //   ※ 本文の形の検証（422）は Controller が先に行う。ただし編集の本文の空（#270・C-205）は、①〜⑤の後に edit が見える添付の件数で判定する。
@@ -23,7 +24,7 @@
 //   perm.case.post を判定し（拒否は 403）、書き込みは案件が終了中なら 409（部署の判定の前。拒否は logger.audit に reason case_closed で残し、本文は入れない）。
 //   書き込みの SQL にも「案件が進行中」の条件（db/case-room.sql.ts の caseRoomOpen）があり、確認の後に終了した場合は 0 行の読み直しでこの 409 になる。
 // 書き込みは条件付きの INSERT 1文。挿入できなかった（0 行）ときは、原因を読み直して分ける：
-//   状態が崩れた → 404／403、IDが部屋の最大以下 → 最大より大きいIDで作り直して再試行（上限あり。超えたら 503）。
+//   状態が崩れた → 404／403／409、IDが部屋の最大以下 → 最大より大きいIDで作り直して再試行（上限あり。超えたら 503）。
 import { AttachmentBindError } from "../db/attachment.repository";
 import {
   AnnouncementDeletePreconditionError,
@@ -78,6 +79,10 @@ const REACTION_LIMIT_MESSAGE = `リアクションは${MAX_REACTION_TYPES}種類
 const REACTION_CONFLICT_MESSAGE = "状態が変わりました。もう一度お試しください";
 const STATE_CHANGED_MESSAGE =
   "状態が変わったため、操作できませんでした。読み込み直してからお試しください";
+const INACTIVE_DEPARTMENT_POST_MESSAGES = {
+  post: "部署が無効になっているため、投稿できません",
+  upload: "部署が無効になっているため、添付できません",
+} as const;
 export type ReactionsResult = { messageId: string; reactions: Reaction[] };
 
 type Dependencies = {
@@ -310,7 +315,7 @@ export function createMessageService(
     return room;
   }
 
-  // 新規投稿だけが、お知らせ専用の投稿権限を追加で要求する。
+  // 新規投稿とその添付は、お知らせ専用の投稿権限と部署の有効性も確認する。
   // 部屋が案件専用チャンネルかを返す（添付の公開範囲の確かめに使う。読み取りを増やさないため）
   async function requirePostable(
     roomId: string,
@@ -337,6 +342,8 @@ export function createMessageService(
         "perm.announcement.post",
         { type: "department", departmentId: channel.departmentId },
       );
+    if (channel.departmentId !== null && !channel.departmentIsActive)
+      throw new AppError("CONFLICT", INACTIVE_DEPARTMENT_POST_MESSAGES[kind]);
     return { caseRoom: channel.caseId !== null };
   }
 

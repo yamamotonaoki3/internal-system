@@ -2,8 +2,8 @@
 // 認可は「ログイン済みの有効な社員」で足りる（セッションの層で無効な社員は 401）。見てよいかはチャンネルごとに判定する。
 // 参加の判定の順（この順を変えない）：
 //   ① 見えるか（見えなければ 404。非公開・アーカイブ済み・存在しないものを区別しない）
-//   → ② 参加済みならそのまま 200（べき等。監査ログは書かない）
-//   → ③ 参加できるか（できなければ 404）→ 参加する。
+//   → ② 部署が無効なら 409 → ③ 参加済みならそのまま 200（べき等。監査ログは書かない）
+//   → ④ 参加できるか（できなければ 404）→ 参加する。
 // 招待（#135）の判定の順（この順を変えない）：
 //   閲覧可否（404）→ 招待者の参加（公開で未参加は 403。audit に記録）→ 権限 perm.channel.invite（403）→ 再認証（403 REAUTH_REQUIRED）
 //   → チャンネルの状態（案件・部署が無効は 409）→ 相手の有効性（存在しない・無効は同じ 404）→ 参加済み（409）→ 書き込み。
@@ -100,7 +100,14 @@ const INVITE_FORBIDDEN_MESSAGE =
 const CASE_CHANNEL_MESSAGE = "案件専用のチャンネルには招待できません";
 const DEPARTMENT_INACTIVE_MESSAGE =
   "部署が無効になっているため、招待できません";
+const DEPARTMENT_INACTIVE_JOIN_MESSAGE =
+  "部署が無効になっているため、参加できません";
 const ALREADY_JOINED_MESSAGE = "この社員はすでにチャンネルに参加済みです";
+
+function assertJoinDepartmentActive(channel: ChannelViewRow): void {
+  if (channel.departmentId !== null && !channel.departmentIsActive)
+    throw new AppError("CONFLICT", DEPARTMENT_INACTIVE_JOIN_MESSAGE);
+}
 
 export function withChannelService<T>(
   env: Env,
@@ -331,6 +338,7 @@ export function createChannelService(
       if (memberPreview === null) return rejectRead(roomId, actor);
       const canPost =
         !archived &&
+        channel.departmentIsActive &&
         canPostToChannel({
           purpose: channel.purpose,
           isMember: true,
@@ -340,6 +348,7 @@ export function createChannelService(
     },
     async join(actor: ChannelActor, roomId: string): Promise<ChannelJoined> {
       const channel = await requireVisible(roomId, actor, "join");
+      assertJoinDepartmentActive(channel);
       if (channel.joinedAt !== null)
         return { channelId: roomId, roomId, joinedAt: channel.joinedAt };
       if (!canJoinChannel(channel))
@@ -350,9 +359,11 @@ export function createChannelService(
         traceId: actor.traceId,
       });
       if (joinedAt !== null) return { channelId: roomId, roomId, joinedAt };
-      // 確認の後に本人が無効化されたときは 401、アーカイブ・非公開化されたときは 404（参加の行は作られない）
+      // 書き込みがなければ、本人と閲覧資格を先に確かめてから部署の状態を伝える。
       if (!(await repository.isUserActive(actor.userId)))
         throw new AppError("UNAUTHENTICATED", "ログインしてください");
+      const current = await requireVisible(roomId, actor, "join");
+      if (canJoinChannel(current)) assertJoinDepartmentActive(current);
       throw new AppError("NOT_FOUND", NOT_FOUND_MESSAGE);
     },
     async invite(

@@ -36,6 +36,7 @@ import {
   channelPurgingSql,
 } from "./channel-purge.sql";
 import { withDatabase, type Database } from "./database";
+import { departmentWritable } from "./department-writable.sql";
 import { roomReadableBy } from "./room-visibility.sql";
 
 export type ChannelListOptions = {
@@ -483,11 +484,15 @@ export function createChannelRepository(db: Database) {
       return inserted[0]?.joinedAt ?? null;
     },
     // 監査ログは参加の行がまだないときだけ書く。参加の挿入より前に置く（後ろだと、挿入済みで常に条件が偽になる）
-    // 確認から書き込みまでの間にアーカイブ・非公開化された場合に備え、どちらも「今も公開で未アーカイブ」を条件にする。
-    // 参加の行が作られず既存の行もないときは null を返す（呼び出し側が 404 にする）
+    // 参加と監査は、公開・未アーカイブ・部署が有効という同じ条件で実行する。
+    // 参加の行が作られず既存の行もないときは null を返し、呼び出し側で理由を読み直す。
     async join(input: ChannelJoinInput): Promise<string | null> {
       // 本人が有効であることも条件にする（無効化と同時の参加で、無効な社員の参加の行を作らない）
-      const joinable = sql`EXISTS (SELECT 1 FROM channels WHERE room_id = ${input.roomId} AND deleted_at IS NULL AND visibility = 'public') AND EXISTS (SELECT 1 FROM users WHERE id = ${input.userId} AND is_active = 1)`;
+      const joinable = sql`EXISTS (
+        SELECT 1 FROM channels c
+        WHERE c.room_id = ${input.roomId} AND c.deleted_at IS NULL AND c.visibility = 'public'
+          AND ${departmentWritable(sql`c.department_id`)}
+      ) AND EXISTS (SELECT 1 FROM users WHERE id = ${input.userId} AND is_active = 1)`;
       await db.batch([
         auditLogInsert(
           db,

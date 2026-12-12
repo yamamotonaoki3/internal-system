@@ -31,6 +31,8 @@ import { ChannelManageMenu } from "./ChannelManageMenu";
 
 const ARCHIVED_NOTICE =
   "このチャンネルはアーカイブされています。読むことだけできます";
+const DEPARTMENT_READ_ONLY_NOTICE =
+  "部署が無効のため、このチャンネルは読み取り専用です";
 
 /** アーカイブの後に移る一覧へ渡す、完了の表示の印（pages/ChannelsPage.tsx が読む） */
 export const CHANNEL_ARCHIVED_STATE = { channelArchived: true } as const;
@@ -204,11 +206,14 @@ function ChannelDetailContent({
   const moderationSelfId = useSignedInUserId();
   const read = useMarkRoomRead(data.id);
   const thread = useThreadParam();
-  const canModifyOwn = data.joined && !data.readOnly && !data.archived;
-  const canPost = data.canPost && !data.archived;
+  const readOnly = data.readOnly || data.archived;
+  const readOnlyNotice = data.archived
+    ? ARCHIVED_NOTICE
+    : DEPARTMENT_READ_ONLY_NOTICE;
+  const canModifyOwn = data.joined && !readOnly;
+  const canPost = data.canPost && !readOnly;
   const canMarkRead = data.joined && !data.archived;
-  const canModerate =
-    data.moderation !== null && !data.readOnly && !data.archived;
+  const canModerate = data.moderation !== null && !readOnly;
   const scopeKey = `${data.roomId}:${moderationSelfId ?? "anonymous"}`;
   const marksNotice =
     data.isAnnouncement === true ? <ChangeRequestMarksNotice /> : null;
@@ -267,15 +272,18 @@ function ChannelDetailContent({
               {data.description !== "" && (
                 <p className="mb-4">{data.description}</p>
               )}
-              {!data.joined && (
-                <ChannelJoin channelId={data.id} archived={data.archived} />
-              )}
+              {!data.joined &&
+                (readOnly ? (
+                  <Alert tone="info">{readOnlyNotice}</Alert>
+                ) : (
+                  <ChannelJoin channelId={data.id} />
+                ))}
               <RoomMessagesContent
                 roomId={data.roomId}
                 read={roomRead}
                 canPost={canPost}
                 joined={data.joined}
-                {...(data.archived ? { cannotPostText: ARCHIVED_NOTICE } : {})}
+                {...(readOnly ? { cannotPostText: readOnlyNotice } : {})}
                 // 自分の投稿の編集・削除は、投稿の権限（お知らせ専用など）とは別。参加中で、読み取り専用でなければ出す
                 canModifyOwn={canModifyOwn}
                 // 未読の対象は使用中の参加チャンネル。
@@ -307,15 +315,8 @@ function ChannelDetailContent({
   );
 }
 
-function ChannelJoin({
-  channelId,
-  archived,
-}: {
-  channelId: string;
-  archived: boolean;
-}) {
+function ChannelJoin({ channelId }: { channelId: string }) {
   const join = useJoinChannel();
-  if (archived) return <Alert tone="info">{ARCHIVED_NOTICE}</Alert>;
   return (
     <div className="mb-4">
       <Button disabled={join.isPending} onClick={() => join.mutate(channelId)}>
