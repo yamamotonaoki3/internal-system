@@ -252,9 +252,13 @@ test("#196 AC-4（2-1 AC-4・7-1 AC-3）: 一般社員には部署管理のメ�
       .getByRole("navigation", { name: "メインメニュー" })
       .locator("summary", { hasText: /^部署$/ }),
   ).toHaveCount(0);
-  // #143-b：一般社員には、チャンネル管理（S-39）とアーカイブ（S-38）の入口も出ない
+  // #499：一般社員には、管理メニューの外にアーカイブ（S-38）の入口が出る。
   await expect(page.locator('a[href="/channel-management"]')).toHaveCount(0);
-  await expect(page.locator('a[href="/archive"]')).toHaveCount(0);
+  await expect(
+    page
+      .getByRole("navigation", { name: "メインメニュー" })
+      .getByRole("link", { name: "アーカイブ", exact: true }),
+  ).toHaveAttribute("href", "/archive");
   await page.goto("/departments");
   await expect(
     page.getByRole("heading", { name: "ページが見つかりません" }),

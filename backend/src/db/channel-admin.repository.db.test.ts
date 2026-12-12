@@ -285,9 +285,11 @@ describe("#143-b b-AC-1 見える範囲（B1〜B3）", () => {
     expect(sorted(ids)).toEqual(sorted(scopeB()));
   });
 
-  it("#143-b b-AC-1（B2）: 一般の社員（参加者でも）には、1件も出ない", async () => {
+  it("#499 2-6 AC-6（AC-1）: 一般の社員には S-38 で読める行だけが出る", async () => {
     expect((await list(member)).items).toEqual([]);
-    expect((await archivedList(member)).items).toEqual([]);
+    expect((await archivedList(member)).items.map((row) => row.roomId)).toEqual(
+      [aArchived],
+    );
   });
 
   it("#143-b b-AC-1（B2・D-3）: 部署が無効でも、そのオーナーには部署のチャンネルが出る", async () => {
@@ -312,11 +314,13 @@ describe("#143-b b-AC-1 見える範囲（B1〜B3）", () => {
 });
 
 describe("#143-b b-AC-1 その時点の資格（B4）", () => {
-  it("#143-b b-AC-1（B4）: オーナーの割り当てを外した直後の読み取りでは、一覧・アーカイブの一覧・1件のどれも返らない", async () => {
+  it("#499 2-6 AC-6（AC-1）: オーナーの割り当てを外すと S-38 は読める範囲に戻る", async () => {
     expect((await list(ownerA)).items.length).toBeGreaterThan(0);
     await removeAssignment(ownerA, ROLE_IDS.owner);
     expect((await list(ownerA)).items).toEqual([]);
-    expect((await archivedList(ownerA)).items).toEqual([]);
+    expect((await archivedList(ownerA)).items).toMatchObject([
+      { roomId: aArchived, archiveReason: null },
+    ]);
     expect(await find(ownerA, aPublic)).toBeNull();
   });
 
@@ -568,7 +572,7 @@ describe("#143-b b-AC-1 参加者数と返す項目（B9）", () => {
     expect((await find(ownerA, deptA.dedicatedChannelId))?.memberCount).toBe(0);
   });
 
-  it("#143-b b-AC-1（B9）: 行の項目はキーの完全一致で決めた 14 個だけ（メッセージの中身・参加者の一覧・最終の投稿を持たない）", async () => {
+  it("#143-b b-AC-1（B9）・#499 AC-1: S-39 の行と、S-38 の行に加わる資格の項目を確かめる", async () => {
     const keys = [
       "archiveReason",
       "deletedAt",
@@ -585,14 +589,21 @@ describe("#143-b b-AC-1 参加者数と返す項目（B9）", () => {
       "version",
       "visibility",
     ];
-    const rows = [
-      ...(await list(admin)).items,
-      ...(await archivedList(admin)).items,
-    ];
+    const rows = (await list(admin)).items;
     expect(rows.length).toBeGreaterThan(0);
     for (const row of rows) expect(Object.keys(row).sort()).toEqual(keys);
     const one = await find(admin, aArchived);
     expect(Object.keys(one ?? {}).sort()).toEqual(keys);
+    const archived = (await archivedList(admin)).items;
+    expect(archived.length).toBeGreaterThan(0);
+    const archivedKeys = [
+      ...keys,
+      "manageable",
+      "readable",
+      "reasonVisible",
+    ].sort();
+    for (const row of archived)
+      expect(Object.keys(row).sort()).toEqual(archivedKeys);
   });
 
   it("#143-b b-AC-1（B9）: 部署・会社直属の項目（部署の名前と有効性、会社直属は null）と、種類・公開・版を返す", async () => {
@@ -642,9 +653,11 @@ describe("#143-b b-AC-2 アーカイブの一覧（B10）", () => {
     await markArchived(companyArchived, admin, null);
   });
 
-  it("#143-b b-AC-2（B10。C-132）: オーナーには自部署のアーカイブ済みすべて（誰がアーカイブしたものでも・参加していない非公開も）だけが出る。使用中は出ない", async () => {
+  it("#499 2-6 AC-6（AC-1）: オーナーには管理できるアーカイブと読める公開アーカイブが出る", async () => {
     const ids = (await archivedList(ownerA)).items.map((r) => r.roomId);
-    expect(sorted(ids)).toEqual(sorted([aArchived, aArchived2]));
+    expect(sorted(ids)).toEqual(
+      sorted([aArchived, aArchived2, bArchived, companyArchived]),
+    );
   });
 
   it("#143-b b-AC-2（B10）: 全体管理者には全部署・会社直属のアーカイブ済みが出る", async () => {
@@ -680,12 +693,17 @@ describe("#143-b b-AC-2 アーカイブの一覧（B10）", () => {
   });
 
   it("#143-b b-AC-2（B10）: 範囲外の行の日時と ID で作ったカーソルでも、範囲内の行だけが返る", async () => {
-    await setDeletedAt(bArchived, "2026-11-16T00:00:00.000Z");
+    const outside = await insertManagedChannel("499b 他部署の非公開", {
+      departmentId: deptB.id,
+      visibility: "private",
+    });
+    await markArchived(outside, ownerB);
+    await setDeletedAt(outside, "2026-11-16T00:00:00.000Z");
     const page = await archivedList(ownerA, {
-      cursor: { v: "2026-11-16T00:00:00.000Z", id: bArchived },
+      cursor: { v: "2026-11-16T00:00:00.000Z", id: outside },
     });
     expect(sorted(page.items.map((r) => r.roomId))).toEqual(
-      sorted([aArchived, aArchived2]),
+      sorted([aArchived, aArchived2, bArchived, companyArchived]),
     );
   });
 

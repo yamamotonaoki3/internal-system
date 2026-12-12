@@ -187,7 +187,7 @@ test("#143-b b-AC-1・b-AC-2: オーナーが管理メニューから S-39 を�
   await expect(rowOf(page, PRIVATE)).toContainText("使用中");
 });
 
-test("#143-b b-AC-3（2-6 AC-5①）: 一般の社員には入口が出ず、URL を直接開いても「ページが見つかりません」", async ({
+test("#499 2-6 AC-6（AC-1）: 一般社員はアーカイブを開けて、チャンネル管理の入口は出ない", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -200,11 +200,16 @@ test("#143-b b-AC-3（2-6 AC-5①）: 一般の社員には入口が出ず、URL
   ).toHaveCount(0);
   await expect(
     page.getByRole("link", { name: "アーカイブ", exact: true }),
+  ).toBeVisible();
+  await page.goto("/archive");
+  await expect(
+    page.getByRole("heading", { name: "アーカイブ", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("main").getByRole("button", { name: /復元|削除/ }),
   ).toHaveCount(0);
-  for (const path of ["/channel-management", "/archive"]) {
-    await page.goto(path);
-    await expect(
-      page.getByRole("heading", { name: "ページが見つかりません" }),
-    ).toBeVisible();
-  }
+  await page.goto("/channel-management");
+  await expect(
+    page.getByRole("heading", { name: "ページが見つかりません" }),
+  ).toBeVisible();
 });
