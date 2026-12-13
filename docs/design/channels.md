@@ -713,6 +713,6 @@ EP-2-40 は `GET /api/admin/deleted-items` を使う（C-242）。認証、ク�
 
 一覧はアーカイブ日時と部屋 ID の降順。SQL で絞った行にだけページの上限を適用し、返した最後の行から `nextCursor` を作る。カーソルを指定した場合も同じ資格を確認し、総件数は返さない。
 
-`useArchivedChannels` は利用者ごとにキャッシュを持ち、開き直すたびに取得する。`ArchivePage` は、この画面での取得に成功してから行を表示する。読み込みの失敗時は行を外して「再読み込み」を出す（C-240）。セッションは互換性のため `perm.channel.delete` を返す。アーカイブ一覧の入口はログイン中の利用者の ID で開ける。
+`useArchivedChannels` は利用者ごとにキャッシュを持ち、開き直すたびに取得する。`ArchivePage` は、この画面での取得に成功してから行を表示する。読み込みの失敗時は行を外して「再読み込み」を出す（C-240）。「再読み込み」は `reloadFromFirstPage` で旧いページと処理中の取得を捨て、先頭から今の資格で取り直す（失敗した追加のページだけを取り直さない）。開いた復元の確認は、最新の行が無いか `canRestore` が偽なら閉じ、送る前の再認証も中止する。復元を送った後は応答が出るまで閉じず、API が 403 `FORBIDDEN` か 404 で拒否したら閉じて一覧を先頭から取り直す。どちらの知らせにもチャンネルの名前を含めない。セッションは互換性のため `perm.channel.delete` を返す。アーカイブ一覧の入口はログイン中の利用者の ID で開ける。
 
-`channel-admin.archive-scope.db.test.ts` が範囲・理由・ページ送りを、`admin-deleted-items.everyone.test.ts` が HTTP の契約を確かめる。画面側は `ArchivePage.everyone.test.tsx`・`archive-route.everyone.test.tsx`・`channel-admin.session-switch.test.tsx`、ブラウザの経路は `e2e/channel-archive-read.spec.ts` の E-4 で検証する。
+`channel-admin.archive-scope.db.test.ts` が範囲・理由・ページ送りを、`admin-deleted-items.everyone.test.ts` が HTTP の契約を確かめる。画面側は `ArchivePage.everyone.test.tsx`・`ArchivePage.access-loss.test.tsx`・`archive-route.everyone.test.tsx`・`channel-admin.session-switch.test.tsx`、ブラウザの経路は `e2e/channel-archive-read.spec.ts` の E-4 で検証する。
