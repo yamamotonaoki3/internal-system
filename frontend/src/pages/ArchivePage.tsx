@@ -29,11 +29,19 @@ export function ArchivePage() {
     tone: "info" | "warning";
   } | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
-  const { channels, reloadFromFirstPage } = useArchivedChannels();
+  const { channels, isConfirmedSinceMount, reloadFromFirstPage } =
+    useArchivedChannels();
   const currentItems = channels.data?.pages.flatMap((page) => page.items);
   const listError = channels.error;
   const listAccessDenied =
     isApiError(listError) && [401, 403, 404].includes(listError.status);
+  const restoreEligible =
+    target !== null &&
+    !listAccessDenied &&
+    (currentItems?.some(
+      ({ id, canRestore }) => id === target.id && canRestore,
+    ) ??
+      false);
   // 再取得で資格が消えた確認は閉じ、資格が戻っても入力を復元しない。
   if (
     purgeTarget !== null &&
@@ -48,6 +56,24 @@ export function ArchivePage() {
   function closeDialog() {
     setTarget(null);
     void channels.refetch();
+  }
+
+  /** 開いた復元の確認の対象が、最新の一覧で復元できなくなった（名前は出さない） */
+  function handleRestoreLost() {
+    setTarget(null);
+    setNotice({
+      tone: "warning",
+      text: "このチャンネルは復元できなくなりました",
+    });
+  }
+
+  function handleRestoreDenial() {
+    setTarget(null);
+    setNotice({
+      tone: "warning",
+      text: "チャンネルを復元する権限がありません",
+    });
+    void reloadFromFirstPage();
   }
 
   function handlePurgeDenial() {
@@ -66,17 +92,15 @@ export function ArchivePage() {
           <p className="mb-2">{describeError(channels.error)}</p>
           <Button
             variant="secondary"
-            onClick={() => {
-              if (channels.isFetchNextPageError) void channels.fetchNextPage();
-              else void channels.refetch();
-            }}
+            // 失敗した追加のページだけを取り直すと、資格を失った旧いページが残る（C-240）。
+            onClick={() => void reloadFromFirstPage()}
           >
             再読み込み
           </Button>
         </Alert>
       );
     // この画面を開いた後の取得で閲覧資格が確かめられるまで、名前と理由を表示しない。
-    if (!channels.isFetchedAfterMount || currentItems === undefined)
+    if (!isConfirmedSinceMount || currentItems === undefined)
       return <p role="status">読み込み中です</p>;
     const items = currentItems.filter(({ id }) => !purgedIds.has(id));
     if (items.length === 0) return <p>アーカイブしたチャンネルはありません</p>;
@@ -126,7 +150,10 @@ export function ArchivePage() {
           channelId={target.id}
           channelName={target.name}
           version={target.version}
+          eligible={restoreEligible}
           onClose={closeDialog}
+          onIneligible={handleRestoreLost}
+          onForbidden={handleRestoreDenial}
           onRestored={() => {
             setNotice({
               tone: "info",

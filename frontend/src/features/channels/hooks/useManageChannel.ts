@@ -119,13 +119,24 @@ export function useArchiveChannel(channelId: string, onArchived?: () => void) {
   });
 }
 
-export function useRestoreChannel(channelId: string) {
+/** 呼び出し元が、送る前の再認証を中止し、送ったことを知るための手掛かり */
+type RestoreControl = {
+  reauthSignal: () => AbortSignal | undefined;
+  onSend: () => void;
+};
+
+export function useRestoreChannel(channelId: string, control?: RestoreControl) {
   const queryClient = useQueryClient();
   const { withReauth } = useReauth();
   return useMutation({
     mutationFn: (version: number) =>
-      afterReauth(withReauth, "チャンネルの復元", () =>
-        restoreChannel(channelId, { version }),
+      afterReauth(
+        (title, send) => withReauth(title, send, control?.reauthSignal()),
+        "チャンネルの復元",
+        () => {
+          control?.onSend();
+          return restoreChannel(channelId, { version });
+        },
       ),
     onSuccess: () =>
       Promise.all(
