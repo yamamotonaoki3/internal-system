@@ -192,43 +192,50 @@ describe("#154 2-1 AC-14・認可と競合", () => {
       }),
   );
 
-  it("Service が許可した直後に資格を失ったとき、条件や件数は返さず拒否を監査する", () =>
-    withDatabase(env, async (db) => {
-      const roles = createRoleAssignmentRepository(db);
-      const find = roles.findByUserId.bind(roles);
-      vi.spyOn(roles, "findByUserId").mockImplementationOnce(async (id) => {
-        const before = await find(id);
-        await env.DB.prepare(
-          "DELETE FROM user_role_assignments WHERE user_id = ? AND role_id = ?",
-        )
-          .bind(id, ROLE_IDS.globalAdmin)
-          .run();
-        return before;
-      });
-      const service = createDepartmentDeactivationService(
-        createDepartmentDeactivationRepository(db),
-        roles,
-      );
-      const operator = actor();
-      await expect(
-        service.status(operator, department.id),
-      ).rejects.toMatchObject({
-        code: "FORBIDDEN",
-        status: 403,
-        details: {},
-      });
-      expect(auditLines.map((line) => JSON.parse(line))).toContainEqual(
-        expect.objectContaining({
-          body: "perm.workspace.create",
-          trace_id: operator.traceId,
-          user_id: operator.userId,
-          attributes: expect.objectContaining({
-            log_type: "audit",
-            result: "failure",
+  it.each(["status", "reassignmentTargets"] as const)(
+    "#154 AC-1: %s で Service が許可した直後に資格を失うと閲覧を拒否し、監査する",
+    (operation) =>
+      withDatabase(env, async (db) => {
+        const roles = createRoleAssignmentRepository(db);
+        const find = roles.findByUserId.bind(roles);
+        vi.spyOn(roles, "findByUserId").mockImplementationOnce(async (id) => {
+          const before = await find(id);
+          await env.DB.prepare(
+            "DELETE FROM user_role_assignments WHERE user_id = ? AND role_id = ?",
+          )
+            .bind(id, ROLE_IDS.globalAdmin)
+            .run();
+          return before;
+        });
+        const service = createDepartmentDeactivationService(
+          createDepartmentDeactivationRepository(db),
+          roles,
+        );
+        const operator = actor();
+        await expect(
+          operation === "status"
+            ? service.status(operator, department.id)
+            : service.reassignmentTargets(operator, department.id, {
+                limit: 20,
+              }),
+        ).rejects.toMatchObject({
+          code: "FORBIDDEN",
+          status: 403,
+          details: {},
+        });
+        expect(auditLines.map((line) => JSON.parse(line))).toContainEqual(
+          expect.objectContaining({
+            body: "perm.workspace.create",
+            trace_id: operator.traceId,
+            user_id: operator.userId,
+            attributes: expect.objectContaining({
+              log_type: "audit",
+              result: "failure",
+            }),
           }),
-        }),
-      );
-    }));
+        );
+      }),
+  );
 
   it("存在しない部署は 404 の説明を返し、未知の DB エラーはそのまま伝える", () =>
     withDatabase(env, async (db) => {

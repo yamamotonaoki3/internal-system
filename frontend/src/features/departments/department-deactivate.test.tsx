@@ -1060,6 +1060,40 @@ describe("#154 S-24・資格と画面の終了", () => {
 
 describe("#154 S-24・部署の無効化", () => {
   it("有効な部署だけに無効化の操作があり、開くたびに未達の条件を確認する", async () => {
+    server.use(
+      http.get(`${base}/reassignment-targets`, () =>
+        HttpResponse.json({
+          items: [
+            {
+              kind: "case",
+              id: "01JTE2E00000000000154C0001",
+              title: "[UNIT_TEST]案件154c",
+              caseNumber: "QRC-261212-0001",
+              status: "active",
+              departments: [SALES],
+            },
+            {
+              kind: "case_request",
+              id: "01JTE2E00000000000154C0002",
+              title: "[UNIT_TEST]申請154c-1",
+              caseNumber: null,
+              status: "pending",
+              departments: [SALES],
+            },
+            {
+              kind: "case_request",
+              id: "01JTE2E00000000000154C0003",
+              title: "[UNIT_TEST]申請154c-2",
+              caseNumber: null,
+              status: "pending",
+              departments: [SALES],
+            },
+          ],
+          nextCursor: null,
+          targetToken: "a".repeat(64),
+        }),
+      ),
+    );
     const view = setup({
       read: () =>
         HttpResponse.json({
