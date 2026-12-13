@@ -14,9 +14,11 @@ import {
   changeDepartmentOwner,
   createDepartment,
   deactivateDepartment,
+  reassignDepartment,
   renameDepartment,
   type Department,
   type OwnerAssignment,
+  type ReassignInput,
 } from "./department-api";
 import { departmentKeys } from "./query-keys";
 import { NotSentError } from "./write-errors";
@@ -174,6 +176,42 @@ export function useDepartmentMutations() {
           ...[
             channelKeys.all,
             channelFolderKeys.all,
+            caseKeys.all,
+            caseRequestKeys.all,
+            caseRequestChoiceKeys.departments,
+          ].map((queryKey) => queryClient.invalidateQueries({ queryKey })),
+        ]);
+      },
+    }),
+    reassign: useMutation({
+      mutationKey,
+      mutationFn: ({
+        id,
+        input,
+        signal,
+      }: {
+        id: string;
+        input: ReassignInput;
+        signal: AbortSignal;
+      }) =>
+        sendWithReauth(
+          withReauth,
+          "担当部署の付け替え",
+          () => reassignDepartment(id, input, signal),
+          signal,
+        ),
+      retry: false,
+      async onSuccess() {
+        await Promise.all([
+          queryClient.invalidateQueries({
+            queryKey: departmentKeys.all,
+            // ダイアログの結果を案内してから、条件と対象一覧を取り直す。
+            predicate: ({ queryKey }) =>
+              queryKey[3] !== "deactivation" &&
+              queryKey[3] !== "reassignment-targets",
+          }),
+          ...[
+            channelKeys.all,
             caseKeys.all,
             caseRequestKeys.all,
             caseRequestChoiceKeys.departments,

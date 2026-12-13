@@ -318,6 +318,15 @@ function requesterToNotify(
   return facts.requestedBy === input.deciderId ? [] : [facts.requestedBy];
 }
 
+function requestDepartmentsSql(requestId: string) {
+  return sql`SELECT d.department_id FROM case_creation_request_departments d WHERE d.request_id = ${requestId}`;
+}
+
+function decisionDepartmentCount(requestId: string) {
+  // 担当部署の付け替えで数が変わるため、決裁を確定する batch で読む。
+  return sql`(SELECT COUNT(*) FROM (${requestDepartmentsSql(requestId)}))`;
+}
+
 /** 担当部署の有効なオーナー（申請者を除く） */
 function currentOwnersSql(
   departmentIds: readonly string[],
@@ -470,15 +479,13 @@ export function createCaseRequestRepository(db: Database) {
     );
   }
 
-  /** 決裁の batch の前に、申請者と担当部署の数を読む（どちらも申請の後に変わらない） */
+  /** 決裁の batch の前に、申請の後に変わらない申請者を読む。 */
   async function readDecisionFacts(
     requestId: string,
-  ): Promise<{ requestedBy: string; departmentCount: number }> {
+  ): Promise<{ requestedBy: string }> {
     const [row] = await db
       .select({
         requestedBy: caseCreationRequests.requestedBy,
-        // 外側の列は入れ子の SQL で渡す（直接書くと表名なしになり、内側の表の同名の列と解釈されうる）
-        departmentCount: sql<number>`(SELECT COUNT(*) FROM case_creation_request_departments d WHERE d.request_id = ${sql`${caseCreationRequests.id}`})`,
       })
       .from(caseCreationRequests)
       .where(eq(caseCreationRequests.id, requestId))
@@ -692,7 +699,7 @@ export function createCaseRequestRepository(db: Database) {
       const roomId = newUlid();
       const { year, yymmdd } = jstDateOf(new Date(input.now));
       const requestId = input.requestId;
-      const requestDepartments = sql`SELECT d.department_id FROM case_creation_request_departments d WHERE d.request_id = ${requestId}`;
+      const requestDepartments = requestDepartmentsSql(requestId);
       const caseNumber = sql`(SELECT c.code || '-' || ${yymmdd} || '-' || printf('%04d', s.last_number)
         FROM case_creation_requests r
         JOIN clients c ON c.id = r.client_id
@@ -805,7 +812,7 @@ export function createCaseRequestRepository(db: Database) {
             'caseId', ${caseId},
             'caseNumber', (SELECT k.case_number FROM cases k WHERE k.id = ${caseId}),
             'channelId', ${roomId},
-            'departmentCount', CAST(${facts.departmentCount} AS INTEGER),
+            'departmentCount', ${decisionDepartmentCount(requestId)},
             'participantCount', (SELECT COUNT(*) FROM channel_members m WHERE m.channel_id = ${roomId}),
             'ownerCount', ${membersAmong(activeOwners)},
             'adminCount', ${membersAmong(activeAdmins)})`,
@@ -851,17 +858,15 @@ export function createCaseRequestRepository(db: Database) {
             })
             .where(eq(caseCreationRequests.id, input.requestId)),
           // 理由の本文は監査に入れない
-          auditLogInsert(db, {
+          auditLogInsertWithDetailSql(db, {
             actorId: input.deciderId,
             action: "case_request.reject",
             targetType: "case_request",
             targetId: input.requestId,
             result: "success",
             traceId: input.traceId,
-            detail: {
-              requestId: input.requestId,
-              departmentCount: facts.departmentCount,
-            },
+            detail: sql`json_object('requestId', ${input.requestId},
+              'departmentCount', ${decisionDepartmentCount(input.requestId)})`,
           }),
           ...notificationInserts(db, requesterToNotify(facts, input), {
             kind: "case_request.rejected",

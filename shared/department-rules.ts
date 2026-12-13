@@ -3,6 +3,7 @@ import { SETUP_DEPARTMENT_NAME_MAX_LENGTH } from "./setup-rules";
 
 /** 部署の説明の最大文字数（2-1 AC-12） */
 export const DEPARTMENT_DESCRIPTION_MAX_LENGTH = 500;
+export const REASSIGNMENT_OVERRIDE_LIMIT = 100;
 /** お知らせ専用チャンネル名に付ける接尾辞（7-1 2026-11-08承認） */
 export const ANNOUNCEMENT_SUFFIX = "のお知らせ";
 /** お知らせ専用チャンネル名の最大文字数。部署名の上限＋接尾辞の長さ */

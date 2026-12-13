@@ -1,7 +1,10 @@
 import {
   DepartmentDeactivationAuthorityChanged,
+  ReassignmentDestinationMissing,
+  reassignmentKinds,
   withDepartmentDeactivation,
   type DepartmentDeactivationRepository,
+  type DepartmentReassignmentInput,
 } from "../db/department-deactivation.repository";
 import {
   DepartmentConflictError,
@@ -9,10 +12,13 @@ import {
 } from "../db/department.repository";
 import type { RoleAssignmentRepository } from "../db/role-assignment.repository";
 import { AppError } from "../lib/app-error";
+import type { CursorPayload } from "../lib/cursor";
 import { createLogger } from "../lib/logger/logger";
 import { createAppAuthorizer } from "./authorizer";
 import { assertRecentReauth } from "./credentials.service";
 import type { DepartmentActor } from "./department.service";
+
+export { reassignmentKinds };
 
 const staleMessage = "他の人が先に更新しました。読み込み直してください";
 const messages: Partial<Record<ConflictReason, string>> = {
@@ -25,6 +31,9 @@ const messages: Partial<Record<ConflictReason, string>> = {
     "担当部署の付け替えが済んでいない案件・申請があるため、無効にできません",
   version: staleMessage,
   state_changed: staleMessage,
+  target_inactive: "付け替え先の部署が無効になりました。選び直してください",
+  targets_changed: "付け替えの対象が変わりました。一覧を読み込み直してください",
+  no_targets: "付け替える案件・申請はありません",
 };
 
 export function createDepartmentDeactivationService(
@@ -57,12 +66,92 @@ export function createDepartmentDeactivationService(
     return denyAccess(actor);
   }
 
+  function rejectWrite(actor: DepartmentActor, error: unknown): Promise<never> {
+    if (error instanceof DepartmentDeactivationAuthorityChanged)
+      return denyAccess(actor);
+    if (error instanceof ReassignmentDestinationMissing)
+      throw new AppError(
+        "VALIDATION_ERROR",
+        "付け替え先の部署が見つかりません",
+        {
+          fields: [error.field],
+        },
+        { cause: error },
+      );
+    const message =
+      error instanceof DepartmentConflictError
+        ? messages[error.reason]
+        : undefined;
+    if (message !== undefined)
+      throw new AppError("CONFLICT", message, {}, { cause: error });
+    throw error;
+  }
+
   return {
     async status(actor: DepartmentActor, id: string) {
       await authorize(actor);
       const result = await repository.status(id, actor.userId);
       if (result.kind === "found") return result.status;
       return rejectStatus(actor, result.kind);
+    },
+    async reassignmentTargets(
+      actor: DepartmentActor,
+      id: string,
+      query: { limit: number; cursor?: CursorPayload },
+    ) {
+      await authorize(actor);
+      if (
+        query.cursor &&
+        !reassignmentKinds.some((kind) => kind === query.cursor?.v)
+      )
+        throw new AppError("VALIDATION_ERROR", "入力内容を確かめてください", {
+          fields: ["cursor"],
+        });
+      const result = await repository.reassignmentTargets(
+        id,
+        actor.userId,
+        query,
+      );
+      if (result.kind === "found") return result.page;
+      return rejectStatus(actor, result.kind);
+    },
+    async reassign(
+      actor: DepartmentActor,
+      id: string,
+      input: DepartmentReassignmentInput & { version: number },
+    ) {
+      await authorize(actor);
+      const now = new Date();
+      assertRecentReauth(actor.reauthenticatedAt, now);
+      if (input.toDepartmentId === id)
+        throw new AppError("VALIDATION_ERROR", "元の部署以外を選んでください", {
+          fields: ["toDepartmentId"],
+        });
+      const choices = new Set(
+        input.overrides.map((choice) => `${choice.kind}:${choice.id}`),
+      );
+      if (
+        choices.size !== input.overrides.length ||
+        input.overrides.some((choice) => choice.toDepartmentId === id)
+      )
+        throw new AppError(
+          "VALIDATION_ERROR",
+          "行ごとの付け替え先を確かめてください",
+          { fields: ["overrides"] },
+        );
+      try {
+        const result = await repository.reassign({
+          ...input,
+          id,
+          actorId: actor.userId,
+          traceId: actor.traceId,
+          now: now.toISOString(),
+        });
+        if (typeof result !== "string") return result;
+        return rejectStatus(actor, result);
+      } catch (error) {
+        return rejectWrite(actor, error);
+      }
     },
     async deactivate(actor: DepartmentActor, id: string, version: number) {
       await authorize(actor);
@@ -79,16 +168,7 @@ export function createDepartmentDeactivationService(
         if (typeof result !== "string") return result;
         return rejectStatus(actor, result);
       } catch (error) {
-        if (error instanceof DepartmentDeactivationAuthorityChanged)
-          return denyAccess(actor);
-        const message =
-          error instanceof DepartmentConflictError
-            ? messages[error.reason]
-            : undefined;
-        if (message !== undefined) {
-          throw new AppError("CONFLICT", message, {}, { cause: error });
-        }
-        throw error;
+        return rejectWrite(actor, error);
       }
     },
   };

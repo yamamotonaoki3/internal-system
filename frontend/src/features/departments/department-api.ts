@@ -95,6 +95,76 @@ export async function deactivateDepartment(
   return deactivatedSchema.parse(response.data);
 }
 
+const reassignmentTargetSchema = z.object({
+  kind: z.enum(["case", "case_request"]),
+  id: z.string().min(1),
+  title: z.string(),
+  caseNumber: z.string().nullable(),
+  status: z.enum(["active", "closed", "pending"]),
+  departments: z.array(
+    z.object({
+      id: z.string().min(1),
+      name: z.string(),
+      isActive: z.boolean(),
+    }),
+  ),
+});
+const reassignmentTargetsSchema = z.object({
+  items: z.array(reassignmentTargetSchema),
+  nextCursor: z.string().nullable(),
+  targetToken: z.string().regex(/^[0-9a-f]{64}$/),
+});
+const count = z.number().int().nonnegative();
+const reassignedSchema = z.object({
+  departmentId: z.string().min(1),
+  version: z.number().int().positive(),
+  updatedAt: z.string(),
+  caseCount: count,
+  requestCount: count,
+  caseJoinCount: count,
+  notifiedRequestCount: count,
+});
+
+export type ReassignmentTarget = z.infer<typeof reassignmentTargetSchema>;
+export type ReassignmentTargetPage = z.infer<typeof reassignmentTargetsSchema>;
+export type ReassignedDepartment = z.infer<typeof reassignedSchema>;
+export type ReassignmentChoice = Pick<ReassignmentTarget, "kind" | "id"> & {
+  toDepartmentId: string;
+};
+export type ReassignInput = {
+  toDepartmentId: string;
+  version: number;
+  expectedCaseCount: number;
+  expectedRequestCount: number;
+  targetToken: string;
+  overrides: ReassignmentChoice[];
+};
+
+export async function fetchReassignmentTargets(
+  id: string,
+  cursor: string | undefined,
+  signal: AbortSignal,
+): Promise<ReassignmentTargetPage> {
+  const response = await apiClient.get(
+    `/admin/departments/${encodeURIComponent(id)}/reassignment-targets`,
+    { params: { cursor }, signal },
+  );
+  return reassignmentTargetsSchema.parse(response.data);
+}
+
+export async function reassignDepartment(
+  id: string,
+  input: ReassignInput,
+  signal: AbortSignal,
+): Promise<ReassignedDepartment> {
+  const response = await apiClient.post(
+    `/admin/departments/${encodeURIComponent(id)}/reassign`,
+    input,
+    { signal },
+  );
+  return reassignedSchema.parse(response.data);
+}
+
 export type Department = z.infer<typeof departmentSchema>;
 export type DepartmentPage = z.infer<typeof departmentPageSchema>;
 export type OwnerCandidate = z.infer<typeof candidateSchema>;
