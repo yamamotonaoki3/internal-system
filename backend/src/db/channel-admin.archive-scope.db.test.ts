@@ -177,3 +177,60 @@ it("#499 2-6 AC-6（AC-1）: 102 部署の公開アーカイブをページ送�
     ids.sort().reverse(),
   );
 });
+
+it("#499 2-6 AC-6（AC-1）: 見えない行は limit の境目と次のページの有無に影響しない", async () => {
+  const dept = await insertDepartment("499b 境目");
+  const viewer = await insertUser("testuser_499b_edge_viewer", dept);
+  const actor = await insertUser("testuser_499b_edge_actor", dept);
+  const insertAt = async (
+    label: string,
+    deletedAt: string,
+    visibility: "public" | "private" = "public",
+  ) => {
+    const id = await insertManagedChannel(label, {
+      departmentId: dept,
+      visibility,
+    });
+    await markArchived(id, actor);
+    await env.DB.prepare("UPDATE channels SET deleted_at = ? WHERE room_id = ?")
+      .bind(deletedAt, id)
+      .run();
+    return id;
+  };
+  // 新しい順に、見えない行 → 見える行 → 見えない行 → 見える行 → 見えない行
+  await insertAt("499b 境目 非公開 前", "2026-11-19T00:00:00.000Z", "private");
+  const newer = await insertAt("499b 境目 公開 新", "2026-11-18T00:00:00.000Z");
+  const purged = await insertAt(
+    "499b 境目 削除中 中",
+    "2026-11-17T00:00:00.000Z",
+  );
+  purging.add(purged);
+  await markPurging(purged, actor);
+  const older = await insertAt("499b 境目 公開 旧", "2026-11-16T00:00:00.000Z");
+  await insertAt("499b 境目 非公開 後", "2026-11-15T00:00:00.000Z", "private");
+
+  const page = (limit: number, cursor?: CursorPayload) =>
+    withChannelAdmin(env, (r) =>
+      r.listArchived(viewer, {
+        limit,
+        ...(cursor === undefined ? {} : { cursor }),
+      }),
+    );
+
+  // 見える行がちょうど limit 件なら、次のページはない
+  const exact = await page(2);
+  expect(exact.items.map(({ roomId }) => roomId)).toEqual([newer, older]);
+  expect(exact.nextCursor).toBeNull();
+
+  // 次のカーソルは返した行からだけ作る。続きは見える行だけ
+  const first = await page(1);
+  expect(first.items.map(({ roomId }) => roomId)).toEqual([newer]);
+  if (first.nextCursor === null) throw new Error("次のページがありません");
+  expect(decodeCursor(first.nextCursor)).toEqual({
+    v: "2026-11-18T00:00:00.000Z",
+    id: newer,
+  });
+  const second = await page(1, decodeCursor(first.nextCursor));
+  expect(second.items.map(({ roomId }) => roomId)).toEqual([older]);
+  expect(second.nextCursor).toBeNull();
+});

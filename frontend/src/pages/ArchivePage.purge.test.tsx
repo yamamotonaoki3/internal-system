@@ -167,7 +167,7 @@ it.each([
   { read: "次ページ", cursor: "next" },
   { read: "先頭からの再取得", cursor: null },
 ])(
-  "#498 2-6 AC-7（レビュー3回目）: $read の失敗後は同じ範囲を取り直す",
+  "#498 2-6 AC-7（レビュー3回目）・#499 C-240: $read の失敗後は先頭から取り直す",
   async ({ read, cursor }) => {
     respondChannelAdminSession();
     const calls = respondArchivedItems((_params, call) => {
@@ -204,7 +204,7 @@ it.each([
       expect(calls.map((params) => params.get("cursor"))).toEqual([
         null,
         cursor,
-        cursor,
+        null,
       ]);
     } finally {
       unmount();
