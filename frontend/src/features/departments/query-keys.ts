@@ -8,6 +8,8 @@ export const departmentKeys = {
     [...departmentKeys.management(userId), "list", cursor] as const,
   deactivation: (id: string, userId: string) =>
     [...departmentKeys.management(userId), "deactivation", id] as const,
+  reassignTargets: (id: string, userId: string) =>
+    [...departmentKeys.management(userId), "reassignment-targets", id] as const,
   ownerCandidates: (userId: string | undefined) =>
     [...departmentKeys.management(userId), "owner-candidates"] as const,
   managementAccess: (userId: string) =>

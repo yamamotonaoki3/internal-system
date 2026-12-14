@@ -70,6 +70,14 @@ export const NOTIFICATION_VIEWS: Readonly<
     label: "案件の作成の申請が却下されました",
     to: () => "/case-requests",
   },
+  "case_request.reviewer_changed": {
+    label: "案件の作成の申請の担当部署が付け替えられ、審査する人が変わりました",
+    to: () => "/case-requests",
+  },
+  "case_request.review_assigned": {
+    label: "担当部署の付け替えで、審査する案件の作成の申請が届きました",
+    to: () => "/case-approvals",
+  },
   // 退職処理の申請（#128）。通知の行に対象の社員の名前を保存しないため、固定の文にする
   "retirement_request.submitted": {
     label: "退職処理の申請が届きました",

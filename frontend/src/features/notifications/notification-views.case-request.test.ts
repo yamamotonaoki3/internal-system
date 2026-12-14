@@ -5,6 +5,37 @@ import { describe, expect, it } from "vitest";
 import { describeNotification } from "./notification-views";
 
 describe("#146 3-4 AC-1 通知の文言と移動先", () => {
+  it.each([
+    [
+      "case_request.reviewer_changed",
+      "案件の作成の申請の担当部署が付け替えられ、審査する人が変わりました",
+      "/case-requests",
+    ],
+    [
+      "case_request.review_assigned",
+      "担当部署の付け替えで、審査する案件の作成の申請が届きました",
+      "/case-approvals",
+    ],
+  ])(
+    "#154 5-3 AC-9: %s を表示し、申請の一覧へ移動できる",
+    (kind, label, to) => {
+      expect(
+        describeNotification({
+          id: "01JTE2E00000000000154C0001",
+          kind,
+          roomId: null,
+          messageId: null,
+          targetId: "01JTE2E00000000000154C0002",
+          createdAt: "2026-12-12T03:00:00.000Z",
+          readAt: null,
+          reason: null,
+          roomArchived: false,
+          roomDeleted: false,
+        }),
+      ).toEqual({ label, to });
+    },
+  );
+
   it("#146 3-4 AC-1（146-B で移動先を変更）: 申請が届いた通知は「案件の作成の申請が届きました」で、審査の画面 /case-approvals へ移る", () => {
     expect(
       describeNotification({

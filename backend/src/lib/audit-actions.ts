@@ -14,6 +14,7 @@ export const AUDIT_ACTIONS = [
   "department.create",
   "department.rename",
   "department.deactivate",
+  "department.reassign",
   "department.owner_change",
   "department.channel_backfill",
   "account.create",

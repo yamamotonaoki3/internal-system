@@ -9,6 +9,16 @@ export class NotSentError extends Error {
   }
 }
 
+/** 再認証を待つ間に確認した内容が変わり、付け替えの要求は送っていない */
+export class ConfirmationChangedError extends Error {
+  constructor() {
+    super(
+      "確認した内容が変わったため、付け替えは送っていません。内容を確かめて、もう一度操作してください",
+    );
+    this.name = "ConfirmationChangedError";
+  }
+}
+
 export function isApiError(error: unknown): error is ApiError {
   return (
     typeof error === "object" &&

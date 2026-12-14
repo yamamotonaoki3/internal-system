@@ -2781,6 +2781,166 @@
         }
       }
     },
+    "/api/admin/departments/{id}/reassignment-targets": {
+      "get": {
+        "operationId": "listDepartmentReassignmentTargets",
+        "summary": "付け替えの対象になる案件と案件の作成申請を一覧する",
+        "description": "全体管理者（perm.workspace.create を会社の範囲で）だけ。進行中・終了の案件と審査中の申請を種類・IDの昇順で返す。照合値には表示中のページ以外の対象も含む。対象（案件と審査中の申請の合計）が4000件を超える部署は、409（CONFLICT）で理由を返し、一覧も照合値も返さない（大きな部署への対応は #535）。",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 1024
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "案件・審査中の申請の一覧と対象集合の照合値",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DepartmentReassignmentTargetPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "会社の範囲で部署を管理する権限がありません（FORBIDDEN）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "部署が見つかりません",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "対象（案件と審査中の申請の合計）が4000件を超える（CONFLICT）。画面とセッションの利用者が食い違う場合も409になります（SESSION_USER_MISMATCH、Cache-Control: no-store）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          }
+        }
+      }
+    },
+    "/api/admin/departments/{id}/reassign": {
+      "post": {
+        "operationId": "reassignDepartment",
+        "summary": "案件と審査中の申請の担当部署をまとめて付け替える",
+        "description": "全体管理者（perm.workspace.create を会社の範囲で）だけ。再認証が必要。一覧で確認した対象集合と件数を照合し、全対象を一度に付け替える。同じ対象の個別指定は重複できない。付け替え先がすでに担当なら元部署だけ外す。",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DepartmentReassign"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "部署の版と付け替え・自動参加・通知の件数",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DepartmentReassigned"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "部署を管理する権限がない（FORBIDDEN）、再認証が必要（REAUTH_REQUIRED）、または送信元が許可されていない（FORBIDDEN_ORIGIN）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "部署が見つかりません",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "部署の状態・版・付け替えの対象・通知先が変わったか、付け替えられる対象がないか、対象（案件と審査中の申請の合計）が4000件を超えます（CONFLICT）。画面とセッションの利用者が食い違う場合も409になります（SESSION_USER_MISMATCH、Cache-Control: no-store）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          }
+        }
+      }
+    },
     "/api/admin/departments/{id}/deactivate": {
       "post": {
         "operationId": "deactivateDepartment",
@@ -15304,6 +15464,213 @@
           }
         }
       },
+      "DepartmentReassignmentTargetPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "items",
+          "nextCursor",
+          "targetToken"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "id",
+                "title",
+                "caseNumber",
+                "status",
+                "departments"
+              ],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "case",
+                    "case_request"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "caseNumber": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "active",
+                    "closed",
+                    "pending"
+                  ]
+                },
+                "departments": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "id",
+                      "name",
+                      "isActive"
+                    ],
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "isActive": {
+                        "type": "boolean"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "targetToken": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "一覧の全対象の種類と識別子から作った照合値"
+          }
+        }
+      },
+      "DepartmentReassign": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "toDepartmentId",
+          "version",
+          "expectedCaseCount",
+          "expectedRequestCount",
+          "targetToken"
+        ],
+        "properties": {
+          "toDepartmentId": {
+            "type": "string",
+            "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "expectedCaseCount": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "expectedRequestCount": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "targetToken": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "一覧の全対象の種類と識別子から作った照合値"
+          },
+          "overrides": {
+            "type": "array",
+            "maxItems": 100,
+            "default": [],
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "id",
+                "toDepartmentId"
+              ],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "case",
+                    "case_request"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                },
+                "toDepartmentId": {
+                  "type": "string",
+                  "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                }
+              }
+            }
+          }
+        }
+      },
+      "DepartmentReassigned": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "departmentId",
+          "version",
+          "updatedAt",
+          "caseCount",
+          "requestCount",
+          "caseJoinCount",
+          "notifiedRequestCount"
+        ],
+        "properties": {
+          "departmentId": {
+            "type": "string",
+            "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "caseCount": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "requestCount": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "caseJoinCount": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "notifiedRequestCount": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        }
+      },
       "DepartmentDeactivated": {
         "type": "object",
         "required": [
@@ -17356,6 +17723,7 @@
               "department.create",
               "department.rename",
               "department.deactivate",
+              "department.reassign",
               "department.owner_change",
               "department.channel_backfill",
               "account.create",
@@ -17494,6 +17862,7 @@
               "department.create",
               "department.rename",
               "department.deactivate",
+              "department.reassign",
               "department.owner_change",
               "department.channel_backfill",
               "account.create",

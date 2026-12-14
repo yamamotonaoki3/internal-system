@@ -1623,6 +1623,10 @@ S-17 を開いたまま、ほかの参加者に外された人の画面が、開
 - 「戻る」で文書が丸ごと戻る場合（#342。C-212）：`frontend/src/features/cases/case-access-evidence.restore.test.ts`（`caseAccessTargets`）・`case-access-verification.restore.test.ts`（詳しい結果）・`case-access-loss-monitor.restore.test.ts`（`settleVerifiedCaseAccess`）。守り・境界・画面・E2E は[access-loss.md](access-loss.md)の「テストの場所」。既存のテストの期待は変えていない
 - 復元の覆いの間の読み取りの失敗（#391。C-213）：`frontend/src/features/cases/api/case-api.verification.test.ts`（通常の取得と専用の取得の分け方）、`frontend/src/features/cases/hooks/case-summary-query.signal.test.tsx`（概要の Query が中断の信号を読まない・最後の観察者を外した後も答えが採用される）、`case-access-verification.restore.test.ts`・`case-access-loss-monitor.restore.test.ts`・`case-access-loss-relay.test.ts`（覆いの間でも、守り・見張り・中継の確かめが待たされずに終わる）。画面・E2E は[access-loss.md](access-loss.md)の「テストの場所」。既存のテストの期待は変えていない
 
+## 部署の無効化前の担当部署の付け替え（#154、154-c）
+
+付け替えは、進行中・終了の対象案件に有効な付け替え先のオーナーを参加させる。専用チャンネルですでに参加している場合は 1 行を保ち、元のオーナーの参加は残す。`department-reassign.sql.ts` の `caseJoinRows` を自動参加と監査の件数で共有する。案件の版を進めないため、再編集の `editCondition` は担当部署の集合が変わっていないことを引き続き確認する。[部署の設計](department-management.md)
+
 ## 既知の差・未実施・未決定として記録するもの
 
 | 項目 | 状態 |

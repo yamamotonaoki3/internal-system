@@ -5,13 +5,17 @@ import { z } from "zod";
 import {
   departmentDescriptionSchema,
   departmentNameSchema,
+  REASSIGNMENT_OVERRIDE_LIMIT,
 } from "../../../shared/department-rules";
 import { AppError } from "../lib/app-error";
 import { cursorQuerySchema, PAGE_LIMIT } from "../lib/cursor";
 import { traceIdOf } from "../lib/trace-id";
 import { isUlid } from "../lib/ulid";
 import { validate } from "../lib/validation";
-import { withDepartmentDeactivationService } from "../services/department-deactivation.service";
+import {
+  reassignmentKinds,
+  withDepartmentDeactivationService,
+} from "../services/department-deactivation.service";
 import {
   withDepartmentService,
   type DepartmentActor,
@@ -52,6 +56,38 @@ const renameSchema = z
   .object({ name: departmentNameSchema, version: versionSchema })
   .strict();
 const deactivateSchema = z.object({ version: versionSchema }).strict();
+const reassignOverrides = z
+  .array(
+    z
+      .object({
+        kind: z.enum(reassignmentKinds),
+        id: idSchema,
+        toDepartmentId: idSchema,
+      })
+      .strict(),
+  )
+  .max(REASSIGNMENT_OVERRIDE_LIMIT);
+const reassignSchema = z
+  .object({
+    toDepartmentId: idSchema,
+    version: versionSchema,
+    expectedCaseCount: z.number().int().nonnegative(),
+    expectedRequestCount: z.number().int().nonnegative(),
+    targetToken: z.string().regex(/^[0-9a-f]{64}$/),
+    overrides: z
+      .unknown()
+      .transform((value, context) => {
+        const result = reassignOverrides.safeParse(value);
+        if (result.success) return result.data;
+        context.addIssue({
+          code: "custom",
+          message: "行ごとの付け替え先を確かめてください",
+        });
+        return z.NEVER;
+      })
+      .default([]),
+  })
+  .strict();
 const changeOwnerSchema = z
   .object({
     ownerUserId: idSchema,
@@ -145,6 +181,40 @@ export function adminDepartmentRoutes() {
       );
       return c.json(status);
     })
+    .get(
+      "/:id/reassignment-targets",
+      validate("param", idParamSchema),
+      validate("query", listSchema),
+      async (c) => {
+        const actor = actorOf(c);
+        const page = await withDepartmentDeactivationService(c.env, (service) =>
+          service.reassignmentTargets(
+            actor,
+            c.req.valid("param").id,
+            c.req.valid("query"),
+          ),
+        );
+        return c.json(page);
+      },
+    )
+    .post(
+      "/:id/reassign",
+      validate("param", idParamSchema),
+      validate("json", reassignSchema),
+      async (c) => {
+        const actor = actorOf(c);
+        const updated = await withDepartmentDeactivationService(
+          c.env,
+          (service) =>
+            service.reassign(
+              actor,
+              c.req.valid("param").id,
+              c.req.valid("json"),
+            ),
+        );
+        return c.json(updated);
+      },
+    )
     .post(
       "/:id/deactivate",
       validate("param", idParamSchema),

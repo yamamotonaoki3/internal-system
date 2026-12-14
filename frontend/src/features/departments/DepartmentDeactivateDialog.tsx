@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLayoutEffect, useRef, useState } from "react";
 import { Alert } from "../../components/Alert";
 import { Button } from "../../components/Button";
@@ -9,6 +9,7 @@ import {
   type DeactivationStatus,
 } from "./department-api";
 import { departmentKeys } from "./query-keys";
+import { ReassignSection } from "./ReassignSection";
 import { useDepartmentMutations } from "./useDepartmentMutations";
 import { isApiError, NotSentError } from "./write-errors";
 
@@ -50,9 +51,12 @@ export function DepartmentDeactivateDialog({
 }: Props) {
   const queryClient = useQueryClient();
   const { deactivate } = useDepartmentMutations();
+  const writing =
+    useIsMutating({ mutationKey: departmentKeys.write(userId) }) > 0;
   const dialog = useRef<HTMLDialogElement>(null);
   const active = useRef<AbortController | null>(null);
   const [error, setError] = useState<string>();
+  const [reassigned, setReassigned] = useState<string>();
   const status = useQuery({
     queryKey: departmentKeys.deactivation(id, userId),
     queryFn: ({ signal }) => fetchDeactivationStatus(id, signal),
@@ -85,10 +89,8 @@ export function DepartmentDeactivateDialog({
     }
   }, [forbidden, missing, onForbidden, onGone]);
 
-  const ready =
-    !status.isError &&
-    !status.isFetching &&
-    status.data?.canDeactivate === true;
+  const statusReady = !status.isError && !status.isFetching;
+  const ready = statusReady && status.data?.canDeactivate === true;
 
   async function handleWriteFailure(
     cause: unknown,
@@ -139,7 +141,7 @@ export function DepartmentDeactivateDialog({
       className="m-auto w-full max-w-lg rounded-lg bg-surface p-6 text-text backdrop:bg-backdrop"
       onCancel={(event) => {
         event.preventDefault();
-        if (!deactivate.isPending) onClose();
+        if (!writing) onClose();
       }}
     >
       <h2 className="mb-4 text-lg font-bold">部署の無効化</h2>
@@ -159,6 +161,20 @@ export function DepartmentDeactivateDialog({
         </div>
       )}
       {status.data !== undefined && <Conditions status={status.data} />}
+      <ReassignSection
+        status={status.data}
+        statusReady={statusReady}
+        userId={userId}
+        refreshStatus={status.refetch}
+        onGone={onGone}
+        onForbidden={onForbidden}
+        onDone={({ caseCount, requestCount }) =>
+          setReassigned(
+            `担当部署を付け替えました（案件 ${caseCount} 件・申請 ${requestCount} 件）`,
+          )
+        }
+      />
+      {reassigned && <p role="status">{reassigned}</p>}
       <p className="my-4">
         無効にすると、この部署のチャンネル（専用・お知らせ・申請で作ったもの）はすべて読み取り専用になります。お知らせの未処理の依頼と審査中の緊急削除の申請は無効になります。無効にした部署を元に戻す操作はありません。
       </p>
@@ -168,16 +184,12 @@ export function DepartmentDeactivateDialog({
         </Alert>
       )}
       <div className="mt-4 flex flex-wrap justify-end gap-2">
-        <Button
-          variant="secondary"
-          disabled={deactivate.isPending}
-          onClick={onClose}
-        >
+        <Button variant="secondary" disabled={writing} onClick={onClose}>
           キャンセル
         </Button>
         <Button
           variant="danger"
-          disabled={!ready || deactivate.isPending}
+          disabled={!ready || writing}
           onClick={() => void submit()}
         >
           無効にする

@@ -1,6 +1,12 @@
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanupAuthTestData } from "../../test/auth-fixtures";
+import { cleanupCaseTestData, seedCase } from "../../test/case-fixtures";
+import {
+  insertCaseRequest,
+  insertClient,
+  requestDepartments,
+} from "../../test/case-request-fixtures";
 import {
   cleanupDepartmentTestData,
   departmentRow,
@@ -192,43 +198,50 @@ describe("#154 2-1 AC-14・認可と競合", () => {
       }),
   );
 
-  it("Service が許可した直後に資格を失ったとき、条件や件数は返さず拒否を監査する", () =>
-    withDatabase(env, async (db) => {
-      const roles = createRoleAssignmentRepository(db);
-      const find = roles.findByUserId.bind(roles);
-      vi.spyOn(roles, "findByUserId").mockImplementationOnce(async (id) => {
-        const before = await find(id);
-        await env.DB.prepare(
-          "DELETE FROM user_role_assignments WHERE user_id = ? AND role_id = ?",
-        )
-          .bind(id, ROLE_IDS.globalAdmin)
-          .run();
-        return before;
-      });
-      const service = createDepartmentDeactivationService(
-        createDepartmentDeactivationRepository(db),
-        roles,
-      );
-      const operator = actor();
-      await expect(
-        service.status(operator, department.id),
-      ).rejects.toMatchObject({
-        code: "FORBIDDEN",
-        status: 403,
-        details: {},
-      });
-      expect(auditLines.map((line) => JSON.parse(line))).toContainEqual(
-        expect.objectContaining({
-          body: "perm.workspace.create",
-          trace_id: operator.traceId,
-          user_id: operator.userId,
-          attributes: expect.objectContaining({
-            log_type: "audit",
-            result: "failure",
+  it.each(["status", "reassignmentTargets"] as const)(
+    "#154 AC-1: %s で Service が許可した直後に資格を失うと閲覧を拒否し、監査する",
+    (operation) =>
+      withDatabase(env, async (db) => {
+        const roles = createRoleAssignmentRepository(db);
+        const find = roles.findByUserId.bind(roles);
+        vi.spyOn(roles, "findByUserId").mockImplementationOnce(async (id) => {
+          const before = await find(id);
+          await env.DB.prepare(
+            "DELETE FROM user_role_assignments WHERE user_id = ? AND role_id = ?",
+          )
+            .bind(id, ROLE_IDS.globalAdmin)
+            .run();
+          return before;
+        });
+        const service = createDepartmentDeactivationService(
+          createDepartmentDeactivationRepository(db),
+          roles,
+        );
+        const operator = actor();
+        await expect(
+          operation === "status"
+            ? service.status(operator, department.id)
+            : service.reassignmentTargets(operator, department.id, {
+                limit: 20,
+              }),
+        ).rejects.toMatchObject({
+          code: "FORBIDDEN",
+          status: 403,
+          details: {},
+        });
+        expect(auditLines.map((line) => JSON.parse(line))).toContainEqual(
+          expect.objectContaining({
+            body: "perm.workspace.create",
+            trace_id: operator.traceId,
+            user_id: operator.userId,
+            attributes: expect.objectContaining({
+              log_type: "audit",
+              result: "failure",
+            }),
           }),
-        }),
-      );
-    }));
+        );
+      }),
+  );
 
   it("存在しない部署は 404 の説明を返し、未知の DB エラーはそのまま伝える", () =>
     withDatabase(env, async (db) => {
@@ -377,4 +390,309 @@ describe("#154 2-1 AC-14・認可と競合", () => {
         created.id,
       );
     }));
+});
+
+describe("#154 AC-1 付け替えの認可と競合", () => {
+  afterEach(async () => {
+    await cleanupCaseTestData();
+  });
+
+  it.each([
+    {
+      change: "資格を失う",
+      error: { code: "FORBIDDEN", status: 403 },
+      denied: 1,
+    },
+    {
+      change: "版が変わる",
+      error: { code: "CONFLICT", status: 409 },
+      denied: 0,
+    },
+  ])(
+    "事前の確認の後、書き込みの前に$changeと、$error.statusで何も付け替えず、認可の拒否の監査は$denied件",
+    async ({ change, error, denied }) => {
+      const destination = await insertDepartmentWithChannels("行き先154c");
+      const client = await insertClient("認可の競合154c", { code: "QZE" });
+      const requestId = await insertCaseRequest({
+        departmentIds: [department.id],
+        requestedBy: member,
+        clientId: client.id,
+        title: "[UNIT_TEST]申請154c",
+      });
+      const batch = env.DB.batch.bind(env.DB);
+      let before: Awaited<ReturnType<typeof requestDepartments>> | undefined;
+      vi.spyOn(env.DB, "batch").mockImplementationOnce(async (statements) => {
+        const mutation =
+          change === "資格を失う"
+            ? env.DB.prepare(
+                "DELETE FROM user_role_assignments WHERE user_id = ? AND role_id = ?",
+              ).bind(admin, ROLE_IDS.globalAdmin)
+            : env.DB.prepare(
+                "UPDATE departments SET version = 4 WHERE id = ?",
+              ).bind(department.id);
+        await mutation.run();
+        before = await requestDepartments(requestId);
+        return batch(statements);
+      });
+      const operator = actor();
+      await withDatabase(env, async (db) => {
+        const service = createDepartmentDeactivationService(
+          createDepartmentDeactivationRepository(db),
+          createRoleAssignmentRepository(db),
+        );
+        const page = await service.reassignmentTargets(
+          operator,
+          department.id,
+          { limit: 20 },
+        );
+        await expect(
+          service.reassign(operator, department.id, {
+            toDepartmentId: destination.id,
+            version: 1,
+            expectedCaseCount: 0,
+            expectedRequestCount: 1,
+            targetToken: page.targetToken,
+            overrides: [],
+          }),
+        ).rejects.toMatchObject(error);
+      });
+      expect(await requestDepartments(requestId)).toEqual(before);
+      expect(await departmentRow(department.id)).toMatchObject({
+        is_active: 1,
+      });
+      const denials = auditLines
+        .map((line) => JSON.parse(line) as { trace_id?: string })
+        .filter((line) => line.trace_id === operator.traceId);
+      expect(denials).toHaveLength(denied);
+      if (denied > 0)
+        expect(denials[0]).toMatchObject({
+          body: "perm.workspace.create",
+          user_id: operator.userId,
+          attributes: { log_type: "audit", result: "failure" },
+        });
+      expect(
+        await env.DB.prepare(
+          "SELECT id FROM audit_logs WHERE action = 'department.reassign' AND target_id = ?",
+        )
+          .bind(department.id)
+          .first(),
+      ).toBeNull();
+    },
+  );
+});
+
+describe("#154 AC-1 付け替えの対象が上限を超える部署", () => {
+  afterEach(async () => {
+    await cleanupCaseTestData();
+  });
+
+  const tooMany = {
+    code: "CONFLICT",
+    status: 409,
+    message:
+      "付け替える案件・申請が4000件を超えるため、この部署は付け替えできません",
+  };
+
+  /** 案件1件と審査中の申請1件（対象は2件）の部署と、付け替え先を用意する */
+  async function prepare() {
+    const destination = await insertDepartmentWithChannels("行き先上限154c");
+    await makeOwner(
+      await insertUser("testuser_154_next", destination.id),
+      destination.id,
+    );
+    const client = await insertClient("上限154c", { code: "QZL" });
+    await seedCase({
+      n: 1,
+      clientId: client.id,
+      code: client.code,
+      title: "[UNIT_TEST]案件上限154c",
+      createdBy: admin,
+      departmentIds: [department.id],
+    });
+    await insertCaseRequest({
+      departmentIds: [department.id],
+      requestedBy: member,
+      clientId: client.id,
+      title: "[UNIT_TEST]申請上限154c",
+    });
+    return destination;
+  }
+
+  const written = async () => {
+    const tables = [
+      "case_departments",
+      "case_creation_request_departments",
+      "channel_members",
+      "notifications",
+      "audit_logs",
+      "departments",
+    ];
+    const results = await env.DB.batch(
+      tables.map((table) =>
+        env.DB.prepare(`SELECT * FROM ${table} ORDER BY rowid`),
+      ),
+    );
+    return results.map((result) => result.results);
+  };
+
+  const reassignInput = (toDepartmentId: string, targetToken: string) => ({
+    toDepartmentId,
+    version: 1,
+    expectedCaseCount: 1,
+    expectedRequestCount: 1,
+    targetToken,
+    overrides: [],
+  });
+
+  it("上限を超えると、対象の表示も付け替えも理由の分かる409になり、何も書き込まない", async () => {
+    const destination = await prepare();
+    await withDatabase(env, async (db) => {
+      const roles = createRoleAssignmentRepository(db);
+      // 照合値が合っていても止まることを確かめるため、照合値は上限内の判定で取る
+      const { targetToken } = await createDepartmentDeactivationService(
+        createDepartmentDeactivationRepository(db),
+        roles,
+      ).reassignmentTargets(actor(), department.id, { limit: 20 });
+      const service = createDepartmentDeactivationService(
+        createDepartmentDeactivationRepository(db, { targetLimit: 1 }),
+        roles,
+      );
+      const before = await written();
+
+      await expect(
+        service.reassignmentTargets(actor(), department.id, { limit: 20 }),
+      ).rejects.toMatchObject(tooMany);
+      await expect(
+        service.reassign(
+          actor(),
+          department.id,
+          reassignInput(destination.id, targetToken),
+        ),
+      ).rejects.toMatchObject(tooMany);
+
+      expect(await written()).toEqual(before);
+    });
+  });
+
+  it("事前の確認の後、書き込みの直前に対象が上限を超えると、上限を示す409になり、何も書き込まない", async () => {
+    const destination = await prepare();
+    await withDatabase(env, async (db) => {
+      const service = createDepartmentDeactivationService(
+        createDepartmentDeactivationRepository(db, { targetLimit: 2 }),
+        createRoleAssignmentRepository(db),
+      );
+      const page = await service.reassignmentTargets(actor(), department.id, {
+        limit: 20,
+      });
+      const client = await insertClient("上限の直前154c", { code: "QZM" });
+      const batch = env.DB.batch.bind(env.DB);
+      let before: unknown;
+      vi.spyOn(env.DB, "batch").mockImplementationOnce(async (statements) => {
+        await insertCaseRequest({
+          departmentIds: [department.id],
+          requestedBy: member,
+          clientId: client.id,
+          title: "[UNIT_TEST]直前の申請154c",
+        });
+        before = await written();
+        return batch(statements);
+      });
+
+      await expect(
+        service.reassign(
+          actor(),
+          department.id,
+          reassignInput(destination.id, page.targetToken),
+        ),
+      ).rejects.toMatchObject(tooMany);
+
+      expect(before).toBeDefined();
+      expect(await written()).toEqual(before);
+    });
+  });
+
+  it("上限ちょうどの件数は、対象を表示して付け替えられる", async () => {
+    const destination = await prepare();
+    await withDatabase(env, async (db) => {
+      const service = createDepartmentDeactivationService(
+        createDepartmentDeactivationRepository(db, { targetLimit: 2 }),
+        createRoleAssignmentRepository(db),
+      );
+      const page = await service.reassignmentTargets(actor(), department.id, {
+        limit: 20,
+      });
+      expect(page.items).toHaveLength(2);
+      await expect(
+        service.reassign(
+          actor(),
+          department.id,
+          reassignInput(destination.id, page.targetToken),
+        ),
+      ).resolves.toMatchObject({ caseCount: 1, requestCount: 1 });
+    });
+  });
+});
+
+describe("#154 AC-1 付け替えの対象一覧の大きさ", () => {
+  afterEach(async () => {
+    await cleanupCaseTestData();
+  });
+
+  // 1件ずつの値は正しいが、1ページ分を1つの値にまとめると D1 の 2MB を超える量
+  const DEPARTMENTS = 150;
+  const REQUESTS = 101;
+
+  async function seedLargePage() {
+    await env.DB.batch(
+      Array.from({ length: DEPARTMENTS }, (_, index) => {
+        const name = `[UNIT_TEST]大量${"部".repeat(34)}${String(index).padStart(3, "0")}`;
+        return env.DB.prepare(
+          "INSERT INTO departments (id, name, name_normalized, is_active, created_at) VALUES (?, ?, ?, 1, ?)",
+        ).bind(testId(`D154${index}`), name, name.toLowerCase(), "2026-12-14");
+      }),
+    );
+    const client = await insertClient("大量154c", { code: "QZN" });
+    for (let index = 0; index < REQUESTS; index += 1)
+      await insertCaseRequest({
+        departmentIds: [department.id],
+        requestedBy: member,
+        clientId: client.id,
+        title: "[UNIT_TEST]大量の申請154c",
+      });
+    await env.DB.prepare(
+      `INSERT INTO case_creation_request_departments (request_id, department_id)
+       SELECT r.id, d.id FROM case_creation_requests r, departments d
+       WHERE r.title = '[UNIT_TEST]大量の申請154c' AND d.name LIKE '[UNIT_TEST]大量%'`,
+    ).run();
+  }
+
+  it("上限の内側では担当部署を欠かさず返し、上限を超えると理由の分かる409になる", async () => {
+    await seedLargePage();
+    await withDatabase(env, async (db) => {
+      const roles = createRoleAssignmentRepository(db);
+      const page = await createDepartmentDeactivationService(
+        createDepartmentDeactivationRepository(db),
+        roles,
+      ).reassignmentTargets(actor(), department.id, { limit: 100 });
+      expect(page.items).toHaveLength(100);
+      expect(page.nextCursor).not.toBeNull();
+      for (const item of page.items)
+        expect(item.departments).toHaveLength(DEPARTMENTS + 1);
+      expect(
+        new TextEncoder().encode(JSON.stringify(page.items)).length,
+      ).toBeGreaterThan(2_000_000);
+
+      await expect(
+        createDepartmentDeactivationService(
+          createDepartmentDeactivationRepository(db, { targetLimit: 1 }),
+          roles,
+        ).reassignmentTargets(actor(), department.id, { limit: 100 }),
+      ).rejects.toMatchObject({
+        code: "CONFLICT",
+        status: 409,
+        message:
+          "付け替える案件・申請が4000件を超えるため、この部署は付け替えできません",
+      });
+    });
+  }, 60_000);
 });
