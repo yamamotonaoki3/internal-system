@@ -17,9 +17,11 @@ import { ReauthProvider } from "../features/auth/ReauthProvider";
 import { TEST_PASSWORD } from "../test/auth-handlers";
 import {
   adminChannelId,
+  adminChannel,
   adminChannelName,
   archivedItem,
   deferred,
+  respondAdminChannel,
   respondArchivedItems,
   respondChannelAdminSession,
   respondManageWrites,
@@ -166,6 +168,8 @@ describe("#143-b b-AC-2 S-38 の復元（F3 (b)・F6）", () => {
         });
       },
     });
+    // 完了の文の名前は、今も見えることを確かめてから出す
+    respondAdminChannel(() => adminChannel(1));
     const { user } = renderPage();
     const dialog = await openRestore(user, adminChannelName(1));
     expect(sent.reauths).toBe(0);

@@ -130,6 +130,7 @@
 ### Vitest・Playwright ほか（test-framework/vitest-playwright）
 
 - #499-a の時点で Playwright の `--list` は開発版256件（77ファイル）、本番形12件（4ファイル）。変更の検証範囲は開発版24件（7ファイル）と本番形の CSP 1件。
+- #499-b の時点で開発版は 258 件（78 ファイル）。S-38 のルートと共通レイアウトを変更したため、開発版を全件、ファイルごとに実行する（ADR-0020）。
 
 - @cloudflare/vitest-pool-workers は Vitest 4系にだけ対応する（5系は不可）
 - このアプリはD1のみ（ADR-0005）のため、Workers の結合テストも `@cloudflare/vitest-pool-workers` の中でD1に対して行う。pg（PostgreSQLのドライバ）はこのアプリでは使わない（ひな形の注意書きは Drizzle ORM の節の末尾を参照）

@@ -244,10 +244,12 @@ const archivedChannelSchema = z.object({
   deletedBy: personSchema,
   deletedAt: z.string(),
   reason: z.string().nullable(),
+  reasonVisible: z.boolean(),
   version: z.number().int(),
   department: adminDepartmentSchema,
   canRestore: z.boolean(),
   canPurge: z.boolean(),
+  canOpen: z.boolean(),
 });
 const archivedChannelPageSchema = z.object({
   items: z.array(archivedChannelSchema),
@@ -281,9 +283,11 @@ export async function fetchAdminChannels(
 /** S-39 の1件（EP-2-43。編集の「最新の内容を読み込む」。参加していない非公開も読める） */
 export async function fetchAdminChannel(
   channelId: string,
+  signal?: AbortSignal,
 ): Promise<AdminChannel> {
   const response = await apiClient.get(
     `/admin/channels/${encodeURIComponent(channelId)}`,
+    { signal },
   );
   return adminChannelSchema.parse(response.data);
 }
@@ -291,9 +295,11 @@ export async function fetchAdminChannel(
 /** S-38 のアーカイブしたチャンネル（EP-2-40） */
 export async function fetchArchivedChannels(
   cursor?: string,
+  signal?: AbortSignal,
 ): Promise<ArchivedChannelPage> {
   const response = await apiClient.get("/admin/deleted-items", {
     params: { type: "channel", cursor },
+    signal,
   });
   return archivedChannelPageSchema.parse(response.data);
 }

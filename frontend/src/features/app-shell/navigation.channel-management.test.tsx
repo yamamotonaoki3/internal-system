@@ -1,7 +1,7 @@
 // #143-b b-AC-1〜b-AC-3（S-39・S-38、D-6、screens.md S-01・C-118）: 管理メニューの項目とサイドバーの入口の定義（計画 #143-b 5.5 の F7・F12）。
 // 契約：
 //   管理メニューの「部署」のまとまりに「チャンネル管理」（/channel-management、requires: perm.channel.edit）。
-//   独立の項目 archiveNavItem（「アーカイブ」、/archive、requires: perm.channel.delete）。管理メニュー（adminNavGroups）には入れない。
+//   独立の項目 archiveNavItem（「アーカイブ」、/archive）。管理メニュー（adminNavGroups）には入れない。
 //   まとまり master-log の表示名は「マスタ・記録」（id は変えない）。その下に「取引先管理」「監査ログ」。
 // 表示の制御であり、認可はサーバーが行う。データは架空。
 import { render, screen } from "@testing-library/react";
@@ -60,12 +60,11 @@ describe("#143-b b-AC-1（D-6）: 管理メニュー「部署＞チャンネル�
 });
 
 describe("#143-b b-AC-2（C-124・S-38）: 独立の「アーカイブ」", () => {
-  it("#143-b b-AC-2: archiveNavItem は「アーカイブ」（/archive）で、perm.channel.delete を求める", () => {
+  it("#499 2-6 AC-6（AC-1）: 「アーカイブ」（/archive）は全社員が開ける項目", () => {
     expect(archiveNavItem).toEqual({
       id: "archive",
       label: "アーカイブ",
       to: "/archive",
-      requires: DELETE,
     });
   });
 

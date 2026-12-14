@@ -1,5 +1,6 @@
 // S-38（#143-b）の「アーカイブしたチャンネル」の表。パソコンは表、狭い画面はカード形式（CSS で切り替える）。
 // 並びはサーバーの順。復元・削除のダイアログはページが持つ。
+import { Link } from "react-router";
 import { Button } from "../../../components/Button";
 import type { ArchivedChannel } from "../api/channel-api";
 import { departmentLabel, formatJstDateTime } from "../labels";
@@ -29,7 +30,16 @@ export function ArchivedChannelTable({
         <tr key={channel.id} className={ROW}>
           <td className={CELL}>
             <CellLabel>名前</CellLabel>
-            {channel.name}
+            {channel.canOpen ? (
+              <Link
+                className="inline-flex min-h-11 items-center text-primary underline md:min-h-10"
+                to={`/channels/${channel.id}`}
+              >
+                {channel.name}
+              </Link>
+            ) : (
+              channel.name
+            )}
           </td>
           <td className={CELL}>
             <CellLabel>部署</CellLabel>
@@ -45,7 +55,7 @@ export function ArchivedChannelTable({
           </td>
           <td className={CELL}>
             <CellLabel>理由</CellLabel>
-            {channel.reason ?? "（なし）"}
+            {channel.reasonVisible ? (channel.reason ?? "（なし）") : "―"}
           </td>
           <td className={CELL}>
             <div className="flex flex-wrap gap-2">

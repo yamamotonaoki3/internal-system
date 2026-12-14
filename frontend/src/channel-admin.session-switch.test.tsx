@@ -18,6 +18,7 @@ import {
   CHANNEL_DELETE_PERMISSION,
   CHANNEL_EDIT_PERMISSION,
   adminChannel,
+  respondAdminChannel,
   archivedItem,
   deferred,
   respondAdminChannels,
@@ -49,10 +50,10 @@ afterEach(() => {
   stubs.restore();
 });
 
-function sessionOf(user: typeof USER_A) {
+function sessionOf(user: typeof USER_A, permissions = PERMISSIONS) {
   return {
     user,
-    permissions: PERMISSIONS,
+    permissions,
     mustChangePassword: false,
     reauthenticatedAt: null,
   };
@@ -107,37 +108,51 @@ describe("#143-b F8: 利用者の切り替えと一覧のキー", () => {
     expect(rowWith(A_NAME)).toBeUndefined();
   });
 
-  it("#143-b b-AC-2（F8）: S-38 で A から B に切り替えると、B の応答を待つ間は A の行を出さず、応答の後は B の行だけを出す", async () => {
-    const gate = deferred();
-    let sessionUser = USER_A;
-    const calls = respondArchivedItems(async (_params, call) => {
-      if (call === 1)
-        return { items: [archivedItem(1, { name: A_NAME })], nextCursor: null };
-      await gate.promise;
-      return { items: [archivedItem(2, { name: B_NAME })], nextCursor: null };
-    });
-    server.use(
-      http.get("/api/auth/session", () =>
-        HttpResponse.json(sessionOf(sessionUser)),
-      ),
-    );
-    const { client } = renderApp("/archive");
-    await waitFor(() => expect(rowWith(A_NAME)).toBeDefined());
-    expect(cachedUserIds(client, "archived")).toEqual([USER_A.id]);
+  it.each([
+    ["管理者", PERMISSIONS],
+    ["一般社員", []],
+  ])(
+    "#499 2-6 AC-6（AC-1）: S-38 で %s に切り替えると前の利用者の行を出さない",
+    async (_label, permissions) => {
+      const gate = deferred();
+      let sessionUser = USER_A;
+      const calls = respondArchivedItems(async (_params, call) => {
+        if (call === 1)
+          return {
+            items: [archivedItem(1, { name: A_NAME })],
+            nextCursor: null,
+          };
+        await gate.promise;
+        return { items: [archivedItem(2, { name: B_NAME })], nextCursor: null };
+      });
+      server.use(
+        http.get("/api/auth/session", () =>
+          HttpResponse.json(
+            sessionOf(
+              sessionUser,
+              sessionUser === USER_A ? PERMISSIONS : permissions,
+            ),
+          ),
+        ),
+      );
+      const { client } = renderApp("/archive");
+      await waitFor(() => expect(rowWith(A_NAME)).toBeDefined());
+      expect(cachedUserIds(client, "archived")).toEqual([USER_A.id]);
 
-    sessionUser = USER_B;
-    act(() => {
-      client.removeQueries({ queryKey: authKeys.session });
-      client.setQueryData(authKeys.session, sessionOf(USER_B));
-    });
+      sessionUser = USER_B;
+      act(() => {
+        client.removeQueries({ queryKey: authKeys.session });
+        client.setQueryData(authKeys.session, sessionOf(USER_B, permissions));
+      });
 
-    await waitFor(() => expect(calls.length).toBeGreaterThanOrEqual(2));
-    expect(rowWith(A_NAME)).toBeUndefined();
+      await waitFor(() => expect(calls.length).toBeGreaterThanOrEqual(2));
+      expect(rowWith(A_NAME)).toBeUndefined();
 
-    gate.release();
-    await waitFor(() => expect(rowWith(B_NAME)).toBeDefined());
-    expect(rowWith(A_NAME)).toBeUndefined();
-  });
+      gate.release();
+      await waitFor(() => expect(rowWith(B_NAME)).toBeDefined());
+      expect(rowWith(A_NAME)).toBeUndefined();
+    },
+  );
 
   it("#143-b b-AC-1（F8）: 同じ利用者の中で状態の絞り込みを変えたときは、新しい一覧が届くまで前の行を残す", async () => {
     const gate = deferred();
@@ -303,6 +318,8 @@ describe("#143-b レビュー1回目（重大1）: 利用者の切り替えと�
   it("#143-b 重大1 (c): S-38 で A の復元の完了の通知が出ている状態で B に切り替えると、通知が消える", async () => {
     const w = world("archived");
     respondManageWrites();
+    // 完了の文の名前は、今も見えることを確かめてから出す
+    respondAdminChannel(() => adminChannel(1, { name: A_NAME }));
     const { client, user } = renderApp("/archive");
     const dialog = await openRestoreDialog(user);
     await user.click(within(dialog).getByRole("button", { name: "復元" }));

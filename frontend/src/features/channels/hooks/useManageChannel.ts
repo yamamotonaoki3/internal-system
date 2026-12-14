@@ -119,13 +119,28 @@ export function useArchiveChannel(channelId: string, onArchived?: () => void) {
   });
 }
 
-export function useRestoreChannel(channelId: string) {
+/** 呼び出し元が、送る前の再認証を中止し、送ったことを知るための手掛かり */
+type RestoreControl = {
+  reauthSignal: () => AbortSignal | undefined;
+  onSend: () => void;
+  /** サーバーが受け付けた（この後に一覧を取り直す） */
+  onAccepted: () => void;
+};
+
+export function useRestoreChannel(channelId: string, control?: RestoreControl) {
   const queryClient = useQueryClient();
   const { withReauth } = useReauth();
   return useMutation({
     mutationFn: (version: number) =>
-      afterReauth(withReauth, "チャンネルの復元", () =>
-        restoreChannel(channelId, { version }),
+      afterReauth(
+        (title, send) => withReauth(title, send, control?.reauthSignal()),
+        "チャンネルの復元",
+        async () => {
+          control?.onSend();
+          const restored = await restoreChannel(channelId, { version });
+          control?.onAccepted();
+          return restored;
+        },
       ),
     onSuccess: () =>
       Promise.all(
@@ -143,14 +158,24 @@ export function usePurgeChannel(channelId: string) {
   return async (
     input: { version: number; reason: string },
     signal: AbortSignal,
+    control?: { onSend: () => void; onAccepted: () => void },
   ) => {
     await afterReauth(
       (title, send) => withReauth(title, send, signal),
       "チャンネルの削除",
-      () => purgeChannel(channelId, input, signal),
+      async () => {
+        control?.onSend();
+        const accepted = await purgeChannel(channelId, input, signal);
+        control?.onAccepted();
+        return accepted;
+      },
     );
-    if (userId !== undefined) {
-      const queryKey = channelKeys.archived(userId);
+    const queryKey = channelKeys.archived(userId ?? "");
+    // 失敗している一覧に書き込むと、失敗が解除されて旧い行が戻る（C-240）
+    if (
+      userId !== undefined &&
+      queryClient.getQueryState(queryKey)?.status !== "error"
+    ) {
       await queryClient.cancelQueries({ queryKey, exact: true });
       setQueryDataUnlessBlocked<InfiniteData<ArchivedChannelPage>>(
         queryClient,

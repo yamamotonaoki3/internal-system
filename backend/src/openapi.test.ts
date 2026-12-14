@@ -1678,11 +1678,11 @@ describe("API の仕様書：チャンネル管理・アーカイブの一覧（
     expected: readonly string[],
   ) => expect([...(actual ?? [])].sort()).toEqual([...expected].sort());
 
-  it("#143-b b-AC-1・b-AC-2（O1）: 3つの操作と応答コードが書かれている（403 は管理者でないとき、404 は1件だけ）", () => {
+  it("#143-b b-AC-1・#499 AC-1: S-39 と S-38 の応答コードを定義する", () => {
     const expected: Record<string, string[]> = {
       "/api/admin/channels": ["200", "401", "403", "422"],
       "/api/admin/channels/{channelId}": ["200", "401", "403", "404", "422"],
-      "/api/admin/deleted-items": ["200", "401", "403", "422"],
+      "/api/admin/deleted-items": ["200", "401", "422"],
     };
     for (const [path, codes] of Object.entries(expected)) {
       const operation = op(path);
@@ -1693,6 +1693,9 @@ describe("API の仕様書：チャンネル管理・アーカイブの一覧（
     expect(
       Object.keys(op("/api/admin/channels")?.responses ?? {}),
     ).not.toContain("404");
+    expect(
+      Object.keys(op("/api/admin/deleted-items")?.responses ?? {}),
+    ).not.toContain("403");
   });
 
   it("#143-b b-AC-1（O1）: channelId の pattern は shared/ulid-rules.ts と同じ形", () => {
@@ -1776,6 +1779,8 @@ describe("API の仕様書：チャンネル管理・アーカイブの一覧（
       "department",
       "canRestore",
       "canPurge",
+      "canOpen",
+      "reasonVisible",
     ];
     sameSet(item?.required, keys);
     sameSet(Object.keys(item?.properties ?? {}), keys);

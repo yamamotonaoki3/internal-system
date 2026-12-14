@@ -57,10 +57,12 @@ export type ArchivedItem = {
   deletedBy: { id: string; displayName: string };
   deletedAt: string;
   reason: string | null;
+  reasonVisible: boolean;
   version: number;
   department: { id: string; name: string; isActive: boolean } | null;
   canRestore: boolean;
   canPurge: boolean;
+  canOpen: boolean;
 };
 
 export const ACTIVE_NORMAL_MANAGE: AdminChannelManage = {
@@ -147,6 +149,8 @@ export function archivedItem(
     },
     canRestore: true,
     canPurge: false,
+    canOpen: false,
+    reasonVisible: true,
     ...overrides,
   };
 }

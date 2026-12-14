@@ -3,7 +3,7 @@
 // 期待は計画 5.1・5.2 から決める：
 //   assertCanOpen(actor, permission)：割り当てを読み、会社の範囲か本人の部署範囲の割り当てのいずれかの部署で permission を持てば通す。
 //     持たなければ authorizer.authorize(principal, permission, { type: "company" }) を呼び、その 403 をそのまま伝える。
-//   list・listArchived：0件のときだけ資格を読み直し、失っていれば 403、あれば空の成功（成功に見せかけた空にしない）。
+//   list：0件なら資格を読み直す。listArchived：空の一覧を返す（#499）。
 //   get：行がなければ資格を読み直し、失っていれば 403、あれば 404「チャンネルが見つかりません」（理由によらず同じ1種類の文）。
 //   manage・canRestore は種類と状態だけで決まる（lib/channel-rules.ts の channelManageActions と同じ。D-1）。
 // 実装が前提とする約束（実装前。報告に明記）：
@@ -11,7 +11,7 @@
 //     .assertCanOpen(actor: { userId, traceId }, permission: "perm.channel.edit" | "perm.channel.delete"): Promise<void>
 //     .list(actor, { q?, state, limit, cursor? }): Promise<{ items: AdminChannel[]; nextCursor: string | null }>（再確認は perm.channel.edit）
 //     .get(actor, roomId): Promise<AdminChannel>（再確認は perm.channel.edit）
-//     .listArchived(actor, { limit, cursor? }): Promise<{ items: ArchivedItem[]; nextCursor: string | null }>（再確認は perm.channel.delete）
+//     .listArchived(actor, { limit, cursor? }): Promise<{ items: ArchivedItem[]; nextCursor: string | null }>
 //   行（AdminChannelRow）の形は db/channel-admin.repository.db.test.ts の冒頭のとおり。
 // データは架空。
 import { describe, expect, it, vi } from "vitest";
@@ -132,10 +132,19 @@ function denyingAuthorizer() {
 }
 
 type Page = { items: Row[]; nextCursor: string | null };
+type ArchivedRow = Row & {
+  manageable?: boolean;
+  readable?: boolean;
+  reasonVisible?: boolean;
+};
 
 function fakeRepository(options: {
   list?: Page;
-  archived?: Page & { canPurge?: boolean };
+  archived?: {
+    items: ArchivedRow[];
+    nextCursor: string | null;
+    canPurge?: boolean;
+  };
   found?: Row | null;
 }) {
   return {
@@ -143,7 +152,13 @@ function fakeRepository(options: {
       async () => options.list ?? { items: [], nextCursor: null },
     ),
     listArchived: vi.fn(async () => ({
-      ...(options.archived ?? { items: [], nextCursor: null }),
+      items: (options.archived?.items ?? []).map((item) => ({
+        manageable: true,
+        readable: false,
+        reasonVisible: true,
+        ...item,
+      })),
+      nextCursor: options.archived?.nextCursor ?? null,
       canPurge: options.archived?.canPurge ?? false,
     })),
     findManageable: vi.fn(async () => options.found ?? null),
@@ -238,20 +253,13 @@ describe("#143-b b-AC-1 0件のときの資格の読み直し（S2・S3）", () 
     ).toEqual({ items: [], nextCursor: null });
   });
 
-  it("#143-b b-AC-2（S2）: アーカイブの一覧が0件で、資格を失っていれば 403、あれば空", async () => {
-    const lost = build(fakeRepository({}), [INACTIVE_ADMIN]);
-    expect(
-      (
-        (await errorOf(() =>
-          lost.service.listArchived(ACTOR, { limit: 20 }),
-        )) as AppError
-      ).code,
-    ).toBe("FORBIDDEN");
-    const kept = build(fakeRepository({}), [ADMIN]);
-    expect(await kept.service.listArchived(ACTOR, { limit: 20 })).toEqual({
+  it("#499 2-6 AC-6（AC-1）: アーカイブの一覧が0件なら管理権限を読み直さず空の一覧を返す", async () => {
+    const { service, assignments } = build(fakeRepository({}), [MEMBER]);
+    expect(await service.listArchived(ACTOR, { limit: 20 })).toEqual({
       items: [],
       nextCursor: null,
     });
+    expect(assignments.findByUserId).not.toHaveBeenCalled();
   });
 
   it("#143-b b-AC-1（S2）: 行があれば、読み直しの結果に関わらずその行を返す（一覧の条件が範囲を決める）", async () => {
@@ -439,6 +447,8 @@ describe("#143-b b-AC-1・b-AC-2 応答の形と manage（S4）", () => {
           department: { id: DEPT, name: "[UNIT_TEST]部署", isActive: true },
           canRestore: true,
           canPurge: false,
+          canOpen: false,
+          reasonVisible: true,
         },
       ],
       nextCursor: "next",
@@ -484,13 +494,41 @@ describe("#143-b b-AC-1・b-AC-2: 資格の読み直しは0件のときだけ", 
     expect(assignments.findByUserId).not.toHaveBeenCalled();
   });
 
-  it("#143-b b-AC-1・b-AC-2: 0件なら1回だけ読み直す", async () => {
+  it("#143-b b-AC-1: チャンネル管理は0件なら1回だけ読み直す", async () => {
     const one = build(fakeRepository({}), [OWNER]);
     await one.service.list(ACTOR, { state: "all", limit: 20 });
     expect(one.assignments.findByUserId).toHaveBeenCalledTimes(1);
-    const two = build(fakeRepository({}), [OWNER]);
-    await two.service.listArchived(ACTOR, { limit: 20 });
-    expect(two.assignments.findByUserId).toHaveBeenCalledTimes(1);
+  });
+
+  it("#499 2-6 AC-6（AC-1）: 読めても管理できない行に操作を付けない", async () => {
+    const { service } = build(
+      fakeRepository({
+        archived: {
+          items: [
+            {
+              ...archivedRow({ archiveReason: null }),
+              manageable: false,
+              readable: true,
+              reasonVisible: false,
+            },
+          ],
+          nextCursor: null,
+          canPurge: true,
+        },
+      }),
+      [MEMBER],
+    );
+    expect(
+      (await service.listArchived(ACTOR, { limit: 20 })).items,
+    ).toMatchObject([
+      {
+        canOpen: true,
+        canRestore: false,
+        canPurge: false,
+        reasonVisible: false,
+        reason: null,
+      },
+    ]);
   });
 });
 
@@ -567,5 +605,20 @@ describe("#143-b b-AC-1: 部署とアーカイブした人の整形（非開示�
       [ADMIN],
     );
     await expect(service.listArchived(ACTOR, { limit: 20 })).rejects.toThrow();
+  });
+
+  it("#499 2-6 AC-6（AC-1）: 操作者の情報がそろっていても日時が欠けた行は返さない", async () => {
+    const { service } = build(
+      fakeRepository({
+        archived: {
+          items: [archivedRow({ deletedAt: null })],
+          nextCursor: null,
+        },
+      }),
+      [ADMIN],
+    );
+    await expect(service.listArchived(ACTOR, { limit: 20 })).rejects.toThrow(
+      "アーカイブされていない行です",
+    );
   });
 });
