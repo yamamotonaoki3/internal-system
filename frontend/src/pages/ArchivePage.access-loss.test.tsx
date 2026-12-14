@@ -7,6 +7,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { QueryObserver } from "@tanstack/react-query";
 import { HttpResponse, http } from "msw";
 import { Link, Route, Routes } from "react-router";
 import { expect, it, vi } from "vitest";
@@ -612,6 +613,74 @@ it("#499 2-6 AC-6（C-240）: 復元の応答の後の一覧の取り直しが40
     await confirmRestore(user);
     expect(await screen.findByText("チャンネルを復元しました")).toBeTruthy();
     expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.body.innerHTML).not.toContain(PRIVATE.name);
+  } finally {
+    unmount();
+    client.clear();
+  }
+});
+
+it("#499 2-6 AC-6: この復元が受け付けられた後に行が消えても、確認と完了の文は名前を保つ", async () => {
+  respondChannelAdminSession();
+  let restored = false;
+  respondManageWrites({
+    restore: () => {
+      restored = true;
+      return restoreSucceeded();
+    },
+  });
+  respondArchivedItems(() => ({
+    items: restored ? [] : [PRIVATE],
+    nextCursor: null,
+  }));
+  const { client, user, unmount } = renderArchive();
+  // 復元の後の取り直しのうち 1 つを遅らせ、一覧だけが先に更新された状態を作る
+  const other = deferred<null>();
+  const unsubscribe = new QueryObserver(client, {
+    queryKey: ["channels", "testuser_499b_slow"],
+    queryFn: () => other.promise,
+  }).subscribe(() => {});
+  try {
+    await confirmRestore(user);
+    await screen.findByText("アーカイブしたチャンネルはありません");
+    expect(
+      screen.getByRole("dialog", { name: restoreTitle(PRIVATE.name) }),
+    ).toBeTruthy();
+    await act(async () => {
+      other.release(null);
+    });
+    expect(
+      await screen.findByText(`チャンネル「${PRIVATE.name}」を復元しました`),
+    ).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  } finally {
+    other.release(null);
+    unsubscribe();
+    unmount();
+    client.clear();
+  }
+});
+
+it("#499 2-6 AC-6（C-240）: 復元が409になった後で行が消えたら、確認を閉じる", async () => {
+  respondChannelAdminSession();
+  respondManageWrites({ restore: () => restoreFailed() });
+  let lostAccess = false;
+  respondArchivedItems(() => ({
+    items: lostAccess ? [] : [PRIVATE],
+    nextCursor: null,
+  }));
+  const { client, user, unmount } = renderArchive();
+  try {
+    await confirmRestore(user);
+    await within(screen.getByRole("dialog")).findByRole("alert");
+    lostAccess = true;
+    await act(async () => {
+      await client.refetchQueries({ queryKey: LIST_KEY, exact: true });
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(
+      screen.getByText("このチャンネルは復元できなくなりました"),
+    ).toBeTruthy();
     expect(document.body.innerHTML).not.toContain(PRIVATE.name);
   } finally {
     unmount();
