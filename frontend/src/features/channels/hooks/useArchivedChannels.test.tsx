@@ -55,3 +55,47 @@ it("#499 C-240: 見張りは、対象の行の資格と、始めた後の一覧�
   );
   client.clear();
 });
+
+it("#499 C-240: 一覧の失敗の回数は一覧の失敗だけで増え、回復しても戻らない", async () => {
+  respondChannelAdminSession();
+  let fail = false;
+  respondArchivedItems(() =>
+    fail
+      ? HttpResponse.json(
+          { code: "INTERNAL_ERROR", message: "x" },
+          { status: 500 },
+        )
+      : { items: [], nextCursor: null },
+  );
+  const client = newClient();
+  const { result } = renderHook(() => useArchivedChannels(), {
+    wrapper: ({ children }: PropsWithChildren) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    ),
+  });
+  await waitFor(() => expect(result.current.channels.data).toBeDefined());
+
+  await act(async () => {
+    await client
+      .fetchQuery({
+        queryKey: ["testuser_499b_other"],
+        queryFn: () => Promise.reject(new Error("[E2E_TEST] 別の失敗")),
+        retry: false,
+      })
+      .catch((error: Error) => expect(error.message).toContain("別の失敗"));
+  });
+  expect(result.current.listFailures).toBe(0);
+
+  fail = true;
+  await act(async () => {
+    await result.current.channels.refetch();
+  });
+  expect(result.current.listFailures).toBe(1);
+  fail = false;
+  await act(async () => {
+    await result.current.reloadFromFirstPage();
+  });
+  await waitFor(() => expect(result.current.channels.data).toBeDefined());
+  expect(result.current.listFailures).toBe(1);
+  client.clear();
+});

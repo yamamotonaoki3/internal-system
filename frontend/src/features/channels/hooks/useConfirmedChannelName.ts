@@ -5,13 +5,21 @@ import { useSignedInUserId } from "../../auth";
 import { fetchAdminChannel } from "../api/channel-api";
 import { channelKeys } from "../api/query-keys";
 
-/** 今も見えると確かめられたときだけ名前を返す。確かめている間と、確かめられないときは undefined */
+/**
+ * 今も見えると確かめられたときだけ名前を返す。確かめている間と、確かめられないときは undefined。
+ * 一覧の失敗の回数が変わると別の確かめにし、前の結果（遅れて届くものを含む）は使わない
+ */
 export function useConfirmedChannelName(
   channelId: string | undefined,
+  listFailures = 0,
 ): string | undefined {
   const userId = useSignedInUserId();
   const confirmation = useQuery({
-    queryKey: channelKeys.confirmation(userId ?? "", channelId ?? ""),
+    queryKey: channelKeys.confirmation(
+      userId ?? "",
+      channelId ?? "",
+      listFailures,
+    ),
     queryFn:
       channelId === undefined
         ? skipToken

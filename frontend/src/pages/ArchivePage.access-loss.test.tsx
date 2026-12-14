@@ -1176,3 +1176,147 @@ it("#499 2-6 AC-6（C-240）: 復元の再認証をやめたときは、行が�
     client.clear();
   }
 });
+
+it.each([403, 404])(
+  "#499 2-6 AC-6（C-240）: 一覧の失敗と回復が画面に届く前にまとまっても、前の名前を使わず確かめ直し、%s の後も名前を出さない",
+  async (status) => {
+    respondChannelAdminSession();
+    respondManageWrites({ restore: () => restoreSucceeded() });
+    let listFails = false;
+    respondArchivedItems(() =>
+      listFails ? internalError() : { items: [PRIVATE], nextCursor: null },
+    );
+    const held = deferred();
+    let checks = 0;
+    respondAdminChannel(async () => {
+      if (++checks === 1) return confirmedChannel();
+      await held.promise;
+      return channelGone(status);
+    });
+    const { client, user, unmount } = renderArchive();
+    const refetchList = () =>
+      act(async () => {
+        await client.refetchQueries({ queryKey: LIST_KEY, exact: true });
+      });
+    let notifications: ReturnType<typeof holdNotifications> | undefined;
+    try {
+      await confirmRestore(user);
+      await screen.findByText(restoredNamed);
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+
+      notifications = holdNotifications();
+      listFails = true;
+      await refetchList();
+      expect(client.getQueryState(LIST_KEY)?.status).toBe("error");
+      listFails = false;
+      await refetchList();
+      expect(client.getQueryState(LIST_KEY)?.status).toBe("success");
+      await act(async () => {
+        notifications?.resume();
+      });
+
+      expect(screen.queryByText(restoredNamed)).toBeNull();
+      await waitFor(() => expect(checks).toBe(2));
+      expect(screen.getByText("チャンネルを復元しました")).toBeTruthy();
+      held.release();
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      expect(screen.getByText("チャンネルを復元しました")).toBeTruthy();
+      expect(screen.queryByText(restoredNamed)).toBeNull();
+    } finally {
+      notifications?.resume();
+      held.release();
+      unmount();
+      client.clear();
+    }
+  },
+);
+
+it("#499 2-6 AC-6（C-240）: 削除の完了の文に名前を出した後に一覧が失敗したら、回復しても名前を出さない", async () => {
+  respondChannelAdminSession();
+  respondManageWrites();
+  server.use(
+    http.post(`/api/admin/channels/${PRIVATE.id}/purge`, () =>
+      HttpResponse.json({ id: PRIVATE.id, state: "deleting" }, { status: 202 }),
+    ),
+  );
+  let listFails = false;
+  respondArchivedItems(() =>
+    listFails
+      ? internalError()
+      : { items: [{ ...PRIVATE, canPurge: true }], nextCursor: null },
+  );
+  const { client, user, unmount } = renderArchive();
+  const named = `チャンネル「${PRIVATE.name}」の削除を始めました。終わったら通知でお知らせします`;
+  try {
+    await user.click(
+      await screen.findByRole("button", {
+        name: `チャンネル「${PRIVATE.name}」を削除`,
+      }),
+    );
+    await user.type(
+      screen.getByRole("textbox", { name: "理由" }),
+      "[E2E_TEST] 理由",
+    );
+    await user.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "削除" }),
+    );
+    const reauth = await screen.findByRole("dialog", { name: "再認証" });
+    await user.type(within(reauth).getByLabelText("パスワード"), TEST_PASSWORD);
+    await user.click(within(reauth).getByRole("button", { name: "再認証" }));
+    await screen.findByText(named);
+
+    listFails = true;
+    await act(async () => {
+      await client.refetchQueries({ queryKey: LIST_KEY, exact: true });
+    });
+    await screen.findByRole("button", { name: "再読み込み" });
+    expect(screen.queryByText(named)).toBeNull();
+    expect(screen.getByText(STARTED)).toBeTruthy();
+  } finally {
+    unmount();
+    client.clear();
+  }
+});
+
+it("#499 2-6 AC-6（C-240）: 失敗の前に始めた確かめが遅れて成功しても、名前を出さない", async () => {
+  respondChannelAdminSession();
+  respondManageWrites({ restore: () => restoreSucceeded() });
+  let listFails = false;
+  respondArchivedItems(() =>
+    listFails ? internalError() : { items: [PRIVATE], nextCursor: null },
+  );
+  const first = deferred();
+  const second = deferred();
+  let checks = 0;
+  respondAdminChannel(async () => {
+    await (++checks === 1 ? first : second).promise;
+    return confirmedChannel();
+  });
+  const { client, user, unmount } = renderArchive();
+  const refetchList = () =>
+    act(async () => {
+      await client.refetchQueries({ queryKey: LIST_KEY, exact: true });
+    });
+  try {
+    await confirmRestore(user);
+    await screen.findByText("チャンネルを復元しました");
+    await waitFor(() => expect(checks).toBe(1));
+    listFails = true;
+    await refetchList();
+    listFails = false;
+    await refetchList();
+    await waitFor(() => expect(checks).toBe(2));
+
+    await act(async () => {
+      first.release();
+    });
+    expect(screen.queryByText(restoredNamed)).toBeNull();
+    second.release();
+    expect(await screen.findByText(restoredNamed)).toBeTruthy();
+  } finally {
+    first.release();
+    second.release();
+    unmount();
+    client.clear();
+  }
+});

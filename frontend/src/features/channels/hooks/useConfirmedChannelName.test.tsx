@@ -40,7 +40,7 @@ it("#499 C-240: 利用者と対象ごとに確かめ、別の対象を確かめ�
   await waitFor(() => expect(result.current).toBe(adminChannel(1).name));
   expect(
     client.getQueryState(
-      channelKeys.confirmation(SHELL_USER.id, adminChannelId(1)),
+      channelKeys.confirmation(SHELL_USER.id, adminChannelId(1), 0),
     )?.status,
   ).toBe("success");
 

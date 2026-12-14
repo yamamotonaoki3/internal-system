@@ -16,10 +16,26 @@ import {
   type ArchivedChannel,
 } from "../features/channels";
 
-/** 復元した部屋の名前は、今も見えると確かめられたときだけ出す */
-function noticeText(text: string, confirmedName: string | undefined) {
-  if (confirmedName === undefined) return text;
-  return `チャンネル「${confirmedName}」を復元しました`;
+type Notice = {
+  text: string;
+  tone: "info" | "warning";
+  /** 今も見えると確かめられたら、名前を出して文を差し替える対象 */
+  restoredId?: string;
+  /** 削除の受け付けの時点の名前と、その時点の一覧の失敗の回数 */
+  purged?: { name: string; listFailures: number };
+};
+
+/** 復元した部屋の名前は今も見えると確かめられたとき、削除した部屋の名前は一覧が失敗していないときだけ出す */
+function noticeText(
+  { text, purged }: Notice,
+  confirmedName: string | undefined,
+  listFailures: number,
+) {
+  if (confirmedName !== undefined)
+    return `チャンネル「${confirmedName}」を復元しました`;
+  if (purged !== undefined && purged.listFailures === listFailures)
+    return `チャンネル「${purged.name}」の削除を始めました。終わったら通知でお知らせします`;
+  return text;
 }
 
 /** 取り直した一覧で、対象の操作がまだできるか */
@@ -40,15 +56,15 @@ export function ArchivePage() {
   const [purgedIds, setPurgedIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
-  const [notice, setNotice] = useState<{
-    text: string;
-    tone: "info" | "warning";
-    /** 今も見えると確かめられたら、名前を出して文を差し替える対象 */
-    restoredId?: string;
-  } | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
-  const { channels, isConfirmedSinceMount, watchLoss, reloadFromFirstPage } =
-    useArchivedChannels();
+  const {
+    channels,
+    listFailures,
+    isConfirmedSinceMount,
+    watchLoss,
+    reloadFromFirstPage,
+  } = useArchivedChannels();
   // 取得に失敗した一覧の旧い行は、確認の描画・再認証・送信の可否にも使わない（C-240）。
   const currentItems = channels.isError
     ? undefined
@@ -56,6 +72,7 @@ export function ArchivePage() {
   // 一覧を読めない間は名前の確かめをやめ、読めるようになってから確かめ直す。
   const restoredName = useConfirmedChannelName(
     currentItems === undefined ? undefined : notice?.restoredId,
+    listFailures,
   );
   const listError = channels.error;
   const listAccessDenied =
@@ -156,7 +173,7 @@ export function ArchivePage() {
           tone={notice.tone}
           role={notice.tone === "warning" ? "alert" : "status"}
         >
-          {noticeText(notice.text, restoredName)}
+          {noticeText(notice, restoredName, listFailures)}
         </Alert>
       )}
       <h2 ref={heading} tabIndex={-1} className="mb-2 text-xl font-bold">
@@ -219,7 +236,10 @@ export function ArchivePage() {
             );
             setNotice({
               tone: "info",
-              text: `${lost ? "チャンネル" : `チャンネル「${purgeTarget.channel.name}」`}の削除を始めました。終わったら通知でお知らせします`,
+              text: "チャンネルの削除を始めました。終わったら通知でお知らせします",
+              purged: lost
+                ? undefined
+                : { name: purgeTarget.channel.name, listFailures },
             });
             setPurgeTarget(null);
           }}
