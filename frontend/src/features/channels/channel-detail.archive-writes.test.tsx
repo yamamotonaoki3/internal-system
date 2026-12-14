@@ -10,6 +10,7 @@ import {
   type DetailServer,
 } from "../../test/archive-open-harness";
 import { respondAttachmentDeletes } from "../../test/attachment-delete-handlers";
+import { respondAttachments, sizedFile } from "../../test/attachment-handlers";
 import { holdResponse } from "../../test/leave-guard-harness";
 import {
   ROOM_ID,
@@ -512,6 +513,11 @@ describe("#500 コードレビュー2回目 重大3: 再認証を待つ削除は
     await view.user.click(
       await screen.findByRole("button", { name: new RegExp(INVITEE) }),
     );
+    expect(
+      await screen.findByRole("heading", {
+        name: "チャンネルへの招待の再認証",
+      }),
+    ).toBeDefined();
     await expectStopped(view, state, "チャンネルに招待");
     expect(screen.queryByRole("dialog", { name: "招待の確認" })).toBeNull();
     expect(invites).toBe(0);
@@ -526,6 +532,32 @@ describe("#500 コードレビュー2回目 重大3: 再認証を待つ削除は
     await waitFor(() => expect(state.requested).toBe(true));
     await act(async () => state.release());
     await waitFor(() => expect(messages.deletes).toEqual([PARENT.id]));
+  });
+});
+
+describe("#500 コードレビュー2回目: 閉じたスレッドに残る添付の送信", () => {
+  it("#500 重大4: 1件目の添付の応答を待つ間にスレッドを閉じてアーカイブが届いたら、次の添付も返信も送らない", async () => {
+    const replies = respondReplies({ parent: PARENT, replies: [REPLY] });
+    const uploads = respondAttachments();
+    uploads.holdNames.add("[UNIT_TEST]1件目.pdf");
+    const view = await openWithThread();
+    await view.user.upload(
+      within(pane()).getByLabelText<HTMLInputElement>("ファイルを添付"),
+      [
+        sizedFile("[UNIT_TEST]1件目.pdf", 10),
+        sizedFile("[UNIT_TEST]2件目.pdf", 10),
+      ],
+    );
+    await view.user.click(within(pane()).getByRole("button", { name: "送信" }));
+    await waitFor(() => expect(uploads.uploads).toHaveLength(1));
+    await view.user.click(
+      screen.getByRole("button", { name: "スレッドを閉じる" }),
+    );
+    await archive();
+    await act(async () => uploads.release());
+    await advance(3000);
+    expect(uploads.uploads).toHaveLength(1);
+    expect(replies.posts).toHaveLength(0);
   });
 });
 
