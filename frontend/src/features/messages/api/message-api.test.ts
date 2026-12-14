@@ -42,7 +42,7 @@ describe("#134 AC-1（1-3 AC-1・AC-3）一覧の応答の editedAt・deleted", 
       message(2, { body: null, deleted: true }),
       message(3, { body: "[E2E_TEST]通常の本文" }),
     ]);
-    const items = await fetchLatestMessages(ROOM_ID);
+    const { messages: items } = await fetchLatestMessages(ROOM_ID);
     expect(
       items.map(({ id, body, editedAt, deleted }) => ({
         id,

@@ -9,6 +9,10 @@ type ThreadLayoutProps = {
   /** 本体の部屋の ID。別の部屋のスレッドを、この部屋のものとして開かない */
   roomId: string;
   markRead?: boolean;
+  /** 本体の側がアーカイブを確かめた。返信欄を読むだけにする */
+  roomArchived?: boolean;
+  /** 返信の取得がアーカイブを伝えた */
+  onRoomArchived?: () => void;
   /** 表示名に「退職者」を併記する投稿者の利用者ID（DM の相手が無効のとき） */
   retiredAuthorIds?: readonly string[];
   /** 自分の返信が成功したあとに呼ぶ（画面ごとの取り直しのため。省略できる） */
@@ -24,6 +28,8 @@ type ThreadLayoutProps = {
 export function ThreadLayout({
   roomId,
   markRead = true,
+  roomArchived,
+  onRoomArchived,
   retiredAuthorIds,
   onReplied,
   onDeleted,
@@ -41,6 +47,8 @@ export function ThreadLayout({
           parentMessageId={parentMessageId}
           roomId={roomId}
           markRead={markRead}
+          roomArchived={roomArchived}
+          onRoomArchived={onRoomArchived}
           retiredAuthorIds={retiredAuthorIds}
           onReplied={onReplied}
           onDeleted={onDeleted}

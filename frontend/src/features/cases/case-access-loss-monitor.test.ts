@@ -300,7 +300,7 @@ async function failRoom(roomId: string, status: number, code: string) {
   await client
     .fetchQuery({
       queryKey: roomKey(roomId),
-      queryFn: () => fetchLatestMessages(roomId),
+      queryFn: async () => (await fetchLatestMessages(roomId)).messages,
       staleTime: 0,
     })
     .catch(() => undefined);

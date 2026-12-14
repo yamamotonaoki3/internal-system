@@ -70,7 +70,7 @@ describe("#137 AC-1（1-4 AC-1）部屋の一覧の parentMessageId・replyCount
       message(2, { body: null, deleted: true, replyCount: 1 }),
       message(3),
     ]);
-    const items = await fetchLatestMessages(ROOM_ID);
+    const { messages: items } = await fetchLatestMessages(ROOM_ID);
     expect(
       items.map(({ id, parentMessageId, replyCount }) => ({
         id,

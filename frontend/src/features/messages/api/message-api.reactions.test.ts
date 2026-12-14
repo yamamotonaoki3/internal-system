@@ -223,7 +223,7 @@ describe("#138 AC-1（1-7 AC-5）一覧の項目の reactions", () => {
         }),
       ),
     );
-    const latest = await fetchLatestMessages(ROOM_ID);
+    const { messages: latest } = await fetchLatestMessages(ROOM_ID);
     // 最新の一覧は、新しい順の応答を ID 昇順に直して返す
     expect(latest.map((m) => m.reactions)).toEqual([REACTIONS, []]);
     const after = await fetchMessagesAfter(ROOM_ID, "0");

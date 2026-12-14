@@ -3,11 +3,19 @@
 // 案件専用チャンネル（#148）は、案件の画面（S-17）へ置き換えて移る（?thread= は引き継ぐ）。通知・スレッドの一覧・未読のリンクなど、
 // /channels/<部屋> を作るどの入口からでも案件の画面で開くため。案件の ID は応答の値で受け取り、features/cases を参照しない。
 import { useIsMutating, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { flushSync } from "react-dom";
 import { Link, Navigate, useLocation, useNavigate } from "react-router";
 import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
 import { isTransientReadFailure } from "../../../lib/read-failure";
+import { WriteStopContext } from "../../../lib/write-stop";
 import { isConflictError } from "../../../services/api-client";
 import { useSession, useSignedInUserId } from "../../auth";
 import { StartDmButton } from "../../dms";
@@ -130,6 +138,11 @@ function ChannelDetailQueries({
   const channel = useChannelDetail(channelId);
   const location = useLocation();
   const data = channel.data;
+  // 前に開いたときの詳細は、取り直しに失敗しても残る。閲覧と参加をこの画面の成功応答で確かめるまでは、
+  // 端末の下書きを出す入力欄を作らない。確かめた後の一時的な失敗では保つ
+  const [confirmed, setConfirmed] = useState(false);
+  if (!confirmed && channel.isFetchedAfterMount && channel.isSuccess)
+    setConfirmed(true);
   const refreshFailed = isTransientReadFailure(channel.error);
   const retryNotice = refreshFailed ? (
     <Alert tone="error" role="alert">
@@ -166,6 +179,7 @@ function ChannelDetailQueries({
   return (
     <ChannelRoomQueries
       data={data}
+      confirmed={confirmed}
       onArchived={onArchived}
       notice={retryNotice}
     />
@@ -174,40 +188,89 @@ function ChannelDetailQueries({
 
 function ChannelRoomQueries({
   data,
+  confirmed,
   onArchived,
   notice,
 }: {
   data: ChannelDetail;
+  /** この画面の成功応答で、詳細を読めた */
+  confirmed: boolean;
   onArchived: () => void;
   notice: ReactNode;
 }) {
-  const roomRead = useRoomRead(data.roomId);
+  const queryClient = useQueryClient();
+  // アーカイブを一度確かめたら、開き直すまで読むだけを保つ。詳細の取り直しの失敗・古い応答で書き込みを戻さないため、
+  // 詳細のキャッシュとは別に、確かめた事実だけを持つ
+  const [archiveSeen, setArchiveSeen] = useState(false);
+  // 詳細が先に伝えた場合も同じ記録に入れる（前に開いたときの詳細は数えない）
+  if (confirmed && data.archived && !archiveSeen) setArchiveSeen(true);
+  // 切り替えの時点で待っている書き込み（再認証・通信の復帰など）は、この合図を確かめて送らない
+  const [writeStop] = useState(() => new AbortController());
+  useLayoutEffect(() => {
+    if (archiveSeen) writeStop.abort();
+  }, [archiveSeen, writeStop]);
+  // 取り足しは開始時の関数を持ち続けるため、詳細を取り直すかは、通知を受けた時点の状態で決める
+  const detailArchived = useRef(false);
+  useLayoutEffect(() => {
+    detailArchived.current = confirmed && data.archived;
+  }, [confirmed, data.archived]);
+  function confirmArchived() {
+    writeStop.abort();
+    setArchiveSeen(true);
+    if (detailArchived.current) return;
+    void queryClient.invalidateQueries(
+      { queryKey: channelKeys.detail(data.id), exact: true },
+      { cancelRefetch: false },
+    );
+  }
+  // 一覧の応答と一緒に届く新着が描かれる前に、書き込みと既読の送信を止める
+  const roomRead = useRoomRead(data.roomId, false, () =>
+    flushSync(confirmArchived),
+  );
+  const channel = archiveSeen
+    ? {
+        ...data,
+        archived: true,
+        canPost: false,
+        manage: { ...data.manage, canArchive: false },
+      }
+    : data;
   return (
-    <ChannelDetailContent
-      data={data}
-      roomRead={roomRead}
-      onArchived={onArchived}
-      channelNotice={notice}
-    />
+    <WriteStopContext value={writeStop.signal}>
+      <ChannelDetailContent
+        data={channel}
+        confirmed={confirmed}
+        roomRead={roomRead}
+        onArchived={onArchived}
+        channelNotice={notice}
+        onRoomArchived={archiveSeen ? undefined : confirmArchived}
+      />
+    </WriteStopContext>
   );
 }
 
 function ChannelDetailContent({
   data,
+  confirmed,
   roomRead,
   onArchived,
   channelNotice,
+  onRoomArchived,
 }: {
   data: ChannelDetail;
+  confirmed: boolean;
   roomRead: ReturnType<typeof useRoomRead>;
   onArchived: () => void;
   channelNotice: ReactNode;
+  /** スレッドの返信が先にアーカイブを伝えたとき（確かめた後は渡さない） */
+  onRoomArchived?: () => void;
 }) {
   const session = useSession();
   const queryClient = useQueryClient();
   const selfId = session.data?.user.id;
   const moderationSelfId = useSignedInUserId();
-  const read = useMarkRoomRead(data.id);
+  const canMarkRead = data.joined && !data.archived;
+  const read = useMarkRoomRead(data.id, canMarkRead);
   const thread = useThreadParam();
   const readOnly = data.readOnly || data.archived;
   const readOnlyNotice = data.archived
@@ -215,7 +278,6 @@ function ChannelDetailContent({
     : DEPARTMENT_READ_ONLY_NOTICE;
   const canModifyOwn = data.joined && !readOnly;
   const canPost = data.canPost && !readOnly;
-  const canMarkRead = data.joined && !data.archived;
   const canModerate = data.moderation !== null && !readOnly;
   const scopeKey = `${data.roomId}:${moderationSelfId ?? "anonymous"}`;
   const marksNotice =
@@ -247,6 +309,8 @@ function ChannelDetailContent({
           <ThreadLayout
             roomId={data.roomId}
             markRead={!data.archived}
+            roomArchived={data.archived}
+            onRoomArchived={onRoomArchived}
             threadNotice={
               <>
                 {notice}
@@ -296,10 +360,13 @@ function ChannelDetailContent({
                 roomId={data.roomId}
                 read={roomRead}
                 canPost={canPost}
-                joined={data.joined}
+                // 一覧の部品では入力欄の有無だけに使う
+                joined={data.joined && confirmed}
                 {...(readOnly ? { cannotPostText: readOnlyNotice } : {})}
                 // 自分の投稿の編集・削除は、投稿の権限（お知らせ専用など）とは別。参加中で、読み取り専用でなければ出す
                 canModifyOwn={canModifyOwn}
+                // 部署の無効化だけでは残さない（アーカイブのときだけ）
+                preserveUnsentDraft={data.archived}
                 onPostError={handleWriteError}
                 // 未読の対象は使用中の参加チャンネル。
                 onLatestMessageIdChange={
@@ -388,7 +455,7 @@ function ChannelMembers({
           招待
         </Button>
       )}
-      {inviting && (
+      {inviting && !channel.archived && (
         <ChannelInviteDialog
           channelId={channel.id}
           channelName={channel.name}

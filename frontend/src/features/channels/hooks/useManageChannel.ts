@@ -8,6 +8,7 @@ import {
   type MutationMeta,
 } from "@tanstack/react-query";
 import { setQueryDataUnlessBlocked } from "../../../lib/query-write-guard";
+import { useWriteStopSignal } from "../../../lib/write-stop";
 import { useReauth, useSignedInUserId } from "../../auth";
 import { channelFolderKeys } from "../../channel-folders/keys";
 import { sendWhenOnline, WAIT_IN_MUTATION_FN } from "../../management-access";
@@ -111,6 +112,8 @@ export function useArchiveChannel(
 ) {
   const queryClient = useQueryClient();
   const { withReauth } = useReauth();
+  // 他の人のアーカイブで読むだけに切り替わったら、再認証を待つアーカイブを取りやめる
+  const writeStop = useWriteStopSignal();
   return useMutation({
     meta,
     networkMode: networkModeFor(meta),
@@ -125,7 +128,14 @@ export function useArchiveChannel(
     }) =>
       sendWhenOnline(queryClient, [reauthSignal], () =>
         afterReauth(
-          (title, send) => withReauth(title, send, reauthSignal),
+          (title, send) =>
+            withReauth(
+              title,
+              send,
+              AbortSignal.any(
+                [reauthSignal, writeStop].filter((s) => s !== undefined),
+              ),
+            ),
           "チャンネルのアーカイブ",
           () => archiveChannel(channelId, input),
         ),
