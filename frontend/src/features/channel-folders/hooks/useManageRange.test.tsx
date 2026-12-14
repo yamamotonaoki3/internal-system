@@ -90,6 +90,14 @@ function setup() {
 }
 
 describe("#506 AC-2 useManageRange の片付け", () => {
+  it("#506 AC-2: 範囲ごとの書き込みのキーは、利用者と範囲を持つ", () => {
+    expect(channelFolderKeys.writeIn(ME, A)).toEqual([
+      "channel-folder-write",
+      ME,
+      A,
+    ]);
+  });
+
   it("#506 AC-2: 管理できない範囲の、自分の管理のキャッシュだけを捨てる", () => {
     const { client, result, cached } = setup();
     const kept = [
