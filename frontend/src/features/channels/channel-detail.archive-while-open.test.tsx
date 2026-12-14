@@ -1,0 +1,407 @@
+// #500 AC-1〜AC-3：開いているチャンネル（S-05）がアーカイブされたら、再読み込みなしで読むだけに変わり、
+// 書きかけは選んでコピーできる欄に残り、送れない。2秒ごとの取得の archived が合図。API は MSW、データは架空。
+import { act, screen, waitFor } from "@testing-library/react";
+import { http, HttpResponse } from "msw";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  ROOM_ID,
+  apiErrorResponse,
+  message,
+  respondMessages,
+  type MessageServer,
+} from "../../test/message-handlers";
+import { holdResponse } from "../../test/leave-guard-harness";
+import { server } from "../../test/server";
+import { renderInApp, respondSelf, SELF } from "../../test/thread-harness";
+import {
+  respondChannelDetail,
+  respondRoomRead,
+  type DetailServer,
+} from "../../test/archive-open-harness";
+import { ChannelDetailView } from "./index";
+
+const NOTICE = "このチャンネルはアーカイブされています。読むことだけできます";
+const DEPARTMENT_NOTICE =
+  "部署が無効のため、このチャンネルは読み取り専用です";
+const SEND_FAILED = "アーカイブされたため送信できませんでした";
+const BODY = "[UNIT_TEST] #500 親の本文";
+const DRAFT = "[UNIT_TEST] #500 書きかけ\n2行目";
+const COPY_LABEL = "書きかけの文";
+const DRAFT_KEY = `internal-system:draft:v1:${SELF.id}:room:${ROOM_ID}`;
+
+let messages: MessageServer;
+let detail: DetailServer;
+let reads: string[];
+
+const PARENT = message(1, { body: BODY });
+
+beforeEach(() => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  respondSelf();
+  messages = respondMessages([PARENT]);
+  detail = respondChannelDetail(ROOM_ID);
+  reads = respondRoomRead(ROOM_ID);
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+function open() {
+  return renderInApp(<ChannelDetailView channelId={ROOM_ID} />, {
+    path: `/channels/${ROOM_ID}`,
+    fakeTimers: true,
+  });
+}
+
+const advance = (ms: number) =>
+  act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+
+/** 別の人がアーカイブし、次の2秒ごとの取得で届くまで進める */
+async function archive() {
+  messages.archived = true;
+  detail.archived = true;
+  await advance(2500);
+}
+
+const composer = () =>
+  screen.queryByRole<HTMLTextAreaElement>("textbox", { name: "メッセージ" });
+const copyBox = () =>
+  screen.queryByRole<HTMLTextAreaElement>("textbox", { name: COPY_LABEL });
+const sendButton = () => screen.queryByRole("button", { name: "送信" });
+
+/** userEvent.type は [ を特殊キーの指定として読むため、重ねて書く */
+const typed = (text: string) => text.replaceAll("[", "[[");
+
+async function openAndType(text = DRAFT) {
+  const view = open();
+  await screen.findByText(BODY);
+  await view.user.type(
+    await screen.findByRole("textbox", { name: "メッセージ" }),
+    typed(text),
+  );
+  return view;
+}
+
+describe("#500 AC-1: 開いている画面が読むだけに変わる", () => {
+  it("#500 AC-1: 次の取得で archived が届くと、再読み込みせずに案内が出て、入力欄と送信が消える", async () => {
+    open();
+    await screen.findByText(BODY);
+    expect(composer()).not.toBeNull();
+    const before = detail.reads;
+    await archive();
+    await waitFor(() => expect(composer()).toBeNull());
+    expect(screen.getAllByText(NOTICE)).toHaveLength(1);
+    expect(screen.getByText("公開チャンネル（アーカイブ中）")).toBeDefined();
+    expect(sendButton()).toBeNull();
+    expect(detail.reads).toBe(before + 1);
+    expect(screen.getByTestId("url").textContent).toBe(`/channels/${ROOM_ID}`);
+  });
+
+  it("#500 AC-1: メッセージが0件のチャンネル（最新の一覧で取り続ける）でも切り替わる", async () => {
+    messages.messages.length = 0;
+    open();
+    await screen.findByRole("textbox", { name: "メッセージ" });
+    await archive();
+    await waitFor(() => expect(composer()).toBeNull());
+    expect(screen.getAllByText(NOTICE)).toHaveLength(1);
+  });
+
+  it("#500 AC-1: 詳細が古い（使用中の）応答でも書き込みを再開させず、取り直しを重ねずに続け、アーカイブが届いたら止める", async () => {
+    open();
+    await screen.findByText(BODY);
+    messages.archived = true;
+    await advance(2500);
+    await waitFor(() => expect(composer()).toBeNull());
+    expect(screen.getAllByText(NOTICE)).toHaveLength(1);
+    const first = detail.reads;
+    await advance(4000);
+    expect(detail.reads).toBeGreaterThan(first);
+    expect(composer()).toBeNull();
+    detail.archived = true;
+    await advance(4000);
+    const settled = detail.reads;
+    await advance(6000);
+    expect(detail.reads).toBe(settled);
+  });
+
+  it("#500 AC-1: 一覧の取得の失敗では詳細を取り直さない", async () => {
+    open();
+    await screen.findByText(BODY);
+    const before = detail.reads;
+    server.use(
+      http.get("/api/rooms/:roomId/messages", () =>
+        apiErrorResponse(500, "INTERNAL_ERROR"),
+      ),
+    );
+    await advance(2500);
+    expect(detail.reads).toBe(before);
+    expect(composer()).not.toBeNull();
+  });
+
+  it("#500 AC-1（計画レビュー重大1）: 詳細の応答待ちとその後の失敗の間も読むだけを保ち、新着の既読を送らない", async () => {
+    const view = await openAndType();
+    await waitFor(() => expect(reads).toEqual([PARENT.id]));
+    const gate = holdResponse();
+    detail.hold = gate.promise;
+    messages.messages.push(message(2, { body: "[UNIT_TEST] #500 新着" }));
+    messages.archived = true;
+    await advance(2500);
+    await screen.findByText("[UNIT_TEST] #500 新着");
+    expect(composer()).toBeNull();
+    expect(copyBox()?.value).toBe(DRAFT);
+    expect(reads).toEqual([PARENT.id]);
+    detail.failStatus = 500;
+    gate.resolve();
+    detail.hold = null;
+    await advance(5000);
+    expect(composer()).toBeNull();
+    expect(copyBox()?.value).toBe(DRAFT);
+    expect(sendButton()).toBeNull();
+    expect(reads).toEqual([PARENT.id]);
+    await view.user.keyboard("{Control>}{Enter}{/Control}");
+    expect(messages.posts).toHaveLength(0);
+    // 閲覧の拒否は、残す欄より優先して中身を捨てる
+    detail.failStatus = 404;
+    await advance(3000);
+    await waitFor(() => expect(copyBox()).toBeNull());
+    expect(screen.queryByText(BODY)).toBeNull();
+  });
+
+  it("#500 AC-1（計画レビュー重大1）: 失敗した既読の保留分は、アーカイブを確かめた後は送り直さない", async () => {
+    reads = respondRoomRead(ROOM_ID, { failTimes: 1 });
+    open();
+    await screen.findByText(BODY);
+    await waitFor(() => expect(reads).toHaveLength(1));
+    await archive();
+    await waitFor(() => expect(composer()).toBeNull());
+    const visibility = vi.spyOn(document, "visibilityState", "get");
+    visibility.mockReturnValue("hidden");
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    visibility.mockReturnValue("visible");
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await advance(100);
+    expect(reads).toHaveLength(1);
+  });
+
+  it("#500 AC-1: 部署の無効化だけでは書きかけの欄を出さず、アーカイブが重なればアーカイブの案内と欄を出す", async () => {
+    await openAndType();
+    detail.readOnly = true;
+    server.use(
+      http.post(`/api/rooms/${ROOM_ID}/messages`, () =>
+        apiErrorResponse(409, "CONFLICT", "[UNIT_TEST] 部署が無効"),
+      ),
+    );
+    await act(async () => {
+      screen.getByRole("button", { name: "送信" }).click();
+    });
+    expect(await screen.findByText(DEPARTMENT_NOTICE)).toBeDefined();
+    expect(copyBox()).toBeNull();
+    await archive();
+    await waitFor(() => expect(copyBox()).not.toBeNull());
+    expect(copyBox()?.value).toBe(DRAFT);
+    expect(screen.getAllByText(NOTICE)).toHaveLength(1);
+    expect(screen.queryByText(DEPARTMENT_NOTICE)).toBeNull();
+  });
+});
+
+describe("#500 AC-2: 書きかけは送れない欄に残り、コピーできる", () => {
+  it("#500 AC-2: 読み取り専用の欄に同じ本文が残り、送信ボタンもショートカットの送信もない", async () => {
+    const { user } = await openAndType();
+    await archive();
+    const box = await screen.findByRole<HTMLTextAreaElement>("textbox", {
+      name: COPY_LABEL,
+    });
+    expect(box.value).toBe(DRAFT);
+    expect(box.readOnly).toBe(true);
+    expect(sendButton()).toBeNull();
+    expect(screen.queryByLabelText("ファイルを添付")).toBeNull();
+    box.focus();
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    expect(messages.posts).toHaveLength(0);
+    expect(window.localStorage.getItem(DRAFT_KEY)).not.toBeNull();
+  });
+
+  it("#500 AC-2: 下書きを端末に保存できない環境でも、切り替え後に同じ本文が残る", async () => {
+    vi.spyOn(window, "localStorage", "get").mockImplementation(() => {
+      throw new DOMException("[UNIT_TEST] 使えません", "SecurityError");
+    });
+    await openAndType();
+    await archive();
+    await waitFor(() => expect(copyBox()?.value).toBe(DRAFT));
+  });
+
+  it.each(["", "   "])(
+    "#500 AC-2: 本文が空・空白だけ（%j）なら欄を出さず、案内だけを出す",
+    async (text) => {
+      const view = open();
+      await screen.findByText(BODY);
+      if (text !== "")
+        await view.user.type(
+          await screen.findByRole("textbox", { name: "メッセージ" }),
+          text,
+        );
+      await archive();
+      await waitFor(() => expect(composer()).toBeNull());
+      expect(copyBox()).toBeNull();
+      expect(screen.getAllByText(NOTICE)).toHaveLength(1);
+    },
+  );
+
+  it("#500 AC-2: 参加していない社員には、切り替え後も欄を出さない", async () => {
+    detail.joined = false;
+    window.localStorage.setItem(
+      DRAFT_KEY,
+      JSON.stringify({ body: DRAFT, updatedAt: Date.now() }),
+    );
+    open();
+    await screen.findByText(BODY);
+    await archive();
+    expect(screen.getAllByText(NOTICE)).toHaveLength(1);
+    expect(copyBox()).toBeNull();
+  });
+
+  it("#500 AC-2: アーカイブ中のチャンネルを開き直すと、参加者本人の端末の下書きを欄に出す", async () => {
+    detail.archived = true;
+    messages.archived = true;
+    window.localStorage.setItem(
+      DRAFT_KEY,
+      JSON.stringify({ body: DRAFT, updatedAt: Date.now() }),
+    );
+    open();
+    await screen.findByText(BODY);
+    await waitFor(() => expect(copyBox()?.value).toBe(DRAFT));
+    expect(screen.getAllByText(NOTICE)).toHaveLength(1);
+  });
+
+  it("#500 AC-2: 読めない（一覧が404）ときは、端末の下書きを出さない", async () => {
+    detail.archived = true;
+    window.localStorage.setItem(
+      DRAFT_KEY,
+      JSON.stringify({ body: DRAFT, updatedAt: Date.now() }),
+    );
+    server.use(
+      http.get("/api/rooms/:roomId/messages", () =>
+        apiErrorResponse(404, "NOT_FOUND"),
+      ),
+    );
+    open();
+    await advance(500);
+    expect(copyBox()).toBeNull();
+    expect(screen.queryByDisplayValue(DRAFT)).toBeNull();
+  });
+});
+
+describe("#500 AC-3: アーカイブの後に送った書き込みは拒否され、書きかけは失われず、送り直さない", () => {
+  it("#500 AC-3: 404 の後は本文を残し、取得で確かめたら欄へ移して失敗を知らせ、送り直さない", async () => {
+    let attempts = 0;
+    server.use(
+      http.post(`/api/rooms/${ROOM_ID}/messages`, () => {
+        attempts += 1;
+        return apiErrorResponse(404, "NOT_FOUND", "チャンネルが見つかりません");
+      }),
+    );
+    const { user } = await openAndType();
+    await user.click(screen.getByRole("button", { name: "送信" }));
+    expect(await screen.findByText("チャンネルが見つかりません")).toBeDefined();
+    expect(composer()?.value).toBe(DRAFT);
+    await archive();
+    await waitFor(() => expect(copyBox()?.value).toBe(DRAFT));
+    expect(screen.getByRole("alert").textContent).toContain(SEND_FAILED);
+    await advance(5000);
+    expect(attempts).toBe(1);
+    expect(window.localStorage.getItem(DRAFT_KEY)).not.toBeNull();
+  });
+
+  it.each([
+    [
+      "404",
+      () => apiErrorResponse(404, "NOT_FOUND", "チャンネルが見つかりません"),
+      SEND_FAILED,
+    ],
+    ["通信の失敗", () => HttpResponse.error(), "送信できませんでした"],
+  ])(
+    "#500 AC-3（計画レビュー重大3）: 切り替えの後に届いた%sも欄の上に知らせ、送り直さない",
+    async (_label, respond, expected) => {
+      const gate = holdResponse();
+      let attempts = 0;
+      server.use(
+        http.post(`/api/rooms/${ROOM_ID}/messages`, async () => {
+          attempts += 1;
+          await gate.promise;
+          return respond();
+        }),
+      );
+      const { user } = await openAndType();
+      await user.click(screen.getByRole("button", { name: "送信" }));
+      await archive();
+      await waitFor(() => expect(copyBox()?.value).toBe(DRAFT));
+      gate.resolve();
+      await waitFor(() =>
+        expect(screen.getByRole("alert").textContent).toContain(expected),
+      );
+      expect(copyBox()?.value).toBe(DRAFT);
+      await advance(5000);
+      expect(attempts).toBe(1);
+    },
+  );
+
+  it("#500 AC-3（計画レビュー重大3）: 添付だけの送信が切り替えの後に失敗しても知らせる", async () => {
+    const gate = holdResponse();
+    server.use(
+      http.post(`/api/rooms/${ROOM_ID}/attachments`, async () => {
+        await gate.promise;
+        return apiErrorResponse(404, "NOT_FOUND", "チャンネルが見つかりません");
+      }),
+    );
+    const { user } = open();
+    await screen.findByText(BODY);
+    await user.upload(
+      await screen.findByLabelText("ファイルを添付"),
+      new File(["[UNIT_TEST] 添付"], "test500.txt", { type: "text/plain" }),
+    );
+    await user.click(screen.getByRole("button", { name: "送信" }));
+    await archive();
+    await waitFor(() => expect(composer()).toBeNull());
+    gate.resolve();
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toContain(
+        "アーカイブされたため",
+      ),
+    );
+    expect(messages.posts).toHaveLength(0);
+  });
+
+  it("#500 AC-3（計画レビュー軽微1）: 送信の途中の切り替えで本文をコピーでき、201 が届いたら欄と下書きが消える", async () => {
+    const gate = holdResponse();
+    server.use(
+      http.post(`/api/rooms/${ROOM_ID}/messages`, async ({ request }) => {
+        const { body } = (await request.json()) as { body: string };
+        await gate.promise;
+        const created = message(2, { body });
+        messages.messages.push(created);
+        return HttpResponse.json(
+          { id: created.id, roomId: ROOM_ID, createdAt: created.createdAt },
+          { status: 201 },
+        );
+      }),
+    );
+    const { user } = await openAndType("[UNIT_TEST] #500 成功する本文");
+    await user.click(screen.getByRole("button", { name: "送信" }));
+    await archive();
+    await waitFor(() =>
+      expect(copyBox()?.value).toBe("[UNIT_TEST] #500 成功する本文"),
+    );
+    gate.resolve();
+    await waitFor(() => expect(copyBox()).toBeNull());
+    expect(window.localStorage.getItem(DRAFT_KEY)).toBeNull();
+    await advance(2500);
+    expect(screen.getByText("[UNIT_TEST] #500 成功する本文")).toBeDefined();
+  });
+});
