@@ -1,9 +1,16 @@
 // #499（C-240 の 2・5）：S-38 で、閲覧や復元の資格を失った後に、旧い名前・理由・確認を出さないことを確かめる。
 // データは架空。API は MSW（test/channel-admin-handlers.ts）。
-import { act, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { HttpResponse } from "msw";
 import { Link, Route, Routes } from "react-router";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { ChannelRestoreDialog } from "../features/channels/components/ChannelRestoreDialog";
 import { SHELL_USER } from "../test/app-shell-harness";
 import { TEST_PASSWORD } from "../test/auth-handlers";
 import {
@@ -174,6 +181,10 @@ it.each([
     refreshed: [{ ...PUBLIC, canRestore: false }],
   },
   { lost: "管理だけができる行ごと消える", refreshed: [] },
+  {
+    lost: "別の行は復元できるまま、対象の行だけ復元の資格を失う",
+    refreshed: [PRIVATE, { ...PUBLIC, canRestore: false }],
+  },
 ])(
   "#499 2-6 AC-6（C-240）: $lost と、開いた復元の確認を閉じて再認証を中止し、名前を含めずに知らせる",
   async ({ refreshed }) => {
@@ -269,3 +280,118 @@ it.each([
     }
   },
 );
+
+it("#499 2-6 AC-6（C-240）: 送った後に行が消えても、応答が出るまで確認を閉じず、Escape でも閉じない", async () => {
+  respondChannelAdminSession();
+  const held = deferred();
+  let lostAccess = false;
+  const sent = respondManageWrites({
+    restore: async () => {
+      await held.promise;
+      return HttpResponse.json({
+        id: PUBLIC.id,
+        version: 5,
+        restoredAt: "2026-11-17T00:00:00.000Z",
+      });
+    },
+  });
+  respondArchivedItems(() => ({
+    items: lostAccess ? [] : [PUBLIC],
+    nextCursor: null,
+  }));
+  const { client, user, unmount } = renderArchive();
+  try {
+    await user.click(await screen.findByRole("button", { name: "復元" }));
+    const dialog = screen.getByRole("dialog", {
+      name: restoreTitle(PUBLIC.name),
+    });
+    await user.click(within(dialog).getByRole("button", { name: "復元" }));
+    const reauth = await screen.findByRole("dialog", { name: "再認証" });
+    expect(reauth.textContent).toContain("チャンネルの復元");
+    await user.type(within(reauth).getByLabelText("パスワード"), TEST_PASSWORD);
+    await user.click(within(reauth).getByRole("button", { name: "再認証" }));
+    await waitFor(() => expect(sent.restores).toHaveLength(1));
+
+    lostAccess = true;
+    await act(async () => {
+      await client.refetchQueries({ queryKey: LIST_KEY, exact: true });
+    });
+    await screen.findByText("アーカイブしたチャンネルはありません");
+    const cancel = new Event("cancel", { cancelable: true });
+    fireEvent(dialog, cancel);
+    expect(cancel.defaultPrevented).toBe(true);
+    expect(
+      screen.getByRole("dialog", { name: restoreTitle(PUBLIC.name) }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    held.release();
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: restoreTitle(PUBLIC.name) }),
+      ).toBeNull(),
+    );
+    expect(
+      screen.queryByText("このチャンネルは復元できなくなりました"),
+    ).toBeNull();
+  } finally {
+    held.release();
+    unmount();
+    client.clear();
+  }
+});
+
+it("#499 2-6 AC-6: 送る前は Escape で確認を閉じ、何も送らない", async () => {
+  respondChannelAdminSession();
+  const sent = respondManageWrites();
+  respondArchivedItems(() => ({ items: [PUBLIC], nextCursor: null }));
+  const { client, user, unmount } = renderArchive();
+  try {
+    await user.click(await screen.findByRole("button", { name: "復元" }));
+    const dialog = screen.getByRole("dialog", {
+      name: restoreTitle(PUBLIC.name),
+    });
+    const cancel = new Event("cancel", { cancelable: true });
+    fireEvent(dialog, cancel);
+    expect(cancel.defaultPrevented).toBe(true);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(sent.restores).toEqual([]);
+  } finally {
+    unmount();
+    client.clear();
+  }
+});
+
+it("#499 2-6 AC-6: 資格の確認を渡さない呼び出し（S-39）は閉じる指示を受けず、403 は確認の中に文を出す", async () => {
+  respondChannelAdminSession();
+  respondManageWrites({
+    restore: () =>
+      HttpResponse.json(
+        { code: "FORBIDDEN", message: "[E2E_TEST] 復元できません" },
+        { status: 403 },
+      ),
+  });
+  respondArchivedItems(() => ({ items: [PUBLIC], nextCursor: null }));
+  const onIneligible = vi.fn();
+  const { client, user, unmount } = renderInApp(
+    <ChannelRestoreDialog
+      channelId={PUBLIC.id}
+      channelName={PUBLIC.name}
+      version={PUBLIC.version}
+      onClose={() => {}}
+      onIneligible={onIneligible}
+    />,
+    { path: "/archive", client: newClient(false) },
+  );
+  try {
+    await user.click(screen.getByRole("button", { name: "復元" }));
+    const reauth = await screen.findByRole("dialog", { name: "再認証" });
+    await user.type(within(reauth).getByLabelText("パスワード"), TEST_PASSWORD);
+    await user.click(within(reauth).getByRole("button", { name: "再認証" }));
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(onIneligible).not.toHaveBeenCalled();
+  } finally {
+    unmount();
+    client.clear();
+  }
+});
