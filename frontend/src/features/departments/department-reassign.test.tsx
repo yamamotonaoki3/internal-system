@@ -54,7 +54,13 @@ afterEach(() => {
 
 function setup(
   mode:
-    "success" | "conflict" | "forbidden" | "mismatch" | "too_many" | "paged",
+    | "success"
+    | "conflict"
+    | "forbidden"
+    | "mismatch"
+    | "too_many"
+    | "paged"
+    | "write_forbidden",
 ) {
   const writes: unknown[] = [];
   let items = [first, second];
@@ -119,6 +125,11 @@ function setup(
     }),
     http.post(`${base}/reassign`, async ({ request }) => {
       writes.push(await request.json());
+      if (mode === "write_forbidden")
+        return HttpResponse.json(
+          { code: "FORBIDDEN", message: "部署を管理できなくなりました" },
+          { status: 403 },
+        );
       if (mode === "mismatch")
         return HttpResponse.json(
           {
@@ -167,7 +178,7 @@ function setup(
     {
       at: "/departments",
       reauthenticatedAt:
-        mode === "conflict" || mode === "mismatch"
+        mode === "conflict" || mode === "mismatch" || mode === "write_forbidden"
           ? new Date().toISOString()
           : null,
     },
@@ -492,5 +503,90 @@ describe("#154 AC-1 S-24 担当部署の付け替え", () => {
     expect(
       dialog.getByRole("button", { name: "2件を付け替える" }),
     ).toHaveProperty("disabled", true);
+  });
+
+  /** 資格を失った後に、件名・管理データ・書き込みの記録が残らないことを確かめる */
+  async function expectAccessDataDiscarded(view: ReturnType<typeof setup>) {
+    expect(await screen.findByRole("heading", { name: "ホーム" })).toBeTruthy();
+    expect(
+      screen.getByText(
+        "部署を管理する権限がなくなったため、ホームに移りました。",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByText(first.title, { exact: true })).toBeNull();
+    expect(screen.queryByText(second.title, { exact: true })).toBeNull();
+    expect(screen.queryByLabelText("一括の付け替え先")).toBeNull();
+    const queries = view.client.getQueryCache();
+    expect(
+      queries.findAll({
+        queryKey: ["departments", "management", TEST_USER.id],
+      }),
+    ).toHaveLength(0);
+    expect(
+      JSON.stringify(queries.getAll().map((query) => query.state.data)),
+    ).not.toContain("154c");
+    await waitFor(() =>
+      expect(view.client.getMutationCache().getAll()).toEqual([]),
+    );
+  }
+
+  it("付け替えの送信が403になったら、理由を示してホームに移り、件名・選択・キャッシュを捨てて再送しない", async () => {
+    const view = setup("write_forbidden");
+    const dialog = await view.open();
+    await view.user.selectOptions(
+      dialog.getByLabelText("一括の付け替え先"),
+      HQ.id,
+    );
+    await view.user.selectOptions(
+      dialog.getByLabelText(`${first.title}の付け替え先`),
+      DEV.id,
+    );
+    await view.user.click(
+      dialog.getByRole("button", { name: "2件を付け替える" }),
+    );
+
+    await expectAccessDataDiscarded(view);
+    expect(view.writes).toHaveLength(1);
+  });
+
+  it("送信中に管理の資格を失ったら、遅れた成功を画面とキャッシュに反映しない", async () => {
+    const view = setup("write_forbidden");
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let sent = 0;
+    server.use(
+      http.post(`${base}/reassign`, async () => {
+        sent += 1;
+        await gate;
+        return HttpResponse.json({
+          departmentId: SALES.id,
+          version: 8,
+          updatedAt: new Date().toISOString(),
+          caseCount: 1,
+          requestCount: 1,
+          caseJoinCount: 0,
+          notifiedRequestCount: 1,
+        });
+      }),
+    );
+    const dialog = await view.open();
+    await view.user.selectOptions(
+      dialog.getByLabelText("一括の付け替え先"),
+      HQ.id,
+    );
+    await view.user.click(
+      dialog.getByRole("button", { name: "2件を付け替える" }),
+    );
+    await waitFor(() => expect(sent).toBe(1));
+    await act(view.revoke);
+    await screen.findByRole("heading", { name: "ホーム" });
+    await act(async () => release());
+
+    await expectAccessDataDiscarded(view);
+    expect(screen.queryByText(/担当部署を付け替えました/)).toBeNull();
+    expect(sent).toBe(1);
   });
 });
