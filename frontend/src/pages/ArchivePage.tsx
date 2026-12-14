@@ -29,15 +29,21 @@ export function ArchivePage() {
     tone: "info" | "warning";
   } | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
-  const { channels, isConfirmedSinceMount, reloadFromFirstPage } =
-    useArchivedChannels();
-  const currentItems = channels.data?.pages.flatMap((page) => page.items);
+  const {
+    channels,
+    isConfirmedSinceMount,
+    hasListFailed,
+    reloadFromFirstPage,
+  } = useArchivedChannels();
+  // 取得に失敗した一覧の旧い行は、確認の描画・再認証・送信の可否にも使わない（C-240）。
+  const currentItems = channels.isError
+    ? undefined
+    : channels.data?.pages.flatMap((page) => page.items);
   const listError = channels.error;
   const listAccessDenied =
     isApiError(listError) && [401, 403, 404].includes(listError.status);
   const restoreEligible =
     target !== null &&
-    !listAccessDenied &&
     (currentItems?.some(
       ({ id, canRestore }) => id === target.id && canRestore,
     ) ??
@@ -45,10 +51,9 @@ export function ArchivePage() {
   // 再取得で資格が消えた確認は閉じ、資格が戻っても入力を復元しない。
   if (
     purgeTarget !== null &&
-    (listAccessDenied ||
-      !currentItems?.some(
-        ({ id, canPurge }) => id === purgeTarget.channel.id && canPurge,
-      ))
+    !currentItems?.some(
+      ({ id, canPurge }) => id === purgeTarget.channel.id && canPurge,
+    )
   )
     setPurgeTarget(null);
 
@@ -61,10 +66,17 @@ export function ArchivePage() {
   /** 開いた復元の確認の対象が、最新の一覧で復元できなくなった（名前は出さない） */
   function handleRestoreLost() {
     setTarget(null);
+    // 一時的な取得の失敗は、一覧の場所のエラーで知らせる（復元できないとは限らない）
+    if (channels.isError && !listAccessDenied) return;
     setNotice({
       tone: "warning",
       text: "このチャンネルは復元できなくなりました",
     });
+  }
+
+  function handleRestoreFailure() {
+    setTarget(null);
+    setNotice({ tone: "warning", text: "チャンネルを復元できませんでした" });
   }
 
   function handleRestoreDenial() {
@@ -151,13 +163,18 @@ export function ArchivePage() {
           channelName={target.name}
           version={target.version}
           eligible={restoreEligible}
+          listFailed={channels.isError}
           onClose={closeDialog}
           onIneligible={handleRestoreLost}
           onForbidden={handleRestoreDenial}
-          onRestored={() => {
+          onFailed={handleRestoreFailure}
+          onRestored={(nameHidden) => {
             setNotice({
               tone: "info",
-              text: `チャンネル「${target.name}」を復元しました`,
+              text:
+                nameHidden || hasListFailed()
+                  ? "チャンネルを復元しました"
+                  : `チャンネル「${target.name}」を復元しました`,
             });
             setTarget(null);
           }}

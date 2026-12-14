@@ -7,7 +7,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { HttpResponse } from "msw";
+import { HttpResponse, http } from "msw";
 import { Link, Route, Routes } from "react-router";
 import { expect, it, vi } from "vitest";
 import { ChannelRestoreDialog } from "../features/channels/components/ChannelRestoreDialog";
@@ -20,6 +20,7 @@ import {
   respondChannelAdminSession,
   respondManageWrites,
 } from "../test/channel-admin-handlers";
+import { server } from "../test/server";
 import { newClient, renderInApp } from "../test/thread-harness";
 import { ArchivePage } from "./ArchivePage";
 
@@ -321,16 +322,13 @@ it("#499 2-6 AC-6（C-240）: 送った後に行が消えても、応答が出�
     fireEvent(dialog, cancel);
     expect(cancel.defaultPrevented).toBe(true);
     expect(
-      screen.getByRole("dialog", { name: restoreTitle(PUBLIC.name) }),
+      screen.getByRole("dialog", { name: "チャンネルの復元" }),
     ).toBeTruthy();
+    expect(document.body.innerHTML).not.toContain(PUBLIC.name);
     expect(screen.queryByRole("alert")).toBeNull();
 
     held.release();
-    await waitFor(() =>
-      expect(
-        screen.queryByRole("dialog", { name: restoreTitle(PUBLIC.name) }),
-      ).toBeNull(),
-    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(
       screen.queryByText("このチャンネルは復元できなくなりました"),
     ).toBeNull();
@@ -390,6 +388,231 @@ it("#499 2-6 AC-6: 資格の確認を渡さない呼び出し（S-39）は閉じ
     await user.click(within(reauth).getByRole("button", { name: "再認証" }));
     expect(await screen.findByRole("alert")).toBeTruthy();
     expect(onIneligible).not.toHaveBeenCalled();
+  } finally {
+    unmount();
+    client.clear();
+  }
+});
+
+it.each(["復元", "削除"])(
+  "#499 2-6 AC-6（C-240）: %sの再認証を待つ間に一覧の取得が失敗したら、名前と入力を消して何も送らず、先頭の取り直しが成功するまで行を出さない",
+  async (operation) => {
+    respondChannelAdminSession();
+    const sent = respondManageWrites();
+    let purges = 0;
+    server.use(
+      http.post("/api/admin/channels/:channelId/purge", () => {
+        purges += 1;
+        return HttpResponse.json({ id: PRIVATE.id, state: "deleting" });
+      }),
+    );
+    const row = { ...PRIVATE, canPurge: true };
+    let failing = false;
+    const retried = deferred();
+    let held = false;
+    respondArchivedItems(async () => {
+      if (failing) return internalError();
+      if (held) await retried.promise;
+      return { items: [row], nextCursor: null };
+    });
+    const { client, user, unmount } = renderArchive();
+    try {
+      await user.click(
+        await screen.findByRole("button", {
+          name:
+            operation === "復元" ? "復元" : `チャンネル「${row.name}」を削除`,
+        }),
+      );
+      const dialog = screen.getByRole("dialog");
+      if (operation === "削除")
+        await user.type(
+          within(dialog).getByRole("textbox", { name: "理由" }),
+          "[E2E_TEST] 確認用の理由",
+        );
+      await user.click(within(dialog).getByRole("button", { name: operation }));
+      await screen.findByRole("dialog", { name: "再認証" });
+
+      failing = true;
+      await act(async () => {
+        await client.refetchQueries({ queryKey: LIST_KEY, exact: true });
+      });
+      await waitFor(() => expect(screen.queryAllByRole("dialog")).toEqual([]));
+      expect(document.body.innerHTML).not.toContain(row.name);
+      expect(screen.queryByRole("textbox")).toBeNull();
+      expect(
+        screen.queryByText("このチャンネルは復元できなくなりました"),
+      ).toBeNull();
+      expect(sent.reauths).toBe(0);
+      expect(sent.restores).toEqual([]);
+      expect(purges).toBe(0);
+
+      failing = false;
+      held = true;
+      await user.click(screen.getByRole("button", { name: "再読み込み" }));
+      expect(await screen.findByText("読み込み中です")).toBeTruthy();
+      expect(document.body.innerHTML).not.toContain(row.name);
+      retried.release();
+      expect(await screen.findByText(row.name)).toBeTruthy();
+      expect(screen.queryByRole("dialog")).toBeNull();
+    } finally {
+      retried.release();
+      unmount();
+      client.clear();
+    }
+  },
+);
+
+const forbiddenList = () =>
+  HttpResponse.json(
+    { code: "FORBIDDEN", message: "一覧を見る権限がありません" },
+    { status: 403 },
+  );
+
+async function confirmRestore(user: ReturnType<typeof renderInApp>["user"]) {
+  await user.click(await screen.findByRole("button", { name: "復元" }));
+  await user.click(
+    within(screen.getByRole("dialog")).getByRole("button", { name: "復元" }),
+  );
+  const reauth = await screen.findByRole("dialog", { name: "再認証" });
+  await user.type(within(reauth).getByLabelText("パスワード"), TEST_PASSWORD);
+  await user.click(within(reauth).getByRole("button", { name: "再認証" }));
+}
+
+const restoreSucceeded = () =>
+  HttpResponse.json({
+    id: PRIVATE.id,
+    version: 5,
+    restoredAt: "2026-11-17T00:00:00.000Z",
+  });
+const restoreFailed = () =>
+  HttpResponse.json(
+    { code: "CONFLICT", message: `${PRIVATE.name} は変更されています` },
+    { status: 409 },
+  );
+
+it.each([
+  {
+    loss: "一覧が403になる",
+    lost: forbiddenList,
+    response: restoreSucceeded,
+    result: "チャンネルを復元しました",
+  },
+  {
+    loss: "一覧が403になる",
+    lost: forbiddenList,
+    response: restoreFailed,
+    result: "チャンネルを復元できませんでした",
+  },
+  {
+    loss: "最新の一覧から行が消える",
+    lost: () => ({ items: [], nextCursor: null }),
+    response: restoreSucceeded,
+    result: "チャンネルを復元しました",
+  },
+  {
+    loss: "最新の一覧から行が消える",
+    lost: () => ({ items: [], nextCursor: null }),
+    response: restoreFailed,
+    result: "チャンネルを復元できませんでした",
+  },
+])(
+  "#499 2-6 AC-6（C-240）: 復元の送信中に$lossと、応答の前から名前を消し、「$result」を名前なしで知らせる",
+  async ({ lost, response, result }) => {
+    respondChannelAdminSession();
+    const held = deferred();
+    const sent = respondManageWrites({
+      restore: async () => {
+        await held.promise;
+        return response();
+      },
+    });
+    let lostAccess = false;
+    respondArchivedItems(() =>
+      lostAccess ? lost() : { items: [PRIVATE], nextCursor: null },
+    );
+    const { client, user, unmount } = renderArchive();
+    try {
+      await confirmRestore(user);
+      await waitFor(() => expect(sent.restores).toHaveLength(1));
+      lostAccess = true;
+      await act(async () => {
+        await client.refetchQueries({ queryKey: LIST_KEY, exact: true });
+      });
+      await screen.findByRole("dialog", { name: "チャンネルの復元" });
+      expect(document.body.innerHTML).not.toContain(PRIVATE.name);
+
+      held.release();
+      expect(await screen.findByText(result)).toBeTruthy();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(document.body.innerHTML).not.toContain(PRIVATE.name);
+    } finally {
+      held.release();
+      unmount();
+      client.clear();
+    }
+  },
+);
+
+it("#499 2-6 AC-6（C-240）: 送信中に一度消えた行が戻っても、確認と結果に旧い名前を戻さない", async () => {
+  respondChannelAdminSession();
+  const held = deferred();
+  const sent = respondManageWrites({
+    restore: async () => {
+      await held.promise;
+      return restoreSucceeded();
+    },
+  });
+  let lostAccess = false;
+  respondArchivedItems(() => ({
+    items: lostAccess ? [] : [PRIVATE],
+    nextCursor: null,
+  }));
+  const { client, user, unmount } = renderArchive();
+  const refetch = () =>
+    act(async () => {
+      await client.refetchQueries({ queryKey: LIST_KEY, exact: true });
+    });
+  try {
+    await confirmRestore(user);
+    await waitFor(() => expect(sent.restores).toHaveLength(1));
+    lostAccess = true;
+    await refetch();
+    await screen.findByRole("dialog", { name: "チャンネルの復元" });
+    lostAccess = false;
+    await refetch();
+    await screen.findByText(PRIVATE.name);
+    const dialog = screen.getByRole("dialog", { name: "チャンネルの復元" });
+    expect(dialog.outerHTML).not.toContain(PRIVATE.name);
+
+    held.release();
+    const notice = await screen.findByText("チャンネルを復元しました");
+    expect(notice.textContent).not.toContain(PRIVATE.name);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  } finally {
+    held.release();
+    unmount();
+    client.clear();
+  }
+});
+
+it("#499 2-6 AC-6（C-240）: 復元の応答の後の一覧の取り直しが403なら、結果に名前を含めない", async () => {
+  respondChannelAdminSession();
+  let restored = false;
+  respondManageWrites({
+    restore: () => {
+      restored = true;
+      return restoreSucceeded();
+    },
+  });
+  respondArchivedItems(() =>
+    restored ? forbiddenList() : { items: [PRIVATE], nextCursor: null },
+  );
+  const { client, user, unmount } = renderArchive();
+  try {
+    await confirmRestore(user);
+    expect(await screen.findByText("チャンネルを復元しました")).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.body.innerHTML).not.toContain(PRIVATE.name);
   } finally {
     unmount();
     client.clear();

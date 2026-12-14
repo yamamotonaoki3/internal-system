@@ -14,7 +14,9 @@ export function useArchivedChannels() {
   const channels = useInfiniteQuery({
     queryKey,
     enabled: userId !== undefined,
-    queryFn: ({ pageParam }) => fetchArchivedChannels(pageParam),
+    // 取り直しで捨てた取得の通信も中止する（遅れた 401 などを共通の処理が受けないように）。
+    queryFn: ({ pageParam, signal }) =>
+      fetchArchivedChannels(pageParam, signal),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last) => last.nextCursor ?? undefined,
     refetchOnMount: "always",
@@ -26,6 +28,8 @@ export function useArchivedChannels() {
     // この画面を開いた後の取得で得た行か。リセットの後の行は取り直したものだけだが、
     // TanStack Query の取得の回数もリセットされ isFetchedAfterMount が真にならないことがある。
     isConfirmedSinceMount: channels.isFetchedAfterMount || reloaded,
+    // 描画を待たずに、キャッシュの今の状態を読む（操作の成功の処理は、再描画より先に動くことがある）。
+    hasListFailed: () => client.getQueryState(queryKey)?.status === "error",
     // この利用者の旧ページと取得を破棄してから、先頭を取り直す。
     reloadFromFirstPage: () => {
       const reset = client.resetQueries({ queryKey, exact: true });

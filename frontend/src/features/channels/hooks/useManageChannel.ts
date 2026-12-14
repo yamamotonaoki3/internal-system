@@ -123,6 +123,8 @@ export function useArchiveChannel(channelId: string, onArchived?: () => void) {
 type RestoreControl = {
   reauthSignal: () => AbortSignal | undefined;
   onSend: () => void;
+  /** サーバーが受け付けた（この後に一覧を取り直す） */
+  onAccepted: () => void;
 };
 
 export function useRestoreChannel(channelId: string, control?: RestoreControl) {
@@ -133,9 +135,11 @@ export function useRestoreChannel(channelId: string, control?: RestoreControl) {
       afterReauth(
         (title, send) => withReauth(title, send, control?.reauthSignal()),
         "チャンネルの復元",
-        () => {
+        async () => {
           control?.onSend();
-          return restoreChannel(channelId, { version });
+          const restored = await restoreChannel(channelId, { version });
+          control?.onAccepted();
+          return restored;
         },
       ),
     onSuccess: () =>

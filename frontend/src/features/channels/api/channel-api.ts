@@ -293,9 +293,11 @@ export async function fetchAdminChannel(
 /** S-38 のアーカイブしたチャンネル（EP-2-40） */
 export async function fetchArchivedChannels(
   cursor?: string,
+  signal?: AbortSignal,
 ): Promise<ArchivedChannelPage> {
   const response = await apiClient.get("/admin/deleted-items", {
     params: { type: "channel", cursor },
+    signal,
   });
   return archivedChannelPageSchema.parse(response.data);
 }
