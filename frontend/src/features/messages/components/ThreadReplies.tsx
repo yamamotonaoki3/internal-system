@@ -169,7 +169,10 @@ function useThreadRead(
   onLatestReplyIdChange: ThreadRepliesProps["onLatestReplyIdChange"],
   onArchived: () => void,
 ) {
-  const thread = useThreadReplies(parentMessageId, onArchived);
+  const thread = useThreadReplies(parentMessageId, (parentRoomId) => {
+    // 今開いている部屋のスレッドでなければ、その部屋の印で読むだけにしない（部屋の指定がない画面は、このスレッドに当てる）
+    if (roomId === undefined || parentRoomId === roomId) onArchived();
+  });
   const data = thread.data;
   const notFound = isNotFound(thread.error, data, roomId);
   const error = useDisplayReadError(

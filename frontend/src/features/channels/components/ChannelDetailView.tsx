@@ -3,12 +3,19 @@
 // 案件専用チャンネル（#148）は、案件の画面（S-17）へ置き換えて移る（?thread= は引き継ぐ）。通知・スレッドの一覧・未読のリンクなど、
 // /channels/<部屋> を作るどの入口からでも案件の画面で開くため。案件の ID は応答の値で受け取り、features/cases を参照しない。
 import { useIsMutating, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { flushSync } from "react-dom";
 import { Link, Navigate, useLocation, useNavigate } from "react-router";
 import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
 import { isTransientReadFailure } from "../../../lib/read-failure";
+import { WriteStopContext } from "../../../lib/write-stop";
 import { isConflictError } from "../../../services/api-client";
 import { useSession, useSignedInUserId } from "../../auth";
 import { StartDmButton } from "../../dms";
@@ -197,9 +204,20 @@ function ChannelRoomQueries({
   const [archiveSeen, setArchiveSeen] = useState(false);
   // 詳細が先に伝えた場合も同じ記録に入れる（前に開いたときの詳細は数えない）
   if (confirmed && data.archived && !archiveSeen) setArchiveSeen(true);
+  // 切り替えの時点で待っている書き込み（再認証・通信の復帰など）は、この合図を確かめて送らない
+  const [writeStop] = useState(() => new AbortController());
+  useLayoutEffect(() => {
+    if (archiveSeen) writeStop.abort();
+  }, [archiveSeen, writeStop]);
+  // 取り足しは開始時の関数を持ち続けるため、詳細を取り直すかは、通知を受けた時点の状態で決める
+  const detailArchived = useRef(false);
+  useLayoutEffect(() => {
+    detailArchived.current = confirmed && data.archived;
+  }, [confirmed, data.archived]);
   function confirmArchived() {
+    writeStop.abort();
     setArchiveSeen(true);
-    if (data.archived) return;
+    if (detailArchived.current) return;
     void queryClient.invalidateQueries(
       { queryKey: channelKeys.detail(data.id), exact: true },
       { cancelRefetch: false },
@@ -218,14 +236,16 @@ function ChannelRoomQueries({
       }
     : data;
   return (
-    <ChannelDetailContent
-      data={channel}
-      confirmed={confirmed}
-      roomRead={roomRead}
-      onArchived={onArchived}
-      channelNotice={notice}
-      onRoomArchived={archiveSeen ? undefined : confirmArchived}
-    />
+    <WriteStopContext value={writeStop.signal}>
+      <ChannelDetailContent
+        data={channel}
+        confirmed={confirmed}
+        roomRead={roomRead}
+        onArchived={onArchived}
+        channelNotice={notice}
+        onRoomArchived={archiveSeen ? undefined : confirmArchived}
+      />
+    </WriteStopContext>
   );
 }
 
@@ -435,7 +455,7 @@ function ChannelMembers({
           招待
         </Button>
       )}
-      {inviting && (
+      {inviting && !channel.archived && (
         <ChannelInviteDialog
           channelId={channel.id}
           channelName={channel.name}

@@ -9,6 +9,10 @@ import type { Mention } from "../../../../../shared/message-rules";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { setQueryDataUnlessBlocked } from "../../../lib/query-write-guard";
 import {
+  throwIfWriteStopped,
+  useWriteStopSignal,
+} from "../../../lib/write-stop";
+import {
   postMessage,
   postReply,
   uploadAttachment,
@@ -44,10 +48,13 @@ async function uploadAll(
   files: readonly File[],
   publicationVisibilities: readonly PublicationVisibility[] | undefined,
   signal: AbortSignal | undefined,
+  writeStop: AbortSignal | undefined,
 ): Promise<string[]> {
   const ids: string[] = [];
   for (const [index, file] of files.entries()) {
     try {
+      // 入力欄が外れた後は signal が中止されないため、次の添付を送る前にも確かめる
+      throwIfWriteStopped(writeStop);
       const uploaded = await uploadAttachment(target, file, {
         signal,
         publicationVisibility: publicationVisibilities?.[index],
@@ -64,6 +71,7 @@ async function uploadAll(
 
 export function usePostMessage(roomId: string, parentMessageId?: string) {
   const queryClient = useQueryClient();
+  const writeStop = useWriteStopSignal();
   return useMutation({
     mutationFn: async (input: string | PostMessageInput): Promise<void> => {
       const content: PostMessageInput =
@@ -77,9 +85,11 @@ export function usePostMessage(roomId: string, parentMessageId?: string) {
         content.files ?? [],
         content.publicationVisibilities,
         content.signal,
+        writeStop,
       );
       // 添付がなくても、待たされている間に打ち切られた投稿は送らない
       content.signal?.throwIfAborted();
+      throwIfWriteStopped(writeStop);
       content.onUploaded?.();
       if (parentMessageId === undefined)
         await postMessage(

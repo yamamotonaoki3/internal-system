@@ -6,6 +6,7 @@ import type { Mention } from "../../../../../shared/message-rules";
 import { Controller, useForm, useWatch } from "react-hook-form";
 import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
+import { WriteStoppedError } from "../../../lib/write-stop";
 import { useLeaveGuard } from "../../leave-guard";
 import { describeError, isApiError } from "../describe-error";
 import { MentionTextArea } from "./MentionTextArea";
@@ -81,6 +82,8 @@ export function MessageEditForm({
     try {
       await edit.mutateAsync({ messageId, body: values.body, mentions });
     } catch (e) {
+      // 読むだけに切り替わって送らなかった。欄は切り替えで外れる
+      if (e instanceof WriteStoppedError) return;
       if (!isApiError(e)) throw e;
       // サーバーが返した fields に body があれば入力欄のエラーに、それ以外は上に出す
       if (e.status === 422 && (e.fields ?? []).includes("body"))

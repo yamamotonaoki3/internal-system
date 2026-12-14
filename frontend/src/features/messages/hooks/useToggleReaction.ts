@@ -12,6 +12,7 @@ import {
   useMutation,
   useQueryClient,
 } from "@tanstack/react-query";
+import { useWriteStopSignal } from "../../../lib/write-stop";
 import { addReaction, removeReaction, type Reaction } from "../api/message-api";
 import {
   captureSession,
@@ -40,6 +41,7 @@ export function useToggleReaction(target: {
   parentMessageId: string | null;
 }) {
   const queryClient = useQueryClient();
+  const writeStop = useWriteStopSignal();
   return useMutation({
     // 外側はオフラインでも待たずに mutationFn に入り、セッションの記録（操作を始めたとき）を済ませる。
     // オフラインの待機は、記録の後の内側（既定の networkMode）に集める。復帰の時点で、内側が同じセッションかを確かめて送る
@@ -60,6 +62,8 @@ export function useToggleReaction(target: {
           // 順番待ちの間に利用者が替わったら、前の利用者の操作を次の利用者の Cookie で送らない。
           // 正しい動作なので、エラーにもキャッシュの書き換えにもしない
           if (!isSameSession(queryClient, snapshot)) return null;
+          // 待っている間に読むだけに切り替わった場合も同じ
+          if (writeStop?.aborted === true) return null;
           const result = reactedByMe
             ? await removeReaction(messageId, kind, value)
             : await addReaction(messageId, { kind, value });

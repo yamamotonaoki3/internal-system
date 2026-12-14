@@ -5,6 +5,7 @@
 // 状態は描画に使わないため ref に置く（送る判定のためだけ）。失敗の表示だけは mutation の状態から導く。
 import { useMutation } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef } from "react";
+import { useWriteStopSignal } from "../../../lib/write-stop";
 
 type TargetState = {
   target: string;
@@ -44,9 +45,16 @@ export function useReadPositionSender({
 }: ReadPositionSenderOptions) {
   const state = useRef<TargetState>(emptyState(current));
 
+  const writeStop = useWriteStopSignal();
   const mutation = useMutation({
-    mutationFn: ({ target, messageId }: Request) => send(target, messageId),
-    onSuccess: async (_data, { target, messageId }) => {
+    mutationFn: async ({ target, messageId }: Request) => {
+      // 通信の復帰を待つ間に読むだけに切り替わったら、送らない（エラーにもしない）
+      if (writeStop?.aborted === true) return false;
+      await send(target, messageId);
+      return true;
+    },
+    onSuccess: async (sent, { target, messageId }) => {
+      if (!sent) return;
       if (
         state.current.target === target &&
         messageId > state.current.succeeded

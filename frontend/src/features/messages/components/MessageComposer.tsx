@@ -16,6 +16,7 @@ import type { Mention } from "../../../../../shared/message-rules";
 import { Controller, useForm, useWatch } from "react-hook-form";
 import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
+import { WriteStoppedError } from "../../../lib/write-stop";
 import {
   isBlankDraft,
   roomDraftScope,
@@ -134,7 +135,11 @@ export function MessageComposer({
       });
     } catch (e) {
       // 発行済みの投稿の失敗（API の応答）は、そのまま下で知らせる
-      if (!isApiError(e) && controller.signal.reason === STOPPED_BY_LOCK) {
+      // WriteStoppedError は、入力欄が外れた後などに送る直前で止めた場合
+      if (
+        e instanceof WriteStoppedError ||
+        (!isApiError(e) && controller.signal.reason === STOPPED_BY_LOCK)
+      ) {
         // 読み取り専用の欄は、404 をアーカイブによる拒否として知らせる
         setError("root.server", {
           type: "404",

@@ -15,6 +15,7 @@ import {
   renderLeaveGuard,
 } from "../../../test/leave-guard-harness";
 import {
+  recordReplyPosts,
   respondAttachments,
   sizedFile,
 } from "../../../test/attachment-handlers";
@@ -24,6 +25,26 @@ import { MessageComposer } from "./MessageComposer";
 
 const USER_ID = "01JTESTUSER000000000000500";
 const LABEL = "書きかけの文";
+
+/** 返信の POST に応答を付け、要求の数を記録する */
+function recordReplies(
+  uploads: Parameters<typeof recordReplyPosts>[0],
+  parentMessageId: string,
+) {
+  server.use(
+    http.post("/api/messages/:messageId/replies", () =>
+      HttpResponse.json(
+        {
+          id: "01JTESTMSG0000000000009998",
+          parentMessageId,
+          createdAt: "2026-11-16T00:00:00.000Z",
+        },
+        { status: 201 },
+      ),
+    ),
+  );
+  recordReplyPosts(uploads, parentMessageId);
+}
 
 function setup(parentMessageId?: string) {
   const client = new QueryClient({
@@ -159,6 +180,9 @@ describe("#500 AC-3: 切り替えの前に始めた送信の続き", () => {
     "#500 AC-3（コードレビュー1回目 重大3）: 添付の応答を待つ%sは、切り替えた後に本体を送らない",
     async (_name, parentMessageId) => {
       const uploads = respondAttachments();
+      // 返信の投稿も同じ記録（messagePosts）に入れる
+      if (parentMessageId !== undefined)
+        recordReplies(uploads, parentMessageId);
       uploads.holdNames.add("[UNIT_TEST]保留.pdf");
       const { user, lock } = setup(parentMessageId);
       await user.type(screen.getByRole("textbox"), "[[UNIT_TEST] 保留中");
@@ -179,6 +203,17 @@ describe("#500 AC-3: 切り替えの前に始めた送信の続き", () => {
       ).toBe("[UNIT_TEST] 保留中");
     },
   );
+
+  it("#500 AC-3（コードレビュー2回目 軽微1）: 対照として、切り替えなければ返信の投稿が記録される", async () => {
+    const uploads = respondAttachments();
+    const parentMessageId = "01JTESTMSG0000000000000500";
+    recordReplies(uploads, parentMessageId);
+    const { user } = setup(parentMessageId);
+    await user.type(screen.getByRole("textbox"), "[[UNIT_TEST] 返信");
+    await user.click(screen.getByRole("button", { name: "送信" }));
+    await waitFor(() => expect(uploads.messagePosts).toHaveLength(1));
+    expect(uploads.messagePosts[0]?.entry).toBe("reply");
+  });
 
   it("#500 AC-3（コードレビュー1回目 重大3）: 通信の復帰を待っている本文だけの投稿は、切り替えた後に送らない", async () => {
     const uploads = respondAttachments();

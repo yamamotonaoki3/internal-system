@@ -719,10 +719,22 @@ DB と HTTP の認可は `room-visibility.readable.db.test.ts`・`channels.archi
 - 端末の下書きは消さない。アーカイブ中のチャンネルを開き直した参加者には、下書きがあれば同じ欄に出す
 - 部署の無効化だけの読み取り専用（154-a）では、欄を出さない。アーカイブと重なる場合はアーカイブの案内を優先する
 - 保留している既読の再送は、`useReadPositionSender` の `enabled` が偽の間は行わない
+- 詳細を取り直すかは、通知を受けた時点の状態（この画面の成功応答でアーカイブの詳細を読めたか）で決める。取り足しは開始時の関数を持ち続けるため
+- スレッドの返信の印は、親の部屋が開いている部屋と一致する応答だけを使う（別の部屋のスレッドを URL で開いた場合に、この部屋を読むだけにしない）
+
+### 待っている書き込みを止める
+
+切り替えの時点でまだ送っていない要求（再認証・通信の復帰・前の操作の完了・添付の完了を待つもの）は、送らない。送った後の要求は結果を受ける。
+
+- `ChannelRoomQueries` が画面ごとの中止の合図を持ち、確かめた時点で中止する。`WriteStopContext`（`lib/write-stop.ts`）で配る。合図を配らない画面（案件・DM・スレッド一覧）の動きは変わらない
+- 各フックは送る直前に合図を確かめ、再認証を待つ操作は合図を `withReauth` に渡す。対象は投稿・返信・添付、本文・返信・添付の削除、編集、リアクション、部屋とスレッドの既読、招待、参加、アーカイブ、整理スペースへの登録
+- 開いている招待のダイアログは閉じる
+- 名前・説明の編集は、アーカイブ中も許可される操作なので止めない
+- お知らせの削除・変更の依頼・緊急削除の依頼は、通信の復帰を待たずにその場で送る（直接の削除の再認証は、部品が外れるときに中止する）
 
 書き込みが 404 のとき、「チャンネルが見つかりません」が出てから読むだけに変わるまでの時間は、次の閲覧できる一覧でアーカイブを確かめるまでである（取得の間隔、取り足しのページ数、通信の時間、非表示のタブが影響する）。
 
-確かめ方：`messages.archived-flag.test.ts`、`channel-detail.archive-while-open.test.tsx`、`threads.archive-while-open.test.tsx`、`MessageComposer.locked.test.tsx`、`message-api.archived.test.ts`、`e2e/channel-archive-open.spec.ts`。
+確かめ方：`messages.archived-flag.test.ts`、`channel-detail.archive-while-open.test.tsx`、`channel-detail.archive-writes.test.tsx`、`threads.archive-while-open.test.tsx`、`MessageComposer.locked.test.tsx`、`message-api.archived.test.ts`、`e2e/channel-archive-open.spec.ts`。
 
 ## S-38 を社員みんなに（#499-b）
 
