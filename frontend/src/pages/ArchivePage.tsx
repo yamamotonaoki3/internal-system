@@ -26,6 +26,15 @@ function noticeText(
   return `チャンネル「${confirmedName}」を復元しました`;
 }
 
+/** 取り直した一覧で、対象の操作がまだできるか */
+function stillAllowed(
+  items: ArchivedChannel[] | undefined,
+  channelId: string,
+  right: "canRestore" | "canPurge",
+) {
+  return items?.some((item) => item.id === channelId && item[right]) ?? false;
+}
+
 export function ArchivePage() {
   const [target, setTarget] = useState<ArchivedChannel | null>(null);
   const [purgeTarget, setPurgeTarget] = useState<{
@@ -52,20 +61,6 @@ export function ArchivePage() {
   const listError = channels.error;
   const listAccessDenied =
     isApiError(listError) && [401, 403, 404].includes(listError.status);
-  const restoreEligible =
-    target !== null &&
-    (currentItems?.some(
-      ({ id, canRestore }) => id === target.id && canRestore,
-    ) ??
-      false);
-  // 再取得で資格が消えた確認は閉じ、資格が戻っても入力を復元しない。
-  if (
-    purgeTarget !== null &&
-    !currentItems?.some(
-      ({ id, canPurge }) => id === purgeTarget.channel.id && canPurge,
-    )
-  )
-    setPurgeTarget(null);
 
   /** 完了せずに閉じた（409 などの後を含む）：最新の一覧を取り直す */
   function closeDialog() {
@@ -135,6 +130,8 @@ export function ArchivePage() {
             setTarget(channel);
           }}
           onPurge={(channel, opener) => {
+            // 結果を待っている確認がある間は、開き直さない（二重に送らない）
+            if (purgeTarget !== null) return;
             setNotice(null);
             setPurgeTarget({ channel, opener });
           }}
@@ -172,13 +169,13 @@ export function ArchivePage() {
           channelId={target.id}
           channelName={target.name}
           version={target.version}
-          eligible={restoreEligible}
+          eligible={stillAllowed(currentItems, target.id, "canRestore")}
           listFailed={channels.isError}
           onClose={closeDialog}
           onIneligible={handleRestoreLost}
           onForbidden={handleRestoreDenial}
           onFailed={handleRestoreFailure}
-          watchLoss={() => watchLoss(target.id)}
+          watchLoss={() => watchLoss(target.id, "canRestore")}
           onRestored={(lost) => {
             setNotice({
               tone: "info",
@@ -196,18 +193,34 @@ export function ArchivePage() {
           version={purgeTarget.channel.version}
           opener={purgeTarget.opener}
           focusFallback={heading}
+          eligible={stillAllowed(
+            currentItems,
+            purgeTarget.channel.id,
+            "canPurge",
+          )}
+          listFailed={channels.isError}
+          watchLoss={() => watchLoss(purgeTarget.channel.id, "canPurge")}
+          // 送る前に資格を失った確認は閉じ、資格が戻っても入力を復元しない
+          onIneligible={() => setPurgeTarget(null)}
           onForbidden={handlePurgeDenial}
+          onFailed={() => {
+            setPurgeTarget(null);
+            setNotice({
+              tone: "warning",
+              text: "チャンネルを削除できませんでした",
+            });
+          }}
           onClose={() => {
             setPurgeTarget(null);
             void channels.refetch();
           }}
-          onPurged={() => {
+          onPurged={(lost) => {
             setPurgedIds(
               (previous) => new Set([...previous, purgeTarget.channel.id]),
             );
             setNotice({
               tone: "info",
-              text: `チャンネル「${purgeTarget.channel.name}」の削除を始めました。終わったら通知でお知らせします`,
+              text: `${lost ? "チャンネル" : `チャンネル「${purgeTarget.channel.name}」`}の削除を始めました。終わったら通知でお知らせします`,
             });
             setPurgeTarget(null);
           }}

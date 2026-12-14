@@ -810,3 +810,133 @@ it("#499 2-6 AC-6（C-240）: 復元が409になった後で行が消えたら�
     client.clear();
   }
 });
+
+/** 非公開の行の削除を送り、応答を保留する */
+function holdPurge(response: () => Response) {
+  respondChannelAdminSession();
+  respondManageWrites();
+  const held = deferred();
+  const state = { posts: 0, listFails: false };
+  server.use(
+    http.post("/api/admin/channels/:channelId/purge", async () => {
+      state.posts += 1;
+      await held.promise;
+      return response();
+    }),
+  );
+  respondArchivedItems(() =>
+    state.listFails
+      ? internalError()
+      : { items: [{ ...PRIVATE, canPurge: true }], nextCursor: null },
+  );
+  return { held, state };
+}
+
+async function sendPurge(user: ReturnType<typeof renderInApp>["user"]) {
+  await user.click(
+    await screen.findByRole("button", {
+      name: `チャンネル「${PRIVATE.name}」を削除`,
+    }),
+  );
+  const dialog = screen.getByRole("dialog");
+  await user.type(
+    within(dialog).getByRole("textbox", { name: "理由" }),
+    "[E2E_TEST] 確認用の理由",
+  );
+  await user.click(within(dialog).getByRole("button", { name: "削除" }));
+  const reauth = await screen.findByRole("dialog", { name: "再認証" });
+  await user.type(within(reauth).getByLabelText("パスワード"), TEST_PASSWORD);
+  await user.click(within(reauth).getByRole("button", { name: "再認証" }));
+}
+
+const purgeAccepted = () =>
+  HttpResponse.json({ id: PRIVATE.id, state: "deleting" }, { status: 202 });
+const purgeDenied = () =>
+  HttpResponse.json(
+    { code: "FORBIDDEN", message: `${PRIVATE.name} は削除できません` },
+    { status: 403 },
+  );
+const purgeBroken = () =>
+  HttpResponse.json(
+    { code: "INTERNAL_ERROR", message: `${PRIVATE.name} の削除に失敗` },
+    { status: 500 },
+  );
+const STARTED = "チャンネルの削除を始めました。終わったら通知でお知らせします";
+
+it.each([
+  { response: purgeAccepted, result: STARTED },
+  {
+    response: purgeDenied,
+    result: "チャンネルを削除する権限がありません",
+  },
+  { response: purgeBroken, result: "チャンネルを削除できませんでした" },
+])(
+  "#499 2-6 AC-6（C-240）: 削除を送った後に一覧が一時的に失敗しても、POSTは1回のままで結果を待ち、「$result」を名前なしで知らせる",
+  async ({ response, result }) => {
+    const { held, state } = holdPurge(response);
+    const { client, user, unmount } = renderArchive();
+    const refetch = () =>
+      act(async () => {
+        await client.refetchQueries({ queryKey: LIST_KEY, exact: true });
+      });
+    try {
+      await sendPurge(user);
+      await waitFor(() => expect(state.posts).toBe(1));
+      state.listFails = true;
+      await refetch();
+      const waiting = await screen.findByRole("dialog", {
+        name: "チャンネルの削除",
+      });
+      expect(waiting.outerHTML).not.toContain(PRIVATE.name);
+      expect(screen.queryByRole("textbox")).toBeNull();
+
+      state.listFails = false;
+      await refetch();
+      await screen.findByText(PRIVATE.name);
+      // 行が戻っても、確認は名前なしのまま。同じ対象の確認も開き直さない
+      await user.click(
+        screen.getByRole("button", {
+          name: `チャンネル「${PRIVATE.name}」を削除`,
+        }),
+      );
+      expect(screen.getAllByRole("dialog")).toEqual([waiting]);
+      expect(waiting.outerHTML).not.toContain(PRIVATE.name);
+
+      await act(async () => {
+        held.release();
+      });
+      const notice = await screen.findByText(result);
+      expect(notice.textContent).not.toContain(PRIVATE.name);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(state.posts).toBe(1);
+    } finally {
+      held.release();
+      unmount();
+      client.clear();
+    }
+  },
+);
+
+it("#499 2-6 AC-6（C-240）: 一覧が失敗したままで202を受けても、旧い行を戻さない", async () => {
+  const { held, state } = holdPurge(purgeAccepted);
+  const { client, user, unmount } = renderArchive();
+  try {
+    await sendPurge(user);
+    await waitFor(() => expect(state.posts).toBe(1));
+    state.listFails = true;
+    await act(async () => {
+      await client.refetchQueries({ queryKey: LIST_KEY, exact: true });
+    });
+    await act(async () => {
+      held.release();
+    });
+    expect(await screen.findByText(STARTED)).toBeTruthy();
+    await waitFor(() => expect(client.isMutating()).toBe(0));
+    expect(document.body.innerHTML).not.toContain(PRIVATE.name);
+    expect(screen.getByRole("button", { name: "再読み込み" })).toBeTruthy();
+  } finally {
+    held.release();
+    unmount();
+    client.clear();
+  }
+});

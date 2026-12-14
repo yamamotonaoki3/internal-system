@@ -37,7 +37,7 @@ export function useArchivedChannels() {
     isConfirmedSinceMount: channels.isFetchedAfterMount || reloaded,
     // 操作を送った後に起きた一覧の失敗と対象の消失を、描画を待たずにキャッシュから読む
     // （応答の処理は、再描画より先に動くことがある）。
-    watchLoss: (channelId: string) => {
+    watchLoss: (channelId: string, right: "canRestore" | "canPurge") => {
       const failures = () =>
         client.getQueryState(queryKey)?.errorUpdateCount ?? 0;
       const failuresBefore = failures();
@@ -47,9 +47,7 @@ export function useArchivedChannels() {
           !client
             .getQueryData<InfiniteData<ArchivedChannelPage>>(queryKey)
             ?.pages.some((page) =>
-              page.items.some(
-                ({ id, canRestore }) => id === channelId && canRestore,
-              ),
+              page.items.some((item) => item.id === channelId && item[right]),
             ),
       };
     },

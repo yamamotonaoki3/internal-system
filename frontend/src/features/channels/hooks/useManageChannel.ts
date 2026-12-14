@@ -158,14 +158,24 @@ export function usePurgeChannel(channelId: string) {
   return async (
     input: { version: number; reason: string },
     signal: AbortSignal,
+    control?: { onSend: () => void; onAccepted: () => void },
   ) => {
     await afterReauth(
       (title, send) => withReauth(title, send, signal),
       "チャンネルの削除",
-      () => purgeChannel(channelId, input, signal),
+      async () => {
+        control?.onSend();
+        const accepted = await purgeChannel(channelId, input, signal);
+        control?.onAccepted();
+        return accepted;
+      },
     );
-    if (userId !== undefined) {
-      const queryKey = channelKeys.archived(userId);
+    const queryKey = channelKeys.archived(userId ?? "");
+    // 失敗している一覧に書き込むと、失敗が解除されて旧い行が戻る（C-240）
+    if (
+      userId !== undefined &&
+      queryClient.getQueryState(queryKey)?.status !== "error"
+    ) {
       await queryClient.cancelQueries({ queryKey, exact: true });
       setQueryDataUnlessBlocked<InfiniteData<ArchivedChannelPage>>(
         queryClient,
