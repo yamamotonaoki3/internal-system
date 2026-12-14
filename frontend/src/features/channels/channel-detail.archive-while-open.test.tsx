@@ -438,9 +438,7 @@ describe("#500 AC-1: アーカイブを確かめたあとの詳細の扱い", ()
     const { user } = open();
     await screen.findByText(BODY);
     await user.click(screen.getByRole("button", { name: /チャンネルの操作$/ }));
-    expect(
-      screen.getByRole("menuitem", { name: "アーカイブ" }),
-    ).toBeDefined();
+    expect(screen.getByRole("menuitem", { name: "アーカイブ" })).toBeDefined();
     await user.keyboard("{Escape}");
     messages.archived = true;
     await advance(2500);
