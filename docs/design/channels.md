@@ -695,9 +695,32 @@ Workers Paid では、応答後の継続は最大30秒、Cron は最大15分、D
 
 通常のチャンネルの名前・説明は、自部署のオーナーと全体管理者がアーカイブ中にも編集できる。S-05 と S-39 は `channelManageActions` の結果で編集を表示する。編集・アーカイブ・復元の管理操作は、対象が無いか読めず管理もできないときに 404、読めるが管理権限が無いときに 403 とする。管理者の編集では、削除中・種類・版を `channel-manage.service.ts` と `channel-manage.sql.ts` で確認する。書き込み・前提の確認・監査は同じ条件を使い、アーカイブの日時と記録を保ったまま版を進める。名前の重複や削除・復元との競合は 409 になる。
 
-開いている使用中のチャンネルが別の人にアーカイブされた場合、詳細の再取得までは入力欄が残る。書き込みは 404 で拒否され、画面の即時切り替えと下書きの扱いは #500 で実装する。
+開いている使用中のチャンネルが別の人にアーカイブされた場合、詳細の再取得までは入力欄が残る。書き込みは 404 で拒否され、画面の即時切り替えと下書きの扱いは #500 で実装する。【Issue #500・C-244 により実装した。下の「開いている画面を読むだけに切り替える（#500）」。元の記述は残す】
 
 DB と HTTP の認可は `room-visibility.readable.db.test.ts`・`channels.archive-read.test.ts`・`search.repository.archived.db.test.ts`、編集は `channels.archive-manage.test.ts`・`channel-manage.archived.db.test.ts` で確かめる。画面は `channel-detail.archived.test.tsx`、検索からの遷移・管理者の編集・削除の切り替えは `e2e/channel-archive-read.spec.ts` で確かめる。
+
+## 開いている画面を読むだけに切り替える（#500）
+
+開いている S-05 は、2秒ごとのメッセージの取得の応答に `archived: true` が付いたら、詳細の取得を待たずに読むだけへ切り替える（C-244）。詳細の取り直しは、アーカイブを含む応答が届くまで、重ねずに続ける。
+
+| 順 | 処理 | 場所 |
+| --- | --- | --- |
+| 1 | EP-1-01 の応答に、アーカイブ中だけ `archived: true` を付ける | `message.service.ts` の `list` |
+| 2 | 取得に成功した応答が `archived` なら知らせる | `useRoomMessages.ts`（`onRoomArchived`） |
+| 3 | 確かめた事実を `archiveSeen` に保ち、詳細を取り直す。新着が描かれる前に反映する（`flushSync`） | `ChannelDetailView.tsx` の `ChannelRoomQueries` |
+| 4 | 表示する詳細を `archived`・`canPost: false` として扱う。本体の案内・入力欄・既読の送信・編集とリアクションが従う | `ChannelDetailView.tsx` |
+| 5 | スレッドの返信の取得が先に `archived` を伝えた場合も、本体を閉じる | `ThreadReplies.tsx` → `ThreadPane.tsx` → `ThreadLayout.tsx` |
+
+- `archiveSeen` は詳細のキャッシュとは別に持つ。詳細の取り直しの失敗や、遅れて届いた使用中の応答で書き込みを再開させないため。この画面を開き直すまで保つ（開いている間の復元は反映しない）
+- 閲覧の拒否（404）と削除中は、これまでの流れ（中身を捨てて一覧へ）が優先する
+- 入力欄は作り直さず `locked` にする（`MessageComposer.tsx`）。送る手段を出さず、書きかけを `LockedDraft.tsx` の読み取り専用の欄に残す。送信の途中で切り替わっても同じ部品が結果を受け、失敗を知らせる（送り直さない）。404 は「アーカイブされたため送信できませんでした」と知らせる
+- 端末の下書きは消さない。アーカイブ中のチャンネルを開き直した参加者には、下書きがあれば同じ欄に出す
+- 部署の無効化だけの読み取り専用（154-a）では、欄を出さない。アーカイブと重なる場合はアーカイブの案内を優先する
+- 保留している既読の再送は、`useReadPositionSender` の `enabled` が偽の間は行わない
+
+書き込みが 404 のとき、「チャンネルが見つかりません」が出てから読むだけに変わるまでの時間は、次の閲覧できる一覧でアーカイブを確かめるまでである（取得の間隔、取り足しのページ数、通信の時間、非表示のタブが影響する）。
+
+確かめ方：`messages.archived-flag.test.ts`、`channel-detail.archive-while-open.test.tsx`、`threads.archive-while-open.test.tsx`、`MessageComposer.locked.test.tsx`、`message-api.archived.test.ts`、`e2e/channel-archive-open.spec.ts`。
 
 ## S-38 を社員みんなに（#499-b）
 

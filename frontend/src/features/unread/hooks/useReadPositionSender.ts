@@ -32,12 +32,15 @@ type ReadPositionSenderOptions = {
   send: (target: string, messageId: string) => Promise<void>;
   /** 送信に成功したあと（未読の件数の取り直しなど） */
   onSent: () => Promise<unknown>;
+  /** 偽の間は送らない（保留分の送り直しも）。書き込めなくなった部屋で使う */
+  enabled?: boolean;
 };
 
 export function useReadPositionSender({
   target: current,
   send,
   onSent,
+  enabled = true,
 }: ReadPositionSenderOptions) {
   const state = useRef<TargetState>(emptyState(current));
 
@@ -63,13 +66,13 @@ export function useReadPositionSender({
   const sendLatest = useCallback(
     (target: string) => {
       const latestState = state.current;
-      if (latestState.target !== target) return;
+      if (!enabled || latestState.target !== target) return;
       if (document.visibilityState === "hidden") return;
       if (latestState.latest <= latestState.sent) return;
       latestState.sent = latestState.latest;
       mutate({ target, messageId: latestState.latest });
     },
-    [mutate],
+    [enabled, mutate],
   );
 
   // useCallback は、使う側の effect（最新の ID が変わったら呼ぶ）の依存を安定させるためだけに使う

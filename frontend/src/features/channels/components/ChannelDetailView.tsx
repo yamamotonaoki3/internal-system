@@ -4,6 +4,7 @@
 // /channels/<部屋> を作るどの入口からでも案件の画面で開くため。案件の ID は応答の値で受け取り、features/cases を参照しない。
 import { useIsMutating, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { Link, Navigate, useLocation, useNavigate } from "react-router";
 import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
@@ -181,13 +182,37 @@ function ChannelRoomQueries({
   onArchived: () => void;
   notice: ReactNode;
 }) {
-  const roomRead = useRoomRead(data.roomId);
+  const queryClient = useQueryClient();
+  // アーカイブを一度確かめたら、開き直すまで読むだけを保つ。詳細の取り直しの失敗・古い応答で書き込みを戻さないため、
+  // 詳細のキャッシュとは別に、確かめた事実だけを持つ
+  const [archiveSeen, setArchiveSeen] = useState(false);
+  function confirmArchived() {
+    setArchiveSeen(true);
+    if (data.archived) return;
+    void queryClient.invalidateQueries(
+      { queryKey: channelKeys.detail(data.id), exact: true },
+      { cancelRefetch: false },
+    );
+  }
+  // 一覧の応答と一緒に届く新着が描かれる前に、書き込みと既読の送信を止める
+  const roomRead = useRoomRead(data.roomId, false, () =>
+    flushSync(confirmArchived),
+  );
+  const channel = archiveSeen
+    ? {
+        ...data,
+        archived: true,
+        canPost: false,
+        manage: { ...data.manage, canArchive: false },
+      }
+    : data;
   return (
     <ChannelDetailContent
-      data={data}
+      data={channel}
       roomRead={roomRead}
       onArchived={onArchived}
       channelNotice={notice}
+      onRoomArchived={archiveSeen ? undefined : confirmArchived}
     />
   );
 }
@@ -197,17 +222,21 @@ function ChannelDetailContent({
   roomRead,
   onArchived,
   channelNotice,
+  onRoomArchived,
 }: {
   data: ChannelDetail;
   roomRead: ReturnType<typeof useRoomRead>;
   onArchived: () => void;
   channelNotice: ReactNode;
+  /** スレッドの返信が先にアーカイブを伝えたとき（確かめた後は渡さない） */
+  onRoomArchived?: () => void;
 }) {
   const session = useSession();
   const queryClient = useQueryClient();
   const selfId = session.data?.user.id;
   const moderationSelfId = useSignedInUserId();
-  const read = useMarkRoomRead(data.id);
+  const canMarkRead = data.joined && !data.archived;
+  const read = useMarkRoomRead(data.id, canMarkRead);
   const thread = useThreadParam();
   const readOnly = data.readOnly || data.archived;
   const readOnlyNotice = data.archived
@@ -215,7 +244,6 @@ function ChannelDetailContent({
     : DEPARTMENT_READ_ONLY_NOTICE;
   const canModifyOwn = data.joined && !readOnly;
   const canPost = data.canPost && !readOnly;
-  const canMarkRead = data.joined && !data.archived;
   const canModerate = data.moderation !== null && !readOnly;
   const scopeKey = `${data.roomId}:${moderationSelfId ?? "anonymous"}`;
   const marksNotice =
@@ -247,6 +275,8 @@ function ChannelDetailContent({
           <ThreadLayout
             roomId={data.roomId}
             markRead={!data.archived}
+            roomArchived={data.archived}
+            onRoomArchived={onRoomArchived}
             threadNotice={
               <>
                 {notice}
@@ -300,6 +330,8 @@ function ChannelDetailContent({
                 {...(readOnly ? { cannotPostText: readOnlyNotice } : {})}
                 // 自分の投稿の編集・削除は、投稿の権限（お知らせ専用など）とは別。参加中で、読み取り専用でなければ出す
                 canModifyOwn={canModifyOwn}
+                // 部署の無効化だけでは残さない（アーカイブのときだけ）
+                preserveUnsentDraft={data.archived}
                 onPostError={handleWriteError}
                 // 未読の対象は使用中の参加チャンネル。
                 onLatestMessageIdChange={

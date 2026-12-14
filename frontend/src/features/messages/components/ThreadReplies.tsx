@@ -69,6 +69,10 @@ type ThreadRepliesProps = {
   onDeleted?: () => void;
   onConfirmedDenial?: () => void;
   onAccessLost?: () => void;
+  /** 本体の側がアーカイブを確かめた。返信欄を読むだけにする */
+  roomArchived?: boolean;
+  /** この返信の取得がアーカイブを伝えた */
+  onRoomArchived?: () => void;
   /** 案件のスレッド（応答の caseRoom が真）の入力欄で、添付ごとに公開範囲を選ばせる設定 */
   publication?: AttachmentPublicationConfig;
 };
@@ -79,12 +83,14 @@ function ReplyArea({
   userId,
   onReplied,
   publication,
+  locked,
 }: {
   roomId: string;
   parentMessageId: string;
   userId: string | undefined;
   onReplied?: () => void;
   publication?: AttachmentPublicationConfig;
+  locked: boolean;
 }) {
   return (
     // スレッドや利用者が替わったら作り直す（入力と下書きを持ち越さない）
@@ -95,6 +101,7 @@ function ReplyArea({
       userId={userId}
       onPosted={onReplied}
       publication={publication}
+      locked={locked}
     />
   );
 }
@@ -298,6 +305,8 @@ function ThreadContent({
   onDeleted,
   publication,
   userId,
+  roomArchived = false,
+  onRoomArchived,
 }: ThreadRepliesProps & { userId: string | undefined }) {
   const { thread, error, hidePosts, notFound, visibleData } = useThreadRead(
     parentMessageId,
@@ -305,6 +314,13 @@ function ThreadContent({
     onLatestReplyIdChange,
   );
   const older = useLoadOlderReplies(parentMessageId);
+  // アーカイブは一度確かめたら保つ（回復待ちで内容が消えても、返信欄を書き込める状態に戻さない）
+  const [archiveSeen, setArchiveSeen] = useState(false);
+  if (visibleData?.archived === true && !archiveSeen) setArchiveSeen(true);
+  const archived = roomArchived || archiveSeen;
+  useEffect(() => {
+    if (archiveSeen) onRoomArchived?.();
+  }, [archiveSeen, onRoomArchived]);
 
   if (thread.isPending && !hidePosts)
     return <p role="status">読み込み中です</p>;
@@ -320,7 +336,8 @@ function ThreadContent({
         )}
         <ThreadPosts
           key={`${roomId ?? ""}:${parentMessageId}`}
-          data={visibleData}
+          // アーカイブを確かめた後は、古い応答でも編集・削除・リアクションを出さない
+          data={archived ? withoutWrite(visibleData) : visibleData}
           hidePosts={hidePosts}
           error={thread.error}
           older={older}
@@ -335,6 +352,7 @@ function ThreadContent({
           key={`${userId ?? "anonymous"}:${roomId ?? ""}:${parentMessageId}`}
           data={visibleData}
           waitingForRecovery={hidePosts}
+          archived={archived}
           parentMessageId={parentMessageId}
           userId={userId}
           onReplied={onReplied}
@@ -375,35 +393,68 @@ function ThreadReplyComposer({
   userId,
   onReplied,
   publication,
+  archived,
 }: Pick<ThreadRepliesProps, "parentMessageId" | "onReplied" | "publication"> & {
   data: ThreadRepliesData | undefined;
   waitingForRecovery: boolean;
   userId: string | undefined;
+  archived: boolean;
 }) {
-  const reason = data?.replyBlockedReason ?? null;
+  const reason = blockedReason(data, archived);
   const [target, setTarget] = useState<ComposerTarget | null>(null);
   // 回復 GET の間は同じ入力欄を保ち、添付の選択を失わない。
   const nextTarget = waitingForRecovery
     ? target
-    : data !== undefined && reason === null
-      ? { roomId: data.parent.roomId, caseRoom: data.caseRoom }
-      : null;
+    : composerTarget(data, reason, archived);
   if (
     nextTarget?.roomId !== target?.roomId ||
     nextTarget?.caseRoom !== target?.caseRoom
   )
     setTarget(nextTarget);
-  if (reason !== null) return <Alert tone="info">{BLOCKED_TEXT[reason]}</Alert>;
-  if (nextTarget === null) return null;
+  // 案内と入力欄は別の位置に置く。読むだけに替わっても入力欄の部品を作り直さず、書きかけと送信中の結果を保つ
   return (
-    <ReplyArea
-      roomId={nextTarget.roomId}
-      parentMessageId={parentMessageId}
-      userId={userId}
-      onReplied={onReplied}
-      publication={nextTarget.caseRoom ? publication : undefined}
-    />
+    <>
+      {reason !== null && <Alert tone="info">{BLOCKED_TEXT[reason]}</Alert>}
+      {nextTarget !== null && (
+        <ReplyArea
+          roomId={nextTarget.roomId}
+          parentMessageId={parentMessageId}
+          userId={userId}
+          onReplied={onReplied}
+          publication={nextTarget.caseRoom ? publication : undefined}
+          locked={reason !== null}
+        />
+      )}
+    </>
   );
+}
+
+/** 返信欄を出す先。アーカイブ中は、参加者の書きかけを送れない欄に残すため、返信できなくても出す */
+function composerTarget(
+  data: ThreadRepliesData | undefined,
+  reason: ReplyBlockedReason | null,
+  archived: boolean,
+): ComposerTarget | null {
+  if (data === undefined) return null;
+  if (reason !== null && !(archived && data.joined)) return null;
+  return { roomId: data.parent.roomId, caseRoom: data.caseRoom };
+}
+
+function withoutWrite(
+  data: ThreadRepliesData | undefined,
+): ThreadRepliesData | undefined {
+  return data === undefined ? undefined : { ...data, roomWritable: false };
+}
+
+/** 返信できない理由。アーカイブを確かめた後は、古い応答や回復待ちでも読み取り専用にする（削除済みの親の案内は保つ） */
+function blockedReason(
+  data: ThreadRepliesData | undefined,
+  archived: boolean,
+): ReplyBlockedReason | null {
+  const reason = data?.replyBlockedReason ?? null;
+  if (archived && reason !== REPLY_BLOCKED_REASONS.deletedParent)
+    return REPLY_BLOCKED_REASONS.readOnly;
+  return reason;
 }
 
 function ThreadPosts({

@@ -19,7 +19,14 @@ import {
 
 export function useRoomMessages(
   roomId: string,
-  { keepLoadedOnFailure = false }: { keepLoadedOnFailure?: boolean } = {},
+  {
+    keepLoadedOnFailure = false,
+    onRoomArchived,
+  }: {
+    keepLoadedOnFailure?: boolean;
+    /** 取得に成功した応答がアーカイブ中だと伝えるたびに呼ぶ（失敗では呼ばない） */
+    onRoomArchived?: () => void;
+  } = {},
 ) {
   const queryClient = useQueryClient();
   const queryKey = useMemo(() => messageKeys.room(roomId), [roomId]);
@@ -34,12 +41,19 @@ export function useRoomMessages(
         async () => {
           const current =
             queryClient.getQueryData<RoomMessage[]>(queryKey) ?? [];
-          if (current.length === 0)
-            return fetchLatestMessages(roomId, { signal });
-          const { messages } = await catchUpMessages(current, (after) => {
-            signal.throwIfAborted();
-            return fetchMessagesAfter(roomId, after, { signal });
-          });
+          if (current.length === 0) {
+            const latest = await fetchLatestMessages(roomId, { signal });
+            if (latest.archived) onRoomArchived?.();
+            return latest.messages;
+          }
+          const { messages, lastPage } = await catchUpMessages(
+            current,
+            (after) => {
+              signal.throwIfAborted();
+              return fetchMessagesAfter(roomId, after, { signal });
+            },
+          );
+          if (lastPage?.archived === true) onRoomArchived?.();
           return messages;
         },
         !keepLoadedOnFailure,

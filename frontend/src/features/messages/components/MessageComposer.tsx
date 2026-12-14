@@ -7,7 +7,7 @@
 // parentMessageId を渡すと、そのスレッドへの返信の入力欄になる（名前は「返信」、下書きはスレッドごと）。部屋が替わっても、同じ部屋の別のスレッドへ替わっても、使う側が key で作り直す。
 // publication を渡すと、添付ごとに公開範囲を選べる（#148。案件の部屋）。ファイルと選んだ値は1つの配列で持ち、取り消しで一緒に消える。
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useState, type KeyboardEvent } from "react";
+import { useRef, useState, type KeyboardEvent } from "react";
 import {
   DEFAULT_PUBLICATION_VISIBILITY,
   type PublicationVisibility,
@@ -29,6 +29,7 @@ import {
   type AttachmentPublicationConfig,
 } from "./AttachmentList";
 import { AttachmentPicker } from "./AttachmentPicker";
+import { LockedDraft } from "./LockedDraft";
 import { MentionTextArea } from "./MentionTextArea";
 import { AttachmentUploadError, usePostMessage } from "../hooks/usePostMessage";
 import {
@@ -46,9 +47,16 @@ type MessageComposerProps = {
   onPostError?: (error: unknown) => void;
   /** 添付ごとの公開範囲の選択（渡したときだけ出す） */
   publication?: AttachmentPublicationConfig;
+  /** アーカイブで書き込めなくなった。送る手段を出さず、書きかけを選んでコピーできる欄に残す */
+  locked?: boolean;
 };
 
 type PendingAttachment = { file: File; visibility: PublicationVisibility };
+
+/** 失敗の HTTP ステータス（読み取り専用の欄で、アーカイブによる拒否を言い分ける） */
+function errorStatus(error: unknown): string | undefined {
+  return isApiError(error) ? String(error.status) : undefined;
+}
 
 export function MessageComposer({
   roomId,
@@ -57,7 +65,9 @@ export function MessageComposer({
   onPosted,
   onPostError,
   publication,
+  locked,
 }: MessageComposerProps) {
+  const lockedDraftRef = useRef<HTMLTextAreaElement>(null);
   const post = usePostMessage(roomId, parentMessageId);
   const draft = useDraft(
     userId,
@@ -89,7 +99,11 @@ export function MessageComposer({
   useLeaveGuard({
     isDirty: !isBlankDraft(body) && body !== draft.initialBody,
     onDiscard: draft.discard,
-    focus: () => setFocus("body"),
+    // 読み取り専用の欄に替わった後は入力欄がないため、そちらへ戻す
+    focus: () => {
+      setFocus("body");
+      lockedDraftRef.current?.focus();
+    },
     searchParam: parentMessageId == null ? undefined : "thread",
   });
 
@@ -120,6 +134,7 @@ export function MessageComposer({
       onPostError?.(e);
       if (e instanceof AttachmentUploadError) {
         setError("root.server", {
+          type: errorStatus(e.cause),
           message: `${e.fileName}：アップロードできませんでした（${describeError(e.cause)}）`,
         });
         return;
@@ -128,7 +143,11 @@ export function MessageComposer({
       // サーバーが返した fields に body があれば入力欄のエラーに、それ以外は上に出す
       if (e.status === 422 && (e.fields ?? []).includes("body"))
         setError("body", { message: e.message });
-      else setError("root.server", { message: describeError(e) });
+      else
+        setError("root.server", {
+          type: errorStatus(e),
+          message: describeError(e),
+        });
       return;
     } finally {
       setUploadController(null);
@@ -152,6 +171,10 @@ export function MessageComposer({
       if (!isSubmitting) void handleSubmit(onSubmit)();
     }
   };
+
+  // 切り替えの後に届いた失敗も同じ部品が受けるので、送り直さずに知らせるだけでよい
+  if (locked)
+    return <LockedDraft ref={lockedDraftRef} body={body} errors={errors} />;
 
   return (
     <form onSubmit={handleSubmit(onSubmit)} noValidate>

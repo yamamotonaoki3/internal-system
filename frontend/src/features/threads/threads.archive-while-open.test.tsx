@@ -218,17 +218,20 @@ describe("#500 AC-1: S-05 の本体とスレッドは、どちらが先にアー
       },
     ],
     ["返信の取得", archiveReplies],
-  ])("#500 AC-1: %sが先でも、本体と返信の両方が欄に変わる", async (_l, act_) => {
-    await openChannel();
-    act_();
-    await advance(2500);
-    await waitFor(() =>
-      expect(boxValues()).toEqual(
-        [DRAFT, "[UNIT_TEST] #500 本体の書きかけ"].sort(),
-      ),
-    );
-    expect(screen.queryByRole("textbox", { name: "返信" })).toBeNull();
-    expect(screen.queryByRole("textbox", { name: "メッセージ" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "送信" })).toBeNull();
-  });
+  ])(
+    "#500 AC-1: %sが先でも、本体と返信の両方が欄に変わる",
+    async (_l, act_) => {
+      await openChannel();
+      act_();
+      await advance(2500);
+      await waitFor(() =>
+        expect(boxValues()).toEqual(
+          [DRAFT, "[UNIT_TEST] #500 本体の書きかけ"].sort(),
+        ),
+      );
+      expect(screen.queryByRole("textbox", { name: "返信" })).toBeNull();
+      expect(screen.queryByRole("textbox", { name: "メッセージ" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "送信" })).toBeNull();
+    },
+  );
 });

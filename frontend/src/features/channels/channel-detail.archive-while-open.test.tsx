@@ -21,8 +21,7 @@ import {
 import { ChannelDetailView } from "./index";
 
 const NOTICE = "このチャンネルはアーカイブされています。読むことだけできます";
-const DEPARTMENT_NOTICE =
-  "部署が無効のため、このチャンネルは読み取り専用です";
+const DEPARTMENT_NOTICE = "部署が無効のため、このチャンネルは読み取り専用です";
 const SEND_FAILED = "アーカイブされたため送信できませんでした";
 const BODY = "[UNIT_TEST] #500 親の本文";
 const DRAFT = "[UNIT_TEST] #500 書きかけ\n2行目";
