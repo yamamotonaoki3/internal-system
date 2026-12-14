@@ -1,5 +1,6 @@
 import {
   DepartmentDeactivationAuthorityChanged,
+  REASSIGNMENT_TARGET_LIMIT,
   ReassignmentDestinationMissing,
   reassignmentKinds,
   withDepartmentDeactivation,
@@ -34,6 +35,7 @@ const messages: Partial<Record<ConflictReason, string>> = {
   target_inactive: "付け替え先の部署が無効になりました。選び直してください",
   targets_changed: "付け替えの対象が変わりました。一覧を読み込み直してください",
   no_targets: "付け替える案件・申請はありません",
+  too_many_targets: `付け替える案件・申請が${REASSIGNMENT_TARGET_LIMIT}件を超えるため、この部署は付け替えできません`,
 };
 
 export function createDepartmentDeactivationService(
@@ -66,7 +68,7 @@ export function createDepartmentDeactivationService(
     return denyAccess(actor);
   }
 
-  function rejectWrite(actor: DepartmentActor, error: unknown): Promise<never> {
+  function rejectError(actor: DepartmentActor, error: unknown): Promise<never> {
     if (error instanceof DepartmentDeactivationAuthorityChanged)
       return denyAccess(actor);
     if (error instanceof ReassignmentDestinationMissing)
@@ -107,11 +109,9 @@ export function createDepartmentDeactivationService(
         throw new AppError("VALIDATION_ERROR", "入力内容を確かめてください", {
           fields: ["cursor"],
         });
-      const result = await repository.reassignmentTargets(
-        id,
-        actor.userId,
-        query,
-      );
+      const result = await repository
+        .reassignmentTargets(id, actor.userId, query)
+        .catch((error: unknown) => rejectError(actor, error));
       if (result.kind === "found") return result.page;
       return rejectStatus(actor, result.kind);
     },
@@ -150,7 +150,7 @@ export function createDepartmentDeactivationService(
         if (typeof result !== "string") return result;
         return rejectStatus(actor, result);
       } catch (error) {
-        return rejectWrite(actor, error);
+        return rejectError(actor, error);
       }
     },
     async deactivate(actor: DepartmentActor, id: string, version: number) {
@@ -168,7 +168,7 @@ export function createDepartmentDeactivationService(
         if (typeof result !== "string") return result;
         return rejectStatus(actor, result);
       } catch (error) {
-        return rejectWrite(actor, error);
+        return rejectError(actor, error);
       }
     },
   };

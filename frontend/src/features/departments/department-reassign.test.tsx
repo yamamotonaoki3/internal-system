@@ -52,7 +52,9 @@ afterEach(() => {
   stubs.restore();
 });
 
-function setup(mode: "success" | "conflict" | "forbidden" | "mismatch") {
+function setup(
+  mode: "success" | "conflict" | "forbidden" | "mismatch" | "too_many",
+) {
   const writes: unknown[] = [];
   let items = [first, second];
   let destinationActive = true;
@@ -90,6 +92,11 @@ function setup(mode: "success" | "conflict" | "forbidden" | "mismatch") {
     http.get(`${base}/reassignment-targets`, ({ request }) => {
       reads += 1;
       const more = new URL(request.url).searchParams.has("cursor");
+      if (mode === "too_many")
+        return HttpResponse.json(
+          { code: "CONFLICT", message: "[UNIT_TEST]154c対象が多すぎます" },
+          { status: 409 },
+        );
       if (revoked || (mode === "forbidden" && more))
         return HttpResponse.json(
           { code: "FORBIDDEN", message: "部署を管理できなくなりました" },
@@ -366,5 +373,27 @@ describe("#154 AC-1 S-24 担当部署の付け替え", () => {
     await waitFor(() => expect(button).toHaveProperty("disabled", false));
     expect(view.allReads()).toEqual(before);
     expect(view.writes).toHaveLength(1);
+  });
+
+  it("対象が上限を超える409では、サーバーの理由を示し、付け替えを送れない", async () => {
+    const view = setup("too_many");
+    await view.user.click(
+      await screen.findByRole("button", { name: `${SALES.name}を無効化` }),
+    );
+    const dialog = within(
+      await screen.findByRole("dialog", { name: "部署の無効化" }),
+    );
+    await dialog.findByText("[UNIT_TEST]154c対象が多すぎます");
+    expect(
+      dialog.queryByText("付け替えの対象または候補を読み込めませんでした"),
+    ).toBeNull();
+    expect(await dialog.findByLabelText("一括の付け替え先")).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(
+      dialog.getByRole("button", { name: "2件を付け替える" }),
+    ).toHaveProperty("disabled", true);
+    expect(view.writes).toEqual([]);
   });
 });

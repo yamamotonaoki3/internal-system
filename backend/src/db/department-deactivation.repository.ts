@@ -30,6 +30,7 @@ import {
 import {
   caseJoinRows,
   previousPendingRequestDepartment,
+  REASSIGNMENT_TARGET_LIMIT,
   reassignedCaseRows,
   reassignedRequestRows,
   reassignmentComplete,
@@ -50,7 +51,10 @@ import {
   type RoleAssignmentRepository,
 } from "./role-assignment.repository";
 
-export { reassignmentKinds } from "./department-reassign.sql";
+export {
+  REASSIGNMENT_TARGET_LIMIT,
+  reassignmentKinds,
+} from "./department-reassign.sql";
 
 const flag = z.literal([0, 1]).transform((value) => value === 1);
 const scopedDepartment = z.object({ allowed: flag, id: z.string().nullable() });
@@ -111,8 +115,8 @@ const reassignmentItem = z.object({
 });
 const reassignmentFacts = z.object({
   allowed: flag,
-  targetSet: z.string(),
-  recipientSet: z.string(),
+  targetSet: z.string().nullable(),
+  recipientSet: z.string().nullable(),
   missingDefault: flag,
   missingOverride: flag,
   inactiveDestination: flag,
@@ -147,10 +151,17 @@ function blocker(status: z.infer<typeof statusSchema>, version: number) {
   return null;
 }
 
+function requireWithinLimit(facts: z.infer<typeof reassignmentFacts>) {
+  const { targetSet, recipientSet } = facts;
+  if (targetSet === null || recipientSet === null)
+    throw new DepartmentConflictError("too_many_targets");
+  return { ...facts, targetSet, recipientSet };
+}
+
 async function assertReassignmentFacts(
   input: ReassignWrite,
   status: DepartmentDeactivationStatus,
-  facts: z.infer<typeof reassignmentFacts>,
+  facts: ReturnType<typeof requireWithinLimit>,
 ) {
   if (facts.missingDefault)
     throw new ReassignmentDestinationMissing("toDepartmentId");
@@ -170,7 +181,10 @@ async function assertReassignmentFacts(
     throw new DepartmentConflictError("no_targets");
 }
 
-export function createDepartmentDeactivationRepository(db: Database) {
+export function createDepartmentDeactivationRepository(
+  db: Database,
+  { targetLimit = REASSIGNMENT_TARGET_LIMIT } = {},
+) {
   async function status(id: string, actorId: string): Promise<StatusResult> {
     const row = await db.get(deactivationStatusSql(id, actorId));
     const outcome = scopedDepartment.parse(row);
@@ -193,13 +207,17 @@ export function createDepartmentDeactivationRepository(db: Database) {
       actorId: string,
       input: { limit: number; cursor?: CursorPayload },
     ) {
-      const row = await db.get(reassignmentPageSql(id, actorId, input));
+      const row = await db.get(
+        reassignmentPageSql(id, actorId, input, targetLimit),
+      );
       const outcome = scopedDepartment.parse(row);
       if (!outcome.allowed) return { kind: "forbidden" } as const;
       if (outcome.id === null) return { kind: "not_found" } as const;
       const data = z
-        .object({ items: z.string(), targetSet: z.string() })
+        .object({ items: z.string(), targetSet: z.string().nullable() })
         .parse(row);
+      if (data.targetSet === null)
+        throw new DepartmentConflictError("too_many_targets");
       const items = z.array(reassignmentItem).parse(JSON.parse(data.items));
       return {
         kind: "found",
@@ -228,10 +246,11 @@ export function createDepartmentDeactivationRepository(db: Database) {
         throw new DepartmentConflictError("inactive_department");
       if (current.status.version !== version)
         throw new DepartmentConflictError("version");
-      const facts = reassignmentFacts.parse(
-        await db.get(reassignmentFactsSql(input)),
+      const found = reassignmentFacts.parse(
+        await db.get(reassignmentFactsSql(input, targetLimit)),
       );
-      if (!facts.allowed) return "forbidden";
+      if (!found.allowed) return "forbidden";
+      const facts = requireWithinLimit(found);
       await assertReassignmentFacts(input, current.status, facts);
 
       // 採番した行と最新の審査者・申請者の組が同じことを、書き込み前に batch の中で確かめる。

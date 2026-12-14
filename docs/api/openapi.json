@@ -2785,7 +2785,7 @@
       "get": {
         "operationId": "listDepartmentReassignmentTargets",
         "summary": "付け替えの対象になる案件と案件の作成申請を一覧する",
-        "description": "全体管理者（perm.workspace.create を会社の範囲で）だけ。進行中・終了の案件と審査中の申請を種類・IDの昇順で返す。照合値には表示中のページ以外の対象も含む。",
+        "description": "全体管理者（perm.workspace.create を会社の範囲で）だけ。進行中・終了の案件と審査中の申請を種類・IDの昇順で返す。照合値には表示中のページ以外の対象も含む。対象（案件と審査中の申請の合計）が4000件を超える部署は、409（CONFLICT）で理由を返し、一覧も照合値も返さない（大きな部署への対応は #535）。",
         "parameters": [
           {
             "name": "id",
@@ -2850,7 +2850,14 @@
             }
           },
           "409": {
-            "$ref": "#/components/responses/SessionUserMismatch"
+            "description": "対象（案件と審査中の申請の合計）が4000件を超える（CONFLICT）。画面とセッションの利用者が食い違う場合も409になります（SESSION_USER_MISMATCH、Cache-Control: no-store）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           },
           "422": {
             "$ref": "#/components/responses/ValidationError"
@@ -2919,7 +2926,7 @@
             }
           },
           "409": {
-            "description": "部署の状態・版・付け替えの対象・通知先が変わったか、付け替えられる対象がありません（CONFLICT）。画面とセッションの利用者が食い違う場合も409になります（SESSION_USER_MISMATCH、Cache-Control: no-store）",
+            "description": "部署の状態・版・付け替えの対象・通知先が変わったか、付け替えられる対象がないか、対象（案件と審査中の申請の合計）が4000件を超えます（CONFLICT）。画面とセッションの利用者が食い違う場合も409になります（SESSION_USER_MISMATCH、Cache-Control: no-store）",
             "content": {
               "application/json": {
                 "schema": {

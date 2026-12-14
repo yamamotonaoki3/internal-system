@@ -125,6 +125,9 @@ function writeMessages(error: WriteError | undefined, tooMany: boolean) {
 
 function readErrorMessage(consistent: boolean, errors: unknown[]) {
   if (!consistent) return "付け替えの対象が変わりました";
+  // 対象が多すぎる等、サーバーが理由を返す409は、その理由を示す
+  const conflict = errors.filter(isApiError).find(isConflictError);
+  if (conflict) return conflict.message;
   if (errors.some(Boolean))
     return "付け替えの対象または候補を読み込めませんでした";
   return undefined;

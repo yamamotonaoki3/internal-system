@@ -27,6 +27,10 @@ export const reassignmentNotifications = [
 ] as const satisfies readonly NotificationKind[];
 type ReassignmentNotification = (typeof reassignmentNotifications)[number];
 
+// D1 は 1 値（文字列）が 2,000,000 バイトまで。いちばん大きい通知の行は 1 行約 121 バイトで、申請 1 件に最大 2 行になる。
+// 4000 件で約 97 万バイトと、上限の半分未満に収まる件数にする（大きな部署への対応は #535）。
+export const REASSIGNMENT_TARGET_LIMIT = 4000;
+
 function caseIds(source: SQL) {
   return sql`SELECT cd.case_id AS id FROM case_departments cd WHERE cd.department_id = ${source}`;
 }
@@ -45,10 +49,16 @@ function targets(source: SQL) {
 
 const targetSet = sql`(SELECT json_group_array(json_array(kind, id) ORDER BY kind, id) FROM targets)`;
 
+/** 対象が上限を超えるときは、大きな値を作らずに NULL を返す（呼び出し側が理由の分かるエラーにする） */
+function withinLimit(value: SQL, limit: number) {
+  return sql`CASE WHEN (SELECT count(*) FROM targets) > ${limit} THEN NULL ELSE ${value} END`;
+}
+
 export function reassignmentPageSql(
   id: string,
   actorId: string,
   { cursor, limit }: { cursor?: CursorPayload; limit: number },
+  targetLimit = REASSIGNMENT_TARGET_LIMIT,
 ) {
   const caseAfter =
     cursor?.v === "case"
@@ -79,7 +89,8 @@ export function reassignmentPageSql(
       WHERE t.kind = 'case_request' AND ${requestAfter}
       ORDER BY kind, id LIMIT ${limit + 1}
     )
-    SELECT permission.allowed, (SELECT id FROM source) AS id, ${targetSet} AS targetSet,
+    SELECT permission.allowed, (SELECT id FROM source) AS id,
+      ${withinLimit(targetSet, targetLimit)} AS targetSet,
       (SELECT json_group_array(json_object(
         'kind', p.kind, 'id', p.id, 'title', p.title, 'caseNumber', p.case_number, 'status', p.status,
         'departments', json((SELECT json_group_array(json_object(
@@ -160,12 +171,14 @@ const recipientSet = sql`(SELECT json_group_array(json_array(kind, request_id, u
 
 export function reassignmentFactsSql(
   input: ReassignmentTargets & { actorId: string },
+  targetLimit = REASSIGNMENT_TARGET_LIMIT,
 ) {
   return sql`WITH permission AS (SELECT ${globalAdminSql(input.actorId)} AS allowed),
     source AS (SELECT ${input.id} AS id FROM permission WHERE allowed = 1),
     targets AS MATERIALIZED (${targets(sql`(SELECT id FROM source)`)}),
     destinations AS (${destinations(input)}), ${recipients(input)}
-    SELECT permission.allowed, ${targetSet} AS targetSet, ${recipientSet} AS recipientSet,
+    SELECT permission.allowed, ${withinLimit(targetSet, targetLimit)} AS targetSet,
+      ${withinLimit(recipientSet, targetLimit)} AS recipientSet,
       EXISTS (SELECT 1 FROM destinations dest LEFT JOIN departments d ON d.id = dest.id
         WHERE d.id IS NULL AND dest.id = ${input.toDepartmentId}) AS missingDefault,
       EXISTS (SELECT 1 FROM destinations dest LEFT JOIN departments d ON d.id = dest.id

@@ -55,6 +55,7 @@ export type ConflictReason =
   | "target_inactive"
   | "targets_changed"
   | "no_targets"
+  | "too_many_targets"
   | "owner_not_found"
   | "owner_inactive"
   | "already_owner"
