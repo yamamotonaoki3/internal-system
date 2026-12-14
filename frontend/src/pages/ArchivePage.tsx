@@ -12,6 +12,7 @@ import {
   describeError,
   isApiError,
   useArchivedChannels,
+  useConfirmedChannelName,
   type ArchivedChannel,
 } from "../features/channels";
 
@@ -27,14 +28,13 @@ export function ArchivePage() {
   const [notice, setNotice] = useState<{
     text: string;
     tone: "info" | "warning";
+    /** 今も見えると確かめられたら、名前を出して文を差し替える対象 */
+    restoredId?: string;
   } | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
-  const {
-    channels,
-    isConfirmedSinceMount,
-    hasListFailed,
-    reloadFromFirstPage,
-  } = useArchivedChannels();
+  const { channels, isConfirmedSinceMount, watchLoss, reloadFromFirstPage } =
+    useArchivedChannels();
+  const restoredName = useConfirmedChannelName(notice?.restoredId);
   // 取得に失敗した一覧の旧い行は、確認の描画・再認証・送信の可否にも使わない（C-240）。
   const currentItems = channels.isError
     ? undefined
@@ -150,7 +150,9 @@ export function ArchivePage() {
           tone={notice.tone}
           role={notice.tone === "warning" ? "alert" : "status"}
         >
-          {notice.text}
+          {restoredName !== undefined && !channels.isError
+            ? `チャンネル「${restoredName}」を復元しました`
+            : notice.text}
         </Alert>
       )}
       <h2 ref={heading} tabIndex={-1} className="mb-2 text-xl font-bold">
@@ -168,13 +170,12 @@ export function ArchivePage() {
           onIneligible={handleRestoreLost}
           onForbidden={handleRestoreDenial}
           onFailed={handleRestoreFailure}
-          onRestored={(nameHidden) => {
+          watchLoss={() => watchLoss(target.id)}
+          onRestored={(lost) => {
             setNotice({
               tone: "info",
-              text:
-                nameHidden || hasListFailed()
-                  ? "チャンネルを復元しました"
-                  : `チャンネル「${target.name}」を復元しました`,
+              text: "チャンネルを復元しました",
+              restoredId: lost ? undefined : target.id,
             });
             setTarget(null);
           }}

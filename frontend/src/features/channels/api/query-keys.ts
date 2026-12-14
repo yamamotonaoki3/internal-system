@@ -9,4 +9,6 @@ export const channelKeys = {
   admin: (userId: string, filter: AdminChannelFilter) =>
     ["channels", "admin", userId, filter] as const,
   archived: (userId: string) => ["channels", "archived", userId] as const,
+  confirmation: (userId: string, channelId: string) =>
+    ["channels", "confirmation", userId, channelId] as const,
 };

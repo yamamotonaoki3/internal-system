@@ -29,3 +29,4 @@ export type { ChannelManageAction } from "./components/ChannelManageMenu";
 export { describeError, isApiError } from "./describe-error";
 export { useAdminChannels } from "./hooks/useAdminChannels";
 export { useArchivedChannels } from "./hooks/useArchivedChannels";
+export { useConfirmedChannelName } from "./hooks/useConfirmedChannelName";

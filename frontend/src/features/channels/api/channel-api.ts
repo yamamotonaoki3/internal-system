@@ -283,9 +283,11 @@ export async function fetchAdminChannels(
 /** S-39 の1件（EP-2-43。編集の「最新の内容を読み込む」。参加していない非公開も読める） */
 export async function fetchAdminChannel(
   channelId: string,
+  signal?: AbortSignal,
 ): Promise<AdminChannel> {
   const response = await apiClient.get(
     `/admin/channels/${encodeURIComponent(channelId)}`,
+    { signal },
   );
   return adminChannelSchema.parse(response.data);
 }

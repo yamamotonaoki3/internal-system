@@ -15,8 +15,10 @@ import { ChannelRestoreDialog } from "../features/channels/components/ChannelRes
 import { SHELL_USER } from "../test/app-shell-harness";
 import { TEST_PASSWORD } from "../test/auth-handlers";
 import {
+  adminChannel,
   archivedItem,
   deferred,
+  respondAdminChannel,
   respondArchivedItems,
   respondChannelAdminSession,
   respondManageWrites,
@@ -620,7 +622,24 @@ it("#499 2-6 AC-6（C-240）: 復元の応答の後の一覧の取り直しが40
   }
 });
 
-it("#499 2-6 AC-6: この復元が受け付けられた後に行が消えても、確認と完了の文は名前を保つ", async () => {
+/** 復元を受け付けた後、取り直すクエリの 1 つを保留する（一覧だけが先に更新される） */
+function holdOtherQuery(client: ReturnType<typeof newClient>) {
+  const held = deferred<null>();
+  const unsubscribe = new QueryObserver(client, {
+    queryKey: ["channels", "testuser_499b_slow"],
+    queryFn: () => held.promise,
+  }).subscribe(() => {});
+  return {
+    release: () => held.release(null),
+    stop: () => {
+      held.release(null);
+      unsubscribe();
+    },
+  };
+}
+
+/** 復元が 200 になると、アーカイブの一覧から PRIVATE の行が消える */
+function respondAcceptedRestore() {
   respondChannelAdminSession();
   let restored = false;
   respondManageWrites({
@@ -633,29 +652,133 @@ it("#499 2-6 AC-6: この復元が受け付けられた後に行が消えても�
     items: restored ? [] : [PRIVATE],
     nextCursor: null,
   }));
+}
+
+const channelGone = (status: number) =>
+  HttpResponse.json(
+    { code: status === 404 ? "NOT_FOUND" : "FORBIDDEN", message: "x" },
+    { status },
+  );
+
+it.each([403, 404])(
+  "#499 2-6 AC-6（C-240）: 復元の受け付けの後に資格を失ったら（詳細が %s）、待っている確認と後から出る完了の通知に名前を出さない",
+  async (status) => {
+    respondAcceptedRestore();
+    const confirmations = respondAdminChannel(() => channelGone(status));
+    const { client, user, unmount } = renderArchive();
+    const other = holdOtherQuery(client);
+    try {
+      await confirmRestore(user);
+      await screen.findByText("アーカイブしたチャンネルはありません");
+      await screen.findByRole("dialog", { name: "チャンネルの復元" });
+      expect(document.body.innerHTML).not.toContain(PRIVATE.name);
+
+      await act(async () => {
+        other.release();
+      });
+      expect(await screen.findByText("チャンネルを復元しました")).toBeTruthy();
+      await waitFor(() => expect(confirmations).toEqual([PRIVATE.id]));
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(document.body.innerHTML).not.toContain(PRIVATE.name);
+    } finally {
+      other.stop();
+      unmount();
+      client.clear();
+    }
+  },
+);
+
+it("#499 2-6 AC-6（C-240）: 資格が変わらない復元の成功は、確かめるまで名前を出さず、確かめた後に名前つきの完了の文を出す", async () => {
+  respondAcceptedRestore();
+  const confirmation = deferred();
+  respondAdminChannel(async () => {
+    await confirmation.promise;
+    return adminChannel(1, { name: PRIVATE.name, visibility: "private" });
+  });
   const { client, user, unmount } = renderArchive();
-  // 復元の後の取り直しのうち 1 つを遅らせ、一覧だけが先に更新された状態を作る
-  const other = deferred<null>();
-  const unsubscribe = new QueryObserver(client, {
-    queryKey: ["channels", "testuser_499b_slow"],
-    queryFn: () => other.promise,
-  }).subscribe(() => {});
   try {
     await confirmRestore(user);
-    await screen.findByText("アーカイブしたチャンネルはありません");
-    expect(
-      screen.getByRole("dialog", { name: restoreTitle(PRIVATE.name) }),
-    ).toBeTruthy();
-    await act(async () => {
-      other.release(null);
-    });
+    expect(await screen.findByText("チャンネルを復元しました")).toBeTruthy();
+    expect(document.body.innerHTML).not.toContain(PRIVATE.name);
+    confirmation.release();
     expect(
       await screen.findByText(`チャンネル「${PRIVATE.name}」を復元しました`),
     ).toBeTruthy();
-    expect(screen.queryByRole("dialog")).toBeNull();
   } finally {
-    other.release(null);
-    unsubscribe();
+    confirmation.release();
+    unmount();
+    client.clear();
+  }
+});
+
+it("#499 2-6 AC-6（C-240）: 受け付けの後の一覧の失敗は取得の時点で記録し、後で詳細が読めても名前を出さない", async () => {
+  respondChannelAdminSession();
+  let listFails = false;
+  respondManageWrites({
+    restore: () => {
+      listFails = true;
+      return restoreSucceeded();
+    },
+  });
+  let failures = 0;
+  respondArchivedItems(() => {
+    if (!listFails) return { items: [PRIVATE], nextCursor: null };
+    failures += 1;
+    return internalError();
+  });
+  const confirmations = respondAdminChannel(() =>
+    adminChannel(1, { name: PRIVATE.name, visibility: "private" }),
+  );
+  const { client, user, unmount } = renderArchive();
+  const other = holdOtherQuery(client);
+  try {
+    await confirmRestore(user);
+    await screen.findByRole("dialog", { name: "チャンネルの復元" });
+    // 失敗の後、完了の前に一覧が読めるようになる
+    listFails = false;
+    await act(async () => {
+      await client.refetchQueries({ queryKey: LIST_KEY, exact: true });
+    });
+    expect(failures).toBe(1);
+    await act(async () => {
+      other.release();
+    });
+    expect(await screen.findByText("チャンネルを復元しました")).toBeTruthy();
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(confirmations).toEqual([]);
+    expect(
+      screen.queryByText(`チャンネル「${PRIVATE.name}」を復元しました`),
+    ).toBeNull();
+  } finally {
+    other.stop();
+    unmount();
+    client.clear();
+  }
+});
+
+it("#499 2-6 AC-6（C-240）: 行の消失が画面に届く前に受け付けられても、受け付けの時点のキャッシュで記録して名前を出さない", async () => {
+  respondChannelAdminSession();
+  const onRestored = vi.fn();
+  respondManageWrites({ restore: () => restoreSucceeded() });
+  const { client, user, unmount } = renderInApp(
+    <ChannelRestoreDialog
+      channelId={PRIVATE.id}
+      channelName={PRIVATE.name}
+      version={PRIVATE.version}
+      onClose={() => {}}
+      onRestored={onRestored}
+      watchLoss={() => ({ failed: () => false, rowLost: () => true })}
+    />,
+    { path: "/archive", client: newClient(false) },
+  );
+  try {
+    await user.click(screen.getByRole("button", { name: "復元" }));
+    const reauth = await screen.findByRole("dialog", { name: "再認証" });
+    await user.type(within(reauth).getByLabelText("パスワード"), TEST_PASSWORD);
+    await user.click(within(reauth).getByRole("button", { name: "再認証" }));
+    await waitFor(() => expect(onRestored).toHaveBeenCalledWith(true));
+  } finally {
     unmount();
     client.clear();
   }

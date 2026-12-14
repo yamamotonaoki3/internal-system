@@ -18,6 +18,7 @@ import {
   CHANNEL_DELETE_PERMISSION,
   CHANNEL_EDIT_PERMISSION,
   adminChannel,
+  respondAdminChannel,
   archivedItem,
   deferred,
   respondAdminChannels,
@@ -317,6 +318,8 @@ describe("#143-b レビュー1回目（重大1）: 利用者の切り替えと�
   it("#143-b 重大1 (c): S-38 で A の復元の完了の通知が出ている状態で B に切り替えると、通知が消える", async () => {
     const w = world("archived");
     respondManageWrites();
+    // 完了の文の名前は、今も見えることを確かめてから出す
+    respondAdminChannel(() => adminChannel(1, { name: A_NAME }));
     const { client, user } = renderApp("/archive");
     const dialog = await openRestoreDialog(user);
     await user.click(within(dialog).getByRole("button", { name: "復元" }));
