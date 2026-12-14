@@ -656,6 +656,46 @@ describe("#500 コードレビュー3回目: 詳細の成功は、描き直し�
     await waitFor(() => expect(detail.reads).toBe(before + 1));
     await releaseRender();
   });
+
+  it("#544: 手で書き込んだ詳細を描き直しても読むだけにせず、一覧がアーカイブを伝えて初めて切り替える", async () => {
+    const view = await openChannel();
+    await view.user.click(screen.getByRole("button", { name: "編集" }));
+    const box = screen.getByRole("textbox", { name: "メッセージの編集" });
+    await view.user.type(box, "{End} 直し");
+    act(() => onlineManager.setOnline(false));
+    await view.user.click(screen.getByRole("button", { name: "保存" }));
+    act(() => {
+      view.client.setQueryData<object>(channelKeys.detail(ROOM_ID), (data) => ({
+        ...data,
+        archived: true,
+      }));
+    });
+    await advance(100);
+    expect(composer()).not.toBeNull();
+    expect(screen.queryByText(NOTICE)).toBeNull();
+
+    // 一覧・返信の印より先に通信を戻し、待っていた編集が送られることを確かめる
+    await act(async () => onlineManager.setOnline(true));
+    await advance(1000);
+    expect(messages.edits).toHaveLength(1);
+    expect(screen.queryByText(NOTICE)).toBeNull();
+
+    // 通信の復帰の取り直しで戻らないよう、もう一度手で書いてから、本物の印を受ける
+    act(() => {
+      view.client.setQueryData<object>(channelKeys.detail(ROOM_ID), (data) => ({
+        ...data,
+        archived: true,
+      }));
+    });
+    await advance(100);
+    const before = detail.reads;
+    messages.archived = true;
+    detail.archived = true;
+    await act(() => view.client.refetchQueries(roomFilter));
+    await advance(500);
+    expect(screen.getAllByText(NOTICE)).toHaveLength(1);
+    expect(detail.reads).toBe(before + 1);
+  });
 });
 
 describe("#500 コードレビュー2回目: 開いたままの管理の操作", () => {
