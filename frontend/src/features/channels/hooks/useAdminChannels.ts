@@ -1,6 +1,7 @@
 // S-39 の一覧（#143-b）。利用者・絞り込みごとに別のキャッシュにする。利用者の ID が確かめられる前は取得しない。
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { useSession, useSignedInUserId } from "../../auth";
+import { useReportForbiddenRead } from "../../management-access";
 import {
   fetchAdminChannels,
   type AdminChannelFilter,
@@ -14,10 +15,11 @@ export function useAdminChannels(filter: AdminChannelFilter) {
   // 利用者の ID はセッションのキャッシュから読むため、セッションを取得しておく
   useSession();
   const userId = useSignedInUserId();
-  return useInfiniteQuery({
+  const channels = useInfiniteQuery({
     queryKey: channelKeys.admin(userId ?? "", filter),
     enabled: userId !== undefined,
-    queryFn: ({ pageParam }) => fetchAdminChannels(filter, pageParam),
+    queryFn: ({ pageParam, signal }) =>
+      fetchAdminChannels(filter, pageParam, signal),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last) => last.nextCursor ?? undefined,
     // 絞り込みを変えたとき、新しい一覧が届くまで前の一覧を見せる。利用者が替わったときは、前の利用者の一覧を見せない
@@ -27,4 +29,7 @@ export function useAdminChannels(filter: AdminChannelFilter) {
         : undefined,
     retry: false,
   });
+  // 一覧の 403 は、この画面の資格を失った（C-240 の 5）
+  useReportForbiddenRead(channels.error);
+  return channels;
 }

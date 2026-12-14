@@ -14,6 +14,8 @@ import { ArchivePage } from "./pages/ArchivePage";
 import { ChannelApprovalsPage } from "./pages/ChannelApprovalsPage";
 import { ChannelDetailPage } from "./pages/ChannelDetailPage";
 import { ChannelManagePage } from "./pages/ChannelManagePage";
+import { ChannelFolderAccessGuard } from "./features/channel-folders";
+import { ChannelAdminAccessGuard } from "./features/channels";
 import { ChannelFoldersPage } from "./pages/ChannelFoldersPage";
 import { CaseApprovalsPage } from "./pages/CaseApprovalsPage";
 import { CaseDetailPage } from "./pages/CaseDetailPage";
@@ -86,11 +88,14 @@ function ChannelAdminRoute() {
   const userId = useSignedInUserId();
   if (session.isPending) return <p role="status">確認中です</p>;
   if (session.data === undefined) return null;
-  if (!session.data.permissions?.includes("perm.channel.edit"))
-    return <NotFoundPage />;
   // 利用者が替わったら、ページの状態（ダイアログの対象・完了の通知・絞り込みの入力）ごと作り直す。ID が確かめられる前は描画しない
   if (userId === undefined) return <p role="status">確認中です</p>;
-  return <ChannelManagePage key={userId} />;
+  // 権限の有無と、開いている間の資格喪失は守りが扱う
+  return (
+    <ChannelAdminAccessGuard fallback={<NotFoundPage />}>
+      <ChannelManagePage key={userId} />
+    </ChannelAdminAccessGuard>
+  );
 }
 
 // アーカイブ（S-38）。利用者ごとに一覧とダイアログの状態を分ける。
@@ -116,9 +121,12 @@ function ChannelFoldersRoute() {
   if (session.data === undefined) return null;
   if (userId === undefined || session.data.user.id !== userId)
     return <p role="status">確認中です</p>;
-  if (!session.data.permissions?.includes("perm.channel.folder.manage"))
-    return <NotFoundPage />;
-  return <ChannelFoldersPage key={userId} />;
+  // 権限の有無と、開いている間の資格喪失は守りが扱う
+  return (
+    <ChannelFolderAccessGuard fallback={<NotFoundPage />}>
+      <ChannelFoldersPage key={userId} />
+    </ChannelFolderAccessGuard>
+  );
 }
 
 function PersonalSpaceRoute() {

@@ -10,6 +10,7 @@ import { channelFolderKeys } from "../channel-folders/keys";
 import { caseRequestChoiceKeys, caseRequestKeys } from "../case-requests";
 import { caseKeys } from "../cases/keys";
 import { profileKeys } from "../profile";
+import { discardMutations } from "../management-access";
 import {
   changeDepartmentOwner,
   createDepartment,
@@ -232,27 +233,8 @@ export function discardDepartmentMutations(
   queryClient: QueryClient,
   userId: string,
 ) {
-  const cache = queryClient.getMutationCache();
-  const mutations = cache.findAll({
+  discardMutations(queryClient, {
     mutationKey: departmentKeys.write(userId),
     exact: true,
-  });
-  const pending = new Set(
-    mutations.filter((mutation) => mutation.state.status === "pending"),
-  );
-  for (const mutation of mutations) {
-    if (!pending.has(mutation)) cache.remove(mutation);
-  }
-  if (pending.size === 0) return;
-
-  // 送信中の操作は、成功・失敗に伴う処理が終わってからキャッシュを片付ける。
-  const stop = cache.subscribe((event) => {
-    if (event.type !== "updated" && event.type !== "removed") return;
-    if (!pending.has(event.mutation)) return;
-    if (event.type === "updated" && event.mutation.state.status === "pending")
-      return;
-    pending.delete(event.mutation);
-    if (pending.size === 0) stop();
-    if (event.type === "updated") cache.remove(event.mutation);
   });
 }

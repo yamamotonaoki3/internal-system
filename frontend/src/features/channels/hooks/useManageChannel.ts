@@ -5,6 +5,7 @@ import {
   useMutation,
   useQueryClient,
   type InfiniteData,
+  type MutationMeta,
 } from "@tanstack/react-query";
 import { setQueryDataUnlessBlocked } from "../../../lib/query-write-guard";
 import { useReauth, useSignedInUserId } from "../../auth";
@@ -66,9 +67,10 @@ async function afterReauth<T>(
   }
 }
 
-export function useUpdateChannel(channelId: string) {
+export function useUpdateChannel(channelId: string, meta?: MutationMeta) {
   const queryClient = useQueryClient();
   return useMutation({
+    meta,
     mutationFn: (input: ChannelUpdateInput) => updateChannel(channelId, input),
     onSuccess: () =>
       Promise.all(
@@ -83,10 +85,15 @@ export function archiveChannelMutationKey(channelId: string) {
   return [...channelKeys.detail(channelId), "archive"] as const;
 }
 
-export function useArchiveChannel(channelId: string, onArchived?: () => void) {
+export function useArchiveChannel(
+  channelId: string,
+  onArchived?: () => void,
+  meta?: MutationMeta,
+) {
   const queryClient = useQueryClient();
   const { withReauth } = useReauth();
   return useMutation({
+    meta,
     mutationKey: archiveChannelMutationKey(channelId),
     mutationFn: ({
       reauthSignal,
@@ -127,10 +134,15 @@ type RestoreControl = {
   onAccepted: () => void;
 };
 
-export function useRestoreChannel(channelId: string, control?: RestoreControl) {
+export function useRestoreChannel(
+  channelId: string,
+  control?: RestoreControl,
+  meta?: MutationMeta,
+) {
   const queryClient = useQueryClient();
   const { withReauth } = useReauth();
   return useMutation({
+    meta,
     mutationFn: (version: number) =>
       afterReauth(
         (title, send) => withReauth(title, send, control?.reauthSignal()),

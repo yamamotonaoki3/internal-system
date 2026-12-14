@@ -1,6 +1,7 @@
 // S-39（#143-b）の一覧の表。パソコンは表、狭い画面はカード形式（CSS で切り替える）。
 // 名前はリンクにしない（参加していない非公開・アーカイブ中は開けないため）。メッセージの中身は出さない。
 // アーカイブ・復元は行の「⋯」から選んだ操作をページへ知らせるだけにし、ダイアログはページが持つ（行が消えても完了の表示が出るように）。
+import type { MutationMeta } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { fetchAdminChannel, type AdminChannel } from "../api/channel-api";
 import {
@@ -63,9 +64,16 @@ export const ROW =
 export function AdminChannelTable({
   items,
   onSelect,
+  onEditForbidden,
+  editMeta,
+  signal,
 }: {
   items: readonly AdminChannel[];
   onSelect: (channel: AdminChannel, action: ChannelManageAction) => void;
+  onEditForbidden: (channelId: string) => void;
+  editMeta: MutationMeta;
+  /** 画面の資格を失ったら、読み直しを中止する */
+  signal: AbortSignal;
 }) {
   return (
     <ResponsiveTable columns={COLUMNS}>
@@ -100,7 +108,9 @@ export function AdminChannelTable({
               channel={channel}
               onSelect={(action) => onSelect(channel, action)}
               // 参加していない非公開も読めるよう、管理者用の1件（EP-2-43）で読み直す
-              loadLatest={() => fetchAdminChannel(channel.id)}
+              loadLatest={() => fetchAdminChannel(channel.id, signal)}
+              onEditForbidden={() => onEditForbidden(channel.id)}
+              editMeta={editMeta}
             />
           </td>
         </tr>

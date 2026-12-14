@@ -273,9 +273,11 @@ export type AdminChannelFilter = {
 export async function fetchAdminChannels(
   filter: AdminChannelFilter,
   cursor?: string,
+  signal?: AbortSignal,
 ): Promise<AdminChannelPage> {
   const response = await apiClient.get("/admin/channels", {
     params: { q: filter.q || undefined, state: filter.state, cursor },
+    signal,
   });
   return adminChannelPageSchema.parse(response.data);
 }

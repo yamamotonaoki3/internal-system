@@ -1,6 +1,7 @@
 // チャンネルのアーカイブの確認（#143。EP-2-37。S-05 の「⋯」、のちに S-39・S-38 からも開く）。
 // 理由は任意で 500 文字まで（V-48。規則は shared/channel-name-rules.ts）。「アーカイブ」→ 再認証（S-26）→ 送る。
 // 409（ほかの操作が先に確定した）は文を出して、詳細を取り直す。
+import type { MutationMeta } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import {
   ARCHIVE_REASON_MAX_LENGTH,
@@ -9,6 +10,7 @@ import {
 import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
 import { TextAreaField } from "../../../components/TextAreaField";
+import { linkAbort } from "../../management-access";
 import { describeManageError, isApiError } from "../describe-error";
 import {
   useArchiveChannel,
@@ -22,18 +24,26 @@ export function ChannelArchiveDialog({
   version: openedVersion,
   onClose,
   onArchived,
+  onForbidden,
+  abortSignal,
+  meta,
 }: {
   channelId: string;
   channelName: string;
   version: number;
   onClose: () => void;
   onArchived: () => void;
+  /** サーバーが資格・対象を理由に拒否した（S-39 が資格と対象を確かめる） */
+  onForbidden?: () => void;
+  /** 画面の資格を失ったら、送る前の再認証を中止する */
+  abortSignal?: AbortSignal;
+  meta?: MutationMeta;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const reauth = useRef<AbortController | null>(null);
   // 送る版は開いた時点のもの（背景の再取得で進んだ版で送らない）
   const [version] = useState(openedVersion);
-  const archive = useArchiveChannel(channelId, onArchived);
+  const archive = useArchiveChannel(channelId, onArchived, meta);
   const refetchDetail = useRefetchChannelDetail(channelId);
   const [reason, setReason] = useState("");
   const [reasonError, setReasonError] = useState<string>();
@@ -58,13 +68,16 @@ export function ChannelArchiveDialog({
     setReasonError(undefined);
     const input =
       parsed.data == null ? { version } : { version, reason: parsed.data };
-    const controller = new AbortController();
+    const controller = linkAbort(abortSignal);
     reauth.current = controller;
     archive.mutate(
       { ...input, reauthSignal: controller.signal },
       {
         onError: (error) => {
-          if (isApiError(error) && isConflictError(error)) void refetchDetail();
+          if (!isApiError(error)) return;
+          if (isConflictError(error)) void refetchDetail();
+          else if (error.code === "FORBIDDEN" || error.status === 404)
+            onForbidden?.();
         },
       },
     );

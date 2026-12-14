@@ -234,6 +234,10 @@ batch が0行・前提の確認の失敗だったとき、Service は次の順�
 
 【#430 で追記】2026-12-03 の利用者の承認に基づき、FE-04 は自部署の続きのボタンを新しい名前で探し、FE-02・FE-12 は空のフォルダの中で案内を探す。`channels-route.test.tsx` は名前と冒頭の説明を #419 の表示に合わせた。
 
+## 管理中の資格喪失（#506 の 506-a）
+
+共通の守りは [management-access.md](management-access.md)。S-32 は `ChannelFolderAccessGuard` が画面全体の喪失を扱い、`ChannelFolderManager.tsx` の `useRangeCheck` が、管理の一覧・書き込みの `403 FORBIDDEN` の後に範囲を確かめる。全体管理者はすべての範囲を管理できるので切り替えない。オーナーは、取り直したプロフィールの自部署が開いている範囲と違えば、その範囲の管理の一覧（`channelFolderKeys.list(利用者, 範囲, "manage")`）と書き込み（`channelFolderKeys.write(利用者)`）を捨てて切り替える。通常の一覧は残す。
+
 ## テストの場所
 
 | 対象 | ファイル |

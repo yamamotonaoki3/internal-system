@@ -28,5 +28,10 @@ export { ArchivedChannelTable } from "./components/ArchivedChannelTable";
 export type { ChannelManageAction } from "./components/ChannelManageMenu";
 export { describeError, isApiError } from "./describe-error";
 export { useAdminChannels } from "./hooks/useAdminChannels";
+export {
+  useAdminChannelCheck,
+  useMissingChannelWatch,
+} from "./hooks/useAdminChannelCheck";
+export { ChannelAdminAccessGuard } from "./components/ChannelAdminAccessGuard";
 export { useArchivedChannels } from "./hooks/useArchivedChannels";
 export { useConfirmedChannelName } from "./hooks/useConfirmedChannelName";

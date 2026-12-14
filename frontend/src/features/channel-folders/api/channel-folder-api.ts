@@ -49,9 +49,11 @@ export async function fetchChannelFolders(
   scope: string,
   view: FolderView,
   cursor?: string,
+  signal?: AbortSignal,
 ): Promise<ChannelFolderPage> {
   const response = await apiClient.get(scopePath(scope), {
     params: { view, cursor },
+    signal,
   });
   return pageSchema.parse(response.data);
 }

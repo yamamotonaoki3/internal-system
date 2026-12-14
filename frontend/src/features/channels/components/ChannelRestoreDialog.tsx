@@ -3,10 +3,12 @@
 // S-38 は、行の資格（eligible）が消えたら送る前に閉じる（C-240）。閉じると再認証も中止する。
 // 送った後は、資格を確かめられない間は名前を消し、後で行が戻っても名前は出さない。
 // 受け付けの前に資格を失ったかは、完了の文にも使う（受け付けの後に行が消えるのは、この復元でも起こる）。
+import type { MutationMeta } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
 import { useSession } from "../../auth";
+import { linkAbort } from "../../management-access";
 import { describeManageError, isApiError } from "../describe-error";
 import { hasLost, type LossWatch } from "../hooks/loss-watch";
 import { useRestoreChannel } from "../hooks/useManageChannel";
@@ -23,6 +25,8 @@ export function ChannelRestoreDialog({
   onFailed,
   onRestored,
   watchLoss,
+  abortSignal,
+  meta,
 }: {
   channelId: string;
   channelName: string;
@@ -41,6 +45,9 @@ export function ChannelRestoreDialog({
   onRestored?: (lost: boolean) => void;
   /** 送る時点から、一覧の失敗と対象の消失を見張る */
   watchLoss?: () => LossWatch;
+  /** 画面の資格を失ったら、送る前の再認証を中止する */
+  abortSignal?: AbortSignal;
+  meta?: MutationMeta;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   // 送る版は開いた時点のもの（背景の再取得で進んだ版で送らない）
@@ -56,17 +63,21 @@ export function ChannelRestoreDialog({
   const watch = useRef<LossWatch>(undefined);
   // 実際に送った後だけ、失敗の扱いを見張りの結果で変える
   const posted = useRef(false);
-  const restore = useRestoreChannel(channelId, {
-    reauthSignal: () => request.current?.signal,
-    onSend: () => {
-      posted.current = true;
-      setPhase("sent");
+  const restore = useRestoreChannel(
+    channelId,
+    {
+      reauthSignal: () => request.current?.signal,
+      onSend: () => {
+        posted.current = true;
+        setPhase("sent");
+      },
+      onAccepted: () => {
+        if (hasLost(watch.current)) lost.current = true;
+        setPhase("accepted");
+      },
     },
-    onAccepted: () => {
-      if (hasLost(watch.current)) lost.current = true;
-      setPhase("accepted");
-    },
-  });
+    meta,
+  );
   if (!nameHidden && (listFailed || !eligible)) setNameHidden(true);
   // 再認証は読み込んだセッションの再認証の時刻を更新するため、単独で開かれた場合もセッションを読み込んでおく
   useSession();
@@ -98,7 +109,7 @@ export function ChannelRestoreDialog({
   }, [eligible, phase, onIneligible]);
 
   function submit() {
-    request.current = new AbortController();
+    request.current = linkAbort(abortSignal);
     watch.current = watchLoss?.();
     posted.current = false;
     restore.mutate(version, {

@@ -1,0 +1,58 @@
+# 設計書：管理画面の資格喪失の共通の守り（Issue #506 の 506-a）
+
+管理の画面を開いている間に資格を失ったら、中身とキャッシュを捨てて、理由を知らせて、見られる画面へ移す（C-240 の 5）。#154 で部署の画面に作った形を、共通の部品にした。API・DB は変えない（フロントエンドだけ）。表示の制御であり、認可はサーバーが要求ごとに行う。
+
+## 目的と範囲
+
+- 506-a の範囲：S-24・S-08（部署。移し替えだけで動きと文は変えない）、S-32（共通フォルダ）、S-39（チャンネル管理）
+- 範囲の外：S-11・S-29（506-b）、S-22・S-23・S-36・退職の審査（506-c）、送信の直前の資格の確かめ（#536）
+
+## 喪失の 3 つの段
+
+| 段 | 確定する条件 | 画面の動き |
+| --- | --- | --- |
+| 画面全体 | 同じ利用者のセッションに権限 ID が無い、または一覧・1件の取得が `403 FORBIDDEN` | 中身を外し、ホームへ置き換えで移り、理由を一度だけ出す |
+| 範囲（S-32 だけ） | 権限 ID は残るが、開いている範囲を管理できない（自部署が替わった） | その範囲の管理のキャッシュと書き込みを捨て、管理できる範囲へ切り替える |
+| 対象（S-39） | 1件の取得（EP-2-43）が `404` | その対象のダイアログと入力だけを閉じ、名前の無い文を出す |
+
+権限も範囲も対象も残る拒否は、今までどおり文を出して入力を保つ（C-220）。`403 REAUTH_REQUIRED`・500・通信の失敗は喪失ではない。403 と REAUTH_REQUIRED は応答の `code` で分ける。
+
+書き込みの拒否の後の確かめの順は、セッション → （S-32）自部署 → （S-39）1件の取得。確かめの取得が失敗したら、今の表示と文のままにする。
+
+## ファイルと役割
+
+| ファイル | 役割 |
+| --- | --- |
+| `frontend/src/features/management-access/ManagementAccessGuard.tsx` | 守りの本体。`useManagementAccess`・`useReportForbiddenRead` |
+| `frontend/src/features/management-access/ManagementAccessLostNotice.tsx` | ホームの知らせ（履歴の印を一度だけ読む） |
+| `frontend/src/features/management-access/access-kinds.ts` | 画面の種類と文の定義元 |
+| `frontend/src/features/management-access/discard-mutations.ts` | 書き込みの変数を MutationCache から除く（送信中は終わってから） |
+| `frontend/src/features/management-access/link-abort.ts` | 守りの中止の合図に、ダイアログの中止をつなぐ |
+| `features/departments/DepartmentsManager.tsx` の `DepartmentManagementGuard` | 部署の守り（共通の守りの包み） |
+| `features/channel-folders/components/ChannelFolderAccessGuard.tsx` | S-32 の守り（捨てるのは管理の一覧と書き込みだけ） |
+| `features/channels/components/ChannelAdminAccessGuard.tsx` | S-39 の守り（捨てるのは管理の一覧・確かめの取得と、この画面から送った書き込みだけ） |
+| `features/channels/hooks/useAdminChannelCheck.ts` | S-39 の対象の確かめと、一覧から行が消えたときの見張り |
+
+## 画面全体の喪失の片付けの順
+
+1. 守りの中止の合図を同期的に中止する（再認証の待ちが、移動より先に届いた応答で送らないようにする）
+2. 拒否の印を置き、その画面の取得を取り消し（通信も止まる。取得は `signal` を `apiClient` まで渡す）、書き込みを捨てる
+3. 中身を外してから取得のキャッシュを消し、`/` へ置き換えで移る（戻るで管理の中身が出ない）
+4. 同じ利用者のセッションを取り直して、資格を確かめ直す。確かめられるまで、入り直しても中身を出さない
+
+拒否の印は、管理のデータではない独立のキーに `setQueryData` で置く。取得が失敗したときや、キーに値が無い最初の拒否でも、片付けより先に同期的に拒否を有効にするためで、管理のデータのクエリには書き戻さない（#431）。
+
+## 捨てるものの境目
+
+左のメニューが使う共通フォルダの通常の一覧、S-05・S-38 から送ったアーカイブ・復元の書き込みは残す。S-39 から送る書き込みだけに印（`meta`）を付けて見分ける。S-05 の「アーカイブ中」の表示が使う `archiveChannelMutationKey` は変えない。
+
+## テストの場所
+
+- 単体：`frontend/src/features/management-access/*.test.ts(x)`、部署の既存のテスト（期待を変えずに通す）
+- 画面：`frontend/src/channel-folders.access-loss.test.tsx`・`frontend/src/channel-manage.access-loss.test.tsx`
+- E2E：`e2e/management-access-loss.spec.ts`
+
+## 既知の限界
+
+- 喪失の検出は、セッションの取り直しと、画面の取得・書き込みの拒否だけ。何も操作しないと、次の取り直しまで中身が出たままになる（次の要求はサーバーが断る）
+- S-32 の全体管理者の範囲の選択に使う部署の一覧は、部署の守りの対象で、S-32 の喪失では捨てない

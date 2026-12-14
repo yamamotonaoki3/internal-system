@@ -1,0 +1,103 @@
+// #506 C-240-5: 管理画面（S-32）を開いている間に資格を失うと、中身が消えてホームへ移る。データは架空。
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import type { Page } from "@playwright/test";
+import { allowConsoleError, expect, test } from "./console-guard";
+import { allowSessionCheck401 } from "./session-console";
+
+const FOLDER = "[E2E_TEST] 喪失前のフォルダ";
+const NEW_NAME = "[E2E_TEST] 入力中の名前";
+const LOST = "共通フォルダを管理する権限がなくなったため、ホームに移りました。";
+const run = promisify(execFile);
+
+function seedFile(
+  file:
+    | "management-access-loss.sql"
+    | "management-access-loss-cleanup.sql"
+    | "management-access-loss-remove-owner.sql",
+) {
+  return run(
+    process.execPath,
+    ["scripts/db-local.ts", "test", "seed-file", `e2e/seeds/${file}`],
+    { windowsHide: true },
+  );
+}
+
+async function cleanup() {
+  const { stdout } = await seedFile("management-access-loss-cleanup.sql");
+  for (const result of [
+    "folders",
+    "audits",
+    "sessions",
+    "assignments",
+    "users",
+    "departments",
+  ]) {
+    expect(stdout).toMatch(new RegExp(`"remaining_${result}":\\s*0\\b`));
+  }
+}
+
+async function login(page: Page, loginId: string): Promise<void> {
+  allowSessionCheck401(page);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/login");
+  await page.getByLabel("ユーザーID", { exact: true }).fill(loginId);
+  // login.sql の架空の共通 fixture だけに使う固定値。本物の認証情報ではない。
+  await page.getByLabel("パスワード", { exact: true }).fill("TestPass123!");
+  await page.getByRole("button", { name: "ログイン", exact: true }).click();
+  await expect(page).toHaveURL(/\/$/);
+}
+
+test.beforeAll(async () => {
+  await cleanup();
+  await seedFile("management-access-loss.sql");
+});
+test.afterAll(cleanup);
+
+test("#506 C-240-5: 共通フォルダの名前を変更中にオーナーでなくなると、中身が消えてホームで知らせ、戻っても出ない", async ({
+  page,
+}) => {
+  await login(page, "e2euser_506_owner");
+  await page.getByText("部署", { exact: true }).first().click();
+  await page
+    .getByRole("link", { name: "共通フォルダ", exact: true })
+    .first()
+    .click();
+  await expect(page).toHaveURL(/\/channel-folders(?:\?|$)/);
+  await page
+    .getByRole("button", {
+      name: `フォルダ「${FOLDER}」の名前を変更`,
+      exact: true,
+    })
+    .click();
+  const dialog = page.getByRole("dialog", {
+    name: `フォルダ「${FOLDER}」の名前を変更`,
+    exact: true,
+  });
+  await dialog.getByLabel("フォルダ名", { exact: true }).fill(NEW_NAME);
+
+  const { stdout } = await seedFile("management-access-loss-remove-owner.sql");
+  expect(stdout).toMatch(/"remaining_owner_assignments":\s*0\b/);
+  allowConsoleError(
+    page,
+    /Failed to load resource: the server responded with a status of 403/,
+    "割り当てを外した後の保存と一覧の取得は拒否される",
+  );
+  await dialog.getByRole("button", { name: "保存", exact: true }).click();
+
+  await expect(page).toHaveURL(/\/$/);
+  await expect(page.getByText(LOST, { exact: true })).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByText(NEW_NAME)).toHaveCount(0);
+  await expect(page.getByRole("region", { name: /^フォルダ「/ })).toHaveCount(
+    0,
+  );
+
+  await page.goBack();
+  await expect(
+    page.getByRole("button", { name: "フォルダを作成", exact: true }),
+  ).toHaveCount(0);
+  await expect(page.getByRole("region", { name: /^フォルダ「/ })).toHaveCount(
+    0,
+  );
+});

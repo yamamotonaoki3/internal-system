@@ -3,6 +3,7 @@
 // キーボード：ボタンの Enter・Space で開き、↑↓で項目を移り、Esc で閉じてフォーカスをボタンに戻す。ダイアログを閉じたときもボタンに戻す。
 // S-39（#143-b）は onSelect を渡し、アーカイブ・復元のダイアログをページに持たせる（一覧の取り直しで行が消えても、完了の表示が出るように）。
 // onSelect がなければ（S-05）、これまでどおりメニューの中でダイアログを開く。
+import type { MutationMeta } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
@@ -24,6 +25,10 @@ type ChannelManageMenuProps = {
   };
   /** 編集の「最新の内容を読み込む」の読み方（省略時はチャンネルの詳細） */
   loadLatest?: () => Promise<LatestChannel>;
+  /** 編集の保存などが資格・対象を理由に拒否された（S-39 だけが渡す） */
+  onEditForbidden?: () => void;
+  /** 編集の書き込みに付ける印（S-39 だけが渡す） */
+  editMeta?: MutationMeta;
 } & (
   | {
       /** アーカイブ・復元のダイアログを開かず、選んだ操作をページへ知らせる */
@@ -52,7 +57,7 @@ function menuItems(
 }
 
 export function ChannelManageMenu(props: ChannelManageMenuProps) {
-  const { channel, loadLatest, onSelect } = props;
+  const { channel, loadLatest, onSelect, onEditForbidden, editMeta } = props;
   const buttonRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLUListElement>(null);
   const menuId = useId();
@@ -155,6 +160,8 @@ export function ChannelManageMenu(props: ChannelManageMenuProps) {
         <ChannelEditDialog
           channel={channel}
           {...(loadLatest === undefined ? {} : { loadLatest })}
+          onForbidden={onEditForbidden}
+          meta={editMeta}
           onClose={closeDialog}
           onSaved={() => {
             setSaved(true);

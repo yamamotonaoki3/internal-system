@@ -184,6 +184,12 @@
     "backend/src/db/channel-folder.repository.ts",
     "backend/src/routes/channel-folders.ts",
     "backend/src/routes/auth.ts",
+    "frontend/src/features/management-access/**/*.ts",
+    "frontend/src/features/management-access/**/*.tsx",
+    "frontend/src/features/channel-folders/components/ChannelFolderManager.tsx",
+    "frontend/src/features/channel-folders/components/ChannelFolderAccessGuard.tsx",
+    "frontend/src/features/channels/hooks/useAdminChannels.ts",
+    "frontend/src/features/channels/hooks/useAdminChannelCheck.ts",
     "!**/*.test.ts",
     "!**/*.test.tsx"
   ],

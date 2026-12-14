@@ -4,4 +4,6 @@ export const channelFolderKeys = {
   all: ["channel-folders"] as const,
   list: (userId: string, scope: string, mode: FolderView) =>
     ["channel-folders", userId, scope, mode] as const,
+  /** 管理の画面の書き込み。資格を失ったときに、この利用者の分をまとめて捨てる */
+  write: (userId: string) => ["channel-folder-write", userId] as const,
 };
