@@ -35,6 +35,7 @@
 | --- | --- |
 | `frontend/src/features/messages/markdown/markdown-rules.ts` | 許可リストの**定義元**。描画してよい要素（`ALLOWED_ELEMENTS`、12個）と、リンクにしてよいURL（`isAllowedUrl`。`new URL()`で絶対URLとして解釈でき、スキームが`http:`・`https:`・`mailto:`のものだけ） |
 | `frontend/src/features/messages/markdown/remark-restrict.ts` | 自前のremarkプラグイン。許可しない記法（画像・表・タスクリスト・脚注・生のHTML・許可しない形式のリンク・見出し・区切り線）の節を、元の文章の同じ位置の文字（原文）に戻す。1回の改行を`br`にする |
+| `frontend/src/features/messages/markdown/remark-task-marker.ts` | 自前のremarkプラグイン（#539）。解析ライブラリ（`micromark-util-subtokenize` 2.1.0）は、中身のない箇条書きの次の行も項目の先頭と判定する。項目の外で印と判定された`[ ]`・`[x]`は、書いたままの文字に戻す（U-4）。`remark-gfm`の後に指定して、mdastへの変換の処理（`taskListCheck`）を差し替える |
 | `frontend/src/features/messages/markdown/MarkdownBody.tsx` | `react-markdown`＋`remark-gfm`（取り消し線は`~~`だけ）を使う描画。`allowedElements`・`unwrapDisallowed`、要素ごとの部品で`className`を捨てる、リンクは`target="_blank"`・`rel="noopener noreferrer"`。`dangerouslySetInnerHTML`は使わない |
 | `frontend/src/features/messages/components/MessageBody.tsx` | `MarkdownBody`を`React.lazy`で動的に読み込む。読み込むまでは、書いたままの文字（`whitespace-pre-wrap`）を出す |
 | `frontend/src/features/messages/components/MessageBodyBoundary.tsx` | 動的な読み込みの失敗を受け止めるエラー境界。その本文だけを原文と案内に替える。例外の詳細は出さず、ログは#234で足す【コードレビュー2回目の指摘で変更：動的読み込みの失敗だけを専用のエラー`MarkdownLoadError`（`MessageBody.tsx`の`lazy`の`import()`の失敗を包んで投げ直す）で識別する。それなら「書式つきの表示を読み込めませんでした。再読み込みしてください。」と原文を出す。読み込みに成功した後の描画中の例外は、原文と「この本文は書式つきで表示できませんでした。」を出す（例外の詳細を出さず、再読み込みを勧めず、その行だけ）。元の記述は残す】 |
