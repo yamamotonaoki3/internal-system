@@ -10,7 +10,7 @@ import {
 import { setQueryDataUnlessBlocked } from "../../../lib/query-write-guard";
 import { useReauth, useSignedInUserId } from "../../auth";
 import { channelFolderKeys } from "../../channel-folders/keys";
-import { sendWhenOnline } from "../../management-access";
+import { sendWhenOnline, WAIT_IN_MUTATION_FN } from "../../management-access";
 import { notificationKeys } from "../../notifications";
 import { threadKeys } from "../../threads";
 import { forgetUnreadRoomRow, unreadKeys } from "../../unread";
@@ -73,7 +73,7 @@ async function afterReauth<T>(
  * S-05・S-38 からの書き込みは、今までどおり TanStack Query の復帰待ちのまま
  */
 const networkModeFor = (meta: MutationMeta | undefined) =>
-  meta === undefined ? "online" : "always";
+  meta === undefined ? "online" : WAIT_IN_MUTATION_FN;
 
 export function useUpdateChannel(
   channelId: string,

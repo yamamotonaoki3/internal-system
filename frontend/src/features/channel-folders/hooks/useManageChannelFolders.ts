@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { sendWhenOnline } from "../../management-access";
+import { sendWhenOnline, WAIT_IN_MUTATION_FN } from "../../management-access";
 import {
   createChannelFolder,
   deleteChannelFolder,
@@ -29,7 +29,7 @@ function useFolderMutation<T, R>(
   const mutation = useMutation({
     mutationKey: channelFolderKeys.writeIn(userId, scope),
     // 通信の復帰待ちは、喪失の合図で取り消せるように mutationFn の中で待つ
-    networkMode: "always",
+    networkMode: WAIT_IN_MUTATION_FN,
     mutationFn: ({ input, stop }: { input: T; stop: AbortSignal[] }) =>
       sendWhenOnline(client, stop, () =>
         stop.some((signal) => signal.aborted)

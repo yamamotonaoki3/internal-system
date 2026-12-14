@@ -1,7 +1,7 @@
 // 管理画面の資格喪失の共通の守り（#506）の入口。ほかの機能はここから使う。
 export { discardMutations } from "./discard-mutations";
 export { linkAbort } from "./link-abort";
-export { sendWhenOnline } from "./send-when-online";
+export { sendWhenOnline, WAIT_IN_MUTATION_FN } from "./send-when-online";
 export {
   ManagementAccessGuard,
   useManagementAccess,

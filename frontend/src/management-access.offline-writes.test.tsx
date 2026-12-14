@@ -214,6 +214,59 @@ describe("#506 AC-2 通信の復帰を待つ書き込みの取り消し", () => 
     },
   );
 
+  it("#506 AC-2: S-32 の喪失の合図が1つでも止まった後の操作は、オンラインでも送らない", async () => {
+    const { sent, wrapper } = setup();
+    const lost = new AbortController();
+    lost.abort();
+    const { result } = renderHook(
+      () =>
+        useManageChannelFolders("01JTEST506OFFLINEDEPT00001", {
+          userId: ME,
+          onDenied: () => Promise.resolve(),
+          stops: () => [new AbortController().signal, lost.signal],
+        }),
+      { wrapper },
+    );
+    await act(async () => {
+      await expect(
+        outcomeOf(result.current.create.mutateAsync({ name: NAME })),
+      ).resolves.toBe("AbortError");
+    });
+    expect(sent).toEqual([]);
+  });
+
+  it.each([
+    ["権限の拒否", 403, "FORBIDDEN", 1],
+    ["版の衝突", 409, "CONFLICT", 0],
+  ])(
+    "#506 AC-3: S-32 の書き込みが%sのときの、資格と範囲の確かめの回数",
+    async (_, status, code, checks) => {
+      const { wrapper } = setup();
+      server.use(
+        http.post("/api/departments/:departmentId/channel-folders", () =>
+          HttpResponse.json(
+            { code, message: "[UNIT_TEST_506]拒否" },
+            { status },
+          ),
+        ),
+      );
+      const onDenied = vi.fn(() => Promise.resolve());
+      const { result } = renderHook(
+        () =>
+          useManageChannelFolders("01JTEST506OFFLINEDEPT00001", {
+            userId: ME,
+            onDenied,
+            stops: () => [],
+          }),
+        { wrapper },
+      );
+      await act(async () => {
+        await outcomeOf(result.current.create.mutateAsync({ name: NAME }));
+      });
+      expect(onDenied).toHaveBeenCalledTimes(checks);
+    },
+  );
+
   it("#506 AC-2: S-05 からの保存は、今までどおり通信の復帰を待って送る", async () => {
     const { client, sent, wrapper } = setup();
     const { result } = renderHook(() => useUpdateChannel("c1"), { wrapper });

@@ -58,6 +58,35 @@ describe("#506 AC-2 sendWhenOnline", () => {
     },
   );
 
+  it.each(["復帰した", "取り消した"])(
+    "#506 AC-2: %sら、通信の購読と合図の登録を外す",
+    async (end) => {
+      const unsubscribed = vi.fn();
+      const subscribe = onlineManager.subscribe.bind(onlineManager);
+      const spy = vi
+        .spyOn(onlineManager, "subscribe")
+        .mockImplementation((listener) => {
+          const unsubscribe = subscribe(listener);
+          return () => {
+            unsubscribed();
+            unsubscribe();
+          };
+        });
+      const controller = new AbortController();
+      const added = vi.spyOn(controller.signal, "addEventListener");
+      const removed = vi.spyOn(controller.signal, "removeEventListener");
+      onlineManager.setOnline(false);
+      const result = start(controller.signal);
+      expect(unsubscribed).not.toHaveBeenCalled();
+      if (end === "復帰した") onlineManager.setOnline(true);
+      else controller.abort();
+      await result;
+      expect(unsubscribed).toHaveBeenCalledTimes(1);
+      expect(removed.mock.calls).toEqual([added.mock.calls[0].slice(0, 2)]);
+      spy.mockRestore();
+    },
+  );
+
   it.each([
     [
       "別の利用者に替わった",

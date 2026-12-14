@@ -1,10 +1,19 @@
 // 書き込みの通信の復帰待ちを、取り消せる処理にする（#506）。
 // TanStack Query の復帰待ちは外から終わらせられず、MutationCache から除いても決着せず、変数を持つ待ちが残るため、
 // `networkMode: "always"` の mutationFn の中で、この関数を使って待つ。
-import { onlineManager, type QueryClient } from "@tanstack/react-query";
+import {
+  onlineManager,
+  type NetworkMode,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { captureSession, isSameSession } from "../auth";
 
-const cancelled = () => new DOMException("中止しました", "AbortError");
+/** 復帰待ちを `sendWhenOnline` で行う書き込みの `networkMode`（TanStack Query には待たせない） */
+export const WAIT_IN_MUTATION_FN: NetworkMode = "always";
+
+function cancelled() {
+  return new DOMException("中止しました", "AbortError");
+}
 
 function waitForOnline(stops: readonly AbortSignal[]) {
   return new Promise<void>((resolve, reject) => {
@@ -20,8 +29,8 @@ function waitForOnline(stops: readonly AbortSignal[]) {
       finish();
       reject(cancelled());
     };
-    const unsubscribe = onlineManager.subscribe((online) => {
-      if (!online) return;
+    // 通知は状態が変わったときだけ。オフラインで待ち始めるので、最初の通知は復帰
+    const unsubscribe = onlineManager.subscribe(() => {
       finish();
       resolve();
     });
