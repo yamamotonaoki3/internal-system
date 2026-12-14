@@ -193,6 +193,146 @@ describe("#506 AC-2 共通の守りの境目", () => {
   });
 });
 
+describe("#506 AC-2 拒否の印と、権限の一覧が無いセッション", () => {
+  const mark = ["management-access", "channelManage", OWNER.id];
+  const RETRY = "チャンネルを管理する権限をもう一度確認する";
+  const withoutPermissions = () => {
+    const rest: Partial<ReturnType<typeof session>> = session([]);
+    delete rest.permissions;
+    return rest as ReturnType<typeof session>;
+  };
+
+  function mount(options: { marked?: boolean; permissions?: string[] } = {}) {
+    const sessions = respondSession(options.permissions ?? [PERMISSION]);
+    const client = newClient();
+    if (options.marked) client.setQueryData(mark, false);
+    const forget = vi.fn(() => ({
+      queries: [],
+      mutations: { mutationKey: ["test-506-write"] },
+    }));
+    function Screen() {
+      useSession();
+      return (
+        <ManagementAccessGuard
+          permission={PERMISSION}
+          kind="channelManage"
+          forget={forget}
+          fallback={<p>権限なし</p>}
+        >
+          <Probe />
+        </ManagementAccessGuard>
+      );
+    }
+    const events = userEvent.setup();
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={["/guarded"]}>
+          <Routes>
+            <Route path="/guarded" element={<Screen />} />
+            <Route path="/" element={<h1>ホーム</h1>} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    return { client, forget, sessions, events };
+  }
+  const settled = (client: QueryClient) =>
+    waitFor(() => expect(client.isFetching()).toBe(0));
+
+  it("#506 AC-2: 拒否の印があるうちは中身を出さず、確かめ直せたら出して、その後の喪失も受ける", async () => {
+    const { client, forget, events } = mount({ marked: true });
+    const retry = await screen.findByRole("button", { name: RETRY });
+    expect(screen.queryByText(SECRET)).toBeNull();
+    await events.click(retry);
+    expect(await screen.findByText(SECRET)).toBeTruthy();
+    expect(client.getQueryData(mark)).toBe(true);
+    act(() => {
+      client.setQueryData(authKeys.session, session([]));
+    });
+    await waitFor(() => expect(forget).toHaveBeenCalledTimes(1));
+  });
+
+  it.each([
+    ["別の利用者の答え", () => session([PERMISSION], OTHER)],
+    ["形の違う答え（権限の一覧が無い）", withoutPermissions],
+    ["権限の無い答え", () => session([])],
+  ])("#506 AC-2: %sでは、拒否の印を外さない", async (_, body) => {
+    const { client, events, sessions } = mount({ marked: true });
+    const retry = await screen.findByRole("button", { name: RETRY });
+    await settled(client);
+    sessions.body = body();
+    await events.click(retry);
+    await settled(client);
+    expect(client.getQueryData(mark)).toBe(false);
+    expect(client.getQueryState(mark)?.status).toBe("success");
+  });
+
+  it("#506 AC-2: 開いただけでは、拒否の印の確かめを走らせない", async () => {
+    const { client } = mount();
+    await screen.findByText(SECRET);
+    await settled(client);
+    expect(client.getQueryData(mark)).toBeUndefined();
+  });
+
+  it("#506 AC-1: セッションの更新で権限の一覧が無くなったら、喪失", async () => {
+    const { client, forget } = mount();
+    await screen.findByText(SECRET);
+    await settled(client);
+    act(() => {
+      client.setQueryData(authKeys.session, withoutPermissions());
+    });
+    await waitFor(() => expect(forget).toHaveBeenCalledTimes(1));
+  });
+
+  it("#506 AC-1: 権限の一覧が無いセッションで開いたら、権限なし", async () => {
+    const { client, forget } = mount();
+    client.setQueryData(authKeys.session, withoutPermissions());
+    expect(await screen.findByText("権限なし")).toBeTruthy();
+    expect(forget).not.toHaveBeenCalled();
+  });
+
+  it("#506 AC-1: 権限が無いまま開いている画面は、セッションが更新されても移らない", async () => {
+    const { client, forget } = mount({ permissions: [] });
+    await screen.findByText("権限なし");
+    await settled(client);
+    act(() => {
+      client.setQueryData(authKeys.session, {
+        ...session([]),
+        mustChangePassword: true,
+      });
+    });
+    await act(async () => {});
+    expect(forget).not.toHaveBeenCalled();
+    expect(screen.getByText("権限なし")).toBeTruthy();
+  });
+
+  it("#506 AC-2: セッションのキャッシュが消えた後の拒否は、何も捨てない", async () => {
+    held.access = undefined;
+    const { client, forget } = mount();
+    await waitFor(() => expect(held.access).toBeDefined());
+    await settled(client);
+    const old = held.access as unknown as ManagementAccess;
+    act(() => {
+      client.removeQueries({ queryKey: authKeys.session });
+      old.onForbidden();
+    });
+    expect(forget).not.toHaveBeenCalled();
+    expect(old.signal.aborted).toBe(false);
+  });
+
+  it("#506 AC-2: 守りの外で使うと、理由の分かる文で失敗する", () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    function Outside() {
+      useManagementAccess();
+      return null;
+    }
+    expect(() => render(<Outside />)).toThrow(
+      "ManagementAccessGuard の中で使ってください",
+    );
+    spy.mockRestore();
+  });
+});
+
 describe("#506 AC-1 移った理由の知らせ", () => {
   function CurrentLocation() {
     const { pathname, search, hash, state } = useLocation();
