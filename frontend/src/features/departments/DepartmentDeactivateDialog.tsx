@@ -8,7 +8,7 @@ import {
   fetchDeactivationStatus,
   type DeactivationStatus,
 } from "./department-api";
-import { reportForbiddenRead } from "../management-access";
+import { linkAbort, reportForbiddenRead } from "../management-access";
 import { departmentKeys } from "./query-keys";
 import { ReassignSection } from "./ReassignSection";
 import { useDepartmentMutations } from "./useDepartmentMutations";
@@ -21,6 +21,7 @@ type Props = {
   onDone: () => void;
   onGone: () => void;
   onForbidden: () => void;
+  signal?: AbortSignal;
 };
 
 function Conditions({ status }: { status: DeactivationStatus }) {
@@ -49,6 +50,7 @@ export function DepartmentDeactivateDialog({
   onDone,
   onGone,
   onForbidden,
+  signal,
 }: Props) {
   const queryClient = useQueryClient();
   const { deactivate } = useDepartmentMutations();
@@ -118,7 +120,7 @@ export function DepartmentDeactivateDialog({
 
   async function submit() {
     if (!ready || status.data === undefined || active.current !== null) return;
-    const operation = new AbortController();
+    const operation = linkAbort(signal);
     active.current = operation;
     setError(undefined);
     try {
@@ -170,6 +172,7 @@ export function DepartmentDeactivateDialog({
         refreshStatus={status.refetch}
         onGone={onGone}
         onForbidden={onForbidden}
+        signal={signal}
         onDone={({ caseCount, requestCount }) =>
           setReassigned(
             `担当部署を付け替えました（案件 ${caseCount} 件・申請 ${requestCount} 件）`,

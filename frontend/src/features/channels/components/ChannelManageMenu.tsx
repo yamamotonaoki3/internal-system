@@ -29,6 +29,8 @@ type ChannelManageMenuProps = {
   onEditForbidden?: () => void;
   /** 編集の書き込みに付ける印（S-39 だけが渡す） */
   editMeta?: MutationMeta;
+  /** 編集を開くときに取る中断の合図（S-39 だけが渡す） */
+  editSignal?: () => AbortSignal;
 } & (
   | {
       /** アーカイブ・復元のダイアログを開かず、選んだ操作をページへ知らせる */
@@ -58,6 +60,7 @@ function menuItems(
 
 export function ChannelManageMenu(props: ChannelManageMenuProps) {
   const { channel, loadLatest, onSelect, onEditForbidden, editMeta } = props;
+  const [editStop, setEditStop] = useState<AbortSignal>();
   const buttonRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLUListElement>(null);
   const menuId = useId();
@@ -142,6 +145,7 @@ export function ChannelManageMenu(props: ChannelManageMenuProps) {
                     onSelect(item.key);
                     return;
                   }
+                  if (item.key === "edit") setEditStop(props.editSignal?.());
                   setDialog(item.key);
                 }}
               >
@@ -162,6 +166,7 @@ export function ChannelManageMenu(props: ChannelManageMenuProps) {
           {...(loadLatest === undefined ? {} : { loadLatest })}
           onForbidden={onEditForbidden}
           meta={editMeta}
+          abortSignal={editStop}
           onClose={closeDialog}
           onSaved={() => {
             setSaved(true);

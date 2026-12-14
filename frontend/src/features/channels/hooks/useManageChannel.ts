@@ -67,11 +67,19 @@ async function afterReauth<T>(
   }
 }
 
-export function useUpdateChannel(channelId: string, meta?: MutationMeta) {
+export function useUpdateChannel(
+  channelId: string,
+  meta?: MutationMeta,
+  stop?: AbortSignal,
+) {
   const queryClient = useQueryClient();
   return useMutation({
     meta,
-    mutationFn: (input: ChannelUpdateInput) => updateChannel(channelId, input),
+    // 通信の復帰を待った保存は、ここから始まる。その間に喪失が確定していれば送らない
+    mutationFn: (input: ChannelUpdateInput) =>
+      stop?.aborted
+        ? Promise.reject(new DOMException("中止しました", "AbortError"))
+        : updateChannel(channelId, input),
     onSuccess: () =>
       Promise.all(
         [channelKeys.all, channelFolderKeys.all].map((queryKey) =>

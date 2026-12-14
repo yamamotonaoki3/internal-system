@@ -45,6 +45,22 @@
 
 拒否の印は、管理のデータではない独立のキーに `setQueryData` で置く。取得が失敗したときや、キーに値が無い最初の拒否でも、片付けより先に同期的に拒否を有効にするためで、管理のデータのクエリには書き戻さない（#431）。
 
+## 書き込みを止める合図
+
+書き込みは、再認証・通信の復帰・前の操作・次のページの取得を待つことがある。待つ間に喪失が確定したら、描画を待たずに合図で止め、送らない。
+
+| 画面 | 合図 |
+| --- | --- |
+| S-24・S-08 | 操作ごとの合図を、守りの合図に `linkAbort` でつなぐ |
+| S-32 | 操作を始めた時点の、守りの合図と範囲の合図（`useManageRange` の `scopeSignal`）。送信の関数の開始時にも確かめる |
+| S-39 | 対象ごとの合図（`useChannelManageTargets` の `signalFor`。守りの合図につなぐ）。対象の喪失の確定で止め、次に開く操作には新しい合図を作る |
+
+S-39 の対象を失ったら、その利用者の管理の一覧は、すべての絞り込みのキャッシュから対象の行を除く（先に取得中のものは取り消し、失敗中のものは丸ごと捨てる）。
+
+## 範囲の確かめの取得（S-32）
+
+自部署の確かめは、通常のプロフィールの取得と分けて読み、画面の離脱・利用者の切り替え・画面全体の喪失で中止する。応答を使うのは、確かめの間に通常のプロフィールが新しく確定しておらず、全体管理者にもなっていないときだけ。共有のキャッシュ（`profileKeys.me`）へは、通常の取得を取り消してから `setQueryDataUnlessBlocked` で書く（失敗中のキャッシュは成功に変えない。#431）。書くのは、切り替えた後の範囲の選択を、確かめた所属とそろえるため。
+
 ## 捨てるものの境目
 
 左のメニューが使う共通フォルダの通常の一覧、S-05・S-38 から送ったアーカイブ・復元の書き込みは残す。S-39 から送る書き込みだけに印（`meta`）を付けて見分ける。S-05 の「アーカイブ中」の表示が使う `archiveChannelMutationKey` は変えない。
@@ -52,7 +68,8 @@
 ## テストの場所
 
 - 単体：`frontend/src/features/management-access/*.test.ts(x)`、部署の既存のテスト（期待を変えずに通す）
-- 画面：`frontend/src/channel-folders.access-loss.test.tsx`・`frontend/src/channel-manage.access-loss.test.tsx`
+- 画面：`frontend/src/channel-folders.access-loss.test.tsx`・`frontend/src/channel-manage.access-loss.test.tsx`・`frontend/src/channel-manage.target-signal.test.tsx`
+- 範囲の確かめ：`features/channel-folders/hooks/useManageRange.test.tsx`
 - 境目：`frontend/src/management-access.boundaries.test.tsx`、`features/channels/hooks/useAdminChannelCheck.test.tsx`、`features/channels/components/ChannelManageDialogs.test.tsx`、`features/channel-folders/ChannelFolderManager.behavior.test.tsx`、`frontend/src/departments.access-loss.test.tsx`
 - E2E：`e2e/management-access-loss.spec.ts`
 

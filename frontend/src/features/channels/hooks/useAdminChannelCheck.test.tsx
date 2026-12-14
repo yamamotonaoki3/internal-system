@@ -205,6 +205,42 @@ describe("#506 AC-3 useAdminChannelCheck", () => {
     expect(lost).toBe(true);
   });
 
+  it.each(["確かめ", "最新の内容の読み込み"])(
+    "#506 AC-2: 画面を離れたら%sの通信を中止する",
+    async (kind) => {
+      const gate = deferred();
+      const held: AbortSignal[] = [];
+      server.use(
+        http.get("/api/admin/channels/:channelId", async ({ request }) => {
+          held.push(request.signal);
+          await gate.promise;
+          return failure(401, "UNAUTHENTICATED");
+        }),
+      );
+      const { result, unmount } = hook(() => useAdminChannelCheck());
+      const read =
+        kind === "確かめ"
+          ? result.current.inspect(id)
+          : result.current.readLatest(id, () => undefined);
+      const settled = read.catch(() => "rejected");
+      await waitFor(() => expect(held).toHaveLength(1));
+      unmount();
+      expect(held[0].aborted).toBe(true);
+      gate.release();
+      await settled;
+    },
+  );
+
+  it("#506 AC-2: 画面を離れた後は、確かめの通信を始めない", async () => {
+    const calls = respondAdminChannel(() => failure(403, "FORBIDDEN"));
+    const { result, unmount } = hook(() => useAdminChannelCheck());
+    const { inspect } = result.current;
+    unmount();
+    expect(await inspect(id)).toBe("unknown");
+    expect(calls).toHaveLength(0);
+    expect(access.onForbidden).not.toHaveBeenCalled();
+  });
+
   it("#506 AC-2: 書き込みの印は、この画面と利用者のものだけに当たる", () => {
     const { result } = hook(() => useAdminChannelCheck());
     const matches = isChannelManageMutationOf(SHELL_USER.id);

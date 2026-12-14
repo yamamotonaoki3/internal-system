@@ -17,7 +17,7 @@ import { useSignedInUserId } from "../auth";
 import { fetchOwnerCandidates } from "./department-api";
 import { needsSuccessor } from "./owner-selection";
 import { OwnerSelectFields } from "./OwnerSelectFields";
-import { reportForbiddenRead } from "../management-access";
+import { linkAbort, reportForbiddenRead } from "../management-access";
 import { departmentKeys } from "./query-keys";
 import { useDepartmentMutations } from "./useDepartmentMutations";
 import { describeWriteError, isDepartmentAccessDenied } from "./write-errors";
@@ -32,7 +32,8 @@ export const DEPARTMENT_CREATED_STATE = { departmentCreated: true } as const;
 
 export function DepartmentCreateForm({
   onForbidden,
-}: { onForbidden?: () => void } = {}) {
+  signal,
+}: { onForbidden?: () => void; signal?: AbortSignal } = {}) {
   const navigate = useNavigate();
   const userId = useSignedInUserId();
   const { create } = useDepartmentMutations();
@@ -80,7 +81,7 @@ export function DepartmentCreateForm({
       return;
     }
     setSuccessorError(undefined);
-    const operation = new AbortController();
+    const operation = linkAbort(signal);
     pendingCreate.current = operation;
     try {
       await create.mutateAsync({

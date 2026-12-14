@@ -7,7 +7,7 @@ import {
   type Mutation,
 } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef } from "react";
-import { useManagementAccess } from "../../management-access";
+import { linkAbort, useManagementAccess } from "../../management-access";
 import { fetchAdminChannel } from "../api/channel-api";
 import { channelKeys } from "../api/query-keys";
 import { isApiError } from "../describe-error";
@@ -27,10 +27,24 @@ export const isChannelManageMutationOf =
 export function useAdminChannelCheck() {
   const queryClient = useQueryClient();
   const { userId, signal, onForbidden, recheck } = useManagementAccess();
+  // この画面の取得の合図。画面を離れたら（利用者の切り替えを含む）止めて、遅い応答を使わない
+  const screen = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const controller = linkAbort(signal);
+    screen.current = controller;
+    return () => {
+      controller.abort();
+      void queryClient.cancelQueries({
+        queryKey: channelKeys.adminChecks(userId),
+      });
+    };
+  }, [queryClient, signal, userId]);
 
   /** 1件の取得で、対象をまだ管理できるかを確かめる */
   const inspect = useCallback(
     async (channelId: string): Promise<"gone" | "kept" | "unknown"> => {
+      // 画面を離れた後（書き込みの拒否の後の確かめが遅れて続く）は、新しい取得を始めない
+      if (screen.current?.signal.aborted) return "unknown";
       try {
         await queryClient.fetchQuery({
           queryKey: channelKeys.adminCheck(userId, channelId),
@@ -67,17 +81,20 @@ export function useAdminChannelCheck() {
   /** 編集の「最新の内容を読み込む」。この取得の拒否は、応答のとおりに確定させる */
   const readLatest = useCallback(
     (channelId: string, onGone: (channelId: string) => void) =>
-      fetchAdminChannel(channelId, signal).catch((error: unknown) => {
-        if (isApiError(error)) {
-          if (error.code === "FORBIDDEN") onForbidden();
-          else if (error.status === 404) onGone(channelId);
-        }
-        throw error;
-      }),
+      fetchAdminChannel(channelId, screen.current?.signal ?? signal).catch(
+        (error: unknown) => {
+          if (isApiError(error)) {
+            if (error.code === "FORBIDDEN") onForbidden();
+            else if (error.status === 404) onGone(channelId);
+          }
+          throw error;
+        },
+      ),
     [onForbidden, signal],
   );
 
   return {
+    userId,
     signal,
     meta: channelManageMeta(userId),
     inspect,

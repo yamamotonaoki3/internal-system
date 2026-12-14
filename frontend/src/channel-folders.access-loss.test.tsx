@@ -1,6 +1,7 @@
 // #506 AC-1・AC-2（F-1〜F-4。C-240 の 5、C-220）：S-32（共通フォルダ）の資格喪失を、App を通して確かめる。
 // 画面全体の喪失（権限 ID が無い）はホームへ、範囲の喪失（管理できる範囲が替わった）は同じ画面で切り替え、
 // 資格も範囲も残る拒否は今のまま（文を出して入力を保つ）。データは架空。
+import { onlineManager } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -649,4 +650,65 @@ describe("#506 AC-2 S-32 の遅れた応答と書き込みの片付け", () => {
     );
     expect(screen.queryByText("保存しました")).toBeNull();
   });
+});
+
+describe("#506 AC-2 S-32 の通信の復帰を待つ書き込み", () => {
+  afterEach(() => onlineManager.setOnline(true));
+
+  it.each([
+    ["画面全体", "改名"],
+    ["画面全体", "作成"],
+    ["範囲", "改名"],
+    ["範囲", "作成"],
+  ])(
+    "#506 AC-2: %sを失ったら、復帰後も%sを送らず、変数も残さない",
+    async (loss, operation) => {
+      const profile = profileWorld();
+      world();
+      lists();
+      const writes = respondFolderWrites(() =>
+        HttpResponse.json(channelFolder(1, { version: 4 })),
+      );
+      const { user, client } = renderApp("/channel-folders");
+      await region(folderName(1));
+      if (operation === "改名") await openRename(user);
+      else {
+        await user.click(
+          screen.getByRole("button", { name: "フォルダを作成" }),
+        );
+        await user.type(
+          screen.getByRole("textbox", { name: "フォルダ名" }),
+          "[[UNIT_TEST_506]入力中の名前",
+        );
+      }
+      onlineManager.setOnline(false);
+      await user.click(
+        screen.getByRole("button", {
+          name: operation === "改名" ? "保存" : "作成",
+        }),
+      );
+      await waitFor(() => expect(client.isMutating()).toBe(1));
+      act(() => {
+        if (loss === "画面全体")
+          client.setQueryData(authKeys.session, (session: object) => ({
+            ...session,
+            permissions: [],
+          }));
+        else
+          client.setQueryData(["profile", "me"], {
+            ...profile.body(),
+            department: OTHER_FOLDER_DEPARTMENT,
+          });
+      });
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await act(async () => {
+        onlineManager.setOnline(true);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      });
+      expect(writes).toHaveLength(0);
+      await waitFor(() =>
+        expect(client.getMutationCache().getAll()).toHaveLength(0),
+      );
+    },
+  );
 });

@@ -8,6 +8,8 @@ import { act, renderHook } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setUnauthenticatedHandler } from "../../../services/api-client";
+import { deferred } from "../../../test/channel-admin-handlers";
 import { server } from "../../../test/server";
 import { authKeys } from "../../auth";
 import { profileKeys } from "../../profile";
@@ -71,7 +73,7 @@ const manageB = channelFolderKeys.list(ME, B, "manage");
 
 function setup() {
   const client = new QueryClient();
-  const { result } = renderHook(() => useManageRange(ME), {
+  const { result, unmount } = renderHook(() => useManageRange(ME), {
     wrapper: ({ children }: { children: ReactNode }) => (
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
     ),
@@ -84,7 +86,7 @@ function setup() {
       mutationKey: key,
       mutationFn: () => Promise.resolve("ok"),
     }).mutate();
-  return { client, result, cached, writes, write };
+  return { client, result, unmount, cached, writes, write };
 }
 
 describe("#506 AC-2 useManageRange の片付け", () => {
@@ -100,9 +102,20 @@ describe("#506 AC-2 useManageRange の片付け", () => {
     act(() => result.current.loseRanges(B));
     expect(cached(manageA)).toBe(false);
     expect(kept.map(cached)).toEqual([true, true, true]);
-    // 開いている範囲は残るので、知らせず、始めた処理も止めない
+    // 開いている範囲は残るので、知らせない
     expect(result.current.rangeLost).toBe(false);
-    expect(result.current.rangeSignal().aborted).toBe(false);
+  });
+
+  it("#506 AC-2: 失った範囲で始めた処理と書き込みだけを止め、残る範囲の分は保つ", async () => {
+    const { result, writes, write } = setup();
+    await act(() => write(channelFolderKeys.writeIn(ME, A)));
+    await act(() => write(channelFolderKeys.writeIn(ME, B)));
+    const a = result.current.scopeSignal(A);
+    const b = result.current.scopeSignal(B);
+    act(() => result.current.openScope(B));
+    act(() => result.current.loseRanges(B));
+    expect([a.aborted, b.aborted]).toEqual([true, false]);
+    expect(writes()).toBe(1);
   });
 
   it("#506 AC-2: 捨てるものが無く範囲も変わらなければ、書き込みを残す", async () => {
@@ -117,13 +130,13 @@ describe("#506 AC-2 useManageRange の片付け", () => {
 
   it("#506 AC-2: 開いている範囲を失ったら、書き込みを捨て、始めた処理を止め、知らせる", async () => {
     const { result, writes, write } = setup();
-    await act(() => write());
-    await act(() => write([...channelFolderKeys.write(ME), "別の書き込み"]));
+    await act(() => write(channelFolderKeys.writeIn(ME, A)));
+    await act(() => write(channelFolderKeys.writeIn(OTHER_USER, A)));
     act(() => result.current.openScope(A));
-    const before = result.current.rangeSignal();
+    const before = result.current.scopeSignal(A);
     act(() => result.current.loseRanges(B));
     expect(before.aborted).toBe(true);
-    expect(result.current.rangeSignal().aborted).toBe(false);
+    expect(result.current.scopeSignal(A).aborted).toBe(false);
     expect(result.current.rangeLost).toBe(true);
     expect(writes()).toBe(1);
     act(() => result.current.clearNotice());
@@ -139,6 +152,7 @@ describe("#506 AC-1 useManageRange の 403 の後の確かめ", () => {
     const view = setup();
     view.client.setQueryData(manageA, "x");
     view.client.setQueryData(manageB, "x");
+    view.client.setQueryData(profileKeys.me, profile(A));
     act(() => view.result.current.openScope(A));
     return view;
   };
@@ -169,7 +183,7 @@ describe("#506 AC-1 useManageRange の 403 の後の確かめ", () => {
     await act(() => result.current.deny(A));
     expect(result.current.rangeLost).toBe(false);
     expect(cached(manageA)).toBe(true);
-    expect(client.getQueryData(profileKeys.me)).toBeUndefined();
+    expect(client.getQueryData(profileKeys.me)).toEqual(profile(A));
   });
 
   it.each([
@@ -213,8 +227,108 @@ describe("#506 AC-1 useManageRange の 403 の後の確かめ", () => {
       controller.abort(),
     );
     await act(() => result.current.deny(A));
-    expect(client.getQueryData(profileKeys.me)).toBeUndefined();
+    expect(client.getQueryData(profileKeys.me)).toEqual(profile(A));
     expect(result.current.rangeLost).toBe(false);
+  });
+
+  /** 1回目の専用の取得を保留し、その通信の合図を控える */
+  function heldProfile(answer: () => Response) {
+    const gate = deferred();
+    const request: { signal?: AbortSignal } = {};
+    server.use(
+      http.get("/api/me/profile", async ({ request: sent }) => {
+        request.signal = sent.signal;
+        await gate.promise;
+        return answer();
+      }),
+    );
+    return { gate, request };
+  }
+  const started = (request: { signal?: AbortSignal }) =>
+    vi.waitFor(() => expect(request.signal).toBeDefined());
+
+  it.each([
+    [
+      "通常のプロフィールの新しい確定",
+      (client: QueryClient) => client.setQueryData(profileKeys.me, profile(A)),
+    ],
+    [
+      "全体管理者への変更",
+      (client: QueryClient) =>
+        client.setQueryData(authKeys.session, {
+          permissions: ["perm.workspace.create"],
+        }),
+    ],
+  ])(
+    "#506 AC-2: 確かめの間に%sがあれば、古い答えを使わない",
+    async (_, change) => {
+      const { gate, request } = heldProfile(() =>
+        HttpResponse.json(profile(B)),
+      );
+      const { client, result, cached } = open();
+      const checking = result.current.deny(A);
+      await started(request);
+      change(client);
+      await act(async () => {
+        gate.release();
+        await checking;
+      });
+      expect(client.getQueryData(profileKeys.me)).toEqual(profile(A));
+      expect(cached(manageA)).toBe(true);
+      expect(result.current.rangeLost).toBe(false);
+    },
+  );
+
+  it("#506 AC-2: 画面を離れたら専用の取得を中止し、遅れた401を共通の処理へ届けない", async () => {
+    const unauthenticated = vi.fn();
+    setUnauthenticatedHandler(unauthenticated);
+    const { gate, request } = heldProfile(() =>
+      HttpResponse.json(
+        { code: "UNAUTHENTICATED", message: "x" },
+        { status: 401 },
+      ),
+    );
+    const { result, unmount } = open();
+    const checking = result.current.deny(A);
+    await started(request);
+    unmount();
+    expect(request.signal?.aborted).toBe(true);
+    await act(async () => {
+      gate.release();
+      await checking;
+    });
+    expect(unauthenticated).not.toHaveBeenCalled();
+    expect(reported).not.toHaveBeenCalled();
+    setUnauthenticatedHandler(() => undefined);
+  });
+
+  it("#506 AC-2: 資格の確かめの間に画面を離れたら、部署を確かめない", async () => {
+    const gate = deferred();
+    access.recheck.mockReturnValue(gate.promise.then(() => ({ kind: "kept" })));
+    const reads = respondProfile(() => HttpResponse.json(profile(B)));
+    const { result, unmount } = open();
+    const checking = result.current.deny(A);
+    unmount();
+    await act(async () => {
+      gate.release();
+      await checking;
+    });
+    expect(reads.count).toBe(0);
+  });
+
+  it("#506 AC-2: 通常のプロフィールが失敗中なら書き換えず、範囲の片付けはする", async () => {
+    respondProfile(() => HttpResponse.json(profile(B)));
+    const { client, result, cached } = open();
+    await client
+      .fetchQuery({
+        queryKey: profileKeys.me,
+        queryFn: () => Promise.reject(new Error("x")),
+        staleTime: 0,
+      })
+      .catch(() => undefined);
+    await act(() => result.current.deny(A));
+    expect(client.getQueryState(profileKeys.me)?.status).toBe("error");
+    expect(cached(manageA)).toBe(false);
   });
 
   it("#506 AC-3: 確かめの通信の失敗は、今のままにして記録しない", async () => {

@@ -1,11 +1,16 @@
 // #506 AC-1・AC-2（F-5〜F-8・F-29・F-30。C-240 の 5、C-220）：S-39（チャンネル管理）の資格喪失を、App を通して確かめる。
 // 画面全体（権限 ID が無い・一覧や1件の取得が 403）はホームへ、対象だけ管理できない（1件の取得が 404）はその対象だけ閉じる、
 // 資格も対象も残る拒否は今のまま（文を出して入力を保つ）。データは架空。
-import { MutationObserver, notifyManager } from "@tanstack/react-query";
+import {
+  MutationObserver,
+  notifyManager,
+  onlineManager,
+} from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { authKeys } from "./features/auth";
+import { channelKeys } from "./features/channels/api/query-keys";
 import { archiveChannelMutationKey } from "./features/channels/hooks/useManageChannel";
 import { setUnauthenticatedHandler } from "./services/api-client";
 import {
@@ -731,6 +736,96 @@ describe("#506 AC-2 S-39 の遅れた応答と書き込みの片付け", () => {
           .getAll()
           .map((mutation) => mutation.state.variables),
       ).toEqual(["[UNIT_TEST_506]S-05の書き込み"]),
+    );
+  });
+});
+
+const sleep = () => new Promise((resolve) => setTimeout(resolve, 50));
+
+const cachedIds = (client: Client) =>
+  client
+    .getQueryCache()
+    .findAll({ queryKey: channelKeys.adminLists(SHELL_USER.id) })
+    .flatMap((query) => {
+      const data = query.state.data as
+        { pages: ReturnType<typeof page>[] } | undefined;
+      return data?.pages.flatMap((p) => p.items.map(({ id }) => id)) ?? [];
+    });
+
+const listData = (items: ReturnType<typeof adminChannel>[]) => ({
+  pages: [page(items)],
+  pageParams: [undefined],
+});
+
+describe("#506 AC-2 S-39 の喪失した対象の一覧のキャッシュ", () => {
+  it("#506 AC-1・AC-2: 別の絞り込みのキャッシュと取得中の一覧からも除き、ほかの行は残す", async () => {
+    world();
+    heldList([adminChannel(1), adminChannel(2)]);
+    respondAdminChannel(notFound);
+    respondManageWrites({ patch: forbidden });
+    const { user, client } = renderApp("/channel-management");
+    await waitFor(() => expect(rowOf()).toBeDefined());
+    client.setQueryData(
+      channelKeys.admin(SHELL_USER.id, { state: "active" }),
+      listData([adminChannel(1), adminChannel(2)]),
+    );
+    // 喪失より前に始まり、後から古い行を返す取得
+    const old = deferred();
+    const archivedKey = channelKeys.admin(SHELL_USER.id, { state: "archived" });
+    client.setQueryData(archivedKey, listData([adminChannel(2)]));
+    void client
+      .fetchQuery({
+        queryKey: archivedKey,
+        queryFn: async () => {
+          await old.promise;
+          return listData([adminChannel(1)]);
+        },
+        staleTime: 0,
+      })
+      .catch(() => undefined);
+    await submitAction(user, "編集");
+    expect(await screen.findByText(GONE)).toBeTruthy();
+    await act(async () => {
+      old.release();
+      await sleep();
+    });
+    expect(cachedIds(client)).not.toContain(adminChannelId(1));
+    expect(cachedIds(client)).toContain(adminChannelId(2));
+    await user.selectOptions(screen.getByLabelText("状態"), "active");
+    await user.click(screen.getByRole("button", { name: "検索" }));
+    expect(document.body.textContent).not.toContain(NAME);
+    expect(rowOf(adminChannelName(2))).toBeDefined();
+  });
+});
+
+describe("#506 AC-2 S-39 の通信の復帰を待つ保存", () => {
+  afterEach(() => onlineManager.setOnline(true));
+
+  it("#506 AC-2: 画面の資格を失ったら、復帰後も送らず、入力を残さない", async () => {
+    world();
+    respondAdminChannels(() => page([adminChannel(1)]));
+    const sent = respondManageWrites();
+    const { user, client } = renderApp("/channel-management");
+    const { dialog } = await openEdit(user);
+    onlineManager.setOnline(false);
+    await user.click(within(dialog).getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(client.isMutating()).toBe(1));
+    act(() => {
+      client.setQueryData(authKeys.session, (session: object) => ({
+        ...session,
+        permissions: [],
+      }));
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("path").textContent).toBe("/"),
+    );
+    await act(async () => {
+      onlineManager.setOnline(true);
+      await sleep();
+    });
+    expect(sent.patches).toHaveLength(0);
+    await waitFor(() =>
+      expect(client.getMutationCache().getAll()).toHaveLength(0),
     );
   });
 });

@@ -16,7 +16,7 @@ import {
   type ReassignmentTarget,
   type ReassignmentTargetPage,
 } from "./department-api";
-import { reportForbiddenRead } from "../management-access";
+import { linkAbort, reportForbiddenRead } from "../management-access";
 import { departmentKeys } from "./query-keys";
 import { buildReassignInput } from "./reassign-selection";
 import { useAllDepartments } from "./useAllDepartments";
@@ -35,6 +35,7 @@ type Props = {
   onDone: (result: ReassignedDepartment) => void;
   onGone: () => void;
   onForbidden: () => void;
+  signal?: AbortSignal;
 };
 type EditorProps = Omit<Props, "status"> & { status: DeactivationStatus };
 type WriteError = { message: string; fields?: string[] };
@@ -258,7 +259,7 @@ function ErrorNotice({ message }: { message: string | undefined }): ReactNode {
 }
 
 function useReassignmentWrite(
-  { status, onDone, onForbidden, onGone }: EditorProps,
+  { status, onDone, onForbidden, onGone, signal: guardSignal }: EditorProps,
   refresh: () => Promise<void>,
   onSaved: () => Promise<unknown>,
 ) {
@@ -308,7 +309,7 @@ function useReassignmentWrite(
 
   async function submit(input: ReassignInput, confirmed: () => boolean) {
     if (operation.current !== null) return;
-    const controller = new AbortController();
+    const controller = linkAbort(guardSignal);
     operation.current = controller;
     setSaving(true);
     setError(undefined);

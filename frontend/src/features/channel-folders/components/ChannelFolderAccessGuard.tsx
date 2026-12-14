@@ -16,7 +16,8 @@ const forget: AccessForget = (userId) => ({
         queryKey[1] === userId && queryKey[3] === "manage",
     },
   ],
-  mutations: { mutationKey: channelFolderKeys.write(userId), exact: true },
+  // 範囲ごとの書き込みを、まとめて捨てる
+  mutations: { mutationKey: channelFolderKeys.write(userId) },
 });
 
 export function ChannelFolderAccessGuard({

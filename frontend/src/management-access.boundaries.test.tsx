@@ -429,7 +429,8 @@ describe("#506 AC-1・AC-2 共通フォルダの守りが捨てる範囲", () =>
       client.getMutationCache().build(client, { mutationKey });
     const mine = write(["channel-folder-write", OWNER.id]);
     const theirs = write(["channel-folder-write", OTHER.id]);
-    const longer = write(["channel-folder-write", OWNER.id, "other"]);
+    // 範囲ごとの書き込みも、画面全体の喪失では捨てる
+    const scoped = write(["channel-folder-write", OWNER.id, "test"]);
     render(
       <QueryClientProvider client={client}>
         <MemoryRouter initialEntries={["/guarded"]}>
@@ -457,6 +458,6 @@ describe("#506 AC-1・AC-2 共通フォルダの守りが捨てる範囲", () =>
     const left = client.getMutationCache().getAll();
     expect(left).not.toContain(mine);
     expect(left).toContain(theirs);
-    expect(left).toContain(longer);
+    expect(left).not.toContain(scoped);
   });
 });

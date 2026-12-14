@@ -78,6 +78,7 @@ export function ChannelManagePage() {
           onSelect={manage.select}
           onEditForbidden={manage.forbidden}
           editMeta={manage.meta}
+          editSignal={manage.signalFor}
           loadLatest={manage.loadLatest}
         />
         {channels.hasNextPage && (
@@ -133,7 +134,7 @@ export function ChannelManagePage() {
           onClose={manage.close}
           onArchived={() => manage.archived(target)}
           onForbidden={() => manage.forbidden(target.channel.id)}
-          abortSignal={manage.signal}
+          abortSignal={target.signal}
           meta={manage.meta}
         />
       )}
@@ -145,7 +146,7 @@ export function ChannelManagePage() {
           onClose={manage.close}
           onRestored={() => manage.restored(target)}
           onForbidden={() => manage.forbidden(target.channel.id)}
-          abortSignal={manage.signal}
+          abortSignal={target.signal}
           meta={manage.meta}
         />
       )}

@@ -199,13 +199,14 @@ function FolderContent({
   scope,
   range,
 }: ScopeProps & { scope: string }) {
-  const { deny, openScope, rangeSignal } = range;
+  const { deny, openScope, scopeSignal } = range;
   const access = useManagementAccess();
   useEffect(() => openScope(scope), [openScope, scope]);
   const list = useChannelFolders(userId, scope, "manage");
   const operations = useManageChannelFolders(scope, {
     userId,
     onDenied: () => deny(scope),
+    stops: () => [access.signal, scopeSignal(scope)],
   });
   const listForbidden =
     isApiError(list.error) && list.error.code === "FORBIDDEN";
@@ -264,7 +265,7 @@ function FolderContent({
     setError(null);
     setSaved(false);
     // 次のページを待つ間に資格・範囲を失ったら、並べ替えを送らない
-    const started = [access.signal, rangeSignal()];
+    const started = [access.signal, scopeSignal(scope)];
     try {
       // ページの境目で移動した行も表示に残し、移動後にフォーカスを戻せるようにする。
       if (

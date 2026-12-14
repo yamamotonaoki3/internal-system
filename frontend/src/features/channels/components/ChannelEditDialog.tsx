@@ -92,6 +92,7 @@ export function ChannelEditDialog({
   loadLatest: loadLatestOverride,
   onForbidden,
   meta,
+  abortSignal,
 }: {
   channel: Pick<
     ChannelDetail,
@@ -104,9 +105,11 @@ export function ChannelEditDialog({
   /** サーバーが資格・対象を理由に拒否した（S-39 が資格と対象を確かめる） */
   onForbidden?: () => void;
   meta?: MutationMeta;
+  /** 止まった後は保存を送らない（S-39 の対象・画面の資格の喪失） */
+  abortSignal?: AbortSignal;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
-  const update = useUpdateChannel(channel.id, meta);
+  const update = useUpdateChannel(channel.id, meta, abortSignal);
   const loadLatestDetail = useLoadLatestChannel(channel.id);
   const loadLatest = loadLatestOverride ?? loadLatestDetail;
   // 送る版は、開いた時点（または「最新の内容を読み込む」の時点）のもの。背景の再取得で進んだ版で、古い入力を送らない
@@ -191,6 +194,8 @@ export function ChannelEditDialog({
         ...(canEditDescription ? { description: values.description } : {}),
       });
     } catch (error) {
+      // 喪失で止めた保存は、何も案内しない（守りや対象の片付けが画面を替える）
+      if (abortSignal?.aborted) return;
       // 名前の重複以外の 409 は、ほかの人の変更と重なった：入力を保ったまま、最新の内容の読み込みを求める
       if (
         isApiError(error) &&

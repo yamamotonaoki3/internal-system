@@ -13,6 +13,7 @@ import { Button } from "../../components/Button";
 import {
   ManagementAccessGuard,
   ManagementAccessLostNotice,
+  linkAbort,
   reportForbiddenRead,
   type AccessForget,
   type ManagementAccess,
@@ -59,9 +60,10 @@ export function DepartmentsManager() {
   );
 }
 
+// signal は画面全体の喪失で止まる合図。書き込みごとの合図は、これにつないで作る。
 type DepartmentManagementAccess = Pick<
   ManagementAccess,
-  "userId" | "onForbidden"
+  "userId" | "onForbidden" | "signal"
 >;
 type DepartmentGuardProps = {
   children: (access: DepartmentManagementAccess) => ReactNode;
@@ -89,6 +91,7 @@ export function DepartmentManagementGuard(props: DepartmentGuardProps) {
 export function DepartmentManagement({
   userId,
   onForbidden,
+  signal,
 }: DepartmentManagementAccess) {
   const { pathname, search, hash, state } = useLocation();
   const navigate = useNavigate();
@@ -125,7 +128,7 @@ export function DepartmentManagement({
   }
 
   async function saveName(department: Department, name: string) {
-    const operation = new AbortController();
+    const operation = linkAbort(signal);
     pendingRename.current = operation;
     try {
       await rename.mutateAsync({
@@ -322,6 +325,7 @@ export function DepartmentManagement({
           department={ownerTarget}
           userId={userId}
           onForbidden={onForbidden}
+          signal={signal}
           reloadTarget={reloadTarget}
           onClose={() => setChangingOwnerId(null)}
           onDone={() => {
@@ -349,6 +353,7 @@ export function DepartmentManagement({
             void departments.refetch();
           }}
           onForbidden={onForbidden}
+          signal={signal}
         />
       )}
     </section>

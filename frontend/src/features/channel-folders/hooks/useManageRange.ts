@@ -1,7 +1,8 @@
 // S-32 の管理できる範囲を見張り、範囲を失ったときの片付けを持つ（C-240 の 5、C-220。#506）。
 // 403 の後の確かめでも、セッション・プロフィールの更新で分かった場合でも、同じ片付けを通す。
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { setQueryDataUnlessBlocked } from "../../../lib/query-write-guard";
 import { authKeys, type SessionInfo } from "../../auth";
 import {
   discardMutations,
@@ -17,14 +18,32 @@ export function useManageRange(userId: string) {
   const { recheck, signal } = useManagementAccess();
   const [rangeLost, setRangeLost] = useState(false);
   const running = useRef(new Map<string, Promise<void>>());
-  // いま開いている範囲と、その範囲で始めた処理を止める合図
+  // いま開いている範囲と、範囲ごとの「その範囲で始めた処理」を止める合図
   const activeScope = useRef<string>(undefined);
-  const range = useRef(new AbortController());
+  const stops = useRef(new Map<string, AbortController>());
+  // 画面を離れた（利用者の切り替えを含む）ら、確かめの取得を止めて、遅い答えを使わない
+  const mounted = useRef(true);
+  const checks = useRef(new Set<AbortController>());
+  useLayoutEffect(() => {
+    mounted.current = true;
+    const running = checks.current;
+    return () => {
+      mounted.current = false;
+      for (const check of running) check.abort();
+    };
+  }, []);
 
   const openScope = useCallback((scope: string) => {
     activeScope.current = scope;
   }, []);
-  const rangeSignal = useCallback(() => range.current.signal, []);
+  const scopeSignal = useCallback((scope: string) => {
+    let stop = stops.current.get(scope);
+    if (stop === undefined || stop.signal.aborted) {
+      stop = new AbortController();
+      stops.current.set(scope, stop);
+    }
+    return stop.signal;
+  }, []);
   const clearNotice = useCallback(() => setRangeLost(false), []);
 
   /** 管理できるのが allowed だけ（null はどこも不可）と分かったら、それ以外の範囲を捨てる */
@@ -37,20 +56,22 @@ export function useManageRange(userId: string) {
           queryKey[3] === "manage" &&
           queryKey[2] !== allowed,
       };
-      const lostActive =
-        activeScope.current !== undefined && activeScope.current !== allowed;
-      if (
-        !lostActive &&
-        queryClient.getQueryCache().findAll(stale).length === 0
-      )
-        return;
+      const [prefix] = channelFolderKeys.write(userId);
+      // 失った範囲の書き込み（名前などの変数）と、そこで始めて待っている処理だけを捨てる
       discardMutations(queryClient, {
-        mutationKey: channelFolderKeys.write(userId),
-        exact: true,
+        predicate: ({ options: { mutationKey: key } }) =>
+          key?.[0] === prefix &&
+          key[1] === userId &&
+          typeof key[2] === "string" &&
+          key[2] !== allowed,
       });
-      if (lostActive) {
-        range.current.abort();
-        range.current = new AbortController();
+      for (const [scope, stop] of stops.current) {
+        if (scope !== allowed) stop.abort();
+      }
+      if (
+        activeScope.current !== undefined &&
+        activeScope.current !== allowed
+      ) {
         activeScope.current = undefined;
         setRangeLost(true);
       }
@@ -63,34 +84,51 @@ export function useManageRange(userId: string) {
   /** 管理の一覧・書き込みの 403 の後に、資格と範囲を確かめる（同じ範囲の確かめは重ねない） */
   const deny = useCallback(
     (scope: string) => {
+      // 全体管理者は、すべての範囲を管理できる
+      const isAdmin = () =>
+        queryClient
+          .getQueryData<SessionInfo>(authKeys.session)
+          ?.permissions?.includes("perm.workspace.create") === true;
+      const confirmedProfile = () =>
+        queryClient.getQueryState(profileKeys.me)?.dataUpdateCount;
+      /** 専用の取得で自部署を確かめ、範囲が変わっていれば片付ける */
+      async function confirmRange(signal: AbortSignal) {
+        const before = confirmedProfile();
+        const profile = await readMyProfile(signal);
+        if (
+          signal.aborted ||
+          profile.id !== userId ||
+          profile.department?.id === scope
+        )
+          return;
+        // 確かめの間に、通常の取得が新しい所属を確定した（または全体管理者になった）なら、古い答えは使わない
+        if (confirmedProfile() !== before || isAdmin()) return;
+        await queryClient.cancelQueries({
+          queryKey: profileKeys.me,
+          exact: true,
+        });
+        if (signal.aborted) return;
+        // 取得に失敗しているキャッシュは成功に変えない（#431）。範囲の片付けは行う
+        setQueryDataUnlessBlocked(queryClient, profileKeys.me, () => profile, {
+          blockWhileFetching: false,
+        });
+        loseRanges(profile.department?.id ?? null);
+      }
       async function check() {
         // 画面全体の資格を失っていれば、守りが片付ける
         if ((await recheck()).kind !== "kept") return;
-        const session = queryClient.getQueryData<SessionInfo>(authKeys.session);
-        // 全体管理者は、すべての範囲を管理できる
-        if (session?.permissions?.includes("perm.workspace.create")) return;
+        if (!mounted.current || isAdmin()) return;
         const controller = linkAbort(signal);
+        checks.current.add(controller);
         try {
-          const profile = await readMyProfile(controller.signal);
-          if (
-            controller.signal.aborted ||
-            profile.id !== userId ||
-            profile.department?.id === scope
-          )
-            return;
-          await queryClient.cancelQueries({
-            queryKey: profileKeys.me,
-            exact: true,
-          });
-          if (controller.signal.aborted) return;
-          queryClient.setQueryData(profileKeys.me, profile);
-          loseRanges(profile.department?.id ?? null);
+          await confirmRange(controller.signal);
         } catch (error) {
           // 確かめられなければ、今の表示と文のままにする。形の合わない応答などは記録する
           if (!controller.signal.aborted && !isApiError(error))
             reportError(error);
         } finally {
           controller.abort();
+          checks.current.delete(controller);
         }
       }
       let current = running.current.get(scope);
@@ -103,5 +141,5 @@ export function useManageRange(userId: string) {
     [loseRanges, queryClient, recheck, signal, userId],
   );
 
-  return { rangeLost, clearNotice, deny, loseRanges, openScope, rangeSignal };
+  return { rangeLost, clearNotice, deny, loseRanges, openScope, scopeSignal };
 }
