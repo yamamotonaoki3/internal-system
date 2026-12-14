@@ -8,6 +8,7 @@ import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
 import { useSession } from "../../auth";
 import { describeManageError, isApiError } from "../describe-error";
+import { hasLost, type LossWatch } from "../hooks/loss-watch";
 import { useRestoreChannel } from "../hooks/useManageChannel";
 
 export function ChannelRestoreDialog({
@@ -39,7 +40,7 @@ export function ChannelRestoreDialog({
   /** lost が true なら、資格を失ったことがある。結果の文に対象の名前を出さない */
   onRestored?: (lost: boolean) => void;
   /** 送る時点から、一覧の失敗と対象の消失を見張る */
-  watchLoss?: () => { failed: () => boolean; rowLost: () => boolean };
+  watchLoss?: () => LossWatch;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   // 送る版は開いた時点のもの（背景の再取得で進んだ版で送らない）
@@ -52,13 +53,17 @@ export function ChannelRestoreDialog({
   // 成功・失敗の処理は送る前の描画で作られるため、今の値は ref から読む
   const nameHiddenNow = useRef(false);
   const lost = useRef(false);
-  const watch = useRef<ReturnType<NonNullable<typeof watchLoss>>>(undefined);
+  const watch = useRef<LossWatch>(undefined);
+  // 実際に送った後だけ、失敗の扱いを見張りの結果で変える
+  const posted = useRef(false);
   const restore = useRestoreChannel(channelId, {
     reauthSignal: () => request.current?.signal,
-    onSend: () => setPhase("sent"),
+    onSend: () => {
+      posted.current = true;
+      setPhase("sent");
+    },
     onAccepted: () => {
-      if (watch.current?.failed() || watch.current?.rowLost())
-        lost.current = true;
+      if (hasLost(watch.current)) lost.current = true;
       setPhase("accepted");
     },
   });
@@ -95,6 +100,7 @@ export function ChannelRestoreDialog({
   function submit() {
     request.current = new AbortController();
     watch.current = watchLoss?.();
+    posted.current = false;
     restore.mutate(version, {
       onSuccess: () =>
         onRestored?.(lost.current || (watch.current?.failed() ?? false)),
@@ -104,7 +110,12 @@ export function ChannelRestoreDialog({
           (error.code === "FORBIDDEN" || error.status === 404)
         )
           onForbidden?.();
-        else if (nameHiddenNow.current) onFailed?.();
+        // 資格を失っているのに確認へ失敗の文を出すと、直後に確認が閉じて失敗が伝わらない
+        else if (
+          nameHiddenNow.current ||
+          (posted.current && hasLost(watch.current))
+        )
+          onFailed?.();
         // 名前を出したままの失敗は確認の中に出し、送る前と同じ扱いに戻す
         else setPhase("confirm");
       },

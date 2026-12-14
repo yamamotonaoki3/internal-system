@@ -1097,3 +1097,82 @@ it("#499 2-6 AC-6（C-240）: 一覧が失敗した後は、回復しても新�
     client.clear();
   }
 });
+
+it("#499 2-6 AC-6（C-240）: 一覧の失敗が画面に届く前に復元が500になっても、名前なしの失敗を知らせる", async () => {
+  respondChannelAdminSession();
+  const held = deferred();
+  const sent = respondManageWrites({
+    restore: async () => {
+      await held.promise;
+      return internalError();
+    },
+  });
+  let listFails = false;
+  respondArchivedItems(() =>
+    listFails ? internalError() : { items: [PRIVATE], nextCursor: null },
+  );
+  const { client, user, unmount } = renderArchive();
+  let notifications: ReturnType<typeof holdNotifications> | undefined;
+  try {
+    await confirmRestore(user);
+    await waitFor(() => expect(sent.restores).toHaveLength(1));
+
+    notifications = holdNotifications();
+    listFails = true;
+    await act(async () => {
+      await client.refetchQueries({ queryKey: LIST_KEY, exact: true });
+    });
+    expect(client.getQueryState(LIST_KEY)?.status).toBe("error");
+    held.release();
+    // 通知を届ける前に、POST の失敗の処理を終える
+    await screen.findAllByRole("alert");
+    await act(async () => {
+      notifications?.resume();
+    });
+
+    expect(
+      await screen.findByText("チャンネルを復元できませんでした"),
+    ).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.body.innerHTML).not.toContain(PRIVATE.name);
+    expect(sent.restores).toHaveLength(1);
+  } finally {
+    notifications?.resume();
+    held.release();
+    unmount();
+    client.clear();
+  }
+});
+
+it("#499 2-6 AC-6（C-240）: 復元の再認証をやめたときは、行が消えていても復元の失敗として知らせない", async () => {
+  respondChannelAdminSession();
+  const sent = respondManageWrites();
+  const onFailed = vi.fn();
+  const { client, user, unmount } = renderInApp(
+    <ChannelRestoreDialog
+      channelId={PRIVATE.id}
+      channelName={PRIVATE.name}
+      version={PRIVATE.version}
+      onClose={() => {}}
+      onFailed={onFailed}
+      watchLoss={() => ({ failed: () => false, rowLost: () => true })}
+    />,
+    { path: "/archive", client: newClient(false) },
+  );
+  try {
+    await user.click(screen.getByRole("button", { name: "復元" }));
+    const reauth = await screen.findByRole("dialog", { name: "再認証" });
+    await user.click(
+      within(reauth).getByRole("button", { name: "キャンセル" }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "再認証" })).toBeNull(),
+    );
+    await waitFor(() => expect(client.isMutating()).toBe(0));
+    expect(onFailed).not.toHaveBeenCalled();
+    expect(sent.restores).toHaveLength(0);
+  } finally {
+    unmount();
+    client.clear();
+  }
+});

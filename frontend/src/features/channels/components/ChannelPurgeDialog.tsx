@@ -10,16 +10,10 @@ import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
 import { TextAreaField } from "../../../components/TextAreaField";
 import { describeManageError, isApiError } from "../describe-error";
+import { hasLost, type LossWatch } from "../hooks/loss-watch";
 import { usePurgeChannel } from "../hooks/useManageChannel";
 
 const formSchema = z.object({ reason: purgeReasonSchema });
-
-type LossWatch = { failed: () => boolean; rowLost: () => boolean };
-
-/** 送った後に一覧が失敗したか、対象が消えたか（画面に届く前でもキャッシュから分かる） */
-function hasLost(watch: LossWatch | undefined) {
-  return watch !== undefined && (watch.failed() || watch.rowLost());
-}
 
 export function ChannelPurgeDialog({
   channelId,
