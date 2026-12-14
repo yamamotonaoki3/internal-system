@@ -7,12 +7,15 @@ import remarkGfm from "remark-gfm";
 import { ALLOWED_ELEMENTS, isAllowedUrl } from "./markdown-rules";
 import { remarkMentions } from "./remark-mentions";
 import { remarkRestrict } from "./remark-restrict";
+import { remarkTaskMarker } from "./remark-task-marker";
 
 type Children = { children?: ReactNode };
 
 // 取り消し線は ~~ だけ（~1つ~ は整形しない）
 const BASE_REMARK_PLUGINS: NonNullable<Options["remarkPlugins"]> = [
   [remarkGfm, { singleTilde: false }],
+  // remark-gfm の処理を差し替えるため、後に置く
+  remarkTaskMarker,
 ];
 
 const COMPONENTS: Components = {

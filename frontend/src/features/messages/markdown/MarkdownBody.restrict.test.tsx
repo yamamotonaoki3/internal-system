@@ -331,3 +331,47 @@ describe("#134 AC-2（1-5 AC-4・U-4）参照形式のリンクの定義の行�
     },
   );
 });
+
+// #539: 中身のない箇条書きの次の行の [ ]・[x] を、解析ライブラリがタスクリストの印と判定する。
+// 箇条書きの外の印は、書いたままの文字で出す（U-4）。解析の例外も起こさない。
+describe("#539 中身のない箇条書きの次の行の印を、書いたままの文字で出す", () => {
+  it.each([
+    ["*", "*\n[ ] [E2E_TEST]買い物", "[ ] [E2E_TEST]買い物"],
+    ["-（[x]）", "-\n[x] [E2E_TEST]報告", "[x] [E2E_TEST]報告"],
+    ["番号（[X]）", "1.\n[X] [E2E_TEST]作業", "[X] [E2E_TEST]作業"],
+    ["引用の中", "> *\n[ ] [E2E_TEST]作業", "[ ] [E2E_TEST]作業"],
+    ["CI で落ちた入力", "*\n[ ] <", "[ ] <"],
+  ])("#539（U-4）: %s の後の印を消さない", (_label, body, expected) => {
+    const root = show(body);
+    expect(root.querySelector("input")).toBeNull();
+    expect(textOf(root.querySelector("li")).trim()).toBe("");
+    expect(paragraphs(root)).toEqual([expected]);
+  });
+
+  it("#539（U-4）: 項目の中の中身のない子の箇条書きの後の印も、書いた位置に出す", () => {
+    const root = show("- *\n  [ ] [E2E_TEST]作業");
+    expect(root.querySelector("input")).toBeNull();
+    const item = root.querySelector("li");
+    expect(textOf(item?.querySelector("li")).trim()).toBe("");
+    // 子の箇条書きより後ろに出る文字（書いた順のまま。親の項目の先頭へ移さない）
+    const nodes = [...(item?.childNodes ?? [])];
+    const after = nodes.slice(
+      nodes.findIndex((node) => node.nodeName === "UL") + 1,
+    );
+    expect(
+      after
+        .map((node) => node.textContent ?? "")
+        .join("")
+        .trim(),
+    ).toBe("[ ] [E2E_TEST]作業");
+  });
+
+  it("#539（1-5 AC-3・AC-4）: 印の後ろの HTML と javascript: のリンクは、要素にせず書いたままの文字で出す", () => {
+    const body = "*\n[ ] <script>alert(1)</script> [押す](javascript:alert(1))";
+    const root = show(body);
+    expect(root.querySelector("script, input, a, [href]")).toBeNull();
+    expect(paragraphs(root)).toEqual([
+      "[ ] <script>alert(1)</script> [押す](javascript:alert(1))",
+    ]);
+  });
+});
