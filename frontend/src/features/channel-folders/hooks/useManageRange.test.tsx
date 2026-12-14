@@ -144,7 +144,8 @@ describe("#506 AC-2 useManageRange の片付け", () => {
     const before = result.current.scopeSignal(A);
     act(() => result.current.loseRanges(B));
     expect(before.aborted).toBe(true);
-    expect(result.current.scopeSignal(A).aborted).toBe(false);
+    // 失った範囲では、後から始める処理も止まった合図を受け取る
+    expect(result.current.scopeSignal(A).aborted).toBe(true);
     expect(result.current.rangeLost).toBe(true);
     expect(writes()).toBe(1);
     act(() => result.current.clearNotice());
@@ -152,6 +153,23 @@ describe("#506 AC-2 useManageRange の片付け", () => {
     // 失った後は開いている範囲が無いので、もう一度は知らせない
     act(() => result.current.loseRanges(B));
     expect(result.current.rangeLost).toBe(false);
+  });
+
+  it.each([
+    [
+      "範囲が戻った",
+      (range: ReturnType<typeof useManageRange>) => range.loseRanges(A),
+    ],
+    [
+      "全体管理者になった",
+      (range: ReturnType<typeof useManageRange>) => range.restoreRanges(),
+    ],
+  ])("#506 AC-3: %sら、失った範囲の合図を止めたままにしない", (_, restore) => {
+    const { result } = setup();
+    act(() => result.current.loseRanges(B));
+    expect(result.current.scopeSignal(A).aborted).toBe(true);
+    act(() => restore(result.current));
+    expect(result.current.scopeSignal(A).aborted).toBe(false);
   });
 });
 

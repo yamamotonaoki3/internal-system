@@ -500,6 +500,126 @@ describe("#506 AC-2 S-32 の範囲の確かめの中断", () => {
   });
 });
 
+describe("#506 AC-2 通常のプロフィールが一時的な失敗の間の範囲の喪失", () => {
+  /** 通常のプロフィールの取り直しを失敗させてから、所属を別の部署に替える */
+  async function failThenMove(
+    profile: ReturnType<typeof profileWorld>,
+    client: ReturnType<typeof renderApp>["client"],
+  ) {
+    profile.state.next = () =>
+      folderFailure(500, "[UNIT_TEST_506]一時的な失敗");
+    await refetchProfile(client);
+    profile.state.next = undefined;
+    profile.state.department = OTHER_FOLDER_DEPARTMENT;
+  }
+
+  /** 改名の入力中に、通常のプロフィールは失敗したまま、専用の確かめで所属の変更が分かる */
+  async function loseByCheck(trigger: string) {
+    const profile = profileWorld();
+    const session = world();
+    let denied = false;
+    respondFolderLists({
+      normal: () => folderPage([], [], { canManage: false }),
+      manage: (url) =>
+        denied && url.pathname.includes(FOLDER_DEPARTMENT.id)
+          ? folderFailure(403, "この操作を行う権限がありません")
+          : byDepartment(url),
+    });
+    const writes = respondFolderWrites(() =>
+      trigger === "書き込み"
+        ? folderFailure(403, "この操作を行う権限がありません")
+        : HttpResponse.json(channelFolder(1, { version: 4 })),
+    );
+    const view = renderApp("/channel-folders");
+    const { dialog } = await openRename(view.user);
+    await failThenMove(profile, view.client);
+    denied = true;
+    if (trigger === "書き込み")
+      await view.user.click(
+        within(dialog).getByRole("button", { name: "保存" }),
+      );
+    else
+      await act(() =>
+        view.client.refetchQueries({
+          predicate: ({ queryKey }) => queryKey[3] === "manage",
+        }),
+      );
+    expect(await screen.findByText(RANGE_LOST)).toBeTruthy();
+    return { ...view, profile, session, writes };
+  }
+
+  it.each(["書き込み", "一覧"])(
+    "#506 AC-2: %sの403から喪失を確定したら、ダイアログ・フォルダ名・入力を消して新しい範囲へ切り替える",
+    async (trigger) => {
+      const { client, writes } = await loseByCheck(trigger);
+      await region(OTHER_NAME);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(screen.queryByText(folderName(1))).toBeNull();
+      expect(screen.queryByDisplayValue(/入力中の名前/)).toBeNull();
+      expect(writes).toHaveLength(trigger === "書き込み" ? 1 : 0);
+      // 失敗中の通常のプロフィールは、成功に書き換えない
+      expect(client.getQueryState(["profile", "me"])?.status).toBe("error");
+    },
+  );
+
+  it("#506 AC-2: 所属の部署が無くなったと分かれば、古い部署の画面とダイアログを残さない", async () => {
+    const profile = profileWorld();
+    world();
+    respondFolderLists({
+      normal: () => folderPage([], [], { canManage: false }),
+      manage: byDepartment,
+    });
+    respondFolderWrites(() =>
+      folderFailure(403, "この操作を行う権限がありません"),
+    );
+    const { user, client } = renderApp("/channel-folders");
+    const { dialog } = await openRename(user);
+    await failThenMove(profile, client);
+    profile.state.next = () =>
+      HttpResponse.json({ ...profile.body(), department: null });
+    await user.click(within(dialog).getByRole("button", { name: "保存" }));
+    expect(
+      await screen.findByText("この画面を使う権限がありません"),
+    ).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByText(folderName(1))).toBeNull();
+  });
+
+  it("#506 AC-2: その後に通常のプロフィールが取れたら、そちらの所属に従う", async () => {
+    const { client, profile } = await loseByCheck("一覧");
+    await region(OTHER_NAME);
+    profile.state.department = FOLDER_DEPARTMENT;
+    respondFolderLists({
+      normal: () => folderPage([], [], { canManage: false }),
+      manage: byDepartment,
+    });
+    await refetchProfile(client);
+    await region(folderName(1));
+    expect(screen.queryByText(OTHER_NAME)).toBeNull();
+  });
+
+  it("#506 AC-3: その後に全体管理者になったら、失った範囲も選んで保存できる", async () => {
+    const { user, client, session, writes } = await loseByCheck("一覧");
+    await region(OTHER_NAME);
+    respondFolderDepartments();
+    respondFolderLists({
+      normal: () => folderPage([], [], { canManage: false }),
+      manage: byDepartment,
+    });
+    session.permissions = [FOLDER_PERMISSION, "perm.workspace.create"];
+    await act(() => client.refetchQueries({ queryKey: authKeys.session }));
+    // オーナーの表示から、全体管理者の表示に入れ替わるのを待つ
+    await screen.findByRole("option", { name: "会社直属" });
+    await user.selectOptions(
+      screen.getByLabelText("管理対象"),
+      FOLDER_DEPARTMENT.id,
+    );
+    const { dialog } = await openRename(user);
+    await user.click(within(dialog).getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(writes).toHaveLength(1));
+  });
+});
+
 describe("#418 2-7 AC-1（#506 で補強） S-32 資格も範囲も残る一覧の403", () => {
   const MESSAGE = "[UNIT_TEST_506]この操作を行う権限がありません";
 

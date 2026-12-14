@@ -17,6 +17,13 @@ export function useManageRange(userId: string) {
   const queryClient = useQueryClient();
   const { recheck, signal } = useManagementAccess();
   const [rangeLost, setRangeLost] = useState(false);
+  // 共有のプロフィールに書けなかった確かめの結果。画面は、後で通常の取得が成功するまでこれに従う
+  const [checked, setChecked] = useState<{
+    profile: Awaited<ReturnType<typeof readMyProfile>>;
+    at: number;
+  }>();
+  // 管理できると分かっている唯一の範囲（null はどこも不可、undefined は絞らない）
+  const allowedRange = useRef<string | null>(undefined);
   const running = useRef(new Map<string, Promise<void>>());
   // いま開いている範囲と、範囲ごとの「その範囲で始めた処理」を止める合図
   const activeScope = useRef<string>(undefined);
@@ -37,6 +44,9 @@ export function useManageRange(userId: string) {
     activeScope.current = scope;
   }, []);
   const scopeSignal = useCallback((scope: string) => {
+    // 失った範囲の画面が残っていても、そこから後で始める処理は送らない
+    const allowed = allowedRange.current;
+    if (allowed !== undefined && allowed !== scope) return AbortSignal.abort();
     let stop = stops.current.get(scope);
     if (stop === undefined || stop.signal.aborted) {
       stop = new AbortController();
@@ -45,10 +55,16 @@ export function useManageRange(userId: string) {
     return stop.signal;
   }, []);
   const clearNotice = useCallback(() => setRangeLost(false), []);
+  /** 全体管理者になったら、すべての範囲を管理できる */
+  const restoreRanges = useCallback(() => {
+    allowedRange.current = undefined;
+    setChecked(undefined);
+  }, []);
 
   /** 管理できるのが allowed だけ（null はどこも不可）と分かったら、それ以外の範囲を捨てる */
   const loseRanges = useCallback(
     (allowed: string | null) => {
+      allowedRange.current = allowed;
       const stale = {
         queryKey: channelFolderKeys.all,
         predicate: ({ queryKey }: { queryKey: readonly unknown[] }) =>
@@ -108,10 +124,14 @@ export function useManageRange(userId: string) {
           exact: true,
         });
         if (signal.aborted) return;
-        // 取得に失敗しているキャッシュは成功に変えない（#431）。範囲の片付けは行う
-        setQueryDataUnlessBlocked(queryClient, profileKeys.me, () => profile, {
-          blockWhileFetching: false,
-        });
+        // 取得に失敗しているキャッシュは成功に変えない（#431）。画面と操作は確かめの結果で絞る
+        const blocked = setQueryDataUnlessBlocked(
+          queryClient,
+          profileKeys.me,
+          () => profile,
+          { blockWhileFetching: false },
+        );
+        if (blocked !== null) setChecked({ profile, at: Date.now() });
         loseRanges(profile.department?.id ?? null);
       }
       async function check() {
@@ -141,5 +161,14 @@ export function useManageRange(userId: string) {
     [loseRanges, queryClient, recheck, signal, userId],
   );
 
-  return { rangeLost, clearNotice, deny, loseRanges, openScope, scopeSignal };
+  return {
+    checked,
+    rangeLost,
+    clearNotice,
+    deny,
+    loseRanges,
+    openScope,
+    restoreRanges,
+    scopeSignal,
+  };
 }

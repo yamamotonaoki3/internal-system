@@ -85,6 +85,10 @@ function ManagerBody({
   isAdmin: boolean;
 }) {
   const range = useManageRange(userId);
+  const { restoreRanges } = range;
+  useLayoutEffect(() => {
+    if (isAdmin) restoreRanges();
+  }, [isAdmin, restoreRanges]);
   const props = { userId, range };
   return (
     <>
@@ -125,11 +129,15 @@ function AdminScopes({ userId, ...props }: ScopeProps) {
 
 function OwnerScope({ userId, ...props }: ScopeProps) {
   const profile = useMyProfile();
-  const { loseRanges } = props.range;
-  const managed =
-    profile.data?.id === userId
-      ? (profile.data.department?.id ?? null)
-      : undefined;
+  const { checked, loseRanges } = props.range;
+  // 通常の取得が確かめより後に成功していなければ、確かめで分かった所属で描く
+  const current =
+    checked !== undefined && checked.at >= profile.dataUpdatedAt
+      ? checked.profile
+      : profile.data;
+  const department =
+    profile.data?.id === userId ? current?.department : undefined;
+  const managed = department === null ? null : department?.id;
   useLayoutEffect(() => {
     if (managed !== undefined) loseRanges(managed);
   }, [managed, loseRanges]);
@@ -143,8 +151,7 @@ function OwnerScope({ userId, ...props }: ScopeProps) {
       />
     );
   if (profile.data.id !== userId) return <p role="status">確認中です</p>;
-  const department = profile.data.department;
-  if (department === null) return <p role="alert">{DENIED}</p>;
+  if (!department) return <p role="alert">{DENIED}</p>;
   return (
     <>
       {refreshFailed && <StatusRefreshNotice />}
