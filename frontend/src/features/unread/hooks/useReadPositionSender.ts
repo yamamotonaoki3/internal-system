@@ -33,14 +33,14 @@ type ReadPositionSenderOptions = {
   /** 送信に成功したあと（未読の件数の取り直しなど） */
   onSent: () => Promise<unknown>;
   /** 偽の間は送らない（保留分の送り直しも）。書き込めなくなった部屋で使う */
-  enabled?: boolean;
+  enabled: boolean;
 };
 
 export function useReadPositionSender({
   target: current,
   send,
   onSent,
-  enabled = true,
+  enabled,
 }: ReadPositionSenderOptions) {
   const state = useRef<TargetState>(emptyState(current));
 

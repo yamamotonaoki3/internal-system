@@ -1,7 +1,7 @@
 // #500 AC-1〜AC-3：開いているスレッド（S-05 の右側・S-35）の返信欄も、アーカイブで読むだけに変わり、
 // 書きかけは選んでコピーできる欄に残る。返信の取得の archived、または部屋の一覧の archived が合図。API は MSW、データは架空。
 import { act, screen, waitFor, within } from "@testing-library/react";
-import { http } from "msw";
+import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ROOM_ID,
@@ -234,4 +234,53 @@ describe("#500 AC-1: S-05 の本体とスレッドは、どちらが先にアー
       expect(screen.queryByRole("button", { name: "送信" })).toBeNull();
     },
   );
+});
+
+describe("#500 AC-1: 開いているスレッドの既読", () => {
+  function countThreadReads() {
+    const sent: string[] = [];
+    server.use(
+      http.put(
+        "/api/messages/:messageId/thread-read-position",
+        async ({ request }) => {
+          const { lastReadMessageId } = (await request.json()) as {
+            lastReadMessageId: string;
+          };
+          sent.push(lastReadMessageId);
+          return new HttpResponse(null, { status: 204 });
+        },
+      ),
+    );
+    return sent;
+  }
+  const addReply = () => {
+    const next = reply(PARENT, 2, { body: "[UNIT_TEST] #500 新しい返信" });
+    replies.replies.push(next);
+    return next;
+  };
+
+  it("#500 AC-1: アーカイブが届く前は送り、届いたあとの新しい返信は送らない", async () => {
+    const sent = countThreadReads();
+    openPane();
+    await waitFor(() => expect(sent).toEqual([REPLY.id]));
+    archiveReplies();
+    await advance(2500);
+    addReply();
+    await advance(5000);
+    expect(screen.getByText("[UNIT_TEST] #500 新しい返信")).toBeDefined();
+    expect(sent).toEqual([REPLY.id]);
+  });
+
+  it.each([
+    ["本体がアーカイブを確かめた", { roomArchived: true }],
+    ["既読を送らない画面", { markRead: false }],
+  ])("#500 AC-1: %sときは送らない", async (_name, props) => {
+    const sent = countThreadReads();
+    renderInApp(<ThreadPane parentMessageId={PARENT.id} {...props} />, {
+      fakeTimers: true,
+    });
+    await screen.findByText("[UNIT_TEST] #500 返信");
+    await advance(2500);
+    expect(sent).toEqual([]);
+  });
 });

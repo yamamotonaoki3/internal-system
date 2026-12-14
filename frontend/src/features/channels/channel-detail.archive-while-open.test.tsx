@@ -18,6 +18,7 @@ import {
   respondRoomRead,
   type DetailServer,
 } from "../../test/archive-open-harness";
+import { channelKeys } from "./api/query-keys";
 import { ChannelDetailView } from "./index";
 
 const NOTICE = "このチャンネルはアーカイブされています。読むことだけできます";
@@ -402,5 +403,50 @@ describe("#500 AC-3: アーカイブの後に送った書き込みは拒否さ�
     expect(window.localStorage.getItem(DRAFT_KEY)).toBeNull();
     await advance(2500);
     expect(screen.getByText("[UNIT_TEST] #500 成功する本文")).toBeDefined();
+  });
+});
+
+describe("#500 AC-1: アーカイブを確かめたあとの詳細の扱い", () => {
+  it("#500 AC-1: 詳細の応答が遅くても、取り直しを途中でやめて重ねない", async () => {
+    open();
+    await screen.findByText(BODY);
+    const before = detail.reads;
+    const held = holdResponse();
+    detail.hold = held.promise;
+    await archive();
+    await advance(6000);
+    expect(detail.reads).toBe(before + 1);
+    held.resolve();
+  });
+
+  it("#500 AC-1: 取り直すのはこのチャンネルの詳細だけで、ほかの問い合わせは古い扱いにしない", async () => {
+    const view = open();
+    await screen.findByText(BODY);
+    const nested = [...channelKeys.detail(ROOM_ID), "unit-test-500"];
+    view.client.setQueryData(nested, "そのまま");
+    view.client.setQueryData(["unit-test-500"], "そのまま");
+    await archive();
+    await waitFor(() => expect(composer()).toBeNull());
+    expect(view.client.getQueryState(nested)?.isInvalidated).toBe(false);
+    expect(view.client.getQueryState(["unit-test-500"])?.isInvalidated).toBe(
+      false,
+    );
+  });
+
+  it("#500 AC-1: 詳細の取り直しが古い応答でも、アーカイブの操作は出さない", async () => {
+    detail.canArchive = true;
+    const { user } = open();
+    await screen.findByText(BODY);
+    await user.click(screen.getByRole("button", { name: /チャンネルの操作$/ }));
+    expect(
+      screen.getByRole("menuitem", { name: "アーカイブ" }),
+    ).toBeDefined();
+    await user.keyboard("{Escape}");
+    messages.archived = true;
+    await advance(2500);
+    await waitFor(() => expect(composer()).toBeNull());
+    expect(
+      screen.queryByRole("button", { name: /チャンネルの操作$/ }),
+    ).toBeNull();
   });
 });

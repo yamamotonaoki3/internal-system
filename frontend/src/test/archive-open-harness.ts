@@ -9,6 +9,7 @@ export type DetailServer = {
   archived: boolean;
   readOnly: boolean;
   joined: boolean;
+  canArchive: boolean;
   /** 次の GET からずっと、この状態で失敗させる（null なら成功） */
   failStatus: number | null;
   /** 解除するまで、詳細の応答を保留する */
@@ -19,12 +20,15 @@ export type DetailServer = {
 
 export function respondChannelDetail(
   roomId: string,
-  initial: Partial<Pick<DetailServer, "archived" | "readOnly" | "joined">> = {},
+  initial: Partial<
+    Pick<DetailServer, "archived" | "readOnly" | "joined" | "canArchive">
+  > = {},
 ): DetailServer {
   const state: DetailServer = {
     archived: initial.archived ?? false,
     readOnly: initial.readOnly ?? false,
     joined: initial.joined ?? true,
+    canArchive: initial.canArchive ?? false,
     failStatus: null,
     hold: null,
     reads: 0,
@@ -57,7 +61,7 @@ export function respondChannelDetail(
         manage: {
           canRename: false,
           canEditDescription: false,
-          canArchive: false,
+          canArchive: state.canArchive,
         },
         ...(state.joined
           ? {

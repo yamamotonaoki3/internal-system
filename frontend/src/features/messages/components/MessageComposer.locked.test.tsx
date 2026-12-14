@@ -1,10 +1,15 @@
 // #500 AC-2：アーカイブで書き込めなくなった入力欄（locked）。読み取り専用の欄だけを出し、送る手段を持たない。
 // 画面全体の切り替えは features/channels の結合テストが持つ。ここは部品の描画の細部だけ。API は MSW、データは架空。
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
+import { useState } from "react";
 import { describe, expect, it } from "vitest";
+import {
+  continueEditing,
+  renderLeaveGuard,
+} from "../../../test/leave-guard-harness";
 import { ROOM_ID } from "../../../test/message-handlers";
 import { server } from "../../../test/server";
 import { MessageComposer } from "./MessageComposer";
@@ -89,5 +94,44 @@ describe("#500 AC-2: locked の入力欄", () => {
       0,
       box.value.length,
     ]);
+  });
+});
+
+describe("#500 AC-2: 離脱確認で編集を続けるときの戻り先", () => {
+  function open() {
+    function Screen() {
+      const [locked, setLocked] = useState(false);
+      return (
+        <>
+          <button type="button" onClick={() => setLocked(true)}>
+            読むだけにする
+          </button>
+          <MessageComposer roomId={ROOM_ID} userId={USER_ID} locked={locked} />
+        </>
+      );
+    }
+    return renderLeaveGuard(<Screen />);
+  }
+
+  it.each([
+    ["入力欄", false, "メッセージ"],
+    ["書きかけの欄", true, LABEL],
+  ])("#500 AC-2: %sへ戻す", async (_name, lock, label) => {
+    const { user, router } = open();
+    await user.type(
+      screen.getByRole("textbox", { name: "メッセージ" }),
+      "[[UNIT_TEST] 戻り先",
+    );
+    if (lock)
+      await user.click(screen.getByRole("button", { name: "読むだけにする" }));
+    // リンクから離れるとリンクへ戻るため、戻り先が入力欄になる「戻る」などと同じ、操作元の無い遷移にする
+    (document.activeElement as HTMLElement).blur();
+    await act(() => router.navigate("/other"));
+    await user.click(await continueEditing());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole("textbox", { name: label }),
+      ),
+    );
   });
 });
