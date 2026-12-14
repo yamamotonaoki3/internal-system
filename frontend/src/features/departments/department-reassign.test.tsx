@@ -53,12 +53,14 @@ afterEach(() => {
 });
 
 function setup(
-  mode: "success" | "conflict" | "forbidden" | "mismatch" | "too_many",
+  mode:
+    "success" | "conflict" | "forbidden" | "mismatch" | "too_many" | "paged",
 ) {
   const writes: unknown[] = [];
   let items = [first, second];
   let destinationActive = true;
   let revoked = false;
+  let tooMany = mode === "too_many";
   let reads = 0;
   let statusReads = 0;
   let listReads = 0;
@@ -92,7 +94,7 @@ function setup(
     http.get(`${base}/reassignment-targets`, ({ request }) => {
       reads += 1;
       const more = new URL(request.url).searchParams.has("cursor");
-      if (mode === "too_many")
+      if (tooMany)
         return HttpResponse.json(
           { code: "CONFLICT", message: "[UNIT_TEST]154c対象が多すぎます" },
           { status: 409 },
@@ -102,6 +104,13 @@ function setup(
           { code: "FORBIDDEN", message: "部署を管理できなくなりました" },
           { status: 403 },
         );
+      // 1ページ目と2ページ目で照合値が違う状態
+      if (mode === "paged")
+        return HttpResponse.json({
+          items: more ? [second] : [first],
+          nextCursor: more ? null : "cursor-for-second-page",
+          targetToken: more ? newerToken : targetToken,
+        });
       return HttpResponse.json({
         items: mode === "forbidden" ? [first] : items,
         nextCursor: mode === "forbidden" ? "cursor-for-second-page" : null,
@@ -183,6 +192,16 @@ function setup(
       await view.client.refetchQueries({
         queryKey: departmentKeys.allForUser(TEST_USER.id),
       });
+    },
+    // 対象が上限を超えた状態を作り、一覧だけを取り直す
+    exceedLimit: async () => {
+      tooMany = true;
+      await view.client.refetchQueries({
+        queryKey: departmentKeys.reassignTargets(SALES.id, TEST_USER.id),
+      });
+    },
+    makeTooMany: () => {
+      tooMany = true;
     },
     revoke: async () => {
       revoked = true;
@@ -395,5 +414,83 @@ describe("#154 AC-1 S-24 担当部署の付け替え", () => {
       dialog.getByRole("button", { name: "2件を付け替える" }),
     ).toHaveProperty("disabled", true);
     expect(view.writes).toEqual([]);
+  });
+
+  it.each([
+    {
+      change: "個別の付け替え先が候補から消える",
+      apply: "deactivateCandidate",
+      notice: unresolvedSection,
+    },
+    {
+      change: "対象の一覧が上限の409になる",
+      apply: "exceedLimit",
+      notice: "[UNIT_TEST]154c対象が多すぎます",
+    },
+  ] as const)(
+    "再認証の応答を待つ間に$changeと、付け替えを送らない",
+    async ({ apply, notice }) => {
+      const view = setup("success");
+      let release = () => {};
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      server.use(
+        http.post("/api/auth/reauthenticate", async () => {
+          await gate;
+          return HttpResponse.json({
+            reauthenticatedAt: new Date().toISOString(),
+          });
+        }),
+      );
+      const dialog = await view.open();
+      await view.user.selectOptions(
+        dialog.getByLabelText("一括の付け替え先"),
+        HQ.id,
+      );
+      await view.user.selectOptions(
+        dialog.getByLabelText(`${first.title}の付け替え先`),
+        DEV.id,
+      );
+      await view.user.click(
+        dialog.getByRole("button", { name: "2件を付け替える" }),
+      );
+      const reauth = within(
+        await screen.findByRole("dialog", { name: "再認証" }),
+      );
+      await view.user.type(
+        reauth.getByLabelText("パスワード", { exact: true }),
+        TEST_PASSWORD,
+      );
+      await view.user.click(reauth.getByRole("button", { name: "再認証" }));
+      await act(() => view[apply]());
+      await dialog.findByText(notice);
+      await act(async () => release());
+      await dialog.findByText(
+        "確認した内容が変わったため、付け替えは送っていません。内容を確かめて、もう一度操作してください",
+      );
+      expect(view.writes).toEqual([]);
+      expect(dialog.getByText(notice)).toBeTruthy();
+      expect(dialog.getByLabelText("一括の付け替え先")).toHaveProperty(
+        "value",
+        HQ.id,
+      );
+    },
+  );
+
+  it("照合値の違うページがある状態で取り直しが上限の409になると、上限の理由を示して送らせない", async () => {
+    const view = setup("paged");
+    const dialog = await view.open();
+    await view.user.click(dialog.getByRole("button", { name: "さらに表示" }));
+    await dialog.findByText("付け替えの対象が変わりました");
+    view.makeTooMany();
+    await view.user.click(
+      dialog.getByRole("button", { name: "もう一度読み込む" }),
+    );
+    await dialog.findByText("[UNIT_TEST]154c対象が多すぎます");
+    expect(dialog.queryByText("付け替えの対象が変わりました")).toBeNull();
+    expect(
+      dialog.getByRole("button", { name: "2件を付け替える" }),
+    ).toHaveProperty("disabled", true);
   });
 });

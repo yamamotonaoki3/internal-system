@@ -21,7 +21,7 @@ import {
   type ReassignInput,
 } from "./department-api";
 import { departmentKeys } from "./query-keys";
-import { NotSentError } from "./write-errors";
+import { ConfirmationChangedError, NotSentError } from "./write-errors";
 
 /** 再認証（必要なら）を挟んで書き込む。再認証が完了しなかった場合は、要求を送らずに NotSentError にする */
 async function sendWithReauth<T>(
@@ -188,16 +188,22 @@ export function useDepartmentMutations() {
       mutationFn: ({
         id,
         input,
+        confirmed,
         signal,
       }: {
         id: string;
         input: ReassignInput;
+        confirmed: () => boolean;
         signal: AbortSignal;
       }) =>
         sendWithReauth(
           withReauth,
           "担当部署の付け替え",
-          () => reassignDepartment(id, input, signal),
+          () => {
+            if (!confirmed())
+              return Promise.reject(new ConfirmationChangedError());
+            return reassignDepartment(id, input, signal);
+          },
           signal,
         ),
       retry: false,

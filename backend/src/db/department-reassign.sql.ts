@@ -76,32 +76,38 @@ export function reassignmentPageSql(
           "asc",
         )
       : sql`1`;
+  // 上限を超えるときは、ページと担当部署の行を読まない
+  const inLimit = sql`(SELECT count(*) FROM targets) <= ${targetLimit}`;
+  // 全件を1つの値にまとめると D1 の上限を超えうるため、担当部署は1件1行で返す。資格の確かめと取得は同じ文のまま
   return sql`
     WITH permission AS (SELECT ${globalAdminSql(actorId)} AS allowed),
     source AS (SELECT d.id FROM departments d, permission WHERE permission.allowed = 1 AND d.id = ${id}),
     targets AS MATERIALIZED (${targets(sql`(SELECT id FROM source)`)}),
-    page AS (
+    page AS MATERIALIZED (
       SELECT t.kind AS kind, t.id AS id, cases.title, cases.case_number, cases.status
-      FROM targets t JOIN cases ON cases.id = t.id WHERE t.kind = 'case' AND ${caseAfter}
+      FROM targets t JOIN cases ON cases.id = t.id WHERE t.kind = 'case' AND ${caseAfter} AND ${inLimit}
       UNION ALL
       SELECT t.kind, t.id, case_creation_requests.title, NULL, case_creation_requests.status
       FROM targets t JOIN case_creation_requests ON case_creation_requests.id = t.id
-      WHERE t.kind = 'case_request' AND ${requestAfter}
+      WHERE t.kind = 'case_request' AND ${requestAfter} AND ${inLimit}
       ORDER BY kind, id LIMIT ${limit + 1}
+    ),
+    links AS (
+      SELECT p.kind, p.id, cd.department_id FROM page p
+      JOIN case_departments cd ON p.kind = 'case' AND cd.case_id = p.id
+      UNION ALL
+      SELECT p.kind, p.id, rd.department_id FROM page p
+      JOIN case_creation_request_departments rd ON p.kind = 'case_request' AND rd.request_id = p.id
     )
-    SELECT permission.allowed, (SELECT id FROM source) AS id,
-      ${withinLimit(targetSet, targetLimit)} AS targetSet,
-      (SELECT json_group_array(json_object(
-        'kind', p.kind, 'id', p.id, 'title', p.title, 'caseNumber', p.case_number, 'status', p.status,
-        'departments', json((SELECT json_group_array(json_object(
-          'id', d.id, 'name', d.name, 'isActive', d.is_active
-        ) ORDER BY d.name, d.id) FROM departments d WHERE d.id IN (
-          SELECT cd.department_id FROM case_departments cd WHERE p.kind = 'case' AND cd.case_id = p.id
-          UNION ALL
-          SELECT rd.department_id FROM case_creation_request_departments rd WHERE p.kind = 'case_request' AND rd.request_id = p.id
-        )))
-      ) ORDER BY p.kind, p.id) FROM page p) AS items
-    FROM permission`;
+    SELECT 0 AS isItem, permission.allowed AS allowed, (SELECT id FROM source) AS id,
+      ${withinLimit(targetSet, targetLimit)} AS targetSet, NULL AS kind, NULL AS itemId,
+      NULL AS title, NULL AS caseNumber, NULL AS status,
+      NULL AS departmentId, NULL AS departmentName, NULL AS departmentIsActive
+    FROM permission
+    UNION ALL
+    SELECT 1, NULL, NULL, NULL, p.kind, p.id, p.title, p.case_number, p.status, d.id, d.name, d.is_active
+    FROM page p JOIN links l ON l.kind = p.kind AND l.id = p.id JOIN departments d ON d.id = l.department_id
+    ORDER BY isItem, kind, itemId, departmentName, departmentId`;
 }
 
 function overrideRows(input: ReassignmentTargets) {

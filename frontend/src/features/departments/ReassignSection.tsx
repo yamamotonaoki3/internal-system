@@ -20,7 +20,11 @@ import { departmentKeys } from "./query-keys";
 import { buildReassignInput } from "./reassign-selection";
 import { useAllDepartments } from "./useAllDepartments";
 import { useDepartmentMutations } from "./useDepartmentMutations";
-import { isApiError, NotSentError } from "./write-errors";
+import {
+  ConfirmationChangedError,
+  isApiError,
+  NotSentError,
+} from "./write-errors";
 
 type Props = {
   status: DeactivationStatus | undefined;
@@ -124,10 +128,10 @@ function writeMessages(error: WriteError | undefined, tooMany: boolean) {
 }
 
 function readErrorMessage(consistent: boolean, errors: unknown[]) {
-  if (!consistent) return "付け替えの対象が変わりました";
-  // 対象が多すぎる等、サーバーが理由を返す409は、その理由を示す
+  // 対象が多すぎる等、サーバーが理由を返す409は、古いページの食い違いより先に理由を示す
   const conflict = errors.filter(isApiError).find(isConflictError);
   if (conflict) return conflict.message;
+  if (!consistent) return "付け替えの対象が変わりました";
   if (errors.some(Boolean))
     return "付け替えの対象または候補を読み込めませんでした";
   return undefined;
@@ -267,6 +271,10 @@ function useReassignmentWrite(
 
   async function handleFailure(cause: unknown, signal: AbortSignal) {
     if (signal.aborted || cause instanceof NotSentError) return;
+    if (cause instanceof ConfirmationChangedError) {
+      setError({ message: cause.message });
+      return;
+    }
     if (isApiError(cause)) {
       if (cause.code === "FORBIDDEN") {
         onForbidden();
@@ -297,7 +305,7 @@ function useReassignmentWrite(
     setError({ message: "送れませんでした。もう一度お試しください" });
   }
 
-  async function submit(input: ReassignInput) {
+  async function submit(input: ReassignInput, confirmed: () => boolean) {
     if (operation.current !== null) return;
     const controller = new AbortController();
     operation.current = controller;
@@ -307,6 +315,7 @@ function useReassignmentWrite(
       const result = await reassign.mutateAsync({
         id: status.id,
         input,
+        confirmed,
         signal: controller.signal,
       });
       if (controller.signal.aborted) return;
@@ -321,6 +330,24 @@ function useReassignmentWrite(
   }
 
   return { error, saving, submit, clearError: () => setError(undefined) };
+}
+
+// 保存中かどうかを除いた「いま送れる内容」。再認証を待つ間に変わっていないかを、送信の直前に確かめる
+function useSendableInput(
+  allowed: boolean,
+  selected: ReturnType<typeof currentSelection>["input"],
+) {
+  const sendable =
+    allowed && selected?.kind === "ready" ? selected.input : undefined;
+  const latest = useRef(sendable);
+  useLayoutEffect(() => {
+    latest.current = sendable;
+  });
+  return {
+    sendable,
+    stillSendable: (confirmed: ReassignInput) => () =>
+      JSON.stringify(latest.current) === JSON.stringify(confirmed),
+  };
 }
 
 function useReassignEditor(props: EditorProps) {
@@ -394,13 +421,11 @@ function useReassignEditor(props: EditorProps) {
   ]);
   const fetching = departments.isFetching || targets.isFetching;
   const enabled = statusReady && !message && !fetching && !write.saving;
-  const input =
-    selection.input?.kind === "ready" ? selection.input.input : undefined;
-  const canSubmit =
-    enabled &&
-    !selection.incomplete &&
-    input !== undefined &&
-    page.items.length > 0;
+  const { sendable, stillSendable } = useSendableInput(
+    statusReady && !message && !selection.incomplete && page.items.length > 0,
+    selection.input,
+  );
+  const canSubmit = enabled && sendable !== undefined;
 
   return {
     blocked,
@@ -422,7 +447,8 @@ function useReassignEditor(props: EditorProps) {
     refresh,
     more: targets.fetchNextPage,
     submit() {
-      if (canSubmit) return write.submit(input);
+      if (!canSubmit) return;
+      return write.submit(sendable, stillSendable(sendable));
     },
     selectDestination(value: string) {
       setDestination(value);

@@ -98,21 +98,51 @@ export type DepartmentReassignmentInput = {
   overrides: ReassignmentOverride[];
 };
 type ReassignWrite = DeactivateInput & DepartmentReassignmentInput;
+type ReassignmentItem = {
+  kind: (typeof reassignmentKinds)[number];
+  id: string;
+  title: string;
+  caseNumber: string | null;
+  status: "active" | "closed" | "pending";
+  departments: { id: string; name: string; isActive: boolean }[];
+};
 
-const reassignmentItem = z.object({
+const reassignmentPageSummary = scopedDepartment.extend({
+  targetSet: z.string().nullable(),
+});
+const reassignmentDepartmentRow = z.object({
   kind: z.enum(reassignmentKinds),
-  id: z.string().refine(isUlid),
+  itemId: z.string().refine(isUlid),
   title: z.string(),
   caseNumber: z.string().nullable(),
   status: z.enum(["active", "closed", "pending"]),
-  departments: z.array(
-    z.object({
-      id: z.string().refine(isUlid),
-      name: z.string(),
-      isActive: flag,
-    }),
-  ),
+  departmentId: z.string().refine(isUlid),
+  departmentName: z.string(),
+  departmentIsActive: flag,
 });
+
+/** 担当部署1件ごとの行を、対象ごとにまとめる（行は対象の順、その中は部署名の順） */
+function groupReassignmentItems(rows: unknown[]) {
+  const items = new Map<string, ReassignmentItem>();
+  for (const row of z.array(reassignmentDepartmentRow).parse(rows)) {
+    const key = `${row.kind}:${row.itemId}`;
+    const item = items.get(key) ?? {
+      kind: row.kind,
+      id: row.itemId,
+      title: row.title,
+      caseNumber: row.caseNumber,
+      status: row.status,
+      departments: [],
+    };
+    item.departments.push({
+      id: row.departmentId,
+      name: row.departmentName,
+      isActive: row.departmentIsActive,
+    });
+    items.set(key, item);
+  }
+  return [...items.values()];
+}
 const reassignmentFacts = z.object({
   allowed: flag,
   targetSet: z.string().nullable(),
@@ -156,6 +186,18 @@ function requireWithinLimit(facts: z.infer<typeof reassignmentFacts>) {
   if (targetSet === null || recipientSet === null)
     throw new DepartmentConflictError("too_many_targets");
   return { ...facts, targetSet, recipientSet };
+}
+
+/** 付け替えの batch が制約違反で取り消されたときの理由。想定しない失敗はそのまま返す */
+function reassignmentFailure(error: unknown): unknown {
+  const constraint = constraintOf(error);
+  if (constraint?.kind !== "not_null") return error;
+  if (constraint.target === "departments.is_active")
+    return new DepartmentDeactivationAuthorityChanged(error);
+  if (constraint.target === "departments.created_at")
+    return new DepartmentConflictError("too_many_targets", { cause: error });
+  if (constraint.target === "departments.version") return translateError(error);
+  return error;
 }
 
 async function assertReassignmentFacts(
@@ -207,18 +249,15 @@ export function createDepartmentDeactivationRepository(
       actorId: string,
       input: { limit: number; cursor?: CursorPayload },
     ) {
-      const row = await db.get(
+      const [summary, ...rows] = await db.all(
         reassignmentPageSql(id, actorId, input, targetLimit),
       );
-      const outcome = scopedDepartment.parse(row);
+      const outcome = reassignmentPageSummary.parse(summary);
       if (!outcome.allowed) return { kind: "forbidden" } as const;
       if (outcome.id === null) return { kind: "not_found" } as const;
-      const data = z
-        .object({ items: z.string(), targetSet: z.string().nullable() })
-        .parse(row);
-      if (data.targetSet === null)
+      if (outcome.targetSet === null)
         throw new DepartmentConflictError("too_many_targets");
-      const items = z.array(reassignmentItem).parse(JSON.parse(data.items));
+      const items = groupReassignmentItems(rows);
       return {
         kind: "found",
         page: {
@@ -226,7 +265,7 @@ export function createDepartmentDeactivationRepository(
             v: item.kind,
             id: item.id,
           })),
-          targetToken: await reassignmentToken(id, data.targetSet),
+          targetToken: await reassignmentToken(id, outcome.targetSet),
         },
       } as const;
     },
@@ -272,15 +311,18 @@ export function createDepartmentDeactivationRepository(
       const authorized = globalAdminSql(actorId);
       const joins = caseJoinRows(input);
       const { caseCount, requestCount } = deactivationConditions(id);
+      const overLimit = sql`${caseCount} + ${requestCount} > ${targetLimit}`;
       try {
         const [updated, , , , joined] = await db.batch([
           db
             .update(departments)
             .set({
               isActive: sql`CASE WHEN ${authorized} THEN ${departments.isActive} ELSE NULL END`,
-              version: sql`CASE WHEN NOT (${authorized}) THEN ${departments.version}
+              // 書き込みの直前に上限を超えたら、集合を作らずに created_at の NOT NULL 違反で全体を取り消す
+              version: sql`CASE WHEN NOT (${authorized}) OR ${overLimit} THEN ${departments.version}
               WHEN ${caseCount} = ${expectedCaseCount} AND ${requestCount} = ${expectedRequestCount}
                 AND ${reassignmentUnchanged(input, facts)} THEN ${bumpVersion(version)} ELSE NULL END`,
+              createdAt: sql`CASE WHEN ${authorized} AND ${overLimit} THEN NULL ELSE ${departments.createdAt} END`,
               updatedAt: now,
             })
             .where(eq(departments.id, id))
@@ -364,18 +406,7 @@ export function createDepartmentDeactivationRepository(
           notifiedRequestCount,
         };
       } catch (error) {
-        const constraint = constraintOf(error);
-        if (
-          constraint?.kind === "not_null" &&
-          constraint.target === "departments.is_active"
-        )
-          throw new DepartmentDeactivationAuthorityChanged(error);
-        if (
-          constraint?.kind === "not_null" &&
-          constraint.target === "departments.version"
-        )
-          throw translateError(error);
-        throw error;
+        throw reassignmentFailure(error);
       }
     },
     async deactivate(

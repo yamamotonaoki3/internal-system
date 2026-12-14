@@ -574,6 +574,43 @@ describe("#154 AC-1 付け替えの対象が上限を超える部署", () => {
     });
   });
 
+  it("事前の確認の後、書き込みの直前に対象が上限を超えると、上限を示す409になり、何も書き込まない", async () => {
+    const destination = await prepare();
+    await withDatabase(env, async (db) => {
+      const service = createDepartmentDeactivationService(
+        createDepartmentDeactivationRepository(db, { targetLimit: 2 }),
+        createRoleAssignmentRepository(db),
+      );
+      const page = await service.reassignmentTargets(actor(), department.id, {
+        limit: 20,
+      });
+      const client = await insertClient("上限の直前154c", { code: "QZM" });
+      const batch = env.DB.batch.bind(env.DB);
+      let before: unknown;
+      vi.spyOn(env.DB, "batch").mockImplementationOnce(async (statements) => {
+        await insertCaseRequest({
+          departmentIds: [department.id],
+          requestedBy: member,
+          clientId: client.id,
+          title: "[UNIT_TEST]直前の申請154c",
+        });
+        before = await written();
+        return batch(statements);
+      });
+
+      await expect(
+        service.reassign(
+          actor(),
+          department.id,
+          reassignInput(destination.id, page.targetToken),
+        ),
+      ).rejects.toMatchObject(tooMany);
+
+      expect(before).toBeDefined();
+      expect(await written()).toEqual(before);
+    });
+  });
+
   it("上限ちょうどの件数は、対象を表示して付け替えられる", async () => {
     const destination = await prepare();
     await withDatabase(env, async (db) => {
@@ -594,4 +631,68 @@ describe("#154 AC-1 付け替えの対象が上限を超える部署", () => {
       ).resolves.toMatchObject({ caseCount: 1, requestCount: 1 });
     });
   });
+});
+
+describe("#154 AC-1 付け替えの対象一覧の大きさ", () => {
+  afterEach(async () => {
+    await cleanupCaseTestData();
+  });
+
+  // 1件ずつの値は正しいが、1ページ分を1つの値にまとめると D1 の 2MB を超える量
+  const DEPARTMENTS = 150;
+  const REQUESTS = 101;
+
+  async function seedLargePage() {
+    await env.DB.batch(
+      Array.from({ length: DEPARTMENTS }, (_, index) => {
+        const name = `[UNIT_TEST]大量${"部".repeat(34)}${String(index).padStart(3, "0")}`;
+        return env.DB.prepare(
+          "INSERT INTO departments (id, name, name_normalized, is_active, created_at) VALUES (?, ?, ?, 1, ?)",
+        ).bind(testId(`D154${index}`), name, name.toLowerCase(), "2026-12-14");
+      }),
+    );
+    const client = await insertClient("大量154c", { code: "QZN" });
+    for (let index = 0; index < REQUESTS; index += 1)
+      await insertCaseRequest({
+        departmentIds: [department.id],
+        requestedBy: member,
+        clientId: client.id,
+        title: "[UNIT_TEST]大量の申請154c",
+      });
+    await env.DB.prepare(
+      `INSERT INTO case_creation_request_departments (request_id, department_id)
+       SELECT r.id, d.id FROM case_creation_requests r, departments d
+       WHERE r.title = '[UNIT_TEST]大量の申請154c' AND d.name LIKE '[UNIT_TEST]大量%'`,
+    ).run();
+  }
+
+  it("上限の内側では担当部署を欠かさず返し、上限を超えると理由の分かる409になる", async () => {
+    await seedLargePage();
+    await withDatabase(env, async (db) => {
+      const roles = createRoleAssignmentRepository(db);
+      const page = await createDepartmentDeactivationService(
+        createDepartmentDeactivationRepository(db),
+        roles,
+      ).reassignmentTargets(actor(), department.id, { limit: 100 });
+      expect(page.items).toHaveLength(100);
+      expect(page.nextCursor).not.toBeNull();
+      for (const item of page.items)
+        expect(item.departments).toHaveLength(DEPARTMENTS + 1);
+      expect(
+        new TextEncoder().encode(JSON.stringify(page.items)).length,
+      ).toBeGreaterThan(2_000_000);
+
+      await expect(
+        createDepartmentDeactivationService(
+          createDepartmentDeactivationRepository(db, { targetLimit: 1 }),
+          roles,
+        ).reassignmentTargets(actor(), department.id, { limit: 100 }),
+      ).rejects.toMatchObject({
+        code: "CONFLICT",
+        status: 409,
+        message:
+          "付け替える案件・申請が4000件を超えるため、この部署は付け替えできません",
+      });
+    });
+  }, 60_000);
 });
