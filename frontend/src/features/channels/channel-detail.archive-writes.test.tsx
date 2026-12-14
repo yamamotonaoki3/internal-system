@@ -492,6 +492,31 @@ describe("#500 コードレビュー2回目 重大3: 再認証を待つ削除は
     expect(attachments.deletes).toEqual([]);
   });
 
+  it("#500 重大3: 招待の再認証も取りやめ、招待の画面を閉じて送らない", async () => {
+    let invites = 0;
+    server.use(
+      http.get("/api/users", () =>
+        HttpResponse.json({
+          items: [member(3, { displayName: INVITEE })],
+          nextCursor: null,
+        }),
+      ),
+      http.post(`/api/channels/${ROOM_ID}/invitations`, () => {
+        invites += 1;
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    const { client, state } = holdReauthentication();
+    const view = await openChannel({ client });
+    await view.user.click(screen.getByRole("button", { name: "招待" }));
+    await view.user.click(
+      await screen.findByRole("button", { name: new RegExp(INVITEE) }),
+    );
+    await expectStopped(view, state, "チャンネルに招待");
+    expect(screen.queryByRole("dialog", { name: "招待の確認" })).toBeNull();
+    expect(invites).toBe(0);
+  });
+
   it("#500 重大3: 対照として、切り替えなければ再認証の後に削除を送る", async () => {
     const { client, state } = holdReauthentication();
     const view = await openChannel({ client });
