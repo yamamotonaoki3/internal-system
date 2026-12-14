@@ -520,3 +520,52 @@ describe("#154 AC-1 付け替えのAPI", () => {
     });
   });
 });
+
+describe("#154 AC-1 版の不一致と付け替え先の不存在", () => {
+  it.each([
+    {
+      name: "版だけが一致しない",
+      stale: true,
+      missing: false,
+      status: 409,
+      expected: {
+        code: "CONFLICT",
+        message: "他の人が先に更新しました。読み込み直してください",
+      },
+    },
+    {
+      name: "付け替え先の部署だけがない",
+      stale: false,
+      missing: true,
+      status: 422,
+      expected: {
+        code: "VALIDATION_ERROR",
+        message: "付け替え先の部署が見つかりません",
+        fields: ["toDepartmentId"],
+      },
+    },
+    {
+      name: "版が一致せず、付け替え先の部署もない",
+      stale: true,
+      missing: true,
+      status: 409,
+      expected: {
+        code: "CONFLICT",
+        message: "他の人が先に更新しました。読み込み直してください",
+      },
+    },
+  ])(
+    "$nameときは$statusを返し、何も変えない",
+    async ({ stale, missing, status, expected }) => {
+      await addRequest([world.source.id]);
+      const body: Record<string, unknown> = await input(0, 1);
+      if (stale) body.version = 2;
+      if (missing) body.toDepartmentId = testId("MISS");
+      const before = await assignments();
+      const response = await reassign(body);
+      expect(response.status).toBe(status);
+      expect(await response.json()).toMatchObject(expected);
+      expect(await assignments()).toEqual(before);
+    },
+  );
+});

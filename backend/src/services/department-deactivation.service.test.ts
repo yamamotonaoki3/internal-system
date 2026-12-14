@@ -1,6 +1,12 @@
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanupAuthTestData } from "../../test/auth-fixtures";
+import { cleanupCaseTestData } from "../../test/case-fixtures";
+import {
+  insertCaseRequest,
+  insertClient,
+  requestDepartments,
+} from "../../test/case-request-fixtures";
 import {
   cleanupDepartmentTestData,
   departmentRow,
@@ -384,4 +390,93 @@ describe("#154 2-1 AC-14・認可と競合", () => {
         created.id,
       );
     }));
+});
+
+describe("#154 AC-1 付け替えの認可と競合", () => {
+  afterEach(async () => {
+    await cleanupCaseTestData();
+  });
+
+  it.each([
+    {
+      change: "資格を失う",
+      error: { code: "FORBIDDEN", status: 403 },
+      denied: 1,
+    },
+    {
+      change: "版が変わる",
+      error: { code: "CONFLICT", status: 409 },
+      denied: 0,
+    },
+  ])(
+    "事前の確認の後、書き込みの前に$changeと、$error.statusで何も付け替えず、認可の拒否の監査は$denied件",
+    async ({ change, error, denied }) => {
+      const destination = await insertDepartmentWithChannels("行き先154c");
+      const client = await insertClient("認可の競合154c", { code: "QZE" });
+      const requestId = await insertCaseRequest({
+        departmentIds: [department.id],
+        requestedBy: member,
+        clientId: client.id,
+        title: "[UNIT_TEST]申請154c",
+      });
+      const batch = env.DB.batch.bind(env.DB);
+      let before: Awaited<ReturnType<typeof requestDepartments>> | undefined;
+      vi.spyOn(env.DB, "batch").mockImplementationOnce(async (statements) => {
+        const mutation =
+          change === "資格を失う"
+            ? env.DB.prepare(
+                "DELETE FROM user_role_assignments WHERE user_id = ? AND role_id = ?",
+              ).bind(admin, ROLE_IDS.globalAdmin)
+            : env.DB.prepare(
+                "UPDATE departments SET version = 4 WHERE id = ?",
+              ).bind(department.id);
+        await mutation.run();
+        before = await requestDepartments(requestId);
+        return batch(statements);
+      });
+      const operator = actor();
+      await withDatabase(env, async (db) => {
+        const service = createDepartmentDeactivationService(
+          createDepartmentDeactivationRepository(db),
+          createRoleAssignmentRepository(db),
+        );
+        const page = await service.reassignmentTargets(
+          operator,
+          department.id,
+          { limit: 20 },
+        );
+        await expect(
+          service.reassign(operator, department.id, {
+            toDepartmentId: destination.id,
+            version: 1,
+            expectedCaseCount: 0,
+            expectedRequestCount: 1,
+            targetToken: page.targetToken,
+            overrides: [],
+          }),
+        ).rejects.toMatchObject(error);
+      });
+      expect(await requestDepartments(requestId)).toEqual(before);
+      expect(await departmentRow(department.id)).toMatchObject({
+        is_active: 1,
+      });
+      const denials = auditLines
+        .map((line) => JSON.parse(line) as { trace_id?: string })
+        .filter((line) => line.trace_id === operator.traceId);
+      expect(denials).toHaveLength(denied);
+      if (denied > 0)
+        expect(denials[0]).toMatchObject({
+          body: "perm.workspace.create",
+          user_id: operator.userId,
+          attributes: { log_type: "audit", result: "failure" },
+        });
+      expect(
+        await env.DB.prepare(
+          "SELECT id FROM audit_logs WHERE action = 'department.reassign' AND target_id = ?",
+        )
+          .bind(department.id)
+          .first(),
+      ).toBeNull();
+    },
+  );
 });

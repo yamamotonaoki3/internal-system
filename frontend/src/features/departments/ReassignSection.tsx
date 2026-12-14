@@ -4,6 +4,7 @@ import { REASSIGNMENT_OVERRIDE_LIMIT } from "../../../../shared/department-rules
 import { Alert } from "../../components/Alert";
 import { Button } from "../../components/Button";
 import { SelectField } from "../../components/SelectField";
+import { isConflictError } from "../../services/api-client";
 import { authKeys } from "../auth";
 import {
   fetchReassignmentTargets,
@@ -39,6 +40,12 @@ const statusLabels = {
   pending: "審査中",
 } as const;
 
+// 選んだ部署が候補から消えた行は、一括と同じに戻さず未解決として残す（指定と違う部署へ移さない）
+const UNRESOLVED_VALUE = "unresolved";
+const UNRESOLVED_ROW = "指定した部署が無効になりました。選び直してください";
+const UNRESOLVED_SECTION =
+  "無効になった部署を指定している行があります。行ごとに選び直すか「一括と同じ」を選んでください";
+
 const choiceKey = ({ kind, id }: Pick<ReassignmentChoice, "kind" | "id">) =>
   `${kind}:${id}`;
 
@@ -67,7 +74,8 @@ function currentSelection(
 ) {
   const available = new Set(options.map((option) => option.id));
   const visibleKeys = new Set(page.items.map(choiceKey));
-  const eligible = [...overrides.values()].filter((choice) =>
+  const chosen = [...overrides.values()];
+  const eligible = chosen.filter((choice) =>
     available.has(choice.toDepartmentId),
   );
   const visible = eligible.filter((choice) =>
@@ -87,10 +95,15 @@ function currentSelection(
           visible,
         )
       : undefined;
+  const unresolved = eligible.length !== chosen.length;
+  const unconfirmed =
+    page.more && chosen.some((choice) => !visibleKeys.has(choiceKey(choice)));
   return {
     toDepartmentId,
     input,
-    unconfirmed: page.more && visible.length !== eligible.length,
+    unresolved,
+    unconfirmed,
+    incomplete: unresolved || unconfirmed,
   };
 }
 
@@ -155,7 +168,8 @@ function ReassignmentChoices({
     <ul className="space-y-2">
       {items.map((item) => {
         const key = choiceKey(item);
-        const value = overrides.get(key)?.toDepartmentId ?? "";
+        const chosen = overrides.get(key)?.toDepartmentId;
+        const unresolved = chosen !== undefined && !available.has(chosen);
         return (
           <li key={key} className="rounded-md border border-border p-3">
             <p>
@@ -173,8 +187,9 @@ function ReassignmentChoices({
             </p>
             <SelectField
               label={`${item.title}の付け替え先`}
-              value={available.has(value) ? value : ""}
+              value={unresolved ? UNRESOLVED_VALUE : (chosen ?? "")}
               disabled={disabled}
+              error={unresolved ? UNRESOLVED_ROW : undefined}
               onChange={(event) =>
                 onSelect({
                   kind: item.kind,
@@ -183,6 +198,11 @@ function ReassignmentChoices({
                 })
               }
             >
+              {unresolved && (
+                <option value={UNRESOLVED_VALUE} disabled>
+                  選び直してください
+                </option>
+              )}
               <option value="">一括と同じ</option>
               <DepartmentOptions departments={options} />
             </SelectField>
@@ -260,7 +280,8 @@ function useReassignmentWrite(
         await queryClient.invalidateQueries({ queryKey: authKeys.session });
         return;
       }
-      if (cause.status === 409) {
+      // 利用者の食い違いの409は、共通の処理がセッションを取り直すため、ここでは取り直さない
+      if (isConflictError(cause)) {
         setError({ message: cause.message });
         await refresh();
         return;
@@ -338,17 +359,14 @@ function useReassignEditor(props: EditorProps) {
         (department) => department.id,
       ),
     );
+    // 行ごとの指定は、対象でなくなった行だけを捨てる（無効になった部署の指定は未解決として残す）
     const page = readPages(latestTargets.data.pages);
     const latestKeys = new Set(page.items.map(choiceKey));
     setDestination((previous) => (permitted.has(previous) ? previous : ""));
     setOverrides(
       (previous) =>
         new Map(
-          [...previous].filter(
-            ([key, choice]) =>
-              permitted.has(choice.toDepartmentId) &&
-              (page.more || latestKeys.has(key)),
-          ),
+          [...previous].filter(([key]) => page.more || latestKeys.has(key)),
         ),
     );
   }
@@ -377,7 +395,7 @@ function useReassignEditor(props: EditorProps) {
     selection.input?.kind === "ready" ? selection.input.input : undefined;
   const canSubmit =
     enabled &&
-    !selection.unconfirmed &&
+    !selection.incomplete &&
     input !== undefined &&
     page.items.length > 0;
 
@@ -457,6 +475,9 @@ function ReassignEditor(props: EditorProps) {
       )}
       {editor.empty && <p>付け替える案件・申請はありません</p>}
       <ErrorNotice message={editor.messages.individualError} />
+      <ErrorNotice
+        message={editor.selection.unresolved ? UNRESOLVED_SECTION : undefined}
+      />
       <ReassignmentChoices
         items={editor.page.items}
         options={editor.options}

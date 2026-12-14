@@ -52,25 +52,30 @@ afterEach(() => {
   stubs.restore();
 });
 
-function setup(mode: "success" | "conflict" | "forbidden") {
+function setup(mode: "success" | "conflict" | "forbidden" | "mismatch") {
   const writes: unknown[] = [];
   let items = [first, second];
   let destinationActive = true;
   let revoked = false;
   let reads = 0;
+  let statusReads = 0;
+  let listReads = 0;
   respondDepartments([SALES, HQ, DEV, inactive], [], {
-    list: (departments) =>
-      HttpResponse.json({
+    list: (departments) => {
+      listReads += 1;
+      return HttpResponse.json({
         items: departments.map((item) =>
           item.id === DEV.id ? { ...item, isActive: destinationActive } : item,
         ),
         nextCursor: null,
-      }),
+      });
+    },
   });
   respondReauth();
   server.use(
-    http.get(`${base}/deactivation`, () =>
-      HttpResponse.json({
+    http.get(`${base}/deactivation`, () => {
+      statusReads += 1;
+      return HttpResponse.json({
         id: SALES.id,
         name: SALES.name,
         isActive: true,
@@ -80,8 +85,8 @@ function setup(mode: "success" | "conflict" | "forbidden") {
         caseCount: items.includes(first) ? 1 : 0,
         requestCount: items.includes(second) ? 1 : 0,
         canDeactivate: items.length === 0,
-      }),
-    ),
+      });
+    }),
     http.get(`${base}/reassignment-targets`, ({ request }) => {
       reads += 1;
       const more = new URL(request.url).searchParams.has("cursor");
@@ -98,6 +103,14 @@ function setup(mode: "success" | "conflict" | "forbidden") {
     }),
     http.post(`${base}/reassign`, async ({ request }) => {
       writes.push(await request.json());
+      if (mode === "mismatch")
+        return HttpResponse.json(
+          {
+            code: "SESSION_USER_MISMATCH",
+            message: "[UNIT_TEST]154c食い違い",
+          },
+          { status: 409 },
+        );
       if (mode === "conflict") {
         items = [second];
         destinationActive = false;
@@ -137,7 +150,10 @@ function setup(mode: "success" | "conflict" | "forbidden") {
     ],
     {
       at: "/departments",
-      reauthenticatedAt: mode === "conflict" ? new Date().toISOString() : null,
+      reauthenticatedAt:
+        mode === "conflict" || mode === "mismatch"
+          ? new Date().toISOString()
+          : null,
     },
   );
   async function open() {
@@ -153,6 +169,14 @@ function setup(mode: "success" | "conflict" | "forbidden") {
     open,
     writes,
     reads: () => reads,
+    allReads: () => ({ status: statusReads, targets: reads, list: listReads }),
+    // 別の操作で部署が無効になり、付け替え先の候補だけが取り直された状態を作る
+    deactivateCandidate: async () => {
+      destinationActive = false;
+      await view.client.refetchQueries({
+        queryKey: departmentKeys.allForUser(TEST_USER.id),
+      });
+    },
     revoke: async () => {
       revoked = true;
       await view.client.refetchQueries({
@@ -161,6 +185,10 @@ function setup(mode: "success" | "conflict" | "forbidden") {
     },
   };
 }
+
+const unresolvedSection =
+  "無効になった部署を指定している行があります。行ごとに選び直すか「一括と同じ」を選んでください";
+const unresolvedRow = "指定した部署が無効になりました。選び直してください";
 
 describe("#154 AC-1 S-24 担当部署の付け替え", () => {
   it("対象・現在の部署・有効な候補を出し、一括と個別の選択を再認証して送る", async () => {
@@ -211,7 +239,7 @@ describe("#154 AC-1 S-24 担当部署の付け替え", () => {
     );
   });
 
-  it("409の後に対象と候補を読み直し、有効な一括の選択を残し、無効な個別の選択を外す", async () => {
+  it("409の後に対象と候補を読み直し、有効な一括の選択を残し、無効になった個別の指定は未解決として示す", async () => {
     const view = setup("conflict");
     const dialog = await view.open();
     await view.user.selectOptions(
@@ -240,8 +268,12 @@ describe("#154 AC-1 S-24 担当部署の付け替え", () => {
       );
       expect(
         dialog.getByLabelText(`${second.title}の付け替え先`),
-      ).toHaveProperty("value", "");
+      ).toHaveProperty("value", "unresolved");
     });
+    expect(dialog.getByText(unresolvedSection)).toBeTruthy();
+    expect(
+      dialog.getByRole("button", { name: "1件を付け替える" }),
+    ).toHaveProperty("disabled", true);
     expect(view.reads()).toBeGreaterThan(1);
     expect(view.writes).toHaveLength(1);
   });
@@ -281,5 +313,58 @@ describe("#154 AC-1 S-24 担当部署の付け替え", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.queryByText(first.title, { exact: true })).toBeNull();
     expect(view.writes).toEqual([]);
+  });
+
+  it("個別の付け替え先が候補の取り直しで無効になったら、知らせて送らない。一括と同じを選んだ後だけ一括の先で送る", async () => {
+    const view = setup("success");
+    const dialog = await view.open();
+    const chooser = dialog.getByLabelText("一括の付け替え先");
+    const custom = dialog.getByLabelText(`${first.title}の付け替え先`);
+    await view.user.selectOptions(chooser, HQ.id);
+    await view.user.selectOptions(custom, DEV.id);
+    await act(view.deactivateCandidate);
+
+    await dialog.findByText(unresolvedSection);
+    expect(dialog.getByText(unresolvedRow)).toBeTruthy();
+    expect(custom).toHaveProperty("value", "unresolved");
+    expect(chooser).toHaveProperty("value", HQ.id);
+    const button = dialog.getByRole("button", { name: "2件を付け替える" });
+    expect(button).toHaveProperty("disabled", true);
+    await view.user.click(button);
+    expect(screen.queryByRole("dialog", { name: "再認証" })).toBeNull();
+    expect(view.writes).toEqual([]);
+
+    await view.user.selectOptions(custom, "");
+    expect(dialog.queryByText(unresolvedSection)).toBeNull();
+    expect(dialog.queryByText(unresolvedRow)).toBeNull();
+    await view.user.click(button);
+    const reauth = within(
+      await screen.findByRole("dialog", { name: "再認証" }),
+    );
+    await view.user.type(
+      reauth.getByLabelText("パスワード", { exact: true }),
+      TEST_PASSWORD,
+    );
+    await view.user.click(reauth.getByRole("button", { name: "再認証" }));
+    await dialog.findByText("担当部署を付け替えました（案件 1 件・申請 1 件）");
+    expect(view.writes).toEqual([
+      expect.objectContaining({ toDepartmentId: HQ.id, overrides: [] }),
+    ]);
+  });
+
+  it("画面の利用者とセッションの利用者が食い違う409では、条件・対象・候補を取り直さず、送り直さない", async () => {
+    const view = setup("mismatch");
+    const dialog = await view.open();
+    await view.user.selectOptions(
+      dialog.getByLabelText("一括の付け替え先"),
+      HQ.id,
+    );
+    const button = dialog.getByRole("button", { name: "2件を付け替える" });
+    const before = view.allReads();
+    await view.user.click(button);
+    await dialog.findByText("送れませんでした。もう一度お試しください");
+    await waitFor(() => expect(button).toHaveProperty("disabled", false));
+    expect(view.allReads()).toEqual(before);
+    expect(view.writes).toHaveLength(1);
   });
 });
