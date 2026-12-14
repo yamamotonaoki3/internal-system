@@ -37,18 +37,26 @@ async function fetchThreadReplies(
   parentMessageId: string,
   current: ThreadRepliesData | undefined,
   signal: AbortSignal,
+  onArchived: (() => void) | undefined,
 ): Promise<ThreadRepliesData> {
+  // 印は受けたページごとに確かめる（部屋の取り足しと同じ理由）
+  const noticeArchived = (page: { archived?: boolean | undefined }) => {
+    if (page.archived === true && !signal.aborted) onArchived?.();
+  };
   if (current === undefined || current.replies.length === 0) {
     const { items, ...latest } = await fetchLatestReplies(parentMessageId, {
       signal,
     });
+    noticeArchived(latest);
     return { ...latest, replies: items };
   }
   const { messages, lastPage } = await catchUpMessages(
     current.replies,
-    (after) => {
+    async (after) => {
       signal.throwIfAborted();
-      return fetchRepliesAfter(parentMessageId, after, { signal });
+      const page = await fetchRepliesAfter(parentMessageId, after, { signal });
+      noticeArchived(page);
+      return page;
     },
   );
   if (lastPage === undefined) return { ...current, replies: messages };
@@ -65,7 +73,11 @@ async function fetchThreadReplies(
   };
 }
 
-export function useThreadReplies(parentMessageId: string) {
+export function useThreadReplies(
+  parentMessageId: string,
+  /** 取得に成功したページがアーカイブ中だと伝えるたびに呼ぶ */
+  onArchived?: () => void,
+) {
   const queryClient = useQueryClient();
   const queryKey = useMemo(
     () => messageKeys.thread(parentMessageId),
@@ -80,7 +92,7 @@ export function useThreadReplies(parentMessageId: string) {
         queryClient,
         queryKey,
         signal,
-        () => fetchThreadReplies(parentMessageId, current, signal),
+        () => fetchThreadReplies(parentMessageId, current, signal, onArchived),
         current?.caseId == null,
       );
     },

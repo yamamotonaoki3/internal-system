@@ -12,6 +12,7 @@ import {
   useSyncExternalStore,
   type ComponentProps,
 } from "react";
+import { flushSync } from "react-dom";
 import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
 import { useDisplayReadError } from "../../../lib/query-write-guard";
@@ -166,8 +167,9 @@ function useThreadRead(
   parentMessageId: string,
   roomId: string | undefined,
   onLatestReplyIdChange: ThreadRepliesProps["onLatestReplyIdChange"],
+  onArchived: () => void,
 ) {
-  const thread = useThreadReplies(parentMessageId);
+  const thread = useThreadReplies(parentMessageId, onArchived);
   const data = thread.data;
   const notFound = isNotFound(thread.error, data, roomId);
   const error = useDisplayReadError(
@@ -308,15 +310,16 @@ function ThreadContent({
   roomArchived = false,
   onRoomArchived,
 }: ThreadRepliesProps & { userId: string | undefined }) {
+  // アーカイブは一度確かめたら保つ（回復待ちで内容が消えても、返信欄を書き込める状態に戻さない）
+  const [archiveSeen, setArchiveSeen] = useState(false);
   const { thread, error, hidePosts, notFound, visibleData } = useThreadRead(
     parentMessageId,
     roomId,
     onLatestReplyIdChange,
+    // 新着が描かれる前に、返信欄を読むだけにする
+    () => flushSync(() => setArchiveSeen(true)),
   );
   const older = useLoadOlderReplies(parentMessageId);
-  // アーカイブは一度確かめたら保つ（回復待ちで内容が消えても、返信欄を書き込める状態に戻さない）
-  const [archiveSeen, setArchiveSeen] = useState(false);
-  if (visibleData?.archived === true && !archiveSeen) setArchiveSeen(true);
   const archived = roomArchived || archiveSeen;
   useEffect(() => {
     if (archiveSeen) onRoomArchived?.();

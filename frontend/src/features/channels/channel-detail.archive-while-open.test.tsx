@@ -1,8 +1,10 @@
 // #500 AC-1〜AC-3：開いているチャンネル（S-05）がアーカイブされたら、再読み込みなしで読むだけに変わり、
 // 書きかけは選んでコピーできる欄に残り、送れない。2秒ごとの取得の archived が合図。API は MSW、データは架空。
+import type { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { respondAttachments, sizedFile } from "../../test/attachment-handlers";
 import {
   ROOM_ID,
   apiErrorResponse,
@@ -446,5 +448,175 @@ describe("#500 AC-1: アーカイブを確かめたあとの詳細の扱い", ()
     expect(
       screen.queryByRole("button", { name: /チャンネルの操作$/ }),
     ).toBeNull();
+  });
+});
+
+/** 差分の取り足しの、指定した位置だけを保留し、解除したら 500 にする（ほかは元の応答へ回す） */
+function holdCatchUpAt(path: string, after: string) {
+  const gate = holdResponse();
+  const state = { requested: false, release: gate.resolve };
+  server.use(
+    http.get(path, async ({ request }) => {
+      if (new URL(request.url).searchParams.get("after") !== after)
+        return undefined;
+      state.requested = true;
+      await gate.promise;
+      return apiErrorResponse(500, "INTERNAL_ERROR");
+    }),
+  );
+  return state;
+}
+
+const toggleVisibility = () => {
+  const visibility = vi.spyOn(document, "visibilityState", "get");
+  for (const value of ["hidden", "visible"] as const) {
+    visibility.mockReturnValue(value);
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+  }
+  visibility.mockRestore();
+};
+
+describe("#500 AC-1: アーカイブの確かめは、受けた時点で固定する", () => {
+  it("#500 AC-1（コードレビュー1回目 重大1）: 取り足しの最初のページの印で切り替わり、次のページが保留・失敗でも戻らない", async () => {
+    messages = respondMessages([PARENT], { afterPageSize: 1 });
+    reads = respondRoomRead(ROOM_ID, { failTimes: 1 });
+    const second = message(2, { body: "[UNIT_TEST] #500 2件目" });
+    await openAndType();
+    await waitFor(() => expect(reads).toHaveLength(1));
+    const next = holdCatchUpAt("/api/rooms/:roomId/messages", second.id);
+    messages.messages.push(
+      second,
+      message(3, { body: "[UNIT_TEST] #500 3件目" }),
+    );
+    messages.archived = true;
+    await advance(2500);
+    await waitFor(() => expect(next.requested).toBe(true));
+    expect(composer()).toBeNull();
+    expect(copyBox()?.value).toBe(DRAFT);
+    toggleVisibility();
+    await advance(100);
+    expect(reads).toHaveLength(1);
+    messages.archived = false;
+    next.release();
+    await advance(5000);
+    expect(composer()).toBeNull();
+    expect(copyBox()?.value).toBe(DRAFT);
+    expect(reads).toHaveLength(1);
+  });
+
+  it("#500 AC-1（コードレビュー1回目 重大2）: 詳細が先にアーカイブを伝えたら、後の使用中の詳細でも開き直すまで戻さない", async () => {
+    reads = respondRoomRead(ROOM_ID, { failTimes: 1 });
+    const view = await openAndType();
+    await waitFor(() => expect(reads).toHaveLength(1));
+    server.use(
+      http.get(
+        "/api/rooms/:roomId/messages",
+        () => new Promise<never>(() => {}),
+      ),
+    );
+    const refresh = () =>
+      act(async () => {
+        await view.client.invalidateQueries({
+          queryKey: channelKeys.detail(ROOM_ID),
+          exact: true,
+        });
+      });
+    detail.archived = true;
+    await refresh();
+    await waitFor(() => expect(composer()).toBeNull());
+    detail.archived = false;
+    await refresh();
+    await advance(100);
+    expect(composer()).toBeNull();
+    expect(copyBox()?.value).toBe(DRAFT);
+    toggleVisibility();
+    await advance(100);
+    expect(reads).toHaveLength(1);
+  });
+});
+
+describe("#500 AC-2: 保存済みの下書きは、この画面で閲覧と参加を確かめてから出す", () => {
+  async function leaveWithDraft(archivedBefore: boolean) {
+    const view = await openAndType();
+    if (archivedBefore) {
+      await archive();
+      await waitFor(() => expect(copyBox()).not.toBeNull());
+    }
+    view.unmount();
+    expect(window.localStorage.getItem(DRAFT_KEY)).not.toBeNull();
+    return view.client;
+  }
+  const reopen = (client: QueryClient) =>
+    renderInApp(<ChannelDetailView channelId={ROOM_ID} />, {
+      path: `/channels/${ROOM_ID}`,
+      fakeTimers: true,
+      client,
+    });
+  const draftShown = () =>
+    copyBox() !== null || composer() !== null
+      ? "欄がある"
+      : document.body.textContent.includes("#500 書きかけ")
+        ? "本文がある"
+        : "なし";
+
+  it.each([
+    ["アーカイブ中だった", true],
+    ["使用中だった", false],
+  ])(
+    "#500 AC-2（コードレビュー1回目 重大4）: 前の詳細が%s画面を開き直して詳細が500の間は、一覧の結果を待つ間も下書きを出さない",
+    async (_name, archivedBefore) => {
+      const client = await leaveWithDraft(archivedBefore);
+      detail.failStatus = 500;
+      const gate = holdResponse();
+      server.use(
+        http.get("/api/rooms/:roomId/messages", async () => {
+          await gate.promise;
+          return apiErrorResponse(404, "NOT_FOUND");
+        }),
+      );
+      reopen(client);
+      await screen.findByText(/チャンネルの情報を読み込めませんでした/);
+      expect(draftShown()).toBe("なし");
+      gate.resolve();
+      // 一覧の拒否（404）は、画面全体を差し替える
+      await screen.findByText("チャンネルが見つかりません");
+      expect(draftShown()).toBe("なし");
+    },
+  );
+
+  it("#500 AC-2: 前の詳細がアーカイブ中でも、開き直して使用中の詳細が返れば入力欄を出す", async () => {
+    const client = await leaveWithDraft(true);
+    detail.archived = false;
+    messages.archived = false;
+    reopen(client);
+    await waitFor(() => expect(composer()?.value).toBe(DRAFT));
+    expect(screen.queryByText(NOTICE)).toBeNull();
+  });
+});
+
+describe("#500 AC-3: 切り替えの前に始めた送信は、続きを出さない", () => {
+  it("#500 AC-3（コードレビュー1回目 重大3）: 1件目の添付の応答を待つ間にアーカイブが届いたら、次の添付も投稿も出さない", async () => {
+    const uploads = respondAttachments();
+    uploads.holdNames.add("[UNIT_TEST]1件目.pdf");
+    const { user } = await openAndType();
+    await user.upload(
+      screen.getByLabelText<HTMLInputElement>("ファイルを添付"),
+      [
+        sizedFile("[UNIT_TEST]1件目.pdf", 10),
+        sizedFile("[UNIT_TEST]2件目.pdf", 10),
+      ],
+    );
+    await user.click(screen.getByRole("button", { name: "送信" }));
+    await waitFor(() => expect(uploads.uploads).toHaveLength(1));
+    await archive();
+    await waitFor(() => expect(copyBox()).not.toBeNull());
+    uploads.release();
+    await advance(3000);
+    expect(uploads.uploads).toHaveLength(1);
+    expect(uploads.messagePosts).toHaveLength(0);
+    expect(copyBox()?.value).toBe(DRAFT);
+    expect(screen.getByRole("alert").textContent).toContain(SEND_FAILED);
   });
 });

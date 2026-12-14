@@ -1,15 +1,23 @@
 // #500 AC-2：アーカイブで書き込めなくなった入力欄（locked）。読み取り専用の欄だけを出し、送る手段を持たない。
 // 画面全体の切り替えは features/channels の結合テストが持つ。ここは部品の描画の細部だけ。API は MSW、データは架空。
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  onlineManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { useState } from "react";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   continueEditing,
   renderLeaveGuard,
 } from "../../../test/leave-guard-harness";
+import {
+  respondAttachments,
+  sizedFile,
+} from "../../../test/attachment-handlers";
 import { ROOM_ID } from "../../../test/message-handlers";
 import { server } from "../../../test/server";
 import { MessageComposer } from "./MessageComposer";
@@ -17,14 +25,19 @@ import { MessageComposer } from "./MessageComposer";
 const USER_ID = "01JTESTUSER000000000000500";
 const LABEL = "書きかけの文";
 
-function setup() {
+function setup(parentMessageId?: string) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   const user = userEvent.setup();
   const tree = (locked: boolean) => (
     <QueryClientProvider client={client}>
-      <MessageComposer roomId={ROOM_ID} userId={USER_ID} locked={locked} />
+      <MessageComposer
+        roomId={ROOM_ID}
+        parentMessageId={parentMessageId}
+        userId={USER_ID}
+        locked={locked}
+      />
     </QueryClientProvider>
   );
   const view = render(tree(false));
@@ -133,5 +146,51 @@ describe("#500 AC-2: 離脱確認で編集を続けるときの戻り先", () =>
         screen.getByRole("textbox", { name: label }),
       ),
     );
+  });
+});
+
+describe("#500 AC-3: 切り替えの前に始めた送信の続き", () => {
+  afterEach(() => onlineManager.setOnline(true));
+
+  it.each([
+    ["投稿", undefined],
+    ["返信", "01JTESTMSG0000000000000500"],
+  ])(
+    "#500 AC-3（コードレビュー1回目 重大3）: 添付の応答を待つ%sは、切り替えた後に本体を送らない",
+    async (_name, parentMessageId) => {
+      const uploads = respondAttachments();
+      uploads.holdNames.add("[UNIT_TEST]保留.pdf");
+      const { user, lock } = setup(parentMessageId);
+      await user.type(screen.getByRole("textbox"), "[[UNIT_TEST] 保留中");
+      await user.upload(
+        screen.getByLabelText<HTMLInputElement>("ファイルを添付"),
+        sizedFile("[UNIT_TEST]保留.pdf", 10),
+      );
+      await user.click(screen.getByRole("button", { name: "送信" }));
+      await waitFor(() => expect(uploads.uploads).toHaveLength(1));
+      lock();
+      await act(async () => uploads.release());
+      expect((await screen.findByRole("alert")).textContent).toContain(
+        "アーカイブされたため送信できませんでした",
+      );
+      expect(uploads.messagePosts).toHaveLength(0);
+      expect(
+        screen.getByRole<HTMLTextAreaElement>("textbox", { name: LABEL }).value,
+      ).toBe("[UNIT_TEST] 保留中");
+    },
+  );
+
+  it("#500 AC-3（コードレビュー1回目 重大3）: 通信の復帰を待っている本文だけの投稿は、切り替えた後に送らない", async () => {
+    const uploads = respondAttachments();
+    const { user, lock } = setup();
+    await user.type(screen.getByRole("textbox"), "[[UNIT_TEST] 通信待ち");
+    onlineManager.setOnline(false);
+    await user.click(screen.getByRole("button", { name: "送信" }));
+    lock();
+    await act(async () => onlineManager.setOnline(true));
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "アーカイブされたため送信できませんでした",
+    );
+    expect(uploads.messagePosts).toHaveLength(0);
   });
 });

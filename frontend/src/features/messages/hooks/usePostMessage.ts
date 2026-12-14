@@ -78,6 +78,8 @@ export function usePostMessage(roomId: string, parentMessageId?: string) {
         content.publicationVisibilities,
         content.signal,
       );
+      // 添付がなくても、待たされている間に打ち切られた投稿は送らない
+      content.signal?.throwIfAborted();
       content.onUploaded?.();
       if (parentMessageId === undefined)
         await postMessage(

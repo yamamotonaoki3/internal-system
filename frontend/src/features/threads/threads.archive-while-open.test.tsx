@@ -284,3 +284,56 @@ describe("#500 AC-1: 開いているスレッドの既読", () => {
     expect(sent).toEqual([]);
   });
 });
+
+describe("#500 AC-1: 返信の取り足しの途中でアーカイブが届く", () => {
+  it("#500 AC-1（コードレビュー1回目 重大1）: 最初のページの印で返信欄を読むだけにし、次のページが保留・失敗でも戻さない", async () => {
+    replies = respondReplies(
+      { parent: PARENT, replies: [REPLY] },
+      { afterPageSize: 1 },
+    );
+    const sent: string[] = [];
+    server.use(
+      http.put("/api/messages/:messageId/thread-read-position", () => {
+        sent.push("送信");
+        return apiErrorResponse(500, "INTERNAL_ERROR");
+      }),
+    );
+    await openAndType();
+    await waitFor(() => expect(sent).toHaveLength(1));
+    const second = reply(PARENT, 2, { body: "[UNIT_TEST] #500 2件目" });
+    const gate = holdResponse();
+    let requested = false;
+    server.use(
+      http.get("/api/messages/:messageId/replies", async ({ request }) => {
+        if (new URL(request.url).searchParams.get("after") !== second.id)
+          return undefined;
+        requested = true;
+        await gate.promise;
+        return apiErrorResponse(500, "INTERNAL_ERROR");
+      }),
+    );
+    replies.replies.push(
+      second,
+      reply(PARENT, 3, { body: "[UNIT_TEST] #500 3件目" }),
+    );
+    archiveReplies();
+    await advance(2500);
+    await waitFor(() => expect(requested).toBe(true));
+    expect(replyBox(pane())).toBeNull();
+    expect(copyBox(pane())?.value).toBe(DRAFT);
+    const visibility = vi.spyOn(document, "visibilityState", "get");
+    for (const value of ["hidden", "visible"] as const) {
+      visibility.mockReturnValue(value);
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+    }
+    visibility.mockRestore();
+    await advance(100);
+    expect(sent).toHaveLength(1);
+    gate.resolve();
+    await advance(100);
+    expect(replyBox(pane())).toBeNull();
+    expect(copyBox(pane())?.value).toBe(DRAFT);
+  });
+});

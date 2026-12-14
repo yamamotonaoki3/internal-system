@@ -218,7 +218,7 @@ it.each([
   },
 );
 
-it("#500: 読めると判定した直後に社員が無効になったら、一覧を返さず削除中なら削除を伝える", async () => {
+it("#500: 読めると判定した直後に社員が無効になったら、一覧を返さず404にする", async () => {
   const viewer = actor(world.bob.userId);
   await seedParent(world.channel, world.bob.userId, 1);
   await withMessages(env, async (repository) => {

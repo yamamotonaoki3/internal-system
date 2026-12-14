@@ -131,6 +131,11 @@ function ChannelDetailQueries({
   const channel = useChannelDetail(channelId);
   const location = useLocation();
   const data = channel.data;
+  // 前に開いたときの詳細は、取り直しに失敗しても残る。閲覧と参加をこの画面の成功応答で確かめるまでは、
+  // 端末の下書きを出す入力欄を作らない。確かめた後の一時的な失敗では保つ
+  const [confirmed, setConfirmed] = useState(false);
+  if (!confirmed && channel.isFetchedAfterMount && channel.isSuccess)
+    setConfirmed(true);
   const refreshFailed = isTransientReadFailure(channel.error);
   const retryNotice = refreshFailed ? (
     <Alert tone="error" role="alert">
@@ -167,6 +172,7 @@ function ChannelDetailQueries({
   return (
     <ChannelRoomQueries
       data={data}
+      confirmed={confirmed}
       onArchived={onArchived}
       notice={retryNotice}
     />
@@ -175,10 +181,13 @@ function ChannelDetailQueries({
 
 function ChannelRoomQueries({
   data,
+  confirmed,
   onArchived,
   notice,
 }: {
   data: ChannelDetail;
+  /** この画面の成功応答で、詳細を読めた */
+  confirmed: boolean;
   onArchived: () => void;
   notice: ReactNode;
 }) {
@@ -186,6 +195,8 @@ function ChannelRoomQueries({
   // アーカイブを一度確かめたら、開き直すまで読むだけを保つ。詳細の取り直しの失敗・古い応答で書き込みを戻さないため、
   // 詳細のキャッシュとは別に、確かめた事実だけを持つ
   const [archiveSeen, setArchiveSeen] = useState(false);
+  // 詳細が先に伝えた場合も同じ記録に入れる（前に開いたときの詳細は数えない）
+  if (confirmed && data.archived && !archiveSeen) setArchiveSeen(true);
   function confirmArchived() {
     setArchiveSeen(true);
     if (data.archived) return;
@@ -209,6 +220,7 @@ function ChannelRoomQueries({
   return (
     <ChannelDetailContent
       data={channel}
+      confirmed={confirmed}
       roomRead={roomRead}
       onArchived={onArchived}
       channelNotice={notice}
@@ -219,12 +231,14 @@ function ChannelRoomQueries({
 
 function ChannelDetailContent({
   data,
+  confirmed,
   roomRead,
   onArchived,
   channelNotice,
   onRoomArchived,
 }: {
   data: ChannelDetail;
+  confirmed: boolean;
   roomRead: ReturnType<typeof useRoomRead>;
   onArchived: () => void;
   channelNotice: ReactNode;
@@ -326,7 +340,8 @@ function ChannelDetailContent({
                 roomId={data.roomId}
                 read={roomRead}
                 canPost={canPost}
-                joined={data.joined}
+                // 一覧の部品では入力欄の有無だけに使う
+                joined={data.joined && confirmed}
                 {...(readOnly ? { cannotPostText: readOnlyNotice } : {})}
                 // 自分の投稿の編集・削除は、投稿の権限（お知らせ専用など）とは別。参加中で、読み取り専用でなければ出す
                 canModifyOwn={canModifyOwn}

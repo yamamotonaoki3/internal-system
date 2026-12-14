@@ -7,7 +7,7 @@
 // parentMessageId を渡すと、そのスレッドへの返信の入力欄になる（名前は「返信」、下書きはスレッドごと）。部屋が替わっても、同じ部屋の別のスレッドへ替わっても、使う側が key で作り直す。
 // publication を渡すと、添付ごとに公開範囲を選べる（#148。案件の部屋）。ファイルと選んだ値は1つの配列で持ち、取り消しで一緒に消える。
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useRef, useState, type KeyboardEvent } from "react";
+import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import {
   DEFAULT_PUBLICATION_VISIBILITY,
   type PublicationVisibility,
@@ -53,6 +53,9 @@ type MessageComposerProps = {
 
 type PendingAttachment = { file: File; visibility: PublicationVisibility };
 
+/** 読むだけに切り替わって打ち切った送信の、取り消しの理由 */
+const STOPPED_BY_LOCK = "locked";
+
 /** 失敗の HTTP ステータス（読み取り専用の欄で、アーカイブによる拒否を言い分ける） */
 function errorStatus(error: unknown): string | undefined {
   return isApiError(error) ? String(error.status) : undefined;
@@ -81,6 +84,10 @@ export function MessageComposer({
   const [canceled, setCanceled] = useState(false);
   const [uploadController, setUploadController] =
     useState<AbortController | null>(null);
+  // 描画を切り替えただけでは次の添付や投稿が出るため、投稿の要求を出す前の送信は、切り替えと同時に打ち切る
+  useLayoutEffect(() => {
+    if (locked) uploadController?.abort(STOPPED_BY_LOCK);
+  }, [locked, uploadController]);
   const {
     handleSubmit,
     reset,
@@ -126,6 +133,15 @@ export function MessageComposer({
         onUploaded: () => setUploadController(null),
       });
     } catch (e) {
+      // 発行済みの投稿の失敗（API の応答）は、そのまま下で知らせる
+      if (!isApiError(e) && controller.signal.reason === STOPPED_BY_LOCK) {
+        // 読み取り専用の欄は、404 をアーカイブによる拒否として知らせる
+        setError("root.server", {
+          type: "404",
+          message: "アーカイブされたため送信できませんでした",
+        });
+        return;
+      }
       // 利用者が取り消したときは失敗として扱わず、取り消したことだけを伝える（投稿はしていない）
       if (e instanceof AttachmentUploadError && controller.signal.aborted) {
         setCanceled(true);
