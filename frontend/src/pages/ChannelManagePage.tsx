@@ -77,7 +77,7 @@ export function ChannelManagePage() {
           items={items}
           onSelect={manage.select}
           onEditForbidden={manage.forbidden}
-          editMeta={manage.meta}
+          editMeta={manage.metaFor}
           editSignal={manage.signalFor}
           loadLatest={manage.loadLatest}
         />
@@ -135,7 +135,7 @@ export function ChannelManagePage() {
           onArchived={() => manage.archived(target)}
           onForbidden={() => manage.forbidden(target.channel.id)}
           abortSignal={target.signal}
-          meta={manage.meta}
+          meta={manage.metaFor(target.channel.id)}
         />
       )}
       {target?.action === "restore" && (
@@ -147,7 +147,7 @@ export function ChannelManagePage() {
           onRestored={() => manage.restored(target)}
           onForbidden={() => manage.forbidden(target.channel.id)}
           abortSignal={target.signal}
-          meta={manage.meta}
+          meta={manage.metaFor(target.channel.id)}
         />
       )}
     </section>

@@ -796,6 +796,26 @@ describe("#506 AC-2 S-39 の喪失した対象の一覧のキャッシュ", () =
     expect(document.body.textContent).not.toContain(NAME);
     expect(rowOf(adminChannelName(2))).toBeDefined();
   });
+
+  it.each(["アーカイブ", "復元", "編集"])(
+    "#506 AC-2: 失った対象への%sの変数（名前・理由）を残さない",
+    async (action) => {
+      world();
+      respondAdminChannels(() => page([itemFor(action)]));
+      respondAdminChannel(notFound);
+      respondManageWrites({
+        archive: forbidden,
+        restore: forbidden,
+        patch: forbidden,
+      });
+      const { user, client } = renderApp("/channel-management");
+      await submitAction(user, action);
+      expect(await screen.findByText(GONE)).toBeTruthy();
+      await waitFor(() =>
+        expect(client.getMutationCache().getAll()).toHaveLength(0),
+      );
+    },
+  );
 });
 
 describe("#506 AC-2 S-39 の通信の復帰を待つ保存", () => {

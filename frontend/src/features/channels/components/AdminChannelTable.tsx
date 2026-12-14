@@ -73,7 +73,7 @@ export function AdminChannelTable({
   items: readonly AdminChannel[];
   onSelect: (channel: AdminChannel, action: ChannelManageAction) => void;
   onEditForbidden: (channelId: string) => void;
-  editMeta: MutationMeta;
+  editMeta: (channelId: string) => MutationMeta;
   /** 編集を開くときに取る、その対象の中断の合図 */
   editSignal: (channelId: string) => AbortSignal;
   /** 参加していない非公開も読めるよう、管理者用の1件（EP-2-43）で読み直す */
@@ -113,7 +113,7 @@ export function AdminChannelTable({
               onSelect={(action) => onSelect(channel, action)}
               loadLatest={() => loadLatest(channel.id)}
               onEditForbidden={() => onEditForbidden(channel.id)}
-              editMeta={editMeta}
+              editMeta={editMeta(channel.id)}
               editSignal={() => editSignal(channel.id)}
             />
           </td>

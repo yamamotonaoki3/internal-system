@@ -4,11 +4,12 @@
 import { useQueryClient, type InfiniteData } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { setQueryDataUnlessBlocked } from "../../../lib/query-write-guard";
-import { linkAbort } from "../../management-access";
+import { discardMutations, linkAbort } from "../../management-access";
 import type { AdminChannel, AdminChannelPage } from "../api/channel-api";
 import { channelKeys } from "../api/query-keys";
 import type { ChannelManageAction } from "../components/ChannelManageMenu";
 import {
+  isChannelManageMutationOf,
   useAdminChannelCheck,
   useMissingChannelWatch,
 } from "./useAdminChannelCheck";
@@ -82,6 +83,12 @@ export function useChannelManageTargets(
   function loseTarget(channelId: string) {
     // 画面の描画を待たずに、この対象の操作（再認証・通信の復帰を待つもの）を止める
     stops.current.get(channelId)?.abort();
+    // 喪失した対象への書き込みの変数（名前・説明・理由）も残さない
+    const fromScreen = isChannelManageMutationOf(check.userId);
+    discardMutations(queryClient, {
+      predicate: (mutation) =>
+        fromScreen(mutation) && mutation.options.meta?.channelId === channelId,
+    });
     lostOperations.current.set(channelId, operations.current);
     setLostAt((current) => new Map(current).set(channelId, Date.now()));
     setTarget((current) =>
@@ -147,7 +154,8 @@ export function useChannelManageTargets(
     target,
     notice,
     signalFor,
-    meta: check.meta,
+    /** 書き込みの印。対象を失ったときに、その対象の分を見分ける */
+    metaFor: (channelId: string) => ({ ...check.meta, channelId }),
     select,
     close,
     visible,
