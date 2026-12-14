@@ -14,6 +14,13 @@ import { usePurgeChannel } from "../hooks/useManageChannel";
 
 const formSchema = z.object({ reason: purgeReasonSchema });
 
+type LossWatch = { failed: () => boolean; rowLost: () => boolean };
+
+/** 送った後に一覧が失敗したか、対象が消えたか（画面に届く前でもキャッシュから分かる） */
+function hasLost(watch: LossWatch | undefined) {
+  return watch !== undefined && (watch.failed() || watch.rowLost());
+}
+
 export function ChannelPurgeDialog({
   channelId,
   channelName,
@@ -47,7 +54,7 @@ export function ChannelPurgeDialog({
   /** lost が true なら、資格を失ったことがある。結果の文に対象の名前を出さない */
   onPurged: (lost: boolean) => void;
   /** 送る時点から、一覧の失敗と対象の消失を見張る */
-  watchLoss?: () => { failed: () => boolean; rowLost: () => boolean };
+  watchLoss?: () => LossWatch;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const request = useRef<AbortController | null>(null);
@@ -105,11 +112,15 @@ export function ChannelPurgeDialog({
     request.current = controller;
     setServerError(null);
     const watch = watchLoss?.();
+    let sentWatch: LossWatch | undefined;
     try {
       await purge({ ...input, version }, controller.signal, {
-        onSend: () => setPhase("sent"),
+        onSend: () => {
+          sentWatch = watch;
+          setPhase("sent");
+        },
         onAccepted: () => {
-          if (watch?.failed() || watch?.rowLost()) lost.current = true;
+          if (hasLost(watch)) lost.current = true;
           setPhase("accepted");
         },
       });
@@ -117,8 +128,9 @@ export function ChannelPurgeDialog({
         onPurged(lost.current || (watch?.failed() ?? false));
     } catch (error) {
       if (controller.signal.aborted) return;
+      // 資格を失っているのに確認へ失敗の文を出すと、直後に確認が閉じて失敗が伝わらない
       if (isApiError(error) && error.code === "FORBIDDEN") onForbidden();
-      else if (nameHiddenNow.current) onFailed?.();
+      else if (nameHiddenNow.current || hasLost(sentWatch)) onFailed?.();
       else {
         setServerError(describeManageError(error));
         setPhase("confirm");

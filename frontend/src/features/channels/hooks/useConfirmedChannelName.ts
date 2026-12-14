@@ -20,6 +20,8 @@ export function useConfirmedChannelName(
     refetchOnMount: "always",
     retry: false,
   });
-  // 取り直しに失敗したら、前に読めた名前も使わない
-  return confirmation.isSuccess ? confirmation.data.name : undefined;
+  // 取り直している間（結果が出ていない間）と、取り直しに失敗したときは、前に読めた名前も使わない
+  return confirmation.isSuccess && confirmation.fetchStatus === "idle"
+    ? confirmation.data.name
+    : undefined;
 }

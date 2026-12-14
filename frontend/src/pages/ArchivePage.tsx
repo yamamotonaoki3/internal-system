@@ -16,13 +16,9 @@ import {
   type ArchivedChannel,
 } from "../features/channels";
 
-/** 復元した部屋の名前は、今も見えると確かめられ、一覧も読めているときだけ出す */
-function noticeText(
-  text: string,
-  confirmedName: string | undefined,
-  listFailed: boolean,
-) {
-  if (confirmedName === undefined || listFailed) return text;
+/** 復元した部屋の名前は、今も見えると確かめられたときだけ出す */
+function noticeText(text: string, confirmedName: string | undefined) {
+  if (confirmedName === undefined) return text;
   return `チャンネル「${confirmedName}」を復元しました`;
 }
 
@@ -53,11 +49,14 @@ export function ArchivePage() {
   const heading = useRef<HTMLHeadingElement>(null);
   const { channels, isConfirmedSinceMount, watchLoss, reloadFromFirstPage } =
     useArchivedChannels();
-  const restoredName = useConfirmedChannelName(notice?.restoredId);
   // 取得に失敗した一覧の旧い行は、確認の描画・再認証・送信の可否にも使わない（C-240）。
   const currentItems = channels.isError
     ? undefined
     : channels.data?.pages.flatMap((page) => page.items);
+  // 一覧を読めない間は名前の確かめをやめ、読めるようになってから確かめ直す。
+  const restoredName = useConfirmedChannelName(
+    currentItems === undefined ? undefined : notice?.restoredId,
+  );
   const listError = channels.error;
   const listAccessDenied =
     isApiError(listError) && [401, 403, 404].includes(listError.status);
@@ -157,7 +156,7 @@ export function ArchivePage() {
           tone={notice.tone}
           role={notice.tone === "warning" ? "alert" : "status"}
         >
-          {noticeText(notice.text, restoredName, channels.isError)}
+          {noticeText(notice.text, restoredName)}
         </Alert>
       )}
       <h2 ref={heading} tabIndex={-1} className="mb-2 text-xl font-bold">

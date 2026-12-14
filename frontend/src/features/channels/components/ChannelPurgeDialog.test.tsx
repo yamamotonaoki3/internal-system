@@ -287,3 +287,38 @@ it("#499 C-240: 失敗の後に資格を失ったら、閉じる指示を出す"
   await user.click(screen.getByRole("button", { name: "資格を失う" }));
   expect(calls.onIneligible).toHaveBeenCalled();
 });
+
+it("#499 C-240: 送る前に再認証をやめたときは、行が消えていても削除の失敗として知らせない", async () => {
+  const { user, calls, sent } = setup(undefined, {
+    failed: () => false,
+    rowLost: () => true,
+  });
+  await user.type(
+    screen.getByRole("textbox", { name: "理由" }),
+    "[E2E_TEST] 理由",
+  );
+  await user.click(screen.getByRole("button", { name: "削除" }));
+  const reauth = await screen.findByRole("dialog", { name: "再認証" });
+  await user.click(within(reauth).getByRole("button", { name: "キャンセル" }));
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog", { name: "再認証" })).toBeNull(),
+  );
+  expect(calls.onFailed).not.toHaveBeenCalled();
+  expect(sent.purges).toBe(0);
+});
+
+it("#499 C-240: 画面の資格が届く前でも、見張りが失敗か消失を示せば呼び出し元へ失敗を知らせる", async () => {
+  for (const watch of [
+    { failed: () => true, rowLost: () => false },
+    { failed: () => false, rowLost: () => true },
+  ]) {
+    const { user, calls, unmount } = setup(
+      failure(500, "INTERNAL_ERROR"),
+      watch,
+    );
+    await send(user);
+    await waitFor(() => expect(calls.onFailed).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("alert")).toBeNull();
+    unmount();
+  }
+});

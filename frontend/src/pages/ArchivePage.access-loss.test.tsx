@@ -7,7 +7,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { QueryObserver } from "@tanstack/react-query";
+import { notifyManager, QueryObserver } from "@tanstack/react-query";
 import { HttpResponse, http } from "msw";
 import { Link, Route, Routes } from "react-router";
 import { expect, it, vi } from "vitest";
@@ -934,6 +934,163 @@ it("#499 2-6 AC-6（C-240）: 一覧が失敗したままで202を受けても�
     await waitFor(() => expect(client.isMutating()).toBe(0));
     expect(document.body.innerHTML).not.toContain(PRIVATE.name);
     expect(screen.getByRole("button", { name: "再読み込み" })).toBeTruthy();
+  } finally {
+    held.release();
+    unmount();
+    client.clear();
+  }
+});
+
+/** 画面への購読の通知だけを止める。キャッシュは進む。resume で溜めた通知を届ける */
+function holdNotifications() {
+  const queued: (() => void)[] = [];
+  notifyManager.setScheduler((notify) => queued.push(notify));
+  return {
+    resume: () => {
+      notifyManager.setScheduler((notify) => setTimeout(notify, 0));
+      for (const notify of queued.splice(0)) notify();
+    },
+  };
+}
+
+it("#499 2-6 AC-6（C-240）: 一覧の失敗が画面に届く前に削除が500になっても、名前なしの失敗を知らせる", async () => {
+  respondChannelAdminSession();
+  respondManageWrites();
+  const held = deferred();
+  let purges = 0;
+  server.use(
+    http.post(`/api/admin/channels/${PRIVATE.id}/purge`, async () => {
+      purges += 1;
+      await held.promise;
+      return internalError();
+    }),
+  );
+  let listFails = false;
+  respondArchivedItems(() =>
+    listFails
+      ? internalError()
+      : { items: [{ ...PRIVATE, canPurge: true }], nextCursor: null },
+  );
+  const { client, user, unmount } = renderArchive();
+  let notifications: ReturnType<typeof holdNotifications> | undefined;
+  try {
+    await user.click(
+      await screen.findByRole("button", {
+        name: `チャンネル「${PRIVATE.name}」を削除`,
+      }),
+    );
+    await user.type(
+      screen.getByRole("textbox", { name: "理由" }),
+      "[E2E_TEST] 理由",
+    );
+    await user.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "削除" }),
+    );
+    const reauth = await screen.findByRole("dialog", { name: "再認証" });
+    await user.type(within(reauth).getByLabelText("パスワード"), TEST_PASSWORD);
+    await user.click(within(reauth).getByRole("button", { name: "再認証" }));
+    await waitFor(() => expect(purges).toBe(1));
+
+    notifications = holdNotifications();
+    listFails = true;
+    await act(async () => {
+      await client.refetchQueries({ queryKey: LIST_KEY, exact: true });
+    });
+    expect(client.getQueryState(LIST_KEY)?.status).toBe("error");
+    held.release();
+    // 通知を届ける前に、POST の失敗の処理を終える
+    await screen.findAllByRole("alert");
+    await act(async () => {
+      notifications?.resume();
+    });
+
+    expect(
+      await screen.findByText("チャンネルを削除できませんでした"),
+    ).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.body.innerHTML).not.toContain(PRIVATE.name);
+    expect(purges).toBe(1);
+  } finally {
+    notifications?.resume();
+    held.release();
+    unmount();
+    client.clear();
+  }
+});
+
+const restoredNamed = `チャンネル「${PRIVATE.name}」を復元しました`;
+const confirmedChannel = () =>
+  adminChannel(1, { name: PRIVATE.name, visibility: "private" });
+
+it.each([403, 404])(
+  "#499 2-6 AC-6（C-240）: 名前つきの完了の文は、資格の再確認の間も、%s が確定した後も名前を出さない",
+  async (status) => {
+    respondAcceptedRestore();
+    const held = deferred();
+    let checks = 0;
+    respondAdminChannel(async () => {
+      if (++checks === 1) return confirmedChannel();
+      await held.promise;
+      return channelGone(status);
+    });
+    const { client, user, unmount } = renderArchive();
+    try {
+      await confirmRestore(user);
+      await screen.findByText(restoredNamed);
+      act(() => {
+        void client.invalidateQueries({
+          queryKey: ["channels", "confirmation"],
+        });
+      });
+      await waitFor(() => expect(checks).toBe(2));
+      expect(await screen.findByText("チャンネルを復元しました")).toBeTruthy();
+      expect(document.body.innerHTML).not.toContain(PRIVATE.name);
+
+      held.release();
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      expect(screen.getByText("チャンネルを復元しました")).toBeTruthy();
+      expect(document.body.innerHTML).not.toContain(PRIVATE.name);
+    } finally {
+      held.release();
+      unmount();
+      client.clear();
+    }
+  },
+);
+
+it("#499 2-6 AC-6（C-240）: 一覧が失敗した後は、回復しても新しい確かめが成功するまで完了の文に名前を戻さない", async () => {
+  respondChannelAdminSession();
+  respondManageWrites({ restore: () => restoreSucceeded() });
+  let listFails = false;
+  respondArchivedItems(() =>
+    listFails ? internalError() : { items: [PRIVATE], nextCursor: null },
+  );
+  const held = deferred();
+  let checks = 0;
+  respondAdminChannel(async () => {
+    if (++checks > 1) await held.promise;
+    return confirmedChannel();
+  });
+  const { client, user, unmount } = renderArchive();
+  try {
+    await confirmRestore(user);
+    await screen.findByText(restoredNamed);
+    listFails = true;
+    await act(async () => {
+      await client.refetchQueries({ queryKey: LIST_KEY, exact: true });
+    });
+    await screen.findByRole("button", { name: "再読み込み" });
+    expect(screen.queryByText(restoredNamed)).toBeNull();
+
+    listFails = false;
+    await user.click(screen.getByRole("button", { name: "再読み込み" }));
+    await screen.findByRole("table");
+    await waitFor(() => expect(checks).toBe(2));
+    expect(screen.getByText("チャンネルを復元しました")).toBeTruthy();
+    expect(screen.queryByText(restoredNamed)).toBeNull();
+
+    held.release();
+    expect(await screen.findByText(restoredNamed)).toBeTruthy();
   } finally {
     held.release();
     unmount();
