@@ -4,7 +4,7 @@ export { linkAbort } from "./link-abort";
 export {
   ManagementAccessGuard,
   useManagementAccess,
-  useReportForbiddenRead,
+  reportForbiddenRead,
   type AccessAnswer,
   type AccessForget,
   type ManagementAccess,

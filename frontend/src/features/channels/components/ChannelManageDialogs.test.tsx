@@ -78,7 +78,7 @@ function archive(
   return { ...rendered, onClose, onArchived, confirm };
 }
 
-describe("#506 AC-3 アーカイブの確認のダイアログ", () => {
+describe("アーカイブの確認のダイアログ（#143 a-AC-2・#506 AC-3）", () => {
   it.each([
     ["403 FORBIDDEN", 403, "FORBIDDEN", 1],
     ["404", 404, "NOT_FOUND", 1],
@@ -106,7 +106,7 @@ describe("#506 AC-3 アーカイブの確認のダイアログ", () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
-  it("#506 AC-3: 理由は前後を除いて送り、空なら付けない", async () => {
+  it("#143 a-AC-2（#506 で補強）: 理由は前後を除いて送り、空なら付けない", async () => {
     const sent = respondManageWrites();
     const first = archive();
     await first.confirm();
@@ -114,7 +114,7 @@ describe("#506 AC-3 アーカイブの確認のダイアログ", () => {
     expect(sent.archives[0].body).toEqual({ version: channel.version });
   });
 
-  it("#506 AC-3: 長すぎる理由は送らず、直すと欄の文が消える", async () => {
+  it("#143 a-AC-2（#506 で補強）: 長すぎる理由は送らず、直すと欄の文が消える", async () => {
     const sent = respondManageWrites();
     const { user, confirm, onArchived } = archive();
     const reason = screen.getByLabelText("理由（任意）");
@@ -134,7 +134,7 @@ describe("#506 AC-3 アーカイブの確認のダイアログ", () => {
     });
   });
 
-  it("#506 AC-3: 開くとモーダルにし、外れたら閉じる", () => {
+  it("#143 a-AC-6（#506 で補強）: 開くとモーダルにし、外れたら閉じる", () => {
     const show = vi.spyOn(HTMLDialogElement.prototype, "showModal");
     const close = vi.spyOn(HTMLDialogElement.prototype, "close");
     const { view } = archive();
@@ -145,7 +145,7 @@ describe("#506 AC-3 アーカイブの確認のダイアログ", () => {
     close.mockRestore();
   });
 
-  it("#506 AC-3: Esc は閉じる。送信中は閉じない", async () => {
+  it("#143 a-AC-6（#506 で補強）: Esc は閉じる。送信中は閉じない", async () => {
     const gate = deferred();
     respondManageWrites({
       archive: async () => {
@@ -238,7 +238,7 @@ describe("#506 AC-3 名前・説明の編集のダイアログ", () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
-  it("#506 AC-3: 422 の欄の誤りは、その欄だけにサーバーの文を出す", async () => {
+  it("#143 a-AC-1（#506 で補強）: 422 の欄の誤りは、その欄だけにサーバーの文を出す", async () => {
     respondManageWrites({
       patch: failure(422, "VALIDATION_ERROR", ["description"]),
     });
@@ -251,7 +251,7 @@ describe("#506 AC-3 名前・説明の編集のダイアログ", () => {
     expect(name().getAttribute("aria-invalid")).not.toBe("true");
   });
 
-  it("#506 AC-3: 名前の重複の 409 は名前の欄に出し、読み込み直しを求めない", async () => {
+  it("#143 a-AC-1（#506 で補強）: 名前の重複の 409 は名前の欄に出し、読み込み直しを求めない", async () => {
     respondManageWrites({
       patch: () =>
         HttpResponse.json(
@@ -270,7 +270,7 @@ describe("#506 AC-3 名前・説明の編集のダイアログ", () => {
     ).toBeNull();
   });
 
-  it("#506 AC-3: 画面の検査の誤りは、決まった文を出して送らない", async () => {
+  it("#143 a-AC-1（#506 で補強）: 画面の検査の誤りは、決まった文を出して送らない", async () => {
     const sent = respondManageWrites();
     const { save, user, name, description } = edit();
     await user.clear(name());
@@ -284,7 +284,7 @@ describe("#506 AC-3 名前・説明の編集のダイアログ", () => {
     expect(sent.patches).toHaveLength(0);
   });
 
-  it("#506 AC-3: 版の競合の後は、読み込み直すまで保存せず、読み込むと版を入れ替える", async () => {
+  it("#143 a-AC-1（#506 で補強）: 版の競合の後は、読み込み直すまで保存せず、読み込むと版を入れ替える", async () => {
     let conflict = true;
     const sent = respondManageWrites({
       patch: () =>
@@ -357,7 +357,7 @@ describe("#506 AC-3 名前・説明の編集のダイアログ", () => {
     },
   );
 
-  it("#506 AC-3: 送る項目は、編集できる欄だけ", async () => {
+  it("#143 a-AC-1（#506 で補強）: 送る項目は、編集できる欄だけ", async () => {
     const sent = respondManageWrites();
     const { save, onSaved } = edit({
       channel: {
@@ -374,7 +374,7 @@ describe("#506 AC-3 名前・説明の編集のダイアログ", () => {
     });
   });
 
-  it("#506 AC-3: 説明を編集できないときは、説明を送らない", async () => {
+  it("#143 a-AC-1（#506 で補強）: 説明を編集できないときは、説明を送らない", async () => {
     const sent = respondManageWrites();
     const { save, onSaved } = edit({
       channel: {
@@ -392,7 +392,7 @@ describe("#506 AC-3 名前・説明の編集のダイアログ", () => {
   });
 
   it.each(["キャンセル", "Esc"])(
-    "#506 AC-3: 変えていなければ、%s で確認なしに閉じる",
+    "#143 a-AC-6（#506 で補強）: 変えていなければ、%s で確認なしに閉じる",
     async (how) => {
       const { cancel, onClose } = edit();
       if (how === "Esc") cancelDialog(screen.getByRole("dialog"));
@@ -401,7 +401,7 @@ describe("#506 AC-3 名前・説明の編集のダイアログ", () => {
     },
   );
 
-  it("#506 AC-3: 変えた後のキャンセルは確認し、続けるなら閉じない", async () => {
+  it("#143 a-AC-6（#506 で補強）: 変えた後のキャンセルは確認し、続けるなら閉じない", async () => {
     const { cancel, onClose, user, description } = edit();
     await user.type(description(), "追記");
     await cancel();
@@ -412,7 +412,7 @@ describe("#506 AC-3 名前・説明の編集のダイアログ", () => {
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
   });
 
-  it("#506 AC-3: 送信中はキャンセルできない", async () => {
+  it("#143 a-AC-6（#506 で補強）: 送信中はキャンセルできない", async () => {
     const gate = deferred();
     respondManageWrites({
       patch: async () => {

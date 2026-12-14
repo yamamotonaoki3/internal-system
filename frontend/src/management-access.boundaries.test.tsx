@@ -14,7 +14,7 @@ import {
   ManagementAccessGuard,
   ManagementAccessLostNotice,
   useManagementAccess,
-  useReportForbiddenRead,
+  reportForbiddenRead,
   type ManagementAccess,
 } from "./features/management-access";
 import { server } from "./test/server";
@@ -53,7 +53,13 @@ const held: { access?: ManagementAccess } = {};
 
 function Probe({ error }: { error?: unknown }) {
   const access = useManagementAccess();
-  useReportForbiddenRead(error);
+  const { onForbidden } = access;
+  useEffect(() => {
+    if (error)
+      void reportForbiddenRead(Promise.reject(error), onForbidden).catch(
+        () => undefined,
+      );
+  }, [error, onForbidden]);
   useEffect(() => {
     held.access = access;
   });

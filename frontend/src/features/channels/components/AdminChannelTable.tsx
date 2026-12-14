@@ -3,7 +3,7 @@
 // アーカイブ・復元は行の「⋯」から選んだ操作をページへ知らせるだけにし、ダイアログはページが持つ（行が消えても完了の表示が出るように）。
 import type { MutationMeta } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { fetchAdminChannel, type AdminChannel } from "../api/channel-api";
+import type { AdminChannel } from "../api/channel-api";
 import {
   CHANNEL_PURPOSE_LABELS,
   CHANNEL_STATE_LABELS,
@@ -14,6 +14,7 @@ import {
   ChannelManageMenu,
   type ChannelManageAction,
 } from "./ChannelManageMenu";
+import type { LatestChannel } from "./ChannelEditDialog";
 
 const COLUMNS = [
   "名前",
@@ -66,14 +67,14 @@ export function AdminChannelTable({
   onSelect,
   onEditForbidden,
   editMeta,
-  signal,
+  loadLatest,
 }: {
   items: readonly AdminChannel[];
   onSelect: (channel: AdminChannel, action: ChannelManageAction) => void;
   onEditForbidden: (channelId: string) => void;
   editMeta: MutationMeta;
-  /** 画面の資格を失ったら、読み直しを中止する */
-  signal: AbortSignal;
+  /** 参加していない非公開も読めるよう、管理者用の1件（EP-2-43）で読み直す */
+  loadLatest: (channelId: string) => Promise<LatestChannel>;
 }) {
   return (
     <ResponsiveTable columns={COLUMNS}>
@@ -107,8 +108,7 @@ export function AdminChannelTable({
             <ChannelManageMenu
               channel={channel}
               onSelect={(action) => onSelect(channel, action)}
-              // 参加していない非公開も読めるよう、管理者用の1件（EP-2-43）で読み直す
-              loadLatest={() => fetchAdminChannel(channel.id, signal)}
+              loadLatest={() => loadLatest(channel.id)}
               onEditForbidden={() => onEditForbidden(channel.id)}
               editMeta={editMeta}
             />

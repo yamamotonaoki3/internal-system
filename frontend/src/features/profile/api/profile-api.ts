@@ -58,6 +58,12 @@ export async function getMyProfile(): Promise<MyProfile> {
   return myProfileSchema.parse(response.data);
 }
 
+/** 共有のキャッシュを通さずに読み直す。呼び出し側が中断できる */
+export async function readMyProfile(signal: AbortSignal): Promise<MyProfile> {
+  const response = await apiClient.get("/me/profile", { signal });
+  return myProfileSchema.parse(response.data);
+}
+
 export async function updateMyProfile(input: ProfileUpdate) {
   const response = await apiClient.patch("/me/profile", input);
   return updatedSchema.parse(response.data);

@@ -8,6 +8,7 @@ import {
   fetchDeactivationStatus,
   type DeactivationStatus,
 } from "./department-api";
+import { reportForbiddenRead } from "../management-access";
 import { departmentKeys } from "./query-keys";
 import { ReassignSection } from "./ReassignSection";
 import { useDepartmentMutations } from "./useDepartmentMutations";
@@ -59,7 +60,8 @@ export function DepartmentDeactivateDialog({
   const [reassigned, setReassigned] = useState<string>();
   const status = useQuery({
     queryKey: departmentKeys.deactivation(id, userId),
-    queryFn: ({ signal }) => fetchDeactivationStatus(id, signal),
+    queryFn: ({ signal }) =>
+      reportForbiddenRead(fetchDeactivationStatus(id, signal), onForbidden),
     gcTime: 0,
     refetchOnMount: "always",
     retry: false,

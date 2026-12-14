@@ -1,7 +1,7 @@
 // #506 AC-1・AC-2（F-5〜F-8・F-29・F-30。C-240 の 5、C-220）：S-39（チャンネル管理）の資格喪失を、App を通して確かめる。
 // 画面全体（権限 ID が無い・一覧や1件の取得が 403）はホームへ、対象だけ管理できない（1件の取得が 404）はその対象だけ閉じる、
 // 資格も対象も残る拒否は今のまま（文を出して入力を保つ）。データは架空。
-import { MutationObserver } from "@tanstack/react-query";
+import { MutationObserver, notifyManager } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -29,6 +29,8 @@ import {
 } from "./test/channel-admin-handlers";
 import { server } from "./test/server";
 
+// DOM の変化の監視（TanStack の MutationObserver と同じ名前のため、別名で使う）
+const MutationRecords = window.MutationObserver;
 const LOST = "チャンネルを管理する権限がなくなったため、ホームに移りました。";
 const GONE = "このチャンネルを管理できなくなったため、閉じました";
 const NAME = adminChannelName(1);
@@ -113,6 +115,29 @@ async function openEdit(user: User) {
   await user.clear(description);
   await user.type(description, "[[UNIT_TEST_506]直した説明");
   return { dialog, description: description as HTMLTextAreaElement };
+}
+
+const itemFor = (action: string) =>
+  action === "復元" ? archivedAdminChannel(1) : adminChannel(1);
+
+/** その操作のダイアログを開いて、送るところまで */
+async function submitAction(user: User, action: string) {
+  if (action === "アーカイブ") {
+    const { dialog } = await openArchive(user);
+    await user.click(archiveButton(dialog));
+    return dialog;
+  }
+  if (action === "復元") {
+    await openAction(user, "復元");
+    const dialog = await screen.findByRole("dialog", {
+      name: /を復元しますか/,
+    });
+    await user.click(within(dialog).getByRole("button", { name: "復元" }));
+    return dialog;
+  }
+  const { dialog } = await openEdit(user);
+  await user.click(within(dialog).getByRole("button", { name: "保存" }));
+  return dialog;
 }
 
 const adminQueries = (client: Client) =>
@@ -207,24 +232,18 @@ describe("#506 AC-1 S-39 の画面全体の喪失", () => {
     },
   );
 
-  it.each(["アーカイブ", "編集"])(
+  it.each(["アーカイブ", "編集", "復元"])(
     "#506 AC-1: %sの403で権限IDが無ければ、ホームへ移る",
     async (action) => {
       const session = world();
-      respondAdminChannels(() => page([adminChannel(1)]));
+      respondAdminChannels(() => page([itemFor(action)]));
       const lose = () => {
         session.permissions = [];
         return forbidden();
       };
-      respondManageWrites({ archive: lose, patch: lose });
+      respondManageWrites({ archive: lose, patch: lose, restore: lose });
       const { user, client } = renderApp("/channel-management");
-      if (action === "アーカイブ") {
-        const { dialog } = await openArchive(user);
-        await user.click(archiveButton(dialog));
-      } else {
-        const { dialog } = await openEdit(user);
-        await user.click(within(dialog).getByRole("button", { name: "保存" }));
-      }
+      await submitAction(user, action);
       await expectHomeWithNotice(client);
     },
   );
@@ -278,23 +297,21 @@ describe("#506 AC-3 S-39 の資格も対象も残る拒否（C-220）", () => {
 });
 
 describe("#506 AC-1 S-39 の対象の喪失", () => {
-  it.each(["アーカイブ", "編集"])(
+  it.each(["アーカイブ", "編集", "復元"])(
     "#506 AC-1: %sの403で1件の取得が404なら、その対象だけ閉じて画面に残る",
     async (action) => {
       world();
       const calls = respondAdminChannels((_params, call) =>
-        call === 1 ? page([adminChannel(1)]) : page([adminChannel(2)]),
+        call === 1 ? page([itemFor(action)]) : page([adminChannel(2)]),
       );
       respondAdminChannel(notFound);
-      respondManageWrites({ archive: forbidden, patch: forbidden });
+      respondManageWrites({
+        archive: forbidden,
+        patch: forbidden,
+        restore: forbidden,
+      });
       const { user } = renderApp("/channel-management");
-      if (action === "アーカイブ") {
-        const { dialog } = await openArchive(user);
-        await user.click(archiveButton(dialog));
-      } else {
-        const { dialog } = await openEdit(user);
-        await user.click(within(dialog).getByRole("button", { name: "保存" }));
-      }
+      await submitAction(user, action);
       expect(await screen.findByText(GONE)).toBeTruthy();
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       await waitFor(() => expect(calls.length).toBeGreaterThan(1));
@@ -335,6 +352,228 @@ describe("#506 AC-1 S-39 の対象の喪失", () => {
     expect(reason.value).toBe(REASON);
     expect(screen.queryByText(GONE)).toBeNull();
   });
+});
+
+/** 復元の確認は、資格も対象も残る拒否なら確認の中に文を出して、もう一度押せる */
+describe("#506 AC-3 S-39 の復元の拒否（資格も対象も残る）", () => {
+  it("#506 AC-3: 確認に文が出て、もう一度押せる", async () => {
+    world();
+    respondAdminChannels(() => page([archivedAdminChannel(1)]));
+    const checks = respondAdminChannel(() => archivedAdminChannel(1));
+    const sent = respondManageWrites({ restore: forbidden });
+    const { user } = renderApp("/channel-management");
+    const dialog = await submitAction(user, "復元");
+    expect((await within(dialog).findByRole("alert")).textContent).toContain(
+      "この操作を行う権限がありません",
+    );
+    await waitFor(() => expect(checks).toEqual([adminChannelId(1)]));
+    await user.click(within(dialog).getByRole("button", { name: "復元" }));
+    await waitFor(() => expect(sent.restores).toHaveLength(2));
+  });
+});
+
+/** 一覧の応答を、途中から保留する（古い行が残ったまま確かめるため） */
+function heldList(first: ReturnType<typeof adminChannel>[]) {
+  const gate = deferred();
+  const calls = respondAdminChannels(async (_params, call) => {
+    if (call > 1) await gate.promise;
+    return page(call > 1 ? [] : first);
+  });
+  return { calls, gate };
+}
+
+const conflict = () =>
+  HttpResponse.json(
+    { code: "CONFLICT", message: "ほかの操作が先に確定しました" },
+    { status: 409 },
+  );
+
+function expectTargetGone() {
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByDisplayValue(/UNIT_TEST_506/)).toBeNull();
+  expect(screen.queryByRole("button", { name: `${NAME}の操作` })).toBeNull();
+  expect(document.body.textContent).not.toContain(NAME);
+}
+
+describe("#506 AC-1 S-39 の対象の喪失の確定（一覧の取り直しを待たない）", () => {
+  it("#506 AC-1: 保存の403で対象が404なら、一覧を待たずに名前・入力・操作を消す", async () => {
+    world();
+    const { gate } = heldList([adminChannel(1)]);
+    respondAdminChannel(notFound);
+    respondManageWrites({ patch: forbidden });
+    const { user } = renderApp("/channel-management");
+    await submitAction(user, "編集");
+    expect(await screen.findByText(GONE)).toBeTruthy();
+    await waitFor(expectTargetGone);
+    await act(async () => {
+      gate.release();
+    });
+  });
+
+  it.each([
+    ["404", notFound],
+    ["403", forbidden],
+  ])(
+    "#506 AC-1: 最新の内容の読み込みが%sなら、次の確かめを待たずに片付ける",
+    async (status, respond) => {
+      world();
+      const { gate } = heldList([adminChannel(1)]);
+      const later = deferred();
+      let reads = 0;
+      respondAdminChannel(async () => {
+        reads += 1;
+        if (reads > 1) await later.promise;
+        return reads > 1 ? adminChannel(1) : respond();
+      });
+      respondManageWrites({ patch: conflict });
+      const { user, client } = renderApp("/channel-management");
+      const dialog = await submitAction(user, "編集");
+      await user.click(
+        await within(dialog).findByRole("button", {
+          name: "最新の内容を読み込む",
+        }),
+      );
+      if (status === "403") await expectHomeWithNotice(client);
+      else {
+        expect(await screen.findByText(GONE)).toBeTruthy();
+        await waitFor(expectTargetGone);
+      }
+      await act(async () => {
+        later.release();
+        gate.release();
+      });
+    },
+  );
+
+  it("#506 AC-1: 喪失した後に、一覧の取り直しが成功して行が戻れば表示する", async () => {
+    world();
+    let back = false;
+    respondAdminChannels((_params, call) =>
+      page(call === 1 || back ? [adminChannel(1)] : []),
+    );
+    respondAdminChannel(notFound);
+    respondManageWrites({ patch: forbidden });
+    const { user, client } = renderApp("/channel-management");
+    await submitAction(user, "編集");
+    expect(await screen.findByText(GONE)).toBeTruthy();
+    await waitFor(expectTargetGone);
+    back = true;
+    await refetchList(client);
+    await waitFor(() => expect(rowOf()).toBeDefined());
+  });
+
+  it("#506 AC-1・AC-2: 送信中に対象を失ったら、後から届いた成功で名前を出さない", async () => {
+    world();
+    let listCalls = 0;
+    server.use(
+      http.get("/api/admin/channels", () => {
+        listCalls += 1;
+        if (listCalls === 1) return HttpResponse.json(page([adminChannel(1)]));
+        if (listCalls === 2) return HttpResponse.json(page([]));
+        return HttpResponse.json(
+          { code: "INTERNAL", message: "[UNIT_TEST_506]一覧の失敗" },
+          { status: 500 },
+        );
+      }),
+    );
+    respondAdminChannel(notFound);
+    const gate = deferred();
+    const sent = respondManageWrites({
+      archive: async () => {
+        await gate.promise;
+        return HttpResponse.json({
+          id: adminChannelId(1),
+          version: 4,
+          deletedAt: "2026-11-17T00:00:00.000Z",
+        });
+      },
+    });
+    const { user, client } = renderApp("/channel-management");
+    await submitAction(user, "アーカイブ");
+    await waitFor(() => expect(sent.archives).toHaveLength(1));
+    await refetchList(client);
+    expect(await screen.findByText(GONE)).toBeTruthy();
+    const seen: string[] = [];
+    const observer = new MutationRecords(() =>
+      seen.push(document.body.textContent ?? ""),
+    );
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    });
+    await act(async () => {
+      gate.release();
+    });
+    await screen.findByText("[UNIT_TEST_506]一覧の失敗");
+    await waitFor(() => expect(client.isMutating()).toBe(0));
+    observer.disconnect();
+    expect(seen.join()).not.toContain(NAME);
+    expect(document.body.textContent).not.toContain(NAME);
+  });
+});
+
+describe("#506 AC-2 S-39 の一覧の拒否は、通知を待たずに守りへ伝える", () => {
+  it.each([
+    ["FORBIDDEN", 0],
+    ["REAUTH_REQUIRED", 1],
+  ])(
+    "#506 AC-2: 一覧が%sで確定した直後に再認証が成功したときの送信は%i件",
+    async (code, posts) => {
+      world({ recent: false });
+      let listCalls = 0;
+      server.use(
+        http.get("/api/admin/channels", () => {
+          listCalls += 1;
+          return listCalls === 1
+            ? HttpResponse.json(page([adminChannel(1)]))
+            : HttpResponse.json(
+                { code, message: "[UNIT_TEST_506]拒否" },
+                { status: 403 },
+              );
+        }),
+      );
+      const sent = respondManageWrites();
+      const gate = deferred();
+      let reauthCalls = 0;
+      server.use(
+        http.post("/api/auth/reauthenticate", async () => {
+          reauthCalls += 1;
+          await gate.promise;
+          return HttpResponse.json({
+            reauthenticatedAt: new Date().toISOString(),
+          });
+        }),
+      );
+      const { user, client } = renderApp("/channel-management");
+      await submitAction(user, "アーカイブ");
+      const reauth = await screen.findByRole("dialog", { name: "再認証" });
+      await user.type(
+        within(reauth).getByLabelText("パスワード"),
+        TEST_PASSWORD,
+      );
+      await user.click(within(reauth).getByRole("button", { name: "再認証" }));
+      await waitFor(() => expect(reauthCalls).toBe(1));
+      // TanStack Query の購読の通知を止めたまま、一覧の応答を確定させる
+      const pending: (() => void)[] = [];
+      notifyManager.setScheduler((notify) => pending.push(notify));
+      try {
+        await act(async () => {
+          await client.refetchQueries({ queryKey: ["channels", "admin"] });
+        });
+        await act(async () => {
+          gate.release();
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        });
+        expect(sent.archives).toHaveLength(posts);
+      } finally {
+        notifyManager.setScheduler((notify) => setTimeout(notify, 0));
+        await act(async () => {
+          for (const notify of pending.splice(0)) notify();
+        });
+      }
+    },
+  );
 });
 
 describe("#506 AC-1 S-39 の完了の文の名前（F-29）", () => {

@@ -26,7 +26,9 @@ function useFolderMutation<T, R>(
     mutationKey: channelFolderKeys.write(userId),
     mutationFn,
     onError: async (error) => {
-      if (isApiError(error) && error.code === "FORBIDDEN") await onDenied();
+      // 確かめの失敗で、元の拒否と後の取り直しを失わせない
+      if (isApiError(error) && error.code === "FORBIDDEN")
+        await onDenied().catch(reportError);
     },
     onSettled: () =>
       client.invalidateQueries({ queryKey: channelFolderKeys.all }),

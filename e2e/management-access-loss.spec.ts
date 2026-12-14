@@ -91,6 +91,10 @@ test("#506 C-240-5: 共通フォルダの削除の確認中にオーナーでな
   );
 
   await page.goBack();
+  await expect(page).not.toHaveURL(/\/channel-folders/);
+  await expect(
+    page.getByRole("heading", { name: "共通フォルダ", exact: true }),
+  ).toHaveCount(0);
   await expect(
     page.getByRole("button", { name: "フォルダを作成", exact: true }),
   ).toHaveCount(0);

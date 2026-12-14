@@ -42,7 +42,11 @@ export function useAdminChannelCheck() {
         return "kept";
       } catch (error) {
         if (isCancelledError(error)) return "unknown";
-        if (!isApiError(error)) throw error;
+        if (!isApiError(error)) {
+          // 応答の形が合わないなど。確かめられないものとして扱い、記録する
+          reportError(error);
+          return "unknown";
+        }
         if (error.code === "FORBIDDEN") onForbidden();
         // 確かめられなければ、今の表示と文のままにする
         return error.status === 404 ? "gone" : "unknown";
@@ -60,11 +64,25 @@ export function useAdminChannelCheck() {
     [inspect, recheck],
   );
 
+  /** 編集の「最新の内容を読み込む」。この取得の拒否は、応答のとおりに確定させる */
+  const readLatest = useCallback(
+    (channelId: string, onGone: (channelId: string) => void) =>
+      fetchAdminChannel(channelId, signal).catch((error: unknown) => {
+        if (isApiError(error)) {
+          if (error.code === "FORBIDDEN") onForbidden();
+          else if (error.status === 404) onGone(channelId);
+        }
+        throw error;
+      }),
+    [onForbidden, signal],
+  );
+
   return {
     signal,
     meta: channelManageMeta(userId),
     inspect,
     isTargetLost,
+    readLatest,
   };
 }
 

@@ -13,6 +13,7 @@ import { Button } from "../../components/Button";
 import {
   ManagementAccessGuard,
   ManagementAccessLostNotice,
+  reportForbiddenRead,
   type AccessForget,
   type ManagementAccess,
 } from "../management-access";
@@ -108,13 +109,11 @@ export function DepartmentManagement({
   const { rename } = useDepartmentMutations();
   const departments = useQuery({
     queryKey: departmentKeys.list(userId, cursor),
-    queryFn: ({ signal }) => fetchDepartments(cursor, signal),
+    queryFn: ({ signal }) =>
+      reportForbiddenRead(fetchDepartments(cursor, signal), onForbidden),
     retry: false,
   });
   const forbidden = isDepartmentAccessDenied(departments.error);
-  useLayoutEffect(() => {
-    if (forbidden) onForbidden();
-  }, [forbidden, onForbidden]);
   const ownerTarget =
     departments.data?.items.find((item) => item.id === changingOwnerId) ?? null;
 

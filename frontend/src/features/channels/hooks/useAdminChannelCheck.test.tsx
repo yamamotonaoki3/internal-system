@@ -28,11 +28,9 @@ const access = vi.hoisted(() => ({
   onForbidden: vi.fn(),
   recheck: vi.fn(),
 }));
-const report = vi.hoisted(() => vi.fn());
 vi.mock(import("../../management-access"), async (importOriginal) => ({
   ...(await importOriginal()),
   useManagementAccess: () => access as never,
-  useReportForbiddenRead: report,
 }));
 
 beforeEach(() => {
@@ -163,6 +161,26 @@ describe("#506 AC-3 useAdminChannelCheck", () => {
     });
     expect(answer).toBe("unknown");
     gate.release();
+  });
+
+  it("#506 AC-3: 形の合わない 200 は「確かめられない」にして記録し、失敗を投げない", async () => {
+    const report = vi
+      .spyOn(globalThis, "reportError")
+      .mockImplementation(() => undefined);
+    server.use(
+      http.get("/api/admin/channels/:channelId", () =>
+        HttpResponse.json({ unexpected: true }),
+      ),
+    );
+    const { result } = hook(() => useAdminChannelCheck());
+    let answer: unknown;
+    await act(async () => {
+      answer = await result.current.inspect(id);
+    });
+    expect(answer).toBe("unknown");
+    expect(report).toHaveBeenCalledTimes(1);
+    expect(access.onForbidden).not.toHaveBeenCalled();
+    report.mockRestore();
   });
 
   it("#506 AC-3: 資格が残らなければ、対象を確かめない", async () => {

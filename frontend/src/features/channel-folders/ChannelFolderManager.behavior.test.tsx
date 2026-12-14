@@ -181,8 +181,8 @@ const removeChannelButton = () =>
     name: new RegExp(`チャンネル1.*(外す|出す)`),
   });
 
-describe("#506 S-32 の入口の状態", () => {
-  it("#506 AC-3: セッションの確認中は「確認中です」を出し、一覧を取得しない", async () => {
+describe("#418 2-7 AC-1（#506 で補強） S-32 の入口の状態", () => {
+  it("#418 2-7 AC-1（#506 で補強）: セッションの確認中は「確認中です」を出し、一覧を取得しない", async () => {
     const gate = deferredFolderResponse();
     server.use(
       http.get("/api/auth/session", async () => {
@@ -197,7 +197,7 @@ describe("#506 S-32 の入口の状態", () => {
     gate.release();
   });
 
-  it("#506 AC-3: セッションの取得の失敗は文を出し、再読み込みで取り直す", async () => {
+  it("#418 2-7 AC-1（#506 で補強）: セッションの取得の失敗は文を出し、再読み込みで取り直す", async () => {
     let fail = true;
     server.use(
       http.get("/api/auth/session", () =>
@@ -213,7 +213,7 @@ describe("#506 S-32 の入口の状態", () => {
     expect((await screen.findByRole("alert")).textContent).toBe(DENIED);
   });
 
-  it("#506 AC-3: 管理の権限が無ければ、一覧を取得せず権限なしを出す", async () => {
+  it("#418 2-7 AC-1（#506 で補強）: 管理の権限が無ければ、一覧を取得せず権限なしを出す", async () => {
     respondFolderSession([]);
     const reads = respondFolderLists();
     renderScreen({ guarded: false });
@@ -221,7 +221,7 @@ describe("#506 S-32 の入口の状態", () => {
     expect(reads).toHaveLength(0);
   });
 
-  it("#506 AC-3: 全部署の一覧の取得の失敗は、再読み込みで回復する", async () => {
+  it("#418 2-7 AC-1（#506 で補強）: 全部署の一覧の取得の失敗は、再読み込みで回復する", async () => {
     respondFolderSession(ADMIN_PERMISSIONS, FOLDER_ADMIN);
     respondFolderProfile(FOLDER_DEPARTMENT, FOLDER_ADMIN);
     respondFolderLists(twoFolders);
@@ -243,7 +243,7 @@ describe("#506 S-32 の入口の状態", () => {
     expect(await findFolder()).toBeTruthy();
   });
 
-  it("#506 AC-3: 自部署の確認の失敗は、再読み込みで回復する", async () => {
+  it("#418 2-7 AC-1（#506 で補強）: 自部署の確認の失敗は、再読み込みで回復する", async () => {
     respondFolderSession();
     const profile = profiles();
     profile.fail = true;
@@ -255,7 +255,7 @@ describe("#506 S-32 の入口の状態", () => {
     expect(await findFolder()).toBeTruthy();
   });
 
-  it("#506 AC-3: 自部署の取り直しの一時的な失敗は、中身を残して知らせる", async () => {
+  it("#418 2-7 AC-1（#506 で補強）: 自部署の取り直しの一時的な失敗は、中身を残して知らせる", async () => {
     respondFolderSession();
     const profile = profiles();
     respondFolderLists(twoFolders);
@@ -268,7 +268,7 @@ describe("#506 S-32 の入口の状態", () => {
     expect(screen.getByRole("region", { name: /フォルダ1/ })).toBeTruthy();
   });
 
-  it("#506 AC-3: 範囲の指定が無いときは履歴を置き換えて足し、戻ると前の画面に戻る", async () => {
+  it("#418 2-7 AC-1（#506 で補強）: 範囲の指定が無いときは履歴を置き換えて足し、戻ると前の画面に戻る", async () => {
     respondFolderSession();
     respondFolderProfile();
     respondFolderLists(twoFolders);
@@ -372,7 +372,7 @@ describe("#506 AC-1・AC-3 S-32 の範囲の確かめ", () => {
     await waitFor(() => expect(screen.queryByText(RANGE_LOST)).toBeNull());
   });
 
-  it("#506 AC-3: 範囲を切り替えたら、前の範囲の「保存しました」を持ち越さない", async () => {
+  it("#418 2-7 AC-1（#506 で補強）: 範囲を切り替えたら、前の範囲の「保存しました」を持ち越さない", async () => {
     respondFolderSession(ADMIN_PERMISSIONS, FOLDER_ADMIN);
     respondFolderProfile(FOLDER_DEPARTMENT, FOLDER_ADMIN);
     respondFolderDepartments();
@@ -393,13 +393,13 @@ describe("#506 AC-1・AC-3 S-32 の範囲の確かめ", () => {
   });
 });
 
-describe("#506 AC-3 S-32 の操作の失敗の表示（資格が残る拒否）", () => {
+describe("#418 2-7（#506 で補強） S-32 の操作の失敗の表示（資格が残る拒否）", () => {
   function ready() {
     respondFolderSession();
     respondFolderProfile();
   }
 
-  it("#506 AC-3: 外す操作の失敗は文を出し、次の操作を始めると消える", async () => {
+  it("#418 2-7 AC-4（#506 で補強）: 外す操作の失敗は文を出し、次の操作を始めると消える", async () => {
     ready();
     respondFolderLists(twoFolders);
     let fail = false;
@@ -421,7 +421,7 @@ describe("#506 AC-3 S-32 の操作の失敗の表示（資格が残る拒否）"
     await waitFor(() => expect(screen.queryByText(FAILURE)).toBeNull());
   });
 
-  it("#506 AC-3: 並べ替えの失敗は文を出し、やり直すと前の文は消える", async () => {
+  it("#418 2-7 AC-2（#506 で補強）: 並べ替えの失敗は文を出し、やり直すと前の文は消える", async () => {
     ready();
     respondFolderLists(twoFolders);
     const gate = deferredFolderResponse();
@@ -448,7 +448,7 @@ describe("#506 AC-3 S-32 の操作の失敗の表示（資格が残る拒否）"
     expect(button("フォルダを作成").disabled).toBe(false);
   });
 
-  it("#506 AC-3: 表示の最後のフォルダを下へ動かすときは、先に次のページを取得する", async () => {
+  it("#418 2-7 AC-2（#506 で補強）: 表示の最後のフォルダを下へ動かすときは、先に次のページを取得する", async () => {
     ready();
     const reads = respondFolderLists((url) =>
       url.searchParams.has("cursor")
@@ -465,7 +465,7 @@ describe("#506 AC-3 S-32 の操作の失敗の表示（資格が残る拒否）"
     expect(reads.some((url) => url.searchParams.has("cursor"))).toBe(true);
   });
 
-  it("#506 AC-3: 上へ動かすときは、次のページを先に取得しない", async () => {
+  it("#418 2-7 AC-2（#506 で補強）: 上へ動かすときは、次のページを先に取得しない", async () => {
     ready();
     const reads = respondFolderLists(() =>
       folderPage([channelFolder(1), channelFolder(2)], [], {
@@ -485,7 +485,7 @@ describe("#506 AC-3 S-32 の操作の失敗の表示（資格が残る拒否）"
     await waitFor(() => expect(readsAtWrite).toBe(0));
   });
 
-  it("#506 AC-3: 一部のページでも管理できないなら、権限なしを出す", async () => {
+  it("#418 2-7 AC-1（#506 で補強）: 一部のページでも管理できないなら、権限なしを出す", async () => {
     ready();
     respondFolderLists((url) =>
       url.searchParams.has("cursor")
@@ -500,7 +500,7 @@ describe("#506 AC-3 S-32 の操作の失敗の表示（資格が残る拒否）"
     expect((await screen.findByRole("alert")).textContent).toBe(DENIED);
   });
 
-  it("#506 AC-3: 改名の版の競合の後、最新の一覧に無いフォルダは知らせる", async () => {
+  it("#418 2-7 AC-9（#506 で補強）: 改名の版の競合の後、最新の一覧に無いフォルダは知らせる", async () => {
     ready();
     let gone = false;
     respondFolderLists(() =>
@@ -525,14 +525,14 @@ describe("#506 AC-3 S-32 の操作の失敗の表示（資格が残る拒否）"
   });
 });
 
-describe("#506 AC-3 S-32 の「入れる」のダイアログ", () => {
+describe("#418 2-7 AC-4（#506 で補強） S-32 の「入れる」のダイアログ", () => {
   function ready() {
     respondFolderSession();
     respondFolderProfile();
     respondFolderLists(twoFolders);
   }
 
-  it("#506 AC-3: 何も選ばずに送ると、欄ごとに文を出して送らない", async () => {
+  it("#418 2-7 AC-4（#506 で補強）: 何も選ばずに送ると、欄ごとに文を出して送らない", async () => {
     ready();
     const writes = respondFolderWrites(() => new HttpResponse(null));
     const { user } = renderScreen();
@@ -546,7 +546,7 @@ describe("#506 AC-3 S-32 の「入れる」のダイアログ", () => {
     expect(writes).toHaveLength(0);
   });
 
-  it("#506 AC-3: サーバーの入力の誤りは、該当の欄に出す", async () => {
+  it("#418 2-7 AC-4（#506 で補強）: サーバーの入力の誤りは、該当の欄に出す", async () => {
     ready();
     respondFolderWrites(() =>
       folderFailure(422, FAILURE, ["channelId", "folderId"]),
@@ -563,7 +563,7 @@ describe("#506 AC-3 S-32 の「入れる」のダイアログ", () => {
       ).toBe("true");
   });
 
-  it("#506 AC-3: 欄に当たらない入力の誤りは、ダイアログに 1 つだけ出す", async () => {
+  it("#418 2-7 AC-4（#506 で補強）: 欄に当たらない入力の誤りは、ダイアログに 1 つだけ出す", async () => {
     ready();
     respondFolderWrites(() => folderFailure(422, FAILURE, ["other"]));
     const { user } = renderScreen();
@@ -577,7 +577,7 @@ describe("#506 AC-3 S-32 の「入れる」のダイアログ", () => {
     ).not.toBe("true");
   });
 
-  it("#506 AC-3: 失敗の後に送り直して成功すると、ダイアログを閉じる", async () => {
+  it("#418 2-7 AC-4（#506 で補強）: 失敗の後に送り直して成功すると、ダイアログを閉じる", async () => {
     ready();
     let fail = true;
     respondFolderWrites(() =>
@@ -595,20 +595,23 @@ describe("#506 AC-3 S-32 の「入れる」のダイアログ", () => {
     expect(await screen.findByText("保存しました")).toBeTruthy();
   });
 
-  it.each(["キャンセル", "Esc"])("#506 AC-3: %s で閉じる", async (how) => {
-    ready();
-    const { user } = renderScreen();
-    const dialog = await openPut(user);
-    if (how === "Esc")
-      fireEvent(dialog, new Event("cancel", { cancelable: true }));
-    else
-      await user.click(
-        within(dialog).getByRole("button", { name: "キャンセル" }),
-      );
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  });
+  it.each(["キャンセル", "Esc"])(
+    "#418 2-7 AC-4（#506 で補強）: %s で閉じる",
+    async (how) => {
+      ready();
+      const { user } = renderScreen();
+      const dialog = await openPut(user);
+      if (how === "Esc")
+        fireEvent(dialog, new Event("cancel", { cancelable: true }));
+      else
+        await user.click(
+          within(dialog).getByRole("button", { name: "キャンセル" }),
+        );
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    },
+  );
 
-  it("#506 AC-3: 送信中は Esc で閉じない", async () => {
+  it("#418 2-7 AC-4（#506 で補強）: 送信中は Esc で閉じない", async () => {
     ready();
     const gate = deferredFolderResponse();
     const writes = respondFolderWrites(async () => {

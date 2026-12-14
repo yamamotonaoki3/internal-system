@@ -241,6 +241,335 @@ describe("#506 AC-1 S-32 の範囲の喪失", () => {
   });
 });
 
+/** 所属の部署を途中で替えられ、確かめの取得を保留・差し替えできるプロフィール */
+function profileWorld(user: typeof FOLDER_OWNER = FOLDER_OWNER) {
+  const state = {
+    department: FOLDER_DEPARTMENT as typeof FOLDER_DEPARTMENT,
+    next: undefined as
+      | ((request: { signal: AbortSignal }) => Response | Promise<Response>)
+      | undefined,
+  };
+  const body = () => ({
+    ...user,
+    legalName: "testuser_506_profile",
+    avatarVersion: null,
+    email: "testuser_506@example.com",
+    extension: null,
+    jobTitle: null,
+    department: state.department,
+    status: { kind: "available", returnAt: null, message: null },
+  });
+  server.use(
+    http.get("/api/me/profile", ({ request }) =>
+      state.next ? state.next(request) : HttpResponse.json(body()),
+    ),
+  );
+  return { state, body };
+}
+
+const byDepartment = (url: URL) =>
+  url.pathname.includes(OTHER_FOLDER_DEPARTMENT.id)
+    ? folderPage([channelFolder(2, { name: OTHER_NAME })])
+    : url.pathname.includes(FOLDER_DEPARTMENT.id)
+      ? folderPage([channelFolder(1)])
+      : folderPage([channelFolder(3)]);
+const lists = () =>
+  respondFolderLists({
+    normal: () => folderPage([], [], { canManage: false }),
+    manage: byDepartment,
+  });
+const manageScopes = (client: ReturnType<typeof renderApp>["client"]) =>
+  manageQueries(client).map(({ queryKey }) => queryKey[2]);
+const refetchProfile = (client: ReturnType<typeof renderApp>["client"]) =>
+  act(() => client.refetchQueries({ queryKey: ["profile", "me"] }));
+
+describe("#506 AC-1 S-32 の範囲の喪失（403 を使わずに確定した場合）", () => {
+  it("#506 AC-1・AC-2: オーナーの自部署が替わったら、古い範囲の一覧・入力・書き込みを捨てて知らせる", async () => {
+    const profile = profileWorld();
+    world();
+    lists();
+    const gate = deferredFolderResponse();
+    const writes = respondFolderWrites(async () => {
+      await gate.promise;
+      return HttpResponse.json(channelFolder(1, { version: 4 }));
+    });
+    const { user, client } = renderApp("/channel-folders");
+    const { dialog } = await openRename(user);
+    await user.click(within(dialog).getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(writes).toHaveLength(1));
+    profile.state.department = OTHER_FOLDER_DEPARTMENT;
+    await refetchProfile(client);
+    expect(await screen.findByText(RANGE_LOST)).toBeTruthy();
+    await region(OTHER_NAME);
+    expect(screen.queryByText(folderName(1))).toBeNull();
+    expect(screen.queryByDisplayValue(/入力中の名前/)).toBeNull();
+    expect(manageScopes(client)).toEqual([OTHER_FOLDER_DEPARTMENT.id]);
+    await act(async () => {
+      gate.release();
+    });
+    await waitFor(() =>
+      expect(client.getMutationCache().getAll()).toHaveLength(0),
+    );
+    expect(screen.queryByText("保存しました")).toBeNull();
+  });
+
+  it.each(["403", "セッションの更新"])(
+    "#506 AC-1: 全体管理者が資格を失い所属が別の部署なら、会社直属と前の部署の一覧を残さない（%s）",
+    async (trigger) => {
+      const profile = profileWorld(FOLDER_ADMIN);
+      const session = world({
+        user: FOLDER_ADMIN,
+        permissions: [FOLDER_PERMISSION, "perm.workspace.create"],
+      });
+      respondFolderDepartments();
+      lists();
+      const demote = () => {
+        session.permissions = [FOLDER_PERMISSION];
+        profile.state.department = OTHER_FOLDER_DEPARTMENT;
+      };
+      respondFolderWrites(() => {
+        demote();
+        return folderFailure(403, "この操作を行う権限がありません");
+      });
+      const { user, client } = renderApp("/channel-folders?scope=company");
+      await region(folderName(3));
+      await user.selectOptions(
+        screen.getByLabelText("管理対象"),
+        FOLDER_DEPARTMENT.id,
+      );
+      const { dialog } = await openRename(user);
+      expect(manageScopes(client)).toHaveLength(2);
+      if (trigger === "403")
+        await user.click(within(dialog).getByRole("button", { name: "保存" }));
+      else {
+        demote();
+        await act(() => client.refetchQueries({ queryKey: authKeys.session }));
+      }
+      expect(await screen.findByText(RANGE_LOST)).toBeTruthy();
+      await region(OTHER_NAME);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(screen.queryByText(folderName(1))).toBeNull();
+      await waitFor(() =>
+        expect(manageScopes(client)).toEqual([OTHER_FOLDER_DEPARTMENT.id]),
+      );
+    },
+  );
+
+  it("#506 AC-3: 全体管理者が自分で範囲を切り替えても、片付けも知らせもしない", async () => {
+    profileWorld(FOLDER_ADMIN);
+    world({
+      user: FOLDER_ADMIN,
+      permissions: [FOLDER_PERMISSION, "perm.workspace.create"],
+    });
+    respondFolderDepartments();
+    lists();
+    const { user, client } = renderApp("/channel-folders?scope=company");
+    await region(folderName(3));
+    await user.selectOptions(
+      screen.getByLabelText("管理対象"),
+      FOLDER_DEPARTMENT.id,
+    );
+    await region(folderName(1));
+    expect(manageScopes(client)).toHaveLength(2);
+    expect(screen.queryByText(RANGE_LOST)).toBeNull();
+  });
+});
+
+describe("#506 AC-2 S-32 の並べ替えの前の追加の取得", () => {
+  it.each(["画面全体", "範囲"])(
+    "#506 AC-2: 次のページを待つ間に%sを失ったら、並べ替えを送らず、変数も残さない",
+    async (loss) => {
+      const profile = profileWorld();
+      const session = world();
+      const gate = deferredFolderResponse();
+      let nextRequested = 0;
+      respondFolderLists({
+        normal: () => folderPage([], [], { canManage: false }),
+        manage: async (url) => {
+          if (url.pathname.includes(OTHER_FOLDER_DEPARTMENT.id))
+            return folderPage([channelFolder(2, { name: OTHER_NAME })]);
+          if (!url.searchParams.has("cursor"))
+            return folderPage([channelFolder(1)], [], {
+              nextCursor: "[UNIT_TEST_506]next",
+            });
+          nextRequested += 1;
+          await gate.promise;
+          return folderPage([channelFolder(3)]);
+        },
+      });
+      const writes = respondFolderWrites(() =>
+        HttpResponse.json({ items: [] }),
+      );
+      const { user, client } = renderApp("/channel-folders");
+      await region(folderName(1));
+      await user.click(
+        screen.getByRole("button", {
+          name: `フォルダ「${folderName(1)}」を下へ`,
+        }),
+      );
+      await waitFor(() => expect(nextRequested).toBe(1));
+      if (loss === "画面全体") {
+        session.permissions = [];
+        await act(() => client.refetchQueries({ queryKey: authKeys.session }));
+        await expectHomeWithNotice(client);
+      } else {
+        profile.state.department = OTHER_FOLDER_DEPARTMENT;
+        await refetchProfile(client);
+        await region(OTHER_NAME);
+      }
+      await act(async () => {
+        gate.release();
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      });
+      expect(writes).toHaveLength(0);
+      expect(client.getMutationCache().getAll()).toHaveLength(0);
+    },
+  );
+});
+
+describe("#506 AC-2 S-32 の範囲の確かめの中断", () => {
+  it.each([200, 401])(
+    "#506 AC-2: 確かめの取得を待つ間に画面全体を失ったら中止し、遅れた%sの応答を使わない",
+    async (status) => {
+      const profile = profileWorld();
+      const session = world();
+      lists();
+      const gate = deferredFolderResponse();
+      let held: AbortSignal | undefined;
+      respondFolderWrites(() => {
+        profile.state.next = async (request) => {
+          held = request.signal;
+          await gate.promise;
+          return status === 200
+            ? HttpResponse.json({
+                ...profile.body(),
+                department: OTHER_FOLDER_DEPARTMENT,
+              })
+            : HttpResponse.json(
+                { code: "UNAUTHENTICATED", message: "ログインしてください" },
+                { status: 401 },
+              );
+        };
+        return folderFailure(403, "この操作を行う権限がありません");
+      });
+      const { user, client } = renderApp("/channel-folders");
+      const { dialog } = await openRename(user);
+      await user.click(within(dialog).getByRole("button", { name: "保存" }));
+      await waitFor(() => expect(held).toBeDefined());
+      session.permissions = [];
+      await act(() => client.refetchQueries({ queryKey: authKeys.session }));
+      await expectHomeWithNotice(client);
+      expect(held?.aborted).toBe(true);
+      await act(async () => {
+        gate.release();
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      });
+      expect(unauthenticated).not.toHaveBeenCalled();
+      expect(screen.queryByText(RANGE_LOST)).toBeNull();
+      expect(screen.getByTestId("path").textContent).toBe("/");
+      expect(
+        client.getQueryData<{ department: { id: string } }>(["profile", "me"])
+          ?.department.id,
+      ).toBe(FOLDER_DEPARTMENT.id);
+    },
+  );
+
+  it("#506 AC-3: 確かめの取得が形の合わない200なら、元の403の文を出し、一覧を取り直し、失敗を記録する", async () => {
+    const report = vi
+      .spyOn(globalThis, "reportError")
+      .mockImplementation(() => undefined);
+    const profile = profileWorld();
+    world();
+    const reads = lists();
+    respondFolderWrites(() => {
+      profile.state.next = () => HttpResponse.json({ unexpected: true });
+      return folderFailure(403, "この操作を行う権限がありません");
+    });
+    const { user } = renderApp("/channel-folders");
+    const { dialog, input } = await openRename(user);
+    const before = reads.length;
+    await user.click(within(dialog).getByRole("button", { name: "保存" }));
+    expect((await within(dialog).findByRole("alert")).textContent).toContain(
+      "この操作を行う権限がありません",
+    );
+    await waitFor(() => expect(reads.length).toBeGreaterThan(before));
+    expect(report).toHaveBeenCalledTimes(1);
+    expect(input.value).toContain("入力中の名前");
+    report.mockRestore();
+  });
+});
+
+describe("#418 2-7 AC-1（#506 で補強） S-32 資格も範囲も残る一覧の403", () => {
+  const MESSAGE = "[UNIT_TEST_506]この操作を行う権限がありません";
+
+  it.each([
+    ["オーナー", "初回"],
+    ["オーナー", "取り直し"],
+    ["全体管理者", "初回"],
+    ["全体管理者", "取り直し"],
+  ])(
+    "#418 2-7 AC-1（#506 で補強）: %sの%sが403なら、文と再読み込みを出して留まる",
+    async (who, timing) => {
+      const admin = who === "全体管理者";
+      const account = admin ? FOLDER_ADMIN : FOLDER_OWNER;
+      profileWorld(account);
+      const session = world({
+        user: account,
+        permissions: admin
+          ? [FOLDER_PERMISSION, "perm.workspace.create"]
+          : [FOLDER_PERMISSION],
+      });
+      respondFolderDepartments();
+      let deny = timing === "初回";
+      respondFolderLists({
+        normal: () => folderPage([], [], { canManage: false }),
+        manage: () =>
+          deny ? folderFailure(403, MESSAGE) : folderPage([channelFolder(1)]),
+      });
+      const writes = respondFolderWrites(() =>
+        HttpResponse.json(channelFolder(1, { version: 4 })),
+      );
+      const { user, client } = renderApp(
+        `/channel-folders?scope=${FOLDER_DEPARTMENT.id}`,
+      );
+      let before = 0;
+      if (timing === "取り直し") {
+        await openRename(user);
+        before = session.sessions;
+        deny = true;
+        await act(() =>
+          client.refetchQueries({
+            predicate: ({ queryKey }) => queryKey[3] === "manage",
+          }),
+        );
+      }
+      expect(await screen.findByText(MESSAGE)).toBeTruthy();
+      const reload = screen.getByRole("button", { name: "再読み込み" });
+      if (timing === "取り直し")
+        await waitFor(() => expect(session.sessions).toBe(before + 1));
+      expect(screen.getByTestId("path").textContent).toBe("/channel-folders");
+      expect(screen.queryByText(LOST)).toBeNull();
+      expect(screen.queryByText(RANGE_LOST)).toBeNull();
+      expect(screen.queryByRole("region", { name: /^フォルダ「/ })).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: "フォルダを作成" }),
+      ).toBeNull();
+      deny = false;
+      await user.click(reload);
+      await region(folderName(1));
+      if (timing === "取り直し") {
+        const input = screen.getByRole<HTMLInputElement>("textbox", {
+          name: "フォルダ名",
+        });
+        expect(input.value).toContain("入力中の名前");
+        expect(writes).toHaveLength(0);
+        await user.click(screen.getByRole("button", { name: "保存" }));
+        await waitFor(() => expect(writes).toHaveLength(1));
+      } else expect(writes).toHaveLength(0);
+    },
+  );
+});
+
 describe("#506 AC-2 S-32 の遅れた応答と書き込みの片付け", () => {
   it.each([200, 401])(
     "#506 AC-2: 喪失で取得の通信を中止し、遅れて届いた%sの応答を画面・キャッシュ・ログインの移動に使わない",

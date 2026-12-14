@@ -84,13 +84,18 @@ function isForbidden(error: unknown): boolean {
   );
 }
 
-/** 取得のエラーが FORBIDDEN なら、画面全体の喪失として扱う（REAUTH_REQUIRED などは何もしない） */
-export function useReportForbiddenRead(error: unknown) {
-  const { onForbidden } = useManagementAccess();
-  const forbidden = isForbidden(error);
-  useLayoutEffect(() => {
-    if (forbidden) onForbidden();
-  }, [forbidden, onForbidden]);
+/**
+ * 取得の応答が FORBIDDEN なら、画面全体の喪失として守りへ伝える（REAUTH_REQUIRED などは何もしない）。失敗はそのまま返す。
+ * 取得の関数の中で使う。描画や購読の通知を待つと、その間に再認証が終わって書き込みを送れるため。
+ */
+export function reportForbiddenRead<T>(
+  read: Promise<T>,
+  onForbidden: (() => void) | undefined,
+): Promise<T> {
+  return read.catch((error: unknown) => {
+    if (isForbidden(error)) onForbidden?.();
+    throw error;
+  });
 }
 
 export function ManagementAccessGuard(props: ManagementGuardProps) {

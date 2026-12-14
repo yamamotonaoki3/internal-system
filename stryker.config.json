@@ -190,6 +190,8 @@
     "frontend/src/features/channel-folders/components/ChannelFolderAccessGuard.tsx",
     "frontend/src/features/channels/hooks/useAdminChannels.ts",
     "frontend/src/features/channels/hooks/useAdminChannelCheck.ts",
+    "frontend/src/features/channels/hooks/useChannelManageTargets.ts",
+    "frontend/src/features/channel-folders/hooks/useManageRange.ts",
     "!**/*.test.ts",
     "!**/*.test.tsx"
   ],

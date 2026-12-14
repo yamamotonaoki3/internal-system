@@ -13,13 +13,10 @@ import {
   ChannelRestoreDialog,
   describeError,
   isApiError,
-  useAdminChannelCheck,
   useAdminChannels,
-  useMissingChannelWatch,
-  type AdminChannel,
+  useChannelManageTargets,
   type AdminChannelFilter,
   type AdminChannelState,
-  type ChannelManageAction,
 } from "../features/channels";
 
 const STATE_OPTIONS: { value: AdminChannelState; label: string }[] = [
@@ -29,68 +26,20 @@ const STATE_OPTIONS: { value: AdminChannelState; label: string }[] = [
 ];
 
 const Q_ERROR = "名前は1〜55文字で入力してください";
-const TARGET_LOST = "このチャンネルを管理できなくなったため、閉じました";
-
-type Target = { action: ChannelManageAction; channel: AdminChannel };
 
 export function ChannelManagePage() {
   const [draftQ, setDraftQ] = useState("");
   const [draftState, setDraftState] = useState<AdminChannelState>("all");
   // 「検索」を押した時点の条件
   const [filter, setFilter] = useState<AdminChannelFilter>({ state: "all" });
-  const [target, setTarget] = useState<Target | null>(null);
-  // channelId があるのは、名前を含む完了の文だけ
-  const [notice, setNotice] = useState<{
-    text: string;
-    channelId?: string;
-  } | null>(null);
   const channels = useAdminChannels(filter);
-  const check = useAdminChannelCheck();
-
-  /** 対象だけ管理できなくなった：その対象を閉じ、名前の無い文に替える */
-  function loseTarget(channelId: string) {
-    setTarget((current) =>
-      current?.channel.id === channelId ? null : current,
-    );
-    setNotice({ text: TARGET_LOST });
-  }
-
-  async function handleForbidden(channelId: string) {
-    if (!(await check.isTargetLost(channelId))) return;
-    loseTarget(channelId);
-    void channels.refetch();
-  }
-
-  useMissingChannelWatch({
-    list: channels,
-    rowIds:
-      channels.data?.pages.flatMap((page) => page.items.map(({ id }) => id)) ??
-      [],
-    watchedIds: [target?.channel.id, notice?.channelId],
-    inspect: check.inspect,
-    onGone: loseTarget,
-  });
+  const manage = useChannelManageTargets(channels);
+  const { target, notice } = manage;
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const q = draftQ.trim();
     setFilter({ state: draftState, ...(q === "" ? {} : { q }) });
-  }
-
-  function select(channel: AdminChannel, action: ChannelManageAction) {
-    setNotice(null);
-    setTarget({ action, channel });
-  }
-
-  /** 完了せずに閉じた（409 などの後を含む）：最新の一覧を取り直す */
-  function closeDialog() {
-    setTarget(null);
-    void channels.refetch();
-  }
-
-  function done(text: string, channelId: string) {
-    setNotice({ text, channelId });
-    setTarget(null);
   }
 
   const error = channels.error;
@@ -118,16 +67,18 @@ export function ChannelManagePage() {
       );
     if (channels.data === undefined)
       return channels.isError ? null : <p role="status">読み込み中です</p>;
-    const items = channels.data.pages.flatMap((page) => page.items);
+    const items = manage.visible(
+      channels.data.pages.flatMap((page) => page.items),
+    );
     if (items.length === 0) return <p>該当するチャンネルはありません</p>;
     return (
       <>
         <AdminChannelTable
           items={items}
-          onSelect={select}
-          onEditForbidden={(id) => void handleForbidden(id)}
-          editMeta={check.meta}
-          signal={check.signal}
+          onSelect={manage.select}
+          onEditForbidden={manage.forbidden}
+          editMeta={manage.meta}
+          loadLatest={manage.loadLatest}
         />
         {channels.hasNextPage && (
           <Button
@@ -179,16 +130,11 @@ export function ChannelManagePage() {
           channelId={target.channel.id}
           channelName={target.channel.name}
           version={target.channel.version}
-          onClose={closeDialog}
-          onArchived={() =>
-            done(
-              `チャンネル「${target.channel.name}」をアーカイブしました`,
-              target.channel.id,
-            )
-          }
-          onForbidden={() => void handleForbidden(target.channel.id)}
-          abortSignal={check.signal}
-          meta={check.meta}
+          onClose={manage.close}
+          onArchived={() => manage.archived(target)}
+          onForbidden={() => manage.forbidden(target.channel.id)}
+          abortSignal={manage.signal}
+          meta={manage.meta}
         />
       )}
       {target?.action === "restore" && (
@@ -196,16 +142,11 @@ export function ChannelManagePage() {
           channelId={target.channel.id}
           channelName={target.channel.name}
           version={target.channel.version}
-          onClose={closeDialog}
-          onRestored={() =>
-            done(
-              `チャンネル「${target.channel.name}」を復元しました`,
-              target.channel.id,
-            )
-          }
-          onForbidden={() => void handleForbidden(target.channel.id)}
-          abortSignal={check.signal}
-          meta={check.meta}
+          onClose={manage.close}
+          onRestored={() => manage.restored(target)}
+          onForbidden={() => manage.forbidden(target.channel.id)}
+          abortSignal={manage.signal}
+          meta={manage.meta}
         />
       )}
     </section>

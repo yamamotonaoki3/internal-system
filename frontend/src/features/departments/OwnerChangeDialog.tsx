@@ -10,6 +10,7 @@ import {
 } from "./owner-change-summary";
 import { needsSuccessor, reviewOwnerChange } from "./owner-selection";
 import { OwnerSelectFields } from "./OwnerSelectFields";
+import { reportForbiddenRead } from "../management-access";
 import { departmentKeys } from "./query-keys";
 import { useDepartmentMutations } from "./useDepartmentMutations";
 import {
@@ -130,7 +131,8 @@ export function OwnerChangeDialog({
   const { changeOwner } = useDepartmentMutations();
   const candidates = useQuery({
     queryKey: departmentKeys.ownerCandidates(userId),
-    queryFn: ({ signal }) => fetchOwnerCandidates(signal),
+    queryFn: ({ signal }) =>
+      reportForbiddenRead(fetchOwnerCandidates(signal), onForbidden),
     retry: false,
   });
   const [phase, setPhase] = useState<Phase>("select");
@@ -143,9 +145,6 @@ export function OwnerChangeDialog({
   const busy = phase === "refreshing" || changeOwner.isPending;
   const forbidden = isDepartmentAccessDenied(candidates.error);
 
-  useLayoutEffect(() => {
-    if (forbidden) onForbidden();
-  }, [forbidden, onForbidden]);
   useLayoutEffect(() => () => pending.current?.abort(), []);
 
   useEffect(() => {

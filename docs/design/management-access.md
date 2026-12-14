@@ -11,9 +11,10 @@
 
 | 段 | 確定する条件 | 画面の動き |
 | --- | --- | --- |
-| 画面全体 | 同じ利用者のセッションに権限 ID が無い、または一覧・1件の取得が `403 FORBIDDEN` | 中身を外し、ホームへ置き換えで移り、理由を一度だけ出す |
-| 範囲（S-32 だけ） | 権限 ID は残るが、開いている範囲を管理できない（自部署が替わった） | その範囲の管理のキャッシュと書き込みを捨て、管理できる範囲へ切り替える |
-| 対象（S-39） | 1件の取得（EP-2-43）が `404` | その対象のダイアログと入力だけを閉じ、名前の無い文を出す |
+| 画面全体（共通） | 同じ利用者のセッションに権限 ID が無い | 中身を外し、ホームへ置き換えで移り、理由を一度だけ出す |
+| 画面全体（S-39・部署） | 一覧・1件の取得が `403 FORBIDDEN`（取得の失敗が届いた時点で確定する。描画を待たない） | 同上 |
+| 範囲（S-32 だけ） | 権限 ID は残るが、開いている範囲を管理できない（自部署が替わった、全体管理者の資格だけが無くなった）。一覧の `403` だけでは確定せず、先にセッションと自部署を確かめる。`403` が無くても、セッション・プロフィールの更新で分かれば同じ扱い | 管理できない範囲の管理のキャッシュと書き込みを捨て、管理できる範囲へ切り替える |
+| 対象（S-39） | 1件の取得（EP-2-43）が `404` | その対象のダイアログと入力だけを閉じ、名前の無い文を出す。取り直した一覧が届くまで古い行を出さず、送信中だった操作の完了の文も出さない |
 
 権限も範囲も対象も残る拒否は、今までどおり文を出して入力を保つ（C-220）。`403 REAUTH_REQUIRED`・500・通信の失敗は喪失ではない。403 と REAUTH_REQUIRED は応答の `code` で分ける。
 
@@ -23,7 +24,7 @@
 
 | ファイル | 役割 |
 | --- | --- |
-| `frontend/src/features/management-access/ManagementAccessGuard.tsx` | 守りの本体。`useManagementAccess`・`useReportForbiddenRead` |
+| `frontend/src/features/management-access/ManagementAccessGuard.tsx` | 守りの本体。`useManagementAccess`・`reportForbiddenRead`（取得の `403` を守りへ伝える） |
 | `frontend/src/features/management-access/ManagementAccessLostNotice.tsx` | ホームの知らせ（履歴の印を一度だけ読む） |
 | `frontend/src/features/management-access/access-kinds.ts` | 画面の種類と文の定義元 |
 | `frontend/src/features/management-access/discard-mutations.ts` | 書き込みの変数を MutationCache から除く（送信中は終わってから） |
@@ -32,6 +33,8 @@
 | `features/channel-folders/components/ChannelFolderAccessGuard.tsx` | S-32 の守り（捨てるのは管理の一覧と書き込みだけ） |
 | `features/channels/components/ChannelAdminAccessGuard.tsx` | S-39 の守り（捨てるのは管理の一覧・確かめの取得と、この画面から送った書き込みだけ） |
 | `features/channels/hooks/useAdminChannelCheck.ts` | S-39 の対象の確かめと、一覧から行が消えたときの見張り |
+| `features/channels/hooks/useChannelManageTargets.ts` | S-39 の操作の対象・完了の文と、対象を失ったときの片付け |
+| `features/channel-folders/hooks/useManageRange.ts` | S-32 の管理できる範囲の見張りと、範囲を失ったときの片付け |
 
 ## 画面全体の喪失の片付けの順
 
@@ -50,6 +53,7 @@
 
 - 単体：`frontend/src/features/management-access/*.test.ts(x)`、部署の既存のテスト（期待を変えずに通す）
 - 画面：`frontend/src/channel-folders.access-loss.test.tsx`・`frontend/src/channel-manage.access-loss.test.tsx`
+- 境目：`frontend/src/management-access.boundaries.test.tsx`、`features/channels/hooks/useAdminChannelCheck.test.tsx`、`features/channels/components/ChannelManageDialogs.test.tsx`、`features/channel-folders/ChannelFolderManager.behavior.test.tsx`、`frontend/src/departments.access-loss.test.tsx`
 - E2E：`e2e/management-access-loss.spec.ts`
 
 ## 既知の限界

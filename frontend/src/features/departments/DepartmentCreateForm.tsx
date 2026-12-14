@@ -17,6 +17,7 @@ import { useSignedInUserId } from "../auth";
 import { fetchOwnerCandidates } from "./department-api";
 import { needsSuccessor } from "./owner-selection";
 import { OwnerSelectFields } from "./OwnerSelectFields";
+import { reportForbiddenRead } from "../management-access";
 import { departmentKeys } from "./query-keys";
 import { useDepartmentMutations } from "./useDepartmentMutations";
 import { describeWriteError, isDepartmentAccessDenied } from "./write-errors";
@@ -37,7 +38,8 @@ export function DepartmentCreateForm({
   const { create } = useDepartmentMutations();
   const candidates = useQuery({
     queryKey: departmentKeys.ownerCandidates(userId),
-    queryFn: ({ signal }) => fetchOwnerCandidates(signal),
+    queryFn: ({ signal }) =>
+      reportForbiddenRead(fetchOwnerCandidates(signal), onForbidden),
     enabled: userId !== undefined,
     retry: false,
   });

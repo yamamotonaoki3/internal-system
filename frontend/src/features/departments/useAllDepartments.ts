@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { fetchDepartments, type Department } from "./department-api";
+import { reportForbiddenRead } from "../management-access";
 import { departmentKeys } from "./query-keys";
 
 async function fetchAllDepartments({
@@ -25,10 +26,13 @@ async function fetchAllDepartments({
 export function useAllDepartments(
   userId: string | undefined,
   enabled: boolean,
+  /** 部署の管理の画面は、403 を守りへ伝える */
+  onForbidden?: () => void,
 ) {
   return useQuery({
     queryKey: departmentKeys.allForUser(userId),
-    queryFn: fetchAllDepartments,
+    queryFn: (context) =>
+      reportForbiddenRead(fetchAllDepartments(context), onForbidden),
     enabled: userId !== undefined && enabled,
     retry: false,
   });

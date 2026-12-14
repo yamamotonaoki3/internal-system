@@ -16,6 +16,7 @@ import {
   type ReassignmentTarget,
   type ReassignmentTargetPage,
 } from "./department-api";
+import { reportForbiddenRead } from "../management-access";
 import { departmentKeys } from "./query-keys";
 import { buildReassignInput } from "./reassign-selection";
 import { useAllDepartments } from "./useAllDepartments";
@@ -357,11 +358,14 @@ function useReassignEditor(props: EditorProps) {
   const [overrides, setOverrides] = useState(
     new Map<string, ReassignmentChoice>(),
   );
-  const departments = useAllDepartments(userId, true);
+  const departments = useAllDepartments(userId, true, onForbidden);
   const targets = useInfiniteQuery({
     queryKey: departmentKeys.reassignTargets(status.id, userId),
     queryFn: ({ pageParam, signal }) =>
-      fetchReassignmentTargets(status.id, pageParam, signal),
+      reportForbiddenRead(
+        fetchReassignmentTargets(status.id, pageParam, signal),
+        onForbidden,
+      ),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (page) => page.nextCursor ?? undefined,
     gcTime: 0,
