@@ -61,6 +61,8 @@ it("#499 C-240: 新しく表示するたびに確かめ直し、読めなくな�
       : HttpResponse.json({ code: "NOT_FOUND", message: "x" }, { status: 404 }),
   );
   const client = newClient();
+  // キャッシュを新しい扱いにする設定でも、資格は表示のたびに確かめる
+  client.setDefaultOptions({ queries: { retry: false, staleTime: 60_000 } });
   const show = () =>
     renderHook(() => useConfirmedChannelName(adminChannelId(1)), {
       wrapper: ({ children }: PropsWithChildren) => (
