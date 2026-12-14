@@ -1,10 +1,6 @@
 // #506 AC-2（F-0・F-4・F-8）：喪失の後、書き込みの変数（名前・理由）を MutationCache に残さない
-import {
-  MutationObserver,
-  onlineManager,
-  QueryClient,
-} from "@tanstack/react-query";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { MutationObserver, QueryClient } from "@tanstack/react-query";
+import { describe, expect, it } from "vitest";
 import { discardMutations } from "./discard-mutations";
 
 const gate = () => {
@@ -64,64 +60,6 @@ describe("#506 AC-2 discardMutations", () => {
     held.release();
     await sending;
     expect(variables(client)).toEqual([]);
-  });
-
-  describe("通信の復帰を待つ書き込み", () => {
-    afterEach(() => onlineManager.setOnline(true));
-
-    it("#506 AC-2: 未発行の分は復帰を待たずに変数ごと除いて送らず、ほかは残して送る", async () => {
-      const client = new QueryClient();
-      const sent: string[] = [];
-      const queue = (key: readonly unknown[], value: string) =>
-        new MutationObserver<void, Error, string>(client, {
-          mutationKey: key,
-          mutationFn: (input) => {
-            sent.push(input);
-            return Promise.resolve();
-          },
-        }).mutate(value);
-      onlineManager.setOnline(false);
-      void queue(KEY, "[UNIT_TEST_506]消す");
-      const other = queue(OTHER_KEY, "[UNIT_TEST_506]残す");
-      // 画面の喪失は後から分かるので、どちらも復帰の待ちに入ってから除く
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      discardMutations(client, { mutationKey: KEY, exact: true });
-      expect(variables(client)).toEqual(["[UNIT_TEST_506]残す"]);
-      onlineManager.setOnline(true);
-      await client.resumePausedMutations();
-      await other;
-      expect(sent).toEqual(["[UNIT_TEST_506]残す"]);
-    });
-
-    it("#506 AC-2: 一度送って再試行を待つ分は、終わるまで残して後処理を通す", async () => {
-      const client = new QueryClient();
-      const settled: string[] = [];
-      let attempts = 0;
-      const sending = new MutationObserver<void, Error, string>(client, {
-        mutationKey: KEY,
-        retry: 1,
-        retryDelay: 0,
-        mutationFn: () => {
-          attempts += 1;
-          if (attempts > 1) return Promise.resolve();
-          onlineManager.setOnline(false);
-          return Promise.reject(new Error("[UNIT_TEST_506]失敗"));
-        },
-        onSettled: (_, __, value) => {
-          settled.push(value);
-        },
-      }).mutate("[UNIT_TEST_506]送信済み");
-      await vi.waitFor(() =>
-        expect(client.getMutationCache().getAll()[0].state.isPaused).toBe(true),
-      );
-      discardMutations(client, { mutationKey: KEY, exact: true });
-      expect(variables(client)).toEqual(["[UNIT_TEST_506]送信済み"]);
-      onlineManager.setOnline(true);
-      await client.resumePausedMutations();
-      await sending;
-      expect(settled).toEqual(["[UNIT_TEST_506]送信済み"]);
-      expect(variables(client)).toEqual([]);
-    });
   });
 
   it("#506 AC-2: meta を見る predicate でも絞れる（meta が無い書き込みは残す）", async () => {

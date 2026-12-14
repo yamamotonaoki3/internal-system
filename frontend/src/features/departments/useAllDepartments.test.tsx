@@ -70,6 +70,50 @@ describe("#506 AC-2 useForgetAllDepartmentsOnRoleLoss", () => {
     return [mine, others].map((key) => client.getQueryData(key) !== undefined);
   }
 
+  it("#506 AC-2: 資格の喪失がキャッシュに確定した時点で、描画を待たずに中止し、遅れた応答を入れない", async () => {
+    const client = new QueryClient();
+    const admin = {
+      user: { id: ME },
+      permissions: ["perm.workspace.create"],
+    };
+    client.setQueryData(authKeys.session, admin);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let requests = 0;
+    server.use(
+      http.get("/api/auth/session", () => HttpResponse.json(admin)),
+      http.get("/api/admin/departments", async () => {
+        requests += 1;
+        await held;
+        return HttpResponse.json({ items: [], nextCursor: null });
+      }),
+    );
+    renderHook(() => useForgetAllDepartmentsOnRoleLoss(), {
+      wrapper: wrap(client),
+    });
+    const read = client
+      .fetchQuery({
+        queryKey: mine,
+        queryFn: ({ signal }) =>
+          fetch("/api/admin/departments", { signal }).then((response) =>
+            response.json(),
+          ),
+      })
+      .catch(() => "中止");
+    await waitFor(() => expect(requests).toBe(1));
+    const written: unknown[] = [];
+    client.getQueryCache().subscribe(({ query }) => {
+      if (query.queryKey[2] === ME && query.state.data !== undefined)
+        written.push(query.state.data);
+    });
+    // act で包まない。描画の通知が届く前に応答を返す
+    client.setQueryData(authKeys.session, { ...admin, permissions: [] });
+    expect(client.getQueryState(mine)).toBeUndefined();
+    release();
+    await expect(read).resolves.toBe("中止");
+    expect(written).toEqual([]);
+  });
+
   it.each([
     ["権限の欄が無い", { user: { id: ME } }, [false, true]],
     [

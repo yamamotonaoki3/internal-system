@@ -29,6 +29,8 @@
 | `frontend/src/features/management-access/access-kinds.ts` | 画面の種類と文の定義元 |
 | `frontend/src/features/management-access/discard-mutations.ts` | 書き込みの変数を MutationCache から除く（送信中は終わってから） |
 | `frontend/src/features/management-access/link-abort.ts` | 守りの中止の合図に、ダイアログの中止をつなぐ |
+| `frontend/src/features/management-access/send-when-online.ts` | 書き込みの通信の復帰待ちを、合図で取り消せるようにする（`sendWhenOnline`） |
+| `frontend/src/features/auth/session-snapshot.ts` | 待ちや通信の前後で、同じセッションのままかを確かめる |
 | `features/departments/DepartmentsManager.tsx` の `DepartmentManagementGuard` | 部署の守り（共通の守りの包み） |
 | `features/channel-folders/components/ChannelFolderAccessGuard.tsx` | S-32 の守り（捨てるのは管理の一覧と書き込みだけ） |
 | `features/channels/components/ChannelAdminAccessGuard.tsx` | S-39 の守り（捨てるのは管理の一覧・確かめの取得と、この画面から送った書き込みだけ） |
@@ -55,7 +57,7 @@
 | S-32 | 操作を始めた時点の、守りの合図と範囲の合図（`useManageRange` の `scopeSignal`）。送信の関数の開始時にも確かめる |
 | S-39 | 対象ごとの合図（`useChannelManageTargets` の `signalFor`。守りの合図につなぐ）。対象の喪失の確定で止め、次に開く操作には新しい合図を作る |
 
-通信の復帰を待っていてまだ一度も送っていない書き込みは、喪失を確定した時点で MutationCache から除く（`discardMutations`）。復帰を待たずに変数（名前・説明・理由）が無くなり、除いた書き込みは再開されないので送らない。
+506-a の書き込みの通信の復帰待ちは、TanStack Query の待ちではなく、`networkMode: "always"` の `mutationFn` の中の `sendWhenOnline` が持つ。TanStack Query の待ちは外から終わらせられず、MutationCache から除いても決着せず、変数（名前・説明・理由）を持ったまま残るため。合図が止まると取り消しとして決着し、`discardMutations` が除く。待つ間にセッションが替わった（ログアウトを含む）ときも送らない。S-05・S-38 から送る書き込みは、今までどおり TanStack Query の待ちのまま。
 
 S-39 の対象の確かめ（`useAdminChannelCheck` の `inspect`）は、キャッシュに読めるかだけを持ち、名前・説明は入れない。対象を失ったら、待っている確かめも取り消す。
 
@@ -65,11 +67,11 @@ S-39 の対象を失ったら、その利用者の管理の一覧は、すべて
 
 自部署の確かめは、通常のプロフィールの取得と分けて読み、画面の離脱・利用者の切り替え・画面全体の喪失で中止する。応答を使うのは、確かめの間に通常のプロフィールが新しく確定しておらず、全体管理者にもなっていないときだけ。共有のキャッシュ（`profileKeys.me`）へは、通常の取得を取り消してから `setQueryDataUnlessBlocked` で書く（失敗中のキャッシュは成功に変えない。#431）。書くのは、切り替えた後の範囲の選択を、確かめた所属とそろえるため。
 
-通常のプロフィールの取得が失敗していて書けないときは、`useManageRange` が確かめの結果を持ち、後で通常の取得が成功するまで、オーナーの画面はその所属で描く。失った範囲の画面・ダイアログは残さない。`scopeSignal` は、管理できないと分かった範囲には止まった合図を返す。全体管理者になったら、この絞り込みを解く。
+通常のプロフィールの取得が失敗していて書けないときは、`useManageRange` が確かめの結果を利用者ごとのキャッシュ（`channel-folder-range`。ログアウトで消える）に持ち、後で通常の取得が成功するまで、オーナーの画面は（開き直した後も）その所属で描く。どちらが後かは時刻ではなく、通常の取得の世代（`dataUpdateCount`）で比べる。失った範囲の画面・ダイアログは残さない。`scopeSignal` は、管理できないと分かった範囲には止まった合図を返す。全体管理者になったら、この絞り込みを解く。
 
 ## 全部署の一覧（全体管理者だけが読める）
 
-S-32 と部署の管理の画面が使う全部署の一覧（オーナー・人数など）は、セッションが全体管理者でないと分かったら、その利用者の分を取り消して捨てる。守りの画面を開いていなくても残さないため、ログイン後の枠（`AppShell`）で `useForgetAllDepartmentsOnRoleLoss` を使う。
+S-32 と部署の管理の画面が使う全部署の一覧（オーナー・人数など）は、セッションが全体管理者でないと分かったら、描画を待たずに（キャッシュの更新の通知の中で）その利用者の分を取り消して捨てる。守りの画面を開いていなくても残さないため、ログイン後の枠（`AppShell`）で `useForgetAllDepartmentsOnRoleLoss` を使う。
 
 ## 捨てるものの境目
 

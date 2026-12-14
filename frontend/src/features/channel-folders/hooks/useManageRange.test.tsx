@@ -193,6 +193,19 @@ describe("#506 AC-1 useManageRange の 403 の後の確かめ", () => {
     expect(client.getQueryData(profileKeys.me)).toEqual(profile(B));
   });
 
+  it("#506 AC-1: 通常の取得の取り消しを待つ間に新しい所属が確定したら、確かめの答えを使わない", async () => {
+    respondProfile(() => HttpResponse.json(profile(B)));
+    const { client, result, cached } = open();
+    vi.spyOn(client, "cancelQueries").mockImplementationOnce(() => {
+      client.setQueryData(profileKeys.me, profile(A));
+      return Promise.resolve();
+    });
+    await act(() => result.current.deny(A));
+    expect(result.current.rangeLost).toBe(false);
+    expect(cached(manageA)).toBe(true);
+    expect(client.getQueryData(profileKeys.me)).toEqual(profile(A));
+  });
+
   it("#506 AC-1: 部署が無くなれば、すべての管理の範囲を捨てる", async () => {
     respondProfile(() => HttpResponse.json(profile(null)));
     const { result, cached } = open();

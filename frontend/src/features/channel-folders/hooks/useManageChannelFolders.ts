@@ -1,4 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { sendWhenOnline } from "../../management-access";
 import {
   createChannelFolder,
   deleteChannelFolder,
@@ -27,11 +28,14 @@ function useFolderMutation<T, R>(
   const client = useQueryClient();
   const mutation = useMutation({
     mutationKey: channelFolderKeys.writeIn(userId, scope),
-    // 通信の復帰を待った書き込みは、ここから始まる。その間に喪失が確定していれば送らない
+    // 通信の復帰待ちは、喪失の合図で取り消せるように mutationFn の中で待つ
+    networkMode: "always",
     mutationFn: ({ input, stop }: { input: T; stop: AbortSignal[] }) =>
-      stop.some((signal) => signal.aborted)
-        ? Promise.reject(new DOMException("中止しました", "AbortError"))
-        : send(input),
+      sendWhenOnline(client, stop, () =>
+        stop.some((signal) => signal.aborted)
+          ? Promise.reject(new DOMException("中止しました", "AbortError"))
+          : send(input),
+      ),
     onError: async (error) => {
       // 確かめの失敗で、元の拒否と後の取り直しを失わせない
       if (isApiError(error) && error.code === "FORBIDDEN")

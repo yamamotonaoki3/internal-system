@@ -4,41 +4,16 @@
 // 取得エラーを保つため、各キャッシュの状態を先に確かめる。セッションの不一致でも undefined を返して書き込み自体を止める。
 import type { QueryClient } from "@tanstack/react-query";
 import { setQueryDataUnlessBlocked } from "../../../lib/query-write-guard";
-import { authKeys, type SessionInfo } from "../../auth";
+import { isSameSession, type SessionSnapshot } from "../../auth";
 import type { Reaction, RoomMessage } from "../api/message-api";
 import { messageKeys } from "../api/query-keys";
 import type { ThreadRepliesData } from "./useThreadReplies";
 
-const findSessionQuery = (queryClient: QueryClient) =>
-  queryClient.getQueryCache().find({ queryKey: authKeys.session, exact: true });
-const sessionUserId = (queryClient: QueryClient) =>
-  queryClient.getQueryData<SessionInfo>(authKeys.session)?.user.id;
-
-export type SessionSnapshot = {
-  query: ReturnType<typeof findSessionQuery>;
-  userId: string | undefined;
-};
-
-/** 操作を始めたとき（onMutate）に、セッションの Query 本体と利用者 ID を覚える */
-export function captureSession(queryClient: QueryClient): SessionSnapshot {
-  return {
-    query: findSessionQuery(queryClient),
-    userId: sessionUserId(queryClient),
-  };
-}
-
-export function isSameSession(
-  queryClient: QueryClient,
-  snapshot: SessionSnapshot,
-) {
-  const userId = sessionUserId(queryClient);
-  return (
-    snapshot.query !== undefined &&
-    snapshot.userId !== undefined &&
-    findSessionQuery(queryClient) === snapshot.query &&
-    userId === snapshot.userId
-  );
-}
+export {
+  captureSession,
+  isSameSession,
+  type SessionSnapshot,
+} from "../../auth";
 
 const withReactions = (message: RoomMessage, reactions: Reaction[]) => ({
   ...message,

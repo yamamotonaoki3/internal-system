@@ -10,7 +10,7 @@ import { channelFolderKeys } from "../channel-folders/keys";
 import { caseRequestChoiceKeys, caseRequestKeys } from "../case-requests";
 import { caseKeys } from "../cases/keys";
 import { profileKeys } from "../profile";
-import { discardMutations } from "../management-access";
+import { discardMutations, sendWhenOnline } from "../management-access";
 import {
   changeDepartmentOwner,
   createDepartment,
@@ -55,7 +55,16 @@ async function sendWithReauth<T>(
 export function useDepartmentMutations() {
   const queryClient = useQueryClient();
   const mutationKey = departmentKeys.write(useSignedInUserId());
-  const { withReauth } = useReauth();
+  const { withReauth: reauth } = useReauth();
+  // 通信の復帰待ちは、喪失の合図で取り消せるように mutationFn の中で待つ（各操作は networkMode: "always"）
+  const withReauth = <R>(
+    title: string,
+    operation: () => Promise<R>,
+    signal?: AbortSignal,
+  ) =>
+    sendWhenOnline(queryClient, [signal], () =>
+      reauth(title, operation, signal),
+    );
   const onSuccess = () =>
     Promise.all(
       [departmentKeys.all, channelFolderKeys.all, profileKeys.all].map(
@@ -72,6 +81,7 @@ export function useDepartmentMutations() {
   return {
     create: useMutation({
       mutationKey,
+      networkMode: "always",
       mutationFn: ({
         signal,
         ...input
@@ -92,6 +102,7 @@ export function useDepartmentMutations() {
     }),
     rename: useMutation({
       mutationKey,
+      networkMode: "always",
       mutationFn: (input: {
         id: string;
         version: number;
@@ -116,6 +127,7 @@ export function useDepartmentMutations() {
     }),
     changeOwner: useMutation({
       mutationKey,
+      networkMode: "always",
       mutationFn: (input: {
         department: Pick<Department, "id" | "version">;
         assignment: OwnerAssignment;
@@ -151,6 +163,7 @@ export function useDepartmentMutations() {
     }),
     deactivate: useMutation({
       mutationKey,
+      networkMode: "always",
       mutationFn: ({
         id,
         version,
@@ -186,6 +199,7 @@ export function useDepartmentMutations() {
     }),
     reassign: useMutation({
       mutationKey,
+      networkMode: "always",
       mutationFn: ({
         id,
         input,

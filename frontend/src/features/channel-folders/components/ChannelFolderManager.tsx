@@ -129,12 +129,9 @@ function AdminScopes({ userId, ...props }: ScopeProps) {
 
 function OwnerScope({ userId, ...props }: ScopeProps) {
   const profile = useMyProfile();
-  const { checked, loseRanges } = props.range;
+  const { currentProfile, loseRanges } = props.range;
   // 通常の取得が確かめより後に成功していなければ、確かめで分かった所属で描く
-  const current =
-    checked !== undefined && checked.at >= profile.dataUpdatedAt
-      ? checked.profile
-      : profile.data;
+  const current = currentProfile(profile.data);
   const department =
     profile.data?.id === userId ? current?.department : undefined;
   const managed = department === null ? null : department?.id;

@@ -10,6 +10,7 @@ import {
 import { setQueryDataUnlessBlocked } from "../../../lib/query-write-guard";
 import { useReauth, useSignedInUserId } from "../../auth";
 import { channelFolderKeys } from "../../channel-folders/keys";
+import { sendWhenOnline } from "../../management-access";
 import { notificationKeys } from "../../notifications";
 import { threadKeys } from "../../threads";
 import { forgetUnreadRoomRow, unreadKeys } from "../../unread";
@@ -67,6 +68,13 @@ async function afterReauth<T>(
   }
 }
 
+/**
+ * S-39 から送る書き込み（meta の印がある）は、復帰待ちを喪失の合図で取り消せるように mutationFn の中で待つ。
+ * S-05・S-38 からの書き込みは、今までどおり TanStack Query の復帰待ちのまま
+ */
+const networkModeFor = (meta: MutationMeta | undefined) =>
+  meta === undefined ? "online" : "always";
+
 export function useUpdateChannel(
   channelId: string,
   meta?: MutationMeta,
@@ -75,11 +83,14 @@ export function useUpdateChannel(
   const queryClient = useQueryClient();
   return useMutation({
     meta,
+    networkMode: networkModeFor(meta),
     // 通信の復帰を待った保存は、ここから始まる。その間に喪失が確定していれば送らない
     mutationFn: (input: ChannelUpdateInput) =>
-      stop?.aborted
-        ? Promise.reject(new DOMException("中止しました", "AbortError"))
-        : updateChannel(channelId, input),
+      sendWhenOnline(queryClient, [stop], () =>
+        stop?.aborted
+          ? Promise.reject(new DOMException("中止しました", "AbortError"))
+          : updateChannel(channelId, input),
+      ),
     onSuccess: () =>
       Promise.all(
         [channelKeys.all, channelFolderKeys.all].map((queryKey) =>
@@ -102,6 +113,7 @@ export function useArchiveChannel(
   const { withReauth } = useReauth();
   return useMutation({
     meta,
+    networkMode: networkModeFor(meta),
     mutationKey: archiveChannelMutationKey(channelId),
     mutationFn: ({
       reauthSignal,
@@ -111,10 +123,12 @@ export function useArchiveChannel(
       reason?: string;
       reauthSignal?: AbortSignal;
     }) =>
-      afterReauth(
-        (title, send) => withReauth(title, send, reauthSignal),
-        "チャンネルのアーカイブ",
-        () => archiveChannel(channelId, input),
+      sendWhenOnline(queryClient, [reauthSignal], () =>
+        afterReauth(
+          (title, send) => withReauth(title, send, reauthSignal),
+          "チャンネルのアーカイブ",
+          () => archiveChannel(channelId, input),
+        ),
       ),
     // アーカイブしたチャンネルの詳細は取り直さない（もう見られず 404 になる。画面は一覧へ移る）
     onSuccess: async () => {
@@ -151,16 +165,19 @@ export function useRestoreChannel(
   const { withReauth } = useReauth();
   return useMutation({
     meta,
+    networkMode: networkModeFor(meta),
     mutationFn: (version: number) =>
-      afterReauth(
-        (title, send) => withReauth(title, send, control?.reauthSignal()),
-        "チャンネルの復元",
-        async () => {
-          control?.onSend();
-          const restored = await restoreChannel(channelId, { version });
-          control?.onAccepted();
-          return restored;
-        },
+      sendWhenOnline(queryClient, [control?.reauthSignal()], () =>
+        afterReauth(
+          (title, send) => withReauth(title, send, control?.reauthSignal()),
+          "チャンネルの復元",
+          async () => {
+            control?.onSend();
+            const restored = await restoreChannel(channelId, { version });
+            control?.onAccepted();
+            return restored;
+          },
+        ),
       ),
     onSuccess: () =>
       Promise.all(

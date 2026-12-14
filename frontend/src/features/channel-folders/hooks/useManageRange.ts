@@ -1,7 +1,7 @@
 // S-32 の管理できる範囲を見張り、範囲を失ったときの片付けを持つ（C-240 の 5、C-220。#506）。
 // 403 の後の確かめでも、セッション・プロフィールの更新で分かった場合でも、同じ片付けを通す。
-import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { setQueryDataUnlessBlocked } from "../../../lib/query-write-guard";
 import { authKeys, type SessionInfo } from "../../auth";
 import {
@@ -13,15 +13,38 @@ import { profileKeys, readMyProfile } from "../../profile";
 import { channelFolderKeys } from "../api/query-keys";
 import { isApiError } from "../describe-error";
 
+type MyProfile = Awaited<ReturnType<typeof readMyProfile>>;
+
+/** 共有のプロフィールに書けなかった確かめの結果と、その時点の通常の取得の世代 */
+type CheckedRange = { profile: MyProfile; count: number; updatedAt: number };
+
 export function useManageRange(userId: string) {
   const queryClient = useQueryClient();
   const { recheck, signal } = useManagementAccess();
   const [rangeLost, setRangeLost] = useState(false);
-  // 共有のプロフィールに書けなかった確かめの結果。画面は、後で通常の取得が成功するまでこれに従う
-  const [checked, setChecked] = useState<{
-    profile: Awaited<ReturnType<typeof readMyProfile>>;
-    at: number;
-  }>();
+  // 共有のプロフィールに書けなかった確かめの結果。画面は、後で通常の取得が成功するまでこれに従う。
+  // 画面を開き直しても古い範囲に戻らないよう、利用者ごとのキャッシュに持つ（ログアウトで消える）
+  const checkedKey = useMemo(
+    () => ["channel-folder-range", userId] as const,
+    [userId],
+  );
+  const { data: checked } = useQuery<CheckedRange | null>({
+    queryKey: checkedKey,
+    queryFn: skipToken,
+    gcTime: Infinity,
+  });
+  /** 画面が使う所属。確かめの後に通常の取得が成功していれば、そちらに従う */
+  const currentProfile = useCallback(
+    (profile: MyProfile | undefined) => {
+      const state = queryClient.getQueryState(profileKeys.me);
+      return checked &&
+        checked.count === state?.dataUpdateCount &&
+        checked.updatedAt === state.dataUpdatedAt
+        ? checked.profile
+        : profile;
+    },
+    [checked, queryClient],
+  );
   // 管理できると分かっている唯一の範囲（null はどこも不可、undefined は絞らない）
   const allowedRange = useRef<string | null>(undefined);
   const running = useRef(new Map<string, Promise<void>>());
@@ -58,8 +81,8 @@ export function useManageRange(userId: string) {
   /** 全体管理者になったら、すべての範囲を管理できる */
   const restoreRanges = useCallback(() => {
     allowedRange.current = undefined;
-    setChecked(undefined);
-  }, []);
+    queryClient.setQueryData(checkedKey, null);
+  }, [checkedKey, queryClient]);
 
   /** 管理できるのが allowed だけ（null はどこも不可）と分かったら、それ以外の範囲を捨てる */
   const loseRanges = useCallback(
@@ -123,7 +146,8 @@ export function useManageRange(userId: string) {
           queryKey: profileKeys.me,
           exact: true,
         });
-        if (signal.aborted) return;
+        // 取り消しを待つ間に通常の取得が確定していれば、そちらが新しい
+        if (signal.aborted || confirmedProfile() !== before) return;
         // 取得に失敗しているキャッシュは成功に変えない（#431）。画面と操作は確かめの結果で絞る
         const blocked = setQueryDataUnlessBlocked(
           queryClient,
@@ -131,7 +155,13 @@ export function useManageRange(userId: string) {
           () => profile,
           { blockWhileFetching: false },
         );
-        if (blocked !== null) setChecked({ profile, at: Date.now() });
+        const state = queryClient.getQueryState(profileKeys.me);
+        if (blocked !== null && state !== undefined)
+          queryClient.setQueryData<CheckedRange>(checkedKey, {
+            profile,
+            count: state.dataUpdateCount,
+            updatedAt: state.dataUpdatedAt,
+          });
         loseRanges(profile.department?.id ?? null);
       }
       async function check() {
@@ -158,11 +188,11 @@ export function useManageRange(userId: string) {
       }
       return current;
     },
-    [loseRanges, queryClient, recheck, signal, userId],
+    [checkedKey, loseRanges, queryClient, recheck, signal, userId],
   );
 
   return {
-    checked,
+    currentProfile,
     rangeLost,
     clearNotice,
     deny,

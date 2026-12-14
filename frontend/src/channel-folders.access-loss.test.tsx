@@ -599,6 +599,43 @@ describe("#506 AC-2 通常のプロフィールが一時的な失敗の間の範
     expect(screen.queryByText(OTHER_NAME)).toBeNull();
   });
 
+  it("#506 AC-2: 確かめと同じ時刻に通常のプロフィールが成功しても、後の所属に切り替えて前の範囲を残さない", async () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    const { user, client, profile } = await loseByCheck("一覧");
+    await region(OTHER_NAME);
+    await user.click(
+      screen.getByRole("button", {
+        name: `フォルダ「${OTHER_NAME}」の名前を変更`,
+      }),
+    );
+    profile.state.department = FOLDER_DEPARTMENT;
+    respondFolderLists({
+      normal: () => folderPage([], [], { canManage: false }),
+      manage: byDepartment,
+    });
+    await refetchProfile(client);
+    await region(folderName(1));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByText(OTHER_NAME)).toBeNull();
+    expect(manageScopes(client)).toEqual([FOLDER_DEPARTMENT.id]);
+    clock.mockRestore();
+  });
+
+  it("#506 AC-2: 通常の取得が失敗のまま離れて開き直しても、失った部署を管理対象に戻さない", async () => {
+    const { user, profile } = await loseByCheck("一覧");
+    await region(OTHER_NAME);
+    profile.state.next = () =>
+      folderFailure(500, "[UNIT_TEST_506]一時的な失敗");
+    await user.click(screen.getAllByRole("link", { name: "ホーム" })[0]);
+    await findHome();
+    await user.click(screen.getAllByRole("link", { name: "共通フォルダ" })[0]);
+    await region(OTHER_NAME);
+    expect(
+      screen.queryByRole("option", { name: FOLDER_DEPARTMENT.name }),
+    ).toBeNull();
+    expect(screen.queryByText(folderName(1))).toBeNull();
+  });
+
   it("#506 AC-3: その後に全体管理者になったら、失った範囲も選んで保存できる", async () => {
     const { user, client, session, writes } = await loseByCheck("一覧");
     await region(OTHER_NAME);
