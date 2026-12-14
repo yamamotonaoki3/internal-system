@@ -1,6 +1,6 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
-import { useNavigationType } from "react-router";
+import { useNavigate } from "react-router";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { installDomStubs, type DomStubs } from "../../test/app-shell-harness";
 import { TEST_PASSWORD, TEST_USER } from "../../test/auth-handlers";
@@ -53,9 +53,10 @@ afterEach(() => {
   stubs.restore();
 });
 
-/** 戻る操作で管理画面に戻らないことを確かめるため、移り方を表示する */
-function HomeArrival() {
-  return <p>移り方：{useNavigationType()}</p>;
+/** ホームから「戻る」操作をするためのボタン */
+function BackButton() {
+  const navigate = useNavigate();
+  return <button onClick={() => void navigate(-1)}>戻る</button>;
 }
 
 function setup(
@@ -176,7 +177,7 @@ function setup(
         element: (
           <>
             <h1>ホーム</h1>
-            <HomeArrival />
+            <BackButton />
             <DepartmentAccessDeniedNotice />
           </>
         ),
@@ -549,12 +550,23 @@ describe("#154 AC-1 S-24 担当部署の付け替え", () => {
       dialog.getByLabelText(`${first.title}の付け替え先`),
       DEV.id,
     );
+    // 移る途中で一瞬だけ出る表示も見落とさないよう、追加された内容をすべて記録する
+    const shown: string[] = [];
+    const observer = new MutationObserver((records) => {
+      for (const record of records)
+        for (const node of record.addedNodes)
+          shown.push(node.textContent ?? "");
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
     await view.user.click(
       dialog.getByRole("button", { name: "2件を付け替える" }),
     );
 
     await expectAccessDataDiscarded(view);
-    expect(screen.getByText("移り方：REPLACE")).toBeTruthy();
+    observer.disconnect();
+    expect(shown.join()).not.toContain("部署を管理する権限をもう一度確認する");
+    await view.user.click(screen.getByRole("button", { name: "戻る" }));
+    expect(screen.getByRole("heading", { name: "ホーム" })).toBeTruthy();
     expect(view.writes).toHaveLength(1);
   });
 
