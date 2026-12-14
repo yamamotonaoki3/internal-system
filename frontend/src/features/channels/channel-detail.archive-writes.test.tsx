@@ -1,6 +1,10 @@
 // #500 コードレビュー2回目：読むだけに切り替えた後は、待っている間の書き込み・既読の送信を始めない。
 // 通信の復帰・再認証を待つ間に、取得中だった詳細がアーカイブを伝える形で切り替える。API は MSW、データは架空。
-import { onlineManager } from "@tanstack/react-query";
+import {
+  defaultScheduler,
+  notifyManager,
+  onlineManager,
+} from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -31,6 +35,7 @@ import {
   SELF,
 } from "../../test/thread-harness";
 import { authKeys } from "../auth";
+import { messageKeys } from "../messages/api/query-keys";
 import { channelKeys } from "./api/query-keys";
 import { ChannelDetailView } from "./index";
 
@@ -88,6 +93,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   onlineManager.setOnline(true);
+  notifyManager.setScheduler(defaultScheduler);
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
@@ -558,6 +564,97 @@ describe("#500 コードレビュー2回目: 閉じたスレッドに残る添�
     await advance(3000);
     expect(uploads.uploads).toHaveLength(1);
     expect(replies.posts).toHaveLength(0);
+  });
+});
+
+/**
+ * 画面への通知を保留する。取得の結果は Query に確定するが、useQuery の利用側は描き直されない。
+ * 戻り値を呼ぶと、保留した通知を流して元に戻す。
+ */
+function holdRender() {
+  const queue: (() => void)[] = [];
+  notifyManager.setScheduler((callback) => queue.push(callback));
+  return () =>
+    act(async () => {
+      notifyManager.setScheduler(defaultScheduler);
+      queue.splice(0).forEach((callback) => callback());
+    });
+}
+
+const detailFilter = { queryKey: channelKeys.detail(ROOM_ID), exact: true };
+const roomFilter = { queryKey: messageKeys.room(ROOM_ID), exact: true };
+
+describe("#500 コードレビュー3回目: 詳細の成功は、描き直しを待たずに書き込みを止める", () => {
+  describe.each(CASES)("%s", (_label, archived, sent) => {
+    it("#500: 再認証を待つ削除", async () => {
+      const { client, state } = holdReauthentication();
+      const view = await openChannel({ client });
+      await view.user.click(screen.getByRole("button", { name: "削除" }));
+      await view.user.click(screen.getByRole("button", { name: "削除する" }));
+      await submitReauthentication(view);
+      await waitFor(() => expect(state.requested).toBe(true));
+      detail.archived = archived;
+      const releaseRender = holdRender();
+      await act(() => view.client.refetchQueries(detailFilter));
+      await act(async () => state.release());
+      await advance(1000);
+      expect(messages.deletes).toHaveLength(sent);
+      await releaseRender();
+    });
+
+    it("#500: 通信の復帰を待つ編集", async () => {
+      const view = await openChannel();
+      await view.user.click(screen.getByRole("button", { name: "編集" }));
+      const box = screen.getByRole("textbox", { name: "メッセージの編集" });
+      await view.user.type(box, "{End} 直し");
+      detail.archived = archived;
+      const gate = holdResponse();
+      detail.hold = gate.promise;
+      const before = detail.reads;
+      act(() => {
+        void view.client.invalidateQueries(detailFilter);
+      });
+      await waitFor(() => expect(detail.reads).toBe(before + 1));
+      act(() => onlineManager.setOnline(false));
+      await view.user.click(screen.getByRole("button", { name: "保存" }));
+      const releaseRender = holdRender();
+      await act(async () => gate.resolve());
+      detail.hold = null;
+      await advance(100);
+      await act(async () => onlineManager.setOnline(true));
+      await advance(1000);
+      expect(messages.edits).toHaveLength(sent);
+      await releaseRender();
+    });
+  });
+
+  it("#500: 描き直す前に一覧の印を受けても、詳細を取り直さない", async () => {
+    const view = await openChannel();
+    detail.archived = true;
+    const releaseRender = holdRender();
+    await act(() => view.client.refetchQueries(detailFilter));
+    const before = detail.reads;
+    messages.archived = true;
+    await act(() => view.client.refetchQueries(roomFilter));
+    await advance(500);
+    expect(detail.reads).toBe(before);
+    await releaseRender();
+  });
+
+  it("#500: 手で書き込んだ詳細は、今回の取得の成功に数えない", async () => {
+    const view = await openChannel();
+    const releaseRender = holdRender();
+    act(() => {
+      view.client.setQueryData<object>(channelKeys.detail(ROOM_ID), (data) => ({
+        ...data,
+        archived: true,
+      }));
+    });
+    const before = detail.reads;
+    messages.archived = true;
+    await act(() => view.client.refetchQueries(roomFilter));
+    await waitFor(() => expect(detail.reads).toBe(before + 1));
+    await releaseRender();
   });
 });
 

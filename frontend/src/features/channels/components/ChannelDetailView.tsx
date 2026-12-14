@@ -212,8 +212,29 @@ function ChannelRoomQueries({
   // 取り足しは開始時の関数を持ち続けるため、詳細を取り直すかは、通知を受けた時点の状態で決める
   const detailArchived = useRef(false);
   useLayoutEffect(() => {
-    detailArchived.current = confirmed && data.archived;
+    if (confirmed && data.archived) detailArchived.current = true;
   }, [confirmed, data.archived]);
+  // この画面を開いた後の詳細の取得の成功は、描き直しを待たずに受け取る。描画の後の effect だけだと、
+  // その間に再認証や通信の復帰を待つ書き込みが送られる。手での書き込みは数えない
+  useLayoutEffect(() => {
+    const cache = queryClient.getQueryCache();
+    return cache.subscribe((event) => {
+      if (event.type !== "updated" || event.action.type !== "success") return;
+      const detail = cache.find<ChannelDetail>({
+        queryKey: channelKeys.detail(data.id),
+        exact: true,
+      });
+      if (
+        event.action.manual ||
+        event.query.queryHash !== detail?.queryHash ||
+        !detail.state.data?.archived
+      )
+        return;
+      detailArchived.current = true;
+      writeStop.abort();
+      flushSync(() => setArchiveSeen(true));
+    });
+  }, [queryClient, data.id, writeStop]);
   function confirmArchived() {
     writeStop.abort();
     setArchiveSeen(true);
