@@ -1,9 +1,22 @@
-// #506 AC-2：全部署の取得は、利用者が分かり、使う画面のときだけ行う。
+// #506 AC-2：全部署の取得は、利用者が分かり、使う画面のときだけ行う。全体管理者でなくなったら捨てる。
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { renderHook } from "@testing-library/react";
+import { renderHook, waitFor } from "@testing-library/react";
+import { http, HttpResponse } from "msw";
 import type { ReactNode } from "react";
 import { describe, expect, it } from "vitest";
-import { useAllDepartments } from "./useAllDepartments";
+import { server } from "../../test/server";
+import { authKeys } from "../auth";
+import { departmentKeys } from "./query-keys";
+import {
+  useAllDepartments,
+  useForgetAllDepartmentsOnRoleLoss,
+} from "./useAllDepartments";
+
+const wrap =
+  (client: QueryClient) =>
+  ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
 
 describe("#506 AC-2 useAllDepartments", () => {
   it.each([
@@ -18,4 +31,62 @@ describe("#506 AC-2 useAllDepartments", () => {
     });
     expect(result.current.fetchStatus).toBe("idle");
   });
+
+  it("#506 AC-2: ページ送りが同じ位置を返し続けたら、繰り返さずに失敗にする", async () => {
+    server.use(
+      http.get("/api/admin/departments", () =>
+        HttpResponse.json({ items: [], nextCursor: "[UNIT_TEST_506]同じ" }),
+      ),
+    );
+    const { result } = renderHook(
+      () => useAllDepartments("01JTEST506ALLDEPTUSER00001", true),
+      { wrapper: wrap(new QueryClient()) },
+    );
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(result.current.error?.message).toContain("繰り返されています");
+  });
+});
+
+describe("#506 AC-2 useForgetAllDepartmentsOnRoleLoss", () => {
+  const ME = "01JTEST506ALLDEPTUSER00001";
+  const mine = departmentKeys.allForUser(ME);
+  const others = departmentKeys.allForUser("01JTEST506ALLDEPTUSER00002");
+
+  async function forgetWith(session: object | null) {
+    const client = new QueryClient();
+    client.setQueryData(mine, []);
+    client.setQueryData(others, []);
+    server.use(
+      http.get("/api/auth/session", () =>
+        session === null
+          ? new Promise<never>(() => undefined)
+          : HttpResponse.json(session),
+      ),
+    );
+    if (session !== null) client.setQueryData(authKeys.session, session);
+    renderHook(() => useForgetAllDepartmentsOnRoleLoss(), {
+      wrapper: wrap(client),
+    });
+    return [mine, others].map((key) => client.getQueryData(key) !== undefined);
+  }
+
+  it.each([
+    ["権限の欄が無い", { user: { id: ME } }, [false, true]],
+    [
+      "全体管理者の権限が無い",
+      { user: { id: ME }, permissions: ["perm.channel.folder.manage"] },
+      [false, true],
+    ],
+    [
+      "全体管理者",
+      { user: { id: ME }, permissions: ["perm.workspace.create"] },
+      [true, true],
+    ],
+    ["取得できていない", null, [true, true]],
+  ])(
+    "#506 AC-2: セッションが%sときの、自分と他の利用者の一覧の残り方",
+    async (_, session, kept) => {
+      await expect(forgetWith(session)).resolves.toEqual(kept);
+    },
+  );
 });
