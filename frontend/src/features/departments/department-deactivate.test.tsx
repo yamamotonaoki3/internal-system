@@ -242,6 +242,57 @@ describe("#154 コードレビュー2回目・S-24とS-08の資格喪失", () =>
     },
   );
 
+  it("権限の一覧を持たないセッションに置き換わったときも、資格の喪失としてホームに移る", async () => {
+    const { client } = startManagement("/departments");
+    await screen.findByText(SALES.ownerDisplayName);
+    act(() => {
+      client.setQueryData(authKeys.session, {
+        user: managerSession.user,
+        mustChangePassword: false,
+        reauthenticatedAt: null,
+      });
+    });
+    expect(await screen.findByText(noticeOfDenied)).toBeTruthy();
+    expect(screen.queryByText(SALES.ownerDisplayName)).toBeNull();
+    expect(managementQueries(client)).toEqual([]);
+  });
+
+  it("改名の送信中に画面を離れたら、取り消しを失敗として扱わず、資格の喪失にもしない", async () => {
+    respondDepartments([SALES], [MEMBER_SALES]);
+    const { client, user, unmount } = renderDepartments(
+      [{ path: "/departments", element: <DepartmentsManager /> }],
+      { at: "/departments", reauthenticatedAt: new Date().toISOString() },
+    );
+    const received = holdResponse();
+    const answer = holdResponse();
+    server.use(
+      http.patch("/api/admin/departments/:id", async () => {
+        received.resolve();
+        await answer.promise;
+        return failure(403, "FORBIDDEN", "部署を管理する権限がありません");
+      }),
+    );
+    try {
+      await user.click(
+        await screen.findByRole("button", {
+          name: `${SALES.name}の名前を変更`,
+        }),
+      );
+      const input = screen.getByRole("textbox", { name: "部署名" });
+      await user.clear(input);
+      await user.type(input, "テスト154の離脱中の改名");
+      await user.click(screen.getByRole("button", { name: "保存" }));
+      await received.promise;
+      unmount();
+      await waitFor(() => expect(client.isMutating()).toBe(0));
+      expect(
+        client.getQueryData(departmentKeys.managementAccess(TEST_USER.id)),
+      ).not.toBe(false);
+    } finally {
+      answer.resolve();
+    }
+  });
+
   it.each(["候補の取得", "作成の送信"])(
     "作成画面で%sが403になったら候補、選択、入力、再認証を捨てる",
     async (operation) => {

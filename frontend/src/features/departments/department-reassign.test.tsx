@@ -1,5 +1,6 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
+import { useNavigationType } from "react-router";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { installDomStubs, type DomStubs } from "../../test/app-shell-harness";
 import { TEST_PASSWORD, TEST_USER } from "../../test/auth-handlers";
@@ -51,6 +52,11 @@ beforeEach(() => {
 afterEach(() => {
   stubs.restore();
 });
+
+/** 戻る操作で管理画面に戻らないことを確かめるため、移り方を表示する */
+function HomeArrival() {
+  return <p>移り方：{useNavigationType()}</p>;
+}
 
 function setup(
   mode:
@@ -170,6 +176,7 @@ function setup(
         element: (
           <>
             <h1>ホーム</h1>
+            <HomeArrival />
             <DepartmentAccessDeniedNotice />
           </>
         ),
@@ -547,8 +554,54 @@ describe("#154 AC-1 S-24 担当部署の付け替え", () => {
     );
 
     await expectAccessDataDiscarded(view);
+    expect(screen.getByText("移り方：REPLACE")).toBeTruthy();
     expect(view.writes).toHaveLength(1);
   });
+
+  it.each(["一覧の取得", "付け替えの送信"])(
+    "%sが404なら、付け替えの画面を閉じて、部署が無いことを一覧に示す",
+    async (operation) => {
+      const view = setup("write_forbidden");
+      let sent = 0;
+      const missing = () =>
+        HttpResponse.json(
+          { code: "NOT_FOUND", message: "部署が見つかりません" },
+          { status: 404 },
+        );
+      if (operation === "一覧の取得") {
+        server.use(http.get(`${base}/reassignment-targets`, missing));
+        await view.user.click(
+          await screen.findByRole("button", {
+            name: `${SALES.name}を無効化`,
+          }),
+        );
+      } else {
+        server.use(
+          http.post(`${base}/reassign`, () => {
+            sent += 1;
+            return missing();
+          }),
+        );
+        const dialog = await view.open();
+        await view.user.selectOptions(
+          dialog.getByLabelText("一括の付け替え先"),
+          HQ.id,
+        );
+        await view.user.click(
+          dialog.getByRole("button", { name: "2件を付け替える" }),
+        );
+      }
+
+      expect(
+        await screen.findByText(
+          "対象の部署が見つからないか、無効になりました。一覧を確かめてください",
+        ),
+      ).toBeTruthy();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(screen.queryByText(first.title, { exact: true })).toBeNull();
+      expect(sent).toBe(operation === "一覧の取得" ? 0 : 1);
+    },
+  );
 
   it("送信中に管理の資格を失ったら、遅れた成功を画面とキャッシュに反映しない", async () => {
     const view = setup("write_forbidden");
