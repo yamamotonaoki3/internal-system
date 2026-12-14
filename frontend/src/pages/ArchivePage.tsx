@@ -16,6 +16,16 @@ import {
   type ArchivedChannel,
 } from "../features/channels";
 
+/** 復元した部屋の名前は、今も見えると確かめられ、一覧も読めているときだけ出す */
+function noticeText(
+  text: string,
+  confirmedName: string | undefined,
+  listFailed: boolean,
+) {
+  if (confirmedName === undefined || listFailed) return text;
+  return `チャンネル「${confirmedName}」を復元しました`;
+}
+
 export function ArchivePage() {
   const [target, setTarget] = useState<ArchivedChannel | null>(null);
   const [purgeTarget, setPurgeTarget] = useState<{
@@ -150,9 +160,7 @@ export function ArchivePage() {
           tone={notice.tone}
           role={notice.tone === "warning" ? "alert" : "status"}
         >
-          {restoredName !== undefined && !channels.isError
-            ? `チャンネル「${restoredName}」を復元しました`
-            : notice.text}
+          {noticeText(notice.text, restoredName, channels.isError)}
         </Alert>
       )}
       <h2 ref={heading} tabIndex={-1} className="mb-2 text-xl font-bold">
