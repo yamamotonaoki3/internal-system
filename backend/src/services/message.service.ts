@@ -913,7 +913,11 @@ export function createMessageService(
               actor.userId,
             );
       if (readState === null) return rejectRoom(roomId, actor, true);
-      return page;
+      // archived は、開いている画面が詳細を取り直す合図（表示の制御だけ。認可は各書き込みが改めて行う）
+      return {
+        ...page,
+        ...(readState.archived ? { archived: true as const } : {}),
+      };
     },
     async listReplies(
       actor: MessageActor,

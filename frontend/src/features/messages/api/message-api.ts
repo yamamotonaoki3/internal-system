@@ -92,13 +92,17 @@ export const roomMessageSchema = withConsistentBody(
 const replySchema = withConsistentBody(
   z.object({ ...messageShape, parentMessageId: z.string().min(1) }),
 );
+// アーカイブ中のチャンネルの一覧にだけ付く印（画面が詳細を取り直す合図）。true 以外は契約違反
+const archivedFlagSchema = z.literal(true).optional();
 const latestPageSchema = z.object({
   items: z.array(roomMessageSchema),
   nextCursor: z.string().nullable(),
+  archived: archivedFlagSchema,
 });
 const afterPageSchema = z.object({
   items: z.array(roomMessageSchema),
   hasMore: z.boolean(),
+  archived: archivedFlagSchema,
 });
 const replyBlockedReasonSchema = z.enum(REPLY_BLOCKED_REASONS).nullable();
 const repliesLatestSchema = z.object({
@@ -110,7 +114,7 @@ const repliesLatestSchema = z.object({
   joined: z.boolean(),
   /** 部屋に今書き込めるか（読み取り専用・アーカイブ・DM の相手が無効でないか）。自分の返信の編集・削除の可否に使う */
   roomWritable: z.boolean(),
-  archived: z.literal(true).optional(),
+  archived: archivedFlagSchema,
   /** スレッドの部屋が案件専用チャンネルか。添付の公開範囲の選択を出すかに使う（表示の制御だけ） */
   caseRoom: z.boolean(),
   /** スレッドの部屋の案件の ID（通常のチャンネル・DM は null）。資格の確かめの対象を決めるだけで、認可には使わない（#339） */
@@ -125,7 +129,7 @@ const repliesAfterSchema = z.object({
   joined: z.boolean(),
   /** 部屋に今書き込めるか（読み取り専用・アーカイブ・DM の相手が無効でないか）。自分の返信の編集・削除の可否に使う */
   roomWritable: z.boolean(),
-  archived: z.literal(true).optional(),
+  archived: archivedFlagSchema,
   /** スレッドの部屋が案件専用チャンネルか。添付の公開範囲の選択を出すかに使う（表示の制御だけ） */
   caseRoom: z.boolean(),
   /** スレッドの部屋の案件の ID（通常のチャンネル・DM は null）。資格の確かめの対象を決めるだけで、認可には使わない（#339） */
@@ -171,13 +175,17 @@ export type ThreadRepliesAfterPage = ThreadRepliesPage & { hasMore: boolean };
 const messagesPath = (roomId: string) =>
   `/rooms/${encodeURIComponent(roomId)}/messages`;
 
-/** 最新の一覧。応答は新しい順のため、ID昇順（古い順）に直して返す */
+/** 最新の一覧。応答は新しい順のため、ID昇順（古い順）に直して返す。archived はアーカイブ中のときだけ真 */
 export async function fetchLatestMessages(
   roomId: string,
   options?: { signal?: AbortSignal },
-): Promise<RoomMessage[]> {
+): Promise<{ messages: RoomMessage[]; archived: boolean }> {
   const response = await apiClient.get(messagesPath(roomId), options);
-  return latestPageSchema.parse(response.data).items.toReversed();
+  const page = latestPageSchema.parse(response.data);
+  return {
+    messages: page.items.toReversed(),
+    archived: page.archived === true,
+  };
 }
 
 /** 指定したID以降（含まない）の新着。ID昇順 */

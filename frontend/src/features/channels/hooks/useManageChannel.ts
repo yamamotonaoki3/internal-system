@@ -7,6 +7,7 @@ import {
   type InfiniteData,
 } from "@tanstack/react-query";
 import { setQueryDataUnlessBlocked } from "../../../lib/query-write-guard";
+import { useWriteStopSignal } from "../../../lib/write-stop";
 import { useReauth, useSignedInUserId } from "../../auth";
 import { channelFolderKeys } from "../../channel-folders/keys";
 import { notificationKeys } from "../../notifications";
@@ -86,6 +87,8 @@ export function archiveChannelMutationKey(channelId: string) {
 export function useArchiveChannel(channelId: string, onArchived?: () => void) {
   const queryClient = useQueryClient();
   const { withReauth } = useReauth();
+  // 他の人のアーカイブで読むだけに切り替わったら、再認証を待つアーカイブを取りやめる
+  const writeStop = useWriteStopSignal();
   return useMutation({
     mutationKey: archiveChannelMutationKey(channelId),
     mutationFn: ({
@@ -97,7 +100,14 @@ export function useArchiveChannel(channelId: string, onArchived?: () => void) {
       reauthSignal?: AbortSignal;
     }) =>
       afterReauth(
-        (title, send) => withReauth(title, send, reauthSignal),
+        (title, send) =>
+          withReauth(
+            title,
+            send,
+            AbortSignal.any(
+              [reauthSignal, writeStop].filter((s) => s !== undefined),
+            ),
+          ),
         "チャンネルのアーカイブ",
         () => archiveChannel(channelId, input),
       ),

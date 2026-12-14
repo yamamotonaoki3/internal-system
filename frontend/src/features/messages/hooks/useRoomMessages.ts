@@ -19,7 +19,14 @@ import {
 
 export function useRoomMessages(
   roomId: string,
-  { keepLoadedOnFailure = false }: { keepLoadedOnFailure?: boolean } = {},
+  {
+    keepLoadedOnFailure = false,
+    onRoomArchived,
+  }: {
+    keepLoadedOnFailure?: boolean;
+    /** 取得に成功した応答がアーカイブ中だと伝えるたびに呼ぶ（取り足しはページごと。失敗では呼ばない） */
+    onRoomArchived?: () => void;
+  } = {},
 ) {
   const queryClient = useQueryClient();
   const queryKey = useMemo(() => messageKeys.room(roomId), [roomId]);
@@ -32,13 +39,22 @@ export function useRoomMessages(
         queryKey,
         signal,
         async () => {
+          // 印は受けたページごとに確かめる。後のページの保留や失敗で、確かめた事実を遅らせたり捨てたりしないため
+          const noticeArchived = (page: { archived?: boolean }) => {
+            if (page.archived === true && !signal.aborted) onRoomArchived?.();
+          };
           const current =
             queryClient.getQueryData<RoomMessage[]>(queryKey) ?? [];
-          if (current.length === 0)
-            return fetchLatestMessages(roomId, { signal });
-          const { messages } = await catchUpMessages(current, (after) => {
+          if (current.length === 0) {
+            const latest = await fetchLatestMessages(roomId, { signal });
+            noticeArchived(latest);
+            return latest.messages;
+          }
+          const { messages } = await catchUpMessages(current, async (after) => {
             signal.throwIfAborted();
-            return fetchMessagesAfter(roomId, after, { signal });
+            const page = await fetchMessagesAfter(roomId, after, { signal });
+            noticeArchived(page);
+            return page;
           });
           return messages;
         },

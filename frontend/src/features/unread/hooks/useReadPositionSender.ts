@@ -5,6 +5,7 @@
 // 状態は描画に使わないため ref に置く（送る判定のためだけ）。失敗の表示だけは mutation の状態から導く。
 import { useMutation } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef } from "react";
+import { useWriteStopSignal } from "../../../lib/write-stop";
 
 type TargetState = {
   target: string;
@@ -32,18 +33,28 @@ type ReadPositionSenderOptions = {
   send: (target: string, messageId: string) => Promise<void>;
   /** 送信に成功したあと（未読の件数の取り直しなど） */
   onSent: () => Promise<unknown>;
+  /** 偽の間は送らない（保留分の送り直しも）。書き込めなくなった部屋で使う */
+  enabled: boolean;
 };
 
 export function useReadPositionSender({
   target: current,
   send,
   onSent,
+  enabled,
 }: ReadPositionSenderOptions) {
   const state = useRef<TargetState>(emptyState(current));
 
+  const writeStop = useWriteStopSignal();
   const mutation = useMutation({
-    mutationFn: ({ target, messageId }: Request) => send(target, messageId),
-    onSuccess: async (_data, { target, messageId }) => {
+    mutationFn: async ({ target, messageId }: Request) => {
+      // 通信の復帰を待つ間に読むだけに切り替わったら、送らない（エラーにもしない）
+      if (writeStop?.aborted === true) return false;
+      await send(target, messageId);
+      return true;
+    },
+    onSuccess: async (sent, { target, messageId }) => {
+      if (!sent) return;
       if (
         state.current.target === target &&
         messageId > state.current.succeeded
@@ -63,13 +74,13 @@ export function useReadPositionSender({
   const sendLatest = useCallback(
     (target: string) => {
       const latestState = state.current;
-      if (latestState.target !== target) return;
+      if (!enabled || latestState.target !== target) return;
       if (document.visibilityState === "hidden") return;
       if (latestState.latest <= latestState.sent) return;
       latestState.sent = latestState.latest;
       mutate({ target, messageId: latestState.latest });
     },
-    [mutate],
+    [enabled, mutate],
   );
 
   // useCallback は、使う側の effect（最新の ID が変わったら呼ぶ）の依存を安定させるためだけに使う

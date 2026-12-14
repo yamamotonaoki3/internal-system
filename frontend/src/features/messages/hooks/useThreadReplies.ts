@@ -37,18 +37,30 @@ async function fetchThreadReplies(
   parentMessageId: string,
   current: ThreadRepliesData | undefined,
   signal: AbortSignal,
+  onArchived: ((parentRoomId: string) => void) | undefined,
 ): Promise<ThreadRepliesData> {
+  // 印は受けたページごとに確かめる（部屋の取り足しと同じ理由）。親の部屋も伝え、別の部屋の印かは使う側が見分ける
+  const noticeArchived = (page: {
+    archived?: boolean | undefined;
+    parent: RoomMessage;
+  }) => {
+    if (page.archived === true && !signal.aborted)
+      onArchived?.(page.parent.roomId);
+  };
   if (current === undefined || current.replies.length === 0) {
     const { items, ...latest } = await fetchLatestReplies(parentMessageId, {
       signal,
     });
+    noticeArchived(latest);
     return { ...latest, replies: items };
   }
   const { messages, lastPage } = await catchUpMessages(
     current.replies,
-    (after) => {
+    async (after) => {
       signal.throwIfAborted();
-      return fetchRepliesAfter(parentMessageId, after, { signal });
+      const page = await fetchRepliesAfter(parentMessageId, after, { signal });
+      noticeArchived(page);
+      return page;
     },
   );
   if (lastPage === undefined) return { ...current, replies: messages };
@@ -65,7 +77,11 @@ async function fetchThreadReplies(
   };
 }
 
-export function useThreadReplies(parentMessageId: string) {
+export function useThreadReplies(
+  parentMessageId: string,
+  /** 取得に成功したページがアーカイブ中だと伝えるたびに呼ぶ。引数は、その応答の親の部屋 */
+  onArchived?: (parentRoomId: string) => void,
+) {
   const queryClient = useQueryClient();
   const queryKey = useMemo(
     () => messageKeys.thread(parentMessageId),
@@ -80,7 +96,7 @@ export function useThreadReplies(parentMessageId: string) {
         queryClient,
         queryKey,
         signal,
-        () => fetchThreadReplies(parentMessageId, current, signal),
+        () => fetchThreadReplies(parentMessageId, current, signal, onArchived),
         current?.caseId == null,
       );
     },

@@ -109,6 +109,8 @@ export function message(
 export type MessageServer = {
   /** サーバー側のメッセージ（昇順）。テストが後から足して「別の利用者の投稿」を再現する */
   messages: TestMessage[];
+  /** #500：アーカイブ中。真のあいだ、一覧の応答に archived: true を付ける（テストが書き換えて、ポーリングで届く変化を再現する） */
+  archived: boolean;
   /** GET の要求の URL */
   requests: URL[];
   /** POST された本文 */
@@ -128,6 +130,7 @@ export function respondMessages(
 ): MessageServer {
   const state: MessageServer = {
     messages: initial.map((m) => ({ ...m })),
+    archived: false,
     requests: [],
     posts: [],
     edits: [],
@@ -143,6 +146,7 @@ export function respondMessages(
           items: state.messages.slice(-50).reverse(),
           nextCursor: null,
           hasMore: false,
+          ...(state.archived && { archived: true }),
         });
       }
       const newer = state.messages.filter((m) => m.id > after);
@@ -151,6 +155,7 @@ export function respondMessages(
         items: newer.slice(0, size),
         nextCursor: null,
         hasMore: newer.length > size,
+        ...(state.archived && { archived: true }),
       });
     }),
     http.post("/api/rooms/:roomId/messages", async ({ request }) => {
@@ -256,6 +261,8 @@ export type ReplyServer = {
   requests: URL[];
   /** POST された本文 */
   posts: string[];
+  /** #500：アーカイブ中。真のあいだ、返信の応答に archived: true を付ける */
+  archived: boolean;
   /** 次の POST を、この応答で失敗させる（1回だけ） */
   failNextPost: { status: number; code: string } | null;
   /** PATCH・DELETE の要求（返信が対象のものだけ） */
@@ -287,6 +294,7 @@ export function respondReplies(
     replyBlockedReason: initial.replyBlockedReason ?? null,
     joined: initial.joined ?? true,
     roomWritable: initial.roomWritable ?? true,
+    archived: false,
     requests: [],
     posts: [],
     failNextPost: null,
@@ -311,6 +319,7 @@ export function respondReplies(
         roomWritable: state.roomWritable,
         caseRoom: initial.caseRoom ?? false,
         caseId: initial.caseId ?? null,
+        ...(state.archived && { archived: true }),
       };
       if (after === null)
         return HttpResponse.json({

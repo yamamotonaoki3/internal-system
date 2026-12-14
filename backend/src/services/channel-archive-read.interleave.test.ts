@@ -176,10 +176,10 @@ it("#499 レビュー3: 読めるアーカイブの空の最新・差分ペー�
     const viewer = actor(world.carol.userId);
     await expect(
       service.list(viewer, world.channel, { limit: 10 }),
-    ).resolves.toEqual({ items: [], nextCursor: null });
+    ).resolves.toEqual({ items: [], nextCursor: null, archived: true });
     await expect(
       service.list(viewer, world.channel, { after: ZERO, limit: 10 }),
-    ).resolves.toEqual({ items: [], hasMore: false });
+    ).resolves.toEqual({ items: [], hasMore: false, archived: true });
   });
 });
 
@@ -217,3 +217,25 @@ it.each([
     });
   },
 );
+
+it("#500: 読めると判定した直後に社員が無効になったら、一覧を返さず404にする", async () => {
+  const viewer = actor(world.bob.userId);
+  await seedParent(world.channel, world.bob.userId, 1);
+  await withMessages(env, async (repository) => {
+    const service = createMessageService(
+      {
+        ...repository,
+        async listLatest(...args) {
+          await env.DB.prepare("UPDATE users SET is_active = 0 WHERE id = ?")
+            .bind(viewer.userId)
+            .run();
+          return repository.listLatest(...args);
+        },
+      },
+      { authorizer: fakeAuthorizer() },
+    );
+    await expect(
+      service.list(viewer, world.channel, { limit: 50 }),
+    ).rejects.toMatchObject({ code: "NOT_FOUND", status: 404 });
+  });
+});

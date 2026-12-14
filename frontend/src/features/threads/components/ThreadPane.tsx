@@ -6,6 +6,7 @@ import {
   useCallback,
   useEffect,
   useRef,
+  useState,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -28,6 +29,10 @@ type ThreadPaneProps = {
   /** 今開いている部屋（チャンネル・DM の画面）。その部屋のスレッドでなければ「見つかりません」を出す。スレッド一覧では渡さない */
   roomId?: string;
   markRead?: boolean;
+  /** 本体の側がアーカイブを確かめた。返信欄を読むだけにする */
+  roomArchived?: boolean;
+  /** 返信の取得がアーカイブを伝えた */
+  onRoomArchived?: () => void;
   /** 表示名に「退職者」を併記する投稿者の利用者ID（DM の相手が無効のとき） */
   retiredAuthorIds?: readonly string[];
   /** 自分の返信が成功したあとに呼ぶ（画面ごとの取り直しのため。省略できる） */
@@ -44,6 +49,8 @@ function OpenThreadPane({
   parentMessageId,
   roomId,
   markRead = true,
+  roomArchived = false,
+  onRoomArchived,
   retiredAuthorIds,
   onReplied,
   onDeleted,
@@ -61,7 +68,11 @@ function OpenThreadPane({
   const location = useLocation();
   const takeOpener = useQueryNavigationOpener();
   const queryClient = useQueryClient();
-  const read = useMarkThreadRead(parentMessageId);
+  const [archiveSeen, setArchiveSeen] = useState(false);
+  const read = useMarkThreadRead(
+    parentMessageId,
+    markRead && !roomArchived && !archiveSeen,
+  );
   const headingRef = useRef<HTMLHeadingElement>(null);
   const opened = useRef(false);
   const pendingTarget = useRef<HTMLLIElement | null>(null);
@@ -127,6 +138,15 @@ function OpenThreadPane({
         roomId={roomId}
         retiredAuthorIds={retiredAuthorIds}
         onLatestReplyIdChange={markRead ? read.markRead : undefined}
+        roomArchived={roomArchived}
+        onRoomArchived={
+          archiveSeen
+            ? undefined
+            : () => {
+                setArchiveSeen(true);
+                onRoomArchived?.();
+              }
+        }
         onDeleted={onDeleted}
         onConfirmedDenial={closeOnAccessLoss ? forgetSummaryRow : undefined}
         onAccessLost={closeOnAccessLoss ? closeAfterAccessLoss : undefined}

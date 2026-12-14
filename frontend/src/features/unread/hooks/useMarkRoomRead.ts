@@ -5,10 +5,11 @@ import { unreadKeys } from "../api/query-keys";
 import { markRoomRead } from "../api/unread-api";
 import { useReadPositionSender } from "./useReadPositionSender";
 
-export function useMarkRoomRead(roomId: string) {
+export function useMarkRoomRead(roomId: string, enabled = true) {
   const queryClient = useQueryClient();
   return useReadPositionSender({
     target: roomId,
+    enabled,
     send: markRoomRead,
     onSent: () => queryClient.invalidateQueries({ queryKey: unreadKeys.all }),
   });

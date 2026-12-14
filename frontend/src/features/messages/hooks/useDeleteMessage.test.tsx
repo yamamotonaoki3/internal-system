@@ -15,7 +15,7 @@ import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { TEST_PASSWORD } from "../../../test/auth-handlers";
 import {
   ROOM_ID,
@@ -25,12 +25,14 @@ import {
 import { server } from "../../../test/server";
 import { authKeys } from "../../auth";
 import { ReauthProvider } from "../../auth/ReauthProvider";
+import { RoomChangeRequestsProvider } from "../components/RoomChangeRequestsProvider";
 import { NotSentError } from "../describe-error";
+import * as detailStore from "./change-request-detail-store";
 import { useDeleteMessage } from "./useDeleteMessage";
 
 const MESSAGE_ID = message(1).id;
 
-function setup(reauthenticatedAt: string | null) {
+function setup(reauthenticatedAt: string | null, requestsRoomId?: string) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -47,7 +49,19 @@ function setup(reauthenticatedAt: string | null) {
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>
       <MemoryRouter>
-        <ReauthProvider>{children}</ReauthProvider>
+        <ReauthProvider>
+          {requestsRoomId === undefined ? (
+            children
+          ) : (
+            <RoomChangeRequestsProvider
+              roomId={requestsRoomId}
+              selfId="01JTESTUSER000000000000001"
+              parentMessageId={null}
+            >
+              {children}
+            </RoomChangeRequestsProvider>
+          )}
+        </ReauthProvider>
       </MemoryRouter>
     </QueryClientProvider>
   );
@@ -157,4 +171,31 @@ describe("#134 AC-1（1-3 AC-4）useDeleteMessage", () => {
     expect(error).not.toBeInstanceOf(NotSentError);
     expect(error).toMatchObject({ status: 403 });
   });
+
+  it.each([
+    ["この部屋の依頼の詳細を持つ画面では", ROOM_ID, 1],
+    ["依頼の詳細を持たない画面では", undefined, 0],
+    ["別の部屋の依頼の詳細を持つ画面では", "01JTESTROOM00000000000R999", 0],
+  ])(
+    "#481 AC-2: %s、削除の成功を依頼の詳細の破棄に伝える回数が %s に応じて変わる",
+    async (_name, requestsRoomId, calls) => {
+      const confirm = vi.spyOn(
+        detailStore,
+        "confirmChangeRequestTargetDeleted",
+      );
+      respondDelete(() => new HttpResponse(null, { status: 204 }));
+      const { result } = setup(recently(), requestsRoomId);
+      await act(async () => {
+        await result.current.mutateAsync(MESSAGE_ID);
+      });
+      expect(confirm).toHaveBeenCalledTimes(calls);
+      if (calls === 1)
+        expect(confirm).toHaveBeenCalledWith(
+          expect.anything(),
+          ROOM_ID,
+          MESSAGE_ID,
+        );
+      confirm.mockRestore();
+    },
+  );
 });

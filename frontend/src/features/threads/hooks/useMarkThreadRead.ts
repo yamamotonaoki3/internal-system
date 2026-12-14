@@ -5,10 +5,11 @@ import { useReadPositionSender } from "../../unread";
 import { threadKeys } from "../api/query-keys";
 import { markThreadRead } from "../api/thread-api";
 
-export function useMarkThreadRead(parentMessageId: string) {
+export function useMarkThreadRead(parentMessageId: string, enabled = true) {
   const queryClient = useQueryClient();
   return useReadPositionSender({
     target: parentMessageId,
+    enabled,
     send: markThreadRead,
     onSent: () => queryClient.invalidateQueries({ queryKey: threadKeys.all }),
   });

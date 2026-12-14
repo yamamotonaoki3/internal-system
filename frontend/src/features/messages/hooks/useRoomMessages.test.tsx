@@ -331,3 +331,18 @@ describe("#201 AC-4 タブが非表示のとき", () => {
     );
   });
 });
+
+describe("#500: アーカイブの印を受け取る側がないとき", () => {
+  it("#500 AC-1: 最新の一覧でも続きの取得でも、失敗にせず一覧を返す", async () => {
+    const state = respondMessages([message(1)]);
+    state.archived = true;
+    const { result } = setup();
+    await waitFor(() => expect(result.current.data).toHaveLength(1));
+    state.messages.push(message(2));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2500);
+    });
+    await waitFor(() => expect(result.current.data).toHaveLength(2));
+    expect(result.current.isError).toBe(false);
+  });
+});

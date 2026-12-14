@@ -52,8 +52,15 @@ export function RoomMessages(props: RoomMessagesProps) {
   return <RoomMessagesContent {...props} read={read} />;
 }
 
-export function useRoomRead(roomId: string, keepLoadedOnFailure = false) {
-  const messages = useRoomMessages(roomId, { keepLoadedOnFailure });
+export function useRoomRead(
+  roomId: string,
+  keepLoadedOnFailure = false,
+  onRoomArchived?: () => void,
+) {
+  const messages = useRoomMessages(roomId, {
+    keepLoadedOnFailure,
+    onRoomArchived,
+  });
   // 失敗の確定通知と問い合わせを同じ部品で購読し、再取得中も編集の置き場を保つ。
   const error = useDisplayReadError(messageKeys.room(roomId), messages.error);
   const transient = isTransientReadFailure(error);
@@ -78,8 +85,13 @@ export function RoomMessagesContent({
   onLatestMessageIdChange,
   onOpenThread,
   publication,
+  preserveUnsentDraft,
   read,
-}: RoomMessagesProps & { read: ReturnType<typeof useRoomRead> }) {
+}: RoomMessagesProps & {
+  read: ReturnType<typeof useRoomRead>;
+  /** 投稿できなくなっても、書きかけを送れない欄に残す（アーカイブ中） */
+  preserveUnsentDraft?: boolean;
+}) {
   const userId = useSignedInUserId();
   const { messages, error, transient, visibleMessages } = read;
   const latestId = isReadDenial(messages.error)
@@ -116,20 +128,55 @@ export function RoomMessagesContent({
         onOpenThread={onOpenThread}
         onDeleted={onDeleted}
       />
-      {joined &&
-        (canPost ? (
-          // 部屋や利用者が替わったら作り直す（入力と下書きを持ち越さない）
-          <MessageComposer
-            key={`${userId ?? "anonymous"}:${roomId}`}
-            roomId={roomId}
-            userId={userId}
-            onPosted={onPosted}
-            onPostError={onPostError}
-            publication={publication}
-          />
-        ) : (
-          <Alert tone="info">{cannotPostText}</Alert>
-        ))}
+      {joined && (
+        <RoomComposer
+          roomId={roomId}
+          userId={userId}
+          canPost={canPost}
+          preserveUnsentDraft={preserveUnsentDraft}
+          cannotPostText={cannotPostText}
+          onPosted={onPosted}
+          onPostError={onPostError}
+          publication={publication}
+        />
+      )}
     </div>
+  );
+}
+
+/** 参加中の入力欄。案内と入力欄は別の位置に置く（投稿できなくなっても入力欄を作り直さず、書きかけと送信中の結果を保つ） */
+function RoomComposer({
+  roomId,
+  userId,
+  canPost,
+  preserveUnsentDraft,
+  cannotPostText,
+  onPosted,
+  onPostError,
+  publication,
+}: Pick<
+  RoomMessagesProps,
+  "roomId" | "canPost" | "onPosted" | "onPostError" | "publication"
+> & {
+  userId: string | undefined;
+  preserveUnsentDraft?: boolean;
+  cannotPostText: string;
+}) {
+  return (
+    <>
+      {!canPost && <Alert tone="info">{cannotPostText}</Alert>}
+      {(canPost || preserveUnsentDraft) && (
+        // 部屋や利用者が替わったら作り直す（入力と下書きを持ち越さない）
+        <MessageComposer
+          key={`${userId ?? "anonymous"}:${roomId}`}
+          roomId={roomId}
+          userId={userId}
+          onPosted={onPosted}
+          onPostError={onPostError}
+          publication={publication}
+          locked={!canPost}
+        />
+      )}
+    </>
   );
 }
