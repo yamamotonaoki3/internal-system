@@ -821,7 +821,7 @@ describe("#482 S-37 緊急削除の申請", () => {
       await within(dialog).findByText(invalid);
       expect(textbox.value).toBe("検証用の理由");
       expect(textbox.getAttribute("aria-invalid")).toBe("true");
-      expect(document.activeElement).toBe(textbox);
+      await waitFor(() => expect(document.activeElement).toBe(textbox));
       expect(submit.getAttribute("aria-disabled")).toBe("false");
       expect(send).toHaveBeenCalledOnce();
       await user.clear(textbox);
@@ -862,7 +862,7 @@ describe("#482 S-37 緊急削除の申請", () => {
       await startDecision(action);
       const notice = await screen.findByText("この申請は見つかりませんでした");
       await screen.findByText("処理待ちの申請はありません");
-      expect(document.activeElement).toBe(notice);
+      await waitFor(() => expect(document.activeElement).toBe(notice));
       expect(screen.queryByRole("dialog")).toBeNull();
       expect(screen.queryByText(reason)).toBeNull();
     },
@@ -912,7 +912,7 @@ describe("#482 S-37 緊急削除の申請", () => {
       const success = await screen.findByText("却下しました");
       expect(success.getAttribute("role")).toBe("status");
       expect(screen.queryByRole("dialog")).toBeNull();
-      expect(document.activeElement).toBe(success);
+      await waitFor(() => expect(document.activeElement).toBe(success));
       await user.selectOptions(
         screen.getByRole("combobox", { name: "状態" }),
         "rejected",
@@ -947,7 +947,7 @@ describe("#482 S-37 緊急削除の申請", () => {
         expect(within(screen.getByRole("dialog")).getByRole("alert")).toBe(
           notice,
         );
-      else expect(document.activeElement).toBe(notice);
+      else await waitFor(() => expect(document.activeElement).toBe(notice));
       expect(screen.queryByText("再認証が必要です")).toBeNull();
       expect(screen.getByText(reason)).toBeDefined();
       expect(list).toHaveBeenCalledOnce();
@@ -1098,7 +1098,7 @@ describe("#482 S-37 緊急削除の申請", () => {
       const notice = await screen.findByText(
         status === 200 ? "承認しました" : "この申請はすでに処理されています",
       );
-      expect(document.activeElement).toBe(notice);
+      await waitFor(() => expect(document.activeElement).toBe(notice));
       expect(screen.queryByText(reason)).toBeNull();
     },
   );
@@ -1417,7 +1417,7 @@ describe("#482 S-37 緊急削除の申請", () => {
         const progress = await screen.findByText(
           "結果を確かめられませんでした。一覧を読み込み直しています",
         );
-        expect(document.activeElement).toBe(progress);
+        await waitFor(() => expect(document.activeElement).toBe(progress));
         expect(screen.queryByText(reason)).toBeNull();
         expect(screen.queryByText(/一覧を読み込み直しました/)).toBeNull();
       } finally {
@@ -1428,7 +1428,7 @@ describe("#482 S-37 緊急削除の申請", () => {
           ? /一覧を読み込み直しました/
           : /一覧も読み込めませんでした/,
       );
-      expect(document.activeElement).toBe(notice);
+      await waitFor(() => expect(document.activeElement).toBe(notice));
     },
   );
 

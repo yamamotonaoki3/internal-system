@@ -60,6 +60,8 @@ function deferred() {
   return { promise, release };
 }
 
+// setInterval を偽の時計にしているため、Testing Library の waitFor は画面が変わったときしか条件を見直さない。
+// 通信の到着やキャッシュなど画面に出ない条件は、本物のタイマーで繰り返し確かめる expect.poll を使う（#537）
 async function formScope() {
   await screen.findByRole("heading", { name: "プロフィール設定", level: 1 });
   return within(screen.getByRole("main"));
@@ -156,7 +158,7 @@ it.each([200, 500])(
     try {
       fireEvent.click(screen.getByRole("link", { name: "プロフィール設定" }));
       const main = await formScope();
-      await waitFor(() => expect(started).toHaveBeenCalledTimes(1));
+      await expect.poll(() => started).toHaveBeenCalledTimes(1);
       expect(main.getByText("読み込み中です")).toBeDefined();
       expect(main.queryByRole("button", { name: "表示名を保存" })).toBeNull();
       gate.release();
@@ -271,12 +273,10 @@ it.each([
     try {
       edit(input, "テスト送信値");
       fireEvent.click(submit);
-      await waitFor(() =>
-        expect(gate.sent).toEqual([
-          expect.objectContaining({ [sentKey]: "テスト送信値" }),
-        ]),
-      );
-      expect(submit).toHaveProperty("disabled", true);
+      await expect
+        .poll(() => gate.sent)
+        .toEqual([expect.objectContaining({ [sentKey]: "テスト送信値" })]);
+      await waitFor(() => expect(submit).toHaveProperty("disabled", true));
       if (during !== null) edit(input, during);
       else {
         world.self.status = { ...AWAY };
@@ -284,13 +284,13 @@ it.each([
         await headerShows("外出");
       }
       gate.release();
-      await waitFor(() =>
-        expect(client.getQueryData(profileKeys.me)).toMatchObject(
+      await expect
+        .poll(() => client.getQueryData(profileKeys.me))
+        .toMatchObject(
           field === "message"
             ? { status: { message: "テスト送信値" } }
             : { displayName: "テスト送信値" },
-        ),
-      );
+        );
       await enabled(currentSubmit());
       expect(world.patchBodies).toHaveLength(1);
       expect(currentInput()).toBe(input);
@@ -324,9 +324,9 @@ it("#440 AC-2・AC-3 T-10 保存中に種類を元に戻し、代理設定が届
   try {
     fireEvent.click(radio(main, "外出"));
     fireEvent.click(saveStatus(main));
-    await waitFor(() =>
-      expect(gate.sent).toEqual([expect.objectContaining({ status: "away" })]),
-    );
+    await expect
+      .poll(() => gate.sent)
+      .toEqual([expect.objectContaining({ status: "away" })]);
     fireEvent.click(radio(main, "在席"));
     world.self.status = { ...AWAY, kind: "meeting" };
     await advance(30_000);
@@ -520,7 +520,7 @@ it("#440 AC-2・AC-3 T-7 利用者の切り替えは新しい取得を待ち、B
     await act(async () => {
       await client.refetchQueries({ queryKey: authKeys.session, exact: true });
     });
-    await waitFor(() => expect(requestedB).toHaveBeenCalledTimes(1));
+    await expect.poll(() => requestedB).toHaveBeenCalledTimes(1);
     const switched = await formScope();
     expect(switched.getByText("読み込み中です")).toBeDefined();
     expect(switched.queryByRole("button", { name: "表示名を保存" })).toBeNull();
