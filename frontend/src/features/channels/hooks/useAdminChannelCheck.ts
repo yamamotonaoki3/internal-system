@@ -48,7 +48,11 @@ export function useAdminChannelCheck() {
       try {
         await queryClient.fetchQuery({
           queryKey: channelKeys.adminCheck(userId, channelId),
-          queryFn: ({ signal }) => fetchAdminChannel(channelId, signal),
+          // 確かめに要るのは読めるかだけ。名前・説明はキャッシュに入れない
+          queryFn: async ({ signal }) => {
+            await fetchAdminChannel(channelId, signal);
+            return true;
+          },
           staleTime: 0,
           gcTime: 0,
           retry: false,

@@ -6,6 +6,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { authKeys } from "./features/auth";
+import { departmentKeys } from "./features/departments/query-keys";
 import { setUnauthenticatedHandler } from "./services/api-client";
 import {
   findHome,
@@ -772,6 +773,77 @@ describe("#506 AC-2 S-32 の遅れた応答と書き込みの片付け", () => {
   });
 });
 
+describe("#506 AC-2 全体管理者の資格だけを失ったときの全部署の一覧", () => {
+  const ADMIN = [FOLDER_PERMISSION, "perm.workspace.create"];
+  const departmentsKey = departmentKeys.allForUser(FOLDER_OWNER.id);
+
+  async function openAsAdmin() {
+    profileWorld();
+    const session = world({ permissions: ADMIN });
+    respondFolderDepartments();
+    lists();
+    const view = renderApp("/channel-folders");
+    await region(folderName(3));
+    expect(view.client.getQueryData(departmentsKey)).toBeDefined();
+    const refetchSession = () =>
+      act(() => view.client.refetchQueries({ queryKey: authKeys.session }));
+    return { ...view, session, refetchSession };
+  }
+
+  it("#506 AC-2: 資格を失ったら一覧を捨て、通常の一覧と今の部署は使える", async () => {
+    const { client, session, refetchSession } = await openAsAdmin();
+    session.permissions = [FOLDER_PERMISSION];
+    await refetchSession();
+    await region(folderName(1));
+    expect(client.getQueryData(departmentsKey)).toBeUndefined();
+    expect(normalQueries(client).length).toBeGreaterThan(0);
+  });
+
+  it("#506 AC-2: 別の画面へ移った後に資格を失っても、一覧を残さない", async () => {
+    const { user, client, session, refetchSession } = await openAsAdmin();
+    await user.click(screen.getAllByRole("link", { name: "ホーム" })[0]);
+    await findHome();
+    session.permissions = [FOLDER_PERMISSION];
+    await refetchSession();
+    await waitFor(() =>
+      expect(client.getQueryData(departmentsKey)).toBeUndefined(),
+    );
+  });
+
+  it("#506 AC-2: 取得中の一覧は中止し、遅れた応答を入れない", async () => {
+    const { client, session, refetchSession } = await openAsAdmin();
+    const held = deferredFolderResponse();
+    let requests = 0;
+    server.use(
+      http.get("/api/admin/departments", async () => {
+        requests += 1;
+        await held.promise;
+        return HttpResponse.json({
+          items: [FOLDER_DEPARTMENT],
+          nextCursor: null,
+        });
+      }),
+    );
+    act(() => {
+      void client.invalidateQueries({ queryKey: departmentsKey });
+    });
+    await waitFor(() => expect(requests).toBe(1));
+    session.permissions = [FOLDER_PERMISSION];
+    await refetchSession();
+    await act(async () => {
+      held.release();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(client.getQueryData(departmentsKey)).toBeUndefined();
+  });
+
+  it("#506 AC-3: 全体管理者のままのセッションの取り直しでは、一覧を捨てない", async () => {
+    const { client, refetchSession } = await openAsAdmin();
+    await refetchSession();
+    expect(client.getQueryData(departmentsKey)).toBeDefined();
+  });
+});
+
 describe("#506 AC-2 S-32 の通信の復帰を待つ書き込み", () => {
   afterEach(() => onlineManager.setOnline(true));
 
@@ -821,6 +893,10 @@ describe("#506 AC-2 S-32 の通信の復帰を待つ書き込み", () => {
           });
       });
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      // 復帰を待たずに、未発行の書き込みの変数（名前）を捨てる
+      await waitFor(() =>
+        expect(client.getMutationCache().getAll()).toHaveLength(0),
+      );
       await act(async () => {
         onlineManager.setOnline(true);
         await new Promise((resolve) => setTimeout(resolve, 50));

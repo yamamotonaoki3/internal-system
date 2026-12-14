@@ -83,6 +83,11 @@ export function useChannelManageTargets(
   function loseTarget(channelId: string) {
     // 画面の描画を待たずに、この対象の操作（再認証・通信の復帰を待つもの）を止める
     stops.current.get(channelId)?.abort();
+    // 待っている確かめは捨てる（喪失が確定したので、遅い応答は使わない）
+    void queryClient.cancelQueries({
+      queryKey: channelKeys.adminCheck(check.userId, channelId),
+      exact: true,
+    });
     // 喪失した対象への書き込みの変数（名前・説明・理由）も残さない
     const fromScreen = isChannelManageMutationOf(check.userId);
     discardMutations(queryClient, {

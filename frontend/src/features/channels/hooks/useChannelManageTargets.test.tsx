@@ -157,6 +157,43 @@ describe("#506 AC-2 useChannelManageTargets の対象の喪失", () => {
     expect(result.current.notice).toBeNull();
   });
 
+  it("#506 AC-2: 対象を失ったら、待っている確かめを捨てて詳細をキャッシュに入れず、別の対象の確かめは続ける", async () => {
+    const releases = new Map<string, () => void>();
+    const checks = respondAdminChannel(async (id) => {
+      // 対象ごとの最初の取得（確かめ）は応答を保留し、後の取得（最新の読み込み）は 404
+      if (releases.has(id))
+        return HttpResponse.json(
+          { code: "NOT_FOUND", message: "[UNIT_TEST_506]なし" },
+          { status: 404 },
+        );
+      await new Promise<void>((resolve) => releases.set(id, resolve));
+      return adminChannel(id === adminChannelId(1) ? 1 : 2);
+    });
+    const { client, result, lose } = setup();
+    const cachedChecks: [unknown, unknown][] = [];
+    client.getQueryCache().subscribe(({ query }) => {
+      const [, kind, , channelId] = query.queryKey;
+      if (kind === "admin-check" && query.state.data !== undefined)
+        cachedChecks.push([channelId, query.state.data]);
+    });
+    act(() => {
+      result.current.forbidden(adminChannelId(1));
+      result.current.forbidden(adminChannelId(2));
+    });
+    await waitFor(() => expect(checks).toHaveLength(2));
+    await lose(1);
+    act(() => {
+      for (const release of releases.values()) release();
+    });
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    await waitFor(() => expect(cachedChecks.length).toBeGreaterThan(0));
+    // 喪失した対象の分は一度も入らず、残る対象の分は資格の判定だけ
+    expect(new Set(cachedChecks.map(([id]) => id))).toEqual(
+      new Set([adminChannelId(2)]),
+    );
+    expect(cachedChecks.every(([, data]) => data === true)).toBe(true);
+  });
+
   it("#506 AC-3: 画面の資格を失った後の拒否では、確かめを始めない", () => {
     const { result } = setup();
     screenAccess.abort();

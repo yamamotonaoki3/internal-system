@@ -1,1 +1,4 @@
-export { useAllDepartments } from "./useAllDepartments";
+export {
+  useAllDepartments,
+  useForgetAllDepartmentsOnRoleLoss,
+} from "./useAllDepartments";

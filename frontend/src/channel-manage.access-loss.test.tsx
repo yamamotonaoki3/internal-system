@@ -839,6 +839,10 @@ describe("#506 AC-2 S-39 の通信の復帰を待つ保存", () => {
     await waitFor(() =>
       expect(screen.getByTestId("path").textContent).toBe("/"),
     );
+    // 復帰を待たずに、未発行の書き込みの変数（名前・説明）を捨てる
+    await waitFor(() =>
+      expect(client.getMutationCache().getAll()).toHaveLength(0),
+    );
     await act(async () => {
       onlineManager.setOnline(true);
       await sleep();
