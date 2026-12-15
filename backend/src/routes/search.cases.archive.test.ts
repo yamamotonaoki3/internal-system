@@ -14,6 +14,7 @@ import {
 } from "../../test/case-fixtures";
 import {
   BASE,
+  insertCaseRequest,
   setupCaseWorld,
   type CaseWorld,
 } from "../../test/case-request-fixtures";
@@ -82,6 +83,7 @@ describe("#151 AC-5 B-8 アーカイブ中の案件は検索に出ない", () =>
   it.each([
     ["件名の一致", () => ({ q: KEY })],
     ["案件番号の一致", () => ({ q: archived.caseNumber })],
+    ["取引先名の一致", () => ({ q: w.clientA.name })],
   ])(
     "#151 AC-5 B-8: %s でも、アーカイブした案件は出ない（全体管理者・一般・オーナー）",
     async (_n, query) => {
@@ -142,5 +144,53 @@ describe("#151 AC-5 B-10 アーカイブ中の案件は、類似件名に数え�
     expect(((await res2.json()) as { hasSimilar: boolean }).hasSimilar).toBe(
       true,
     );
+  });
+
+  it("#151 AC-5 B-10: 再編集（excludeCaseId つき）でも、アーカイブした案件は似た案件に数えない（進行中の同名は数える）", async () => {
+    const similar = (title: string) =>
+      apiRequest(
+        "GET",
+        `${BASE}/similar-title?${new URLSearchParams({ clientId: w.clientA.id, title, excludeCaseId: seeded[0]!.id }).toString()}`,
+        { token: w.memberS1.token },
+      );
+    const archivedTitle = await similar(`${KEY}の案件1`);
+    expect(archivedTitle.status).toBe(200);
+    expect(
+      ((await archivedTitle.json()) as { hasSimilar: boolean }).hasSimilar,
+    ).toBe(false);
+    const liveTitle = await similar(`${KEY}の案件2`);
+    expect(
+      ((await liveTitle.json()) as { hasSimilar: boolean }).hasSimilar,
+    ).toBe(true);
+  });
+});
+
+describe("#151 R1 審査の一覧の類似件名も、アーカイブした案件を数えない", () => {
+  it("#151 R1: 審査中の申請と同じ取引先・同じ件名の案件が、アーカイブしたものだけなら警告なし。使用中の案件があれば警告あり", async () => {
+    const onlyArchived = await insertCaseRequest({
+      clientId: w.clientA.id,
+      title: `${KEY}の案件1`,
+      requestedBy: w.memberS1.id,
+      departmentIds: [w.deptS.id],
+    });
+    const withLive = await insertCaseRequest({
+      clientId: w.clientA.id,
+      title: `${KEY}の案件2`,
+      requestedBy: w.memberS1.id,
+      departmentIds: [w.deptS.id],
+    });
+    const res = await apiRequest("GET", `${BASE}?limit=50`, {
+      token: w.admin.token,
+    });
+    expect(res.status).toBe(200);
+    const items = (
+      (await res.json()) as {
+        items: { id: string; hasSimilarTitle: boolean }[];
+      }
+    ).items;
+    const flag = (id: string) =>
+      items.find((i) => i.id === id)?.hasSimilarTitle;
+    expect(flag(onlyArchived)).toBe(false);
+    expect(flag(withLive)).toBe(true);
   });
 });

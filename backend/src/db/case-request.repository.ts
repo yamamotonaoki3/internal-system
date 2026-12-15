@@ -279,13 +279,14 @@ function reviewScopeSql(scope: ReviewScope): SQL {
       AND d.department_id IN (SELECT value FROM json_each(${jsonIds(scope.ownedDepartmentIds)})))`;
 }
 
-/** 審査一覧の類似件名：自分自身を除き、同じ取引先の審査中の申請か案件（進行中・終了）に同じ件名があるか */
+/** 審査一覧の類似件名：自分自身を除き、同じ取引先の審査中の申請か案件（進行中・終了。アーカイブ中は数えない。#151）に同じ件名があるか */
 const similarToOthersSql = sql<number>`(EXISTS (SELECT 1 FROM case_creation_requests o
     WHERE o.client_id = ${caseCreationRequests.clientId} AND o.title = ${caseCreationRequests.title}
       AND o.status = 'pending' AND o.id <> ${caseCreationRequests.id})
   OR EXISTS (SELECT 1 FROM cases k
     WHERE k.client_id = ${caseCreationRequests.clientId} AND k.title = ${caseCreationRequests.title}
-      AND k.request_id <> ${caseCreationRequests.id}))`;
+      AND k.request_id <> ${caseCreationRequests.id}
+      AND ${caseRoomNotArchived(sql`k.channel_id`)}))`;
 
 /**
  * 決裁者の資格を、いまの割り当てから確かめる文（突き合わせの表 146-B）。決裁者が有効で、全体管理者か、

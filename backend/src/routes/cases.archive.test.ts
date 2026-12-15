@@ -8,6 +8,7 @@
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { apiRequest } from "../../test/api-request";
+import { insertAttachmentRow } from "../../test/attachment-fixtures";
 import {
   archivePath,
   archiveEventsOf,
@@ -19,9 +20,12 @@ import {
 import { CASES_BASE, MISSING_CASE_ID } from "../../test/case-fixtures";
 import {
   cleanupCaseRoomWorld,
+  seedRoomMessage,
+  seedRoomReply,
   setupCaseRoomWorld,
   type CaseRoomWorld,
 } from "../../test/case-room-fixtures";
+import { insertTodo, todoIdAt } from "../../test/case-todo-fixtures";
 import { BAD_ORIGIN, caseRequestIdAt } from "../../test/case-request-fixtures";
 import { newSessionFor } from "../../test/message-modify-fixtures";
 
@@ -297,25 +301,54 @@ describe("#151 AC-3 B-3 アーカイブした案件は、全体管理者を含�
     }
   });
 
-  it("#151 AC-3 B-3: メッセージ・TODO・添付・参加者・監査ログの行は DB に残り、案件番号は再利用されない", async () => {
+  it("#151 AC-3 B-3: メッセージ・返信・TODO・添付・リアクション・既読・参加者・担当部署・案件の行は DB に残り、案件番号は再利用されない", async () => {
     const roomId = cw.open.roomId;
-    const before = await env.DB.prepare(
-      "SELECT (SELECT COUNT(*) FROM channel_members WHERE channel_id = ?1) AS members, (SELECT COUNT(*) FROM case_departments WHERE case_id = ?2) AS departments",
-    )
-      .bind(roomId, cw.open.id)
-      .first<{ members: number; departments: number }>();
-    expect((await archive(cw.open.id, ownerS)).status).toBe(200);
-    const after = await env.DB.prepare(
-      "SELECT (SELECT COUNT(*) FROM channel_members WHERE channel_id = ?1) AS members, (SELECT COUNT(*) FROM case_departments WHERE case_id = ?2) AS departments, (SELECT COUNT(*) FROM cases WHERE id = ?2) AS cases, (SELECT COUNT(*) FROM audit_logs WHERE action = 'case.archive') AS audits",
-    )
-      .bind(roomId, cw.open.id)
-      .first<Record<string, number>>();
-    expect(after).toMatchObject({
-      members: before?.members,
-      departments: before?.departments,
-      cases: 1,
-      audits: 1,
+    const parent = await seedRoomMessage(roomId, cw.w.memberD1.id, 1);
+    await seedRoomReply(roomId, parent, cw.w.memberS1.id, 2);
+    await insertTodo({
+      id: todoIdAt(1),
+      caseId: cw.open.id,
+      title: "[UNIT_TEST]151TODO",
+      createdBy: cw.w.memberS1.id,
     });
+    await insertAttachmentRow({
+      roomId,
+      uploaderId: cw.w.memberS1.id,
+      messageId: parent,
+    });
+    const before = await archiveSnapshot();
+    expect(before.messages).toHaveLength(2);
+    expect(before.todos).toHaveLength(1);
+    expect(before.attachments).toHaveLength(1);
+    expect((await archive(cw.open.id, ownerS)).status).toBe(200);
+    const after = await archiveSnapshot();
+    // アーカイブが変えるのは、部屋の状態・記録・監査・通知だけ。中身の行は 1 行も消えず、変わらない
+    expect({
+      cases: after.cases,
+      members: after.members,
+      departments: after.departments,
+      todos: after.todos,
+      todoEvents: after.todoEvents,
+      messages: after.messages,
+      attachments: after.attachments,
+      reactions: after.reactions,
+      readPositions: after.readPositions,
+      threadReadPositions: after.threadReadPositions,
+    }).toEqual({
+      cases: before.cases,
+      members: before.members,
+      departments: before.departments,
+      todos: before.todos,
+      todoEvents: before.todoEvents,
+      messages: before.messages,
+      attachments: before.attachments,
+      reactions: before.reactions,
+      readPositions: before.readPositions,
+      threadReadPositions: before.threadReadPositions,
+    });
+    expect(
+      after.audits.filter((a) => a.action === "case.archive"),
+    ).toHaveLength(1);
   });
 });
 
@@ -388,4 +421,32 @@ describe("#151 AC-8 B-18 通知（アーカイブ）", () => {
     expect(closedOpen?.roomArchived).toBe(true);
     expect(closedOther?.roomArchived).toBe(false);
   });
+});
+
+describe("#151 R6 本文の外形の検証は、資格と再認証の判定の後（EP-5-21 の表 A の順）", () => {
+  // 本文の外形が不正（オブジェクトでない）。どの状態でも同じ本文を送り、状態ごとの拒否の順を確かめる
+  const BAD_BODY: unknown[] = [[1], "text", 5];
+
+  it.each(BAD_BODY)(
+    "#151 R6: 不正な本文（%j）：見えない人は 404、権限のない参加者は 403、再認証なしは 403 REAUTH_REQUIRED、認可済みは 422。どれも書き込まない",
+    async (badBody) => {
+      const before = await archiveSnapshot();
+      const outsider = await newSessionFor(cw.w.memberS2.id, 60_000);
+      const noReauth = await newSessionFor(cw.w.ownerS.id, null);
+      await expectError(await archive(cw.open.id, outsider, badBody), 404, {
+        code: "NOT_FOUND",
+      });
+      await expectError(await archive(cw.open.id, memberS1, badBody), 403, {
+        code: "FORBIDDEN",
+      });
+      await expectError(await archive(cw.open.id, noReauth, badBody), 403, {
+        code: "REAUTH_REQUIRED",
+      });
+      await expectError(await archive(cw.open.id, ownerS, badBody), 422, {
+        code: "VALIDATION_ERROR",
+        fields: ["reason"],
+      });
+      expect(await archiveSnapshot()).toEqual(before);
+    },
+  );
 });

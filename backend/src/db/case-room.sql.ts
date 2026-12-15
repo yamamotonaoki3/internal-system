@@ -20,6 +20,15 @@ export function caseRoomNotArchived(roomId: SQLWrapper): SQL {
 }
 
 /**
+ * 案件の中身（概要・一覧・検索・詳細・TODO・添付の一覧など、読み取り）を、この閲覧者に見せてよい部屋か（#151。C-245）。
+ * いまは「アーカイブ中・物理削除の最中でないこと」だけ。アーカイブ中の閲覧の許可（151-d）を持つ人を足すのは、ここだけにする（そのとき、閲覧者の ID を引数に足す）
+ * （書き込みは許可があっても閉じたままなので、書き込みの条件は caseRoomNotArchived をそのまま使う）。
+ */
+export function caseContentReadableBy(roomId: SQLWrapper): SQL {
+  return caseRoomNotArchived(roomId);
+}
+
+/**
  * 一覧（スレッドの一覧・未読の対象）に案件専用チャンネルを含めてよいか。includeCase が偽（perm.case.view がない）なら、案件でない部屋だけが真。
  * 取得の後に除くとページの件数とカーソルがずれるため、SQL の条件で除く（DM の includeDirect と同じ作り）。
  */

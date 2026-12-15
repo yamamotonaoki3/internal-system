@@ -180,23 +180,21 @@ export function caseRoutes() {
           return c.json(closed);
         },
       )
-      // アーカイブ（#151。EP-5-21）。管理の資格を持つ人だけ・再認証が要る。本文の形は Service が 403 までの判定の後に確かめる
+      // アーカイブ（#151。EP-5-21）。管理の資格を持つ人だけ・再認証が要る。本文の外形（JSON のオブジェクトか）も含め、
+      // 本文の検証は Service が 404・403（権限・再認証）の判定の後に行う（表 A の順。外形で先に 422 にしない）
       .post(
         "/:caseId/delete",
         noStore,
         validate("param", caseParamSchema),
-        validate("json", bodyEnvelopeSchema),
         async (c) => {
           const actor = {
             ...actorOf(c),
             reauthenticatedAt: c.get("principal")?.reauthenticatedAt ?? null,
           };
+          // 読めない本文は null にして渡す（Service が本文の形の 422 として扱う）
+          const body: unknown = await c.req.json().catch(() => null);
           const archived = await withCaseArchiveService(c.env, (service) =>
-            service.archive(
-              actor,
-              c.req.valid("param").caseId,
-              c.req.valid("json"),
-            ),
+            service.archive(actor, c.req.valid("param").caseId, body),
           );
           return c.json(archived);
         },

@@ -30,7 +30,7 @@ import {
   runWriteBatch,
   type CaseStatus,
 } from "./case.repository";
-import { caseRoomNotArchived } from "./case-room.sql";
+import { caseContentReadableBy, caseRoomNotArchived } from "./case-room.sql";
 import { eventIdsFreshSql } from "./case-todo-unassign.sql";
 import { activeChannelMember } from "./channel-member.sql";
 import { withDatabase, type Database } from "./database";
@@ -165,7 +165,7 @@ const liveRoomOfCases = () => caseRoomNotArchived(sql`${cases.channelId}`);
 function visibleTo(caseId: string, viewerId: string): SQL {
   return sql`EXISTS (SELECT 1 FROM cases vc WHERE vc.id = ${caseId}
     AND ${activeChannelMember(sql`vc.channel_id`, viewerId)}
-    AND ${caseRoomNotArchived(sql`vc.channel_id`)})`;
+    AND ${caseContentReadableBy(sql`vc.channel_id`)})`;
 }
 
 /** 案件（別名 k）の TODO（別名 t）で、extra を満たすものがあること */
@@ -366,7 +366,12 @@ export function createCaseTodoRepository(db: Database) {
         visible: sql<number>`CASE WHEN ${visible} THEN 1 ELSE 0 END`,
       })
       .from(cases)
-      .where(and(eq(cases.id, caseId), liveRoomOfCases()))
+      .where(
+        and(
+          eq(cases.id, caseId),
+          caseContentReadableBy(sql`${cases.channelId}`),
+        ),
+      )
       .limit(1);
 
   const deleter = alias(users, "du");

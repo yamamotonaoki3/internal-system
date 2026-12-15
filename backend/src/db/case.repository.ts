@@ -9,6 +9,7 @@
 // 崩れていれば NOT NULL 違反で batch 全体を取り消し、CaseStateChangedError にする。監査・業務の文にも同じ条件を付ける
 // （案件の行がなければ先頭の UPDATE は0行で失敗しないため、業務の文の結果が0行なら CaseStateChangedError にする）。
 import { and, asc, desc, eq, sql, type SQL } from "drizzle-orm";
+import { z } from "zod";
 import {
   caseDepartments,
   cases,
@@ -35,7 +36,7 @@ import {
   type AuditDetail,
 } from "./audit-log.repository";
 import { canManageSql } from "./case-access.sql";
-import { caseRoomNotArchived } from "./case-room.sql";
+import { caseContentReadableBy, caseRoomNotArchived } from "./case-room.sql";
 import {
   caseAssigneeScope,
   caseAssigneesScope,
@@ -63,6 +64,17 @@ export const CASE_LIST_SCOPES = ["joined", "all"] as const;
 export const CASE_STATUSES = ["active", "closed"] as const;
 export type CaseListScope = (typeof CASE_LIST_SCOPES)[number];
 export type CaseStatus = (typeof CASE_STATUSES)[number];
+
+const departmentsJsonSchema = z.array(
+  z.object({ id: z.string(), name: z.string(), isActive: z.number() }),
+);
+
+/** 行と同じ文で読んだ担当部署（JSON）を取り出す */
+function departmentsOf(json: string): CaseSummary["departments"] {
+  return departmentsJsonSchema
+    .parse(JSON.parse(json))
+    .map(({ id, name, isActive }) => ({ id, name, isActive: isActive === 1 }));
+}
 
 /** 一覧・概要の項目。説明・参加者は持たない。チャンネル ID・最終更新は有効な参加者にだけ返す */
 export type CaseSummary = {
@@ -184,7 +196,7 @@ function roleRowsQuery(db: Database, where: SQL) {
 function visibleTo(caseId: string, actorId: string): SQL {
   return sql`EXISTS (SELECT 1 FROM cases vc WHERE vc.id = ${caseId}
     AND ${activeChannelMember(sql`vc.channel_id`, actorId)}
-    AND ${caseRoomNotArchived(sql`vc.channel_id`)})`;
+    AND ${caseContentReadableBy(sql`vc.channel_id`)})`;
 }
 
 /** 案件の参加者の割り当て（操作者が有効な参加者のときだけ） */
@@ -230,8 +242,11 @@ export function activeCaseWith(caseId: string, extra: SQL): SQL {
     AND ${caseRoomNotArchived(K_ROOM)} AND ${extra})`;
 }
 
-/** 外側の案件（cases）の部屋が、アーカイブ・物理削除の最中でないこと（#151。読み取りの文の WHERE に加える） */
+/** 外側の案件（cases）の部屋が、アーカイブ・物理削除の最中でないこと（#151。書き込みの判定の材料を読む文の WHERE に加える） */
 const liveRoomOfCases = () => caseRoomNotArchived(sql`${cases.channelId}`);
+
+/** 外側の案件（cases）の中身を、この閲覧者に見せてよいこと（#151。読み取りの文の WHERE に加える。許可の判定は caseContentReadableBy 1 か所） */
+const readableCase = caseContentReadableBy(sql`${cases.channelId}`);
 
 /** 参加の行があること（有効性は問わない。退職者の行も含む） */
 function hasMembershipRow(userId: string | SQL): SQL {
@@ -914,6 +929,11 @@ export function createCaseRepository(db: Database) {
       >`CASE WHEN ${isParticipant} THEN ${cases.channelId} ELSE NULL END`,
       todoTotal: sql<number>`(SELECT COUNT(*) ${todosOfCase})`,
       todoDone: sql<number>`(SELECT COALESCE(SUM(pt.is_done), 0) ${todosOfCase})`,
+      // 担当部署も同じ文で読む（別の文だと、間にアーカイブ・付け替えが確定したとき、古い行と新しい部署が混ざる。#151 R2）。部署名・ID の順
+      departmentsJson: sql<string>`(SELECT COALESCE(json_group_array(json_object('id', x.id, 'name', x.name, 'isActive', x.is_active)), '[]')
+        FROM (SELECT d.id AS id, d.name AS name, d.is_active AS is_active FROM case_departments cd
+          JOIN departments d ON d.id = cd.department_id WHERE cd.case_id = ${sql`${cases.id}`}
+          ORDER BY d.name ASC, d.id ASC) x)`,
     };
   };
   const selectRows = (actorId: string) =>
@@ -926,35 +946,7 @@ export function createCaseRepository(db: Database) {
     ReturnType<ReturnType<typeof selectRows>["where"]>
   >[number];
 
-  /** 案件の担当部署（案件 ID は JSON の値1つで渡す） */
-  const departmentsOfQuery = (caseIds: readonly string[]) =>
-    db
-      .select({
-        caseId: caseDepartments.caseId,
-        id: departments.id,
-        name: departments.name,
-        isActive: departments.isActive,
-      })
-      .from(caseDepartments)
-      .innerJoin(departments, eq(departments.id, caseDepartments.departmentId))
-      .where(
-        sql`${caseDepartments.caseId} IN (SELECT value FROM json_each(${jsonIds(caseIds)}))`,
-      )
-      .orderBy(asc(departments.name), asc(departments.id));
-
-  type DepartmentRow = Awaited<ReturnType<typeof departmentsOfQuery>>[number];
-
-  /** 行に担当部署を付ける（ページ全体で1回の読み込み） */
-  async function toSummaries(rows: Row[]): Promise<CaseSummary[]> {
-    if (rows.length === 0) return [];
-    const departmentRows = await departmentsOfQuery(rows.map((row) => row.id));
-    return summariesOf(rows, departmentRows);
-  }
-
-  function summariesOf(
-    rows: Row[],
-    departmentRows: DepartmentRow[],
-  ): CaseSummary[] {
+  function summariesOf(rows: Row[]): CaseSummary[] {
     return rows.map((row) => ({
       id: row.id,
       caseNumber: row.caseNumber,
@@ -965,9 +957,7 @@ export function createCaseRepository(db: Database) {
         name: row.clientName,
         isActive: row.clientIsActive,
       },
-      departments: departmentRows
-        .filter((d) => d.caseId === row.id)
-        .map(({ id, name, isActive }) => ({ id, name, isActive })),
+      departments: departmentsOf(row.departmentsJson),
       dueDate: row.dueDate,
       isParticipant: row.isParticipant === 1,
       canManage: row.canManage === 1,
@@ -1126,10 +1116,7 @@ export function createCaseRepository(db: Database) {
       limit: number;
       cursor?: CursorPayload;
     }): Promise<{ items: CaseSummary[]; nextCursor: string | null }> {
-      const conditions: SQL[] = [
-        eq(cases.status, input.status),
-        liveRoomOfCases(),
-      ];
+      const conditions: SQL[] = [eq(cases.status, input.status), readableCase];
       if (input.scope === "joined")
         conditions.push(
           activeChannelMember(sql`${cases.channelId}`, input.actorId),
@@ -1144,7 +1131,7 @@ export function createCaseRepository(db: Database) {
         .limit(input.limit + 1);
       const page = toPage(rows, input.limit, cursorFor);
       return {
-        items: await toSummaries(page.items),
+        items: summariesOf(page.items),
         nextCursor: page.nextCursor,
       };
     },
@@ -1172,7 +1159,7 @@ export function createCaseRepository(db: Database) {
       const titleMatched = sql`${titleHits.caseId} IS NOT NULL`;
       const conditions: SQL[] = [
         sql`(${titleMatched} OR ${numberMatched} OR ${clientMatched})`,
-        liveRoomOfCases(),
+        readableCase,
       ];
       if (input.cursor !== undefined)
         conditions.push(
@@ -1193,7 +1180,7 @@ export function createCaseRepository(db: Database) {
         .orderBy(desc(cases.id))
         .limit(input.limit + 1);
       const page = toPage(rows, input.limit, cursorFor);
-      const summaries = await toSummaries(page.items);
+      const summaries = summariesOf(page.items);
       return {
         items: page.items.map((row, index) => {
           const summary = summaries[index];
@@ -1229,9 +1216,9 @@ export function createCaseRepository(db: Database) {
       caseId: string;
     }): Promise<CaseSummary | null> {
       const rows = await selectRows(input.actorId)
-        .where(and(eq(cases.id, input.caseId), liveRoomOfCases()))
+        .where(and(eq(cases.id, input.caseId), readableCase))
         .limit(1);
-      const [item] = await toSummaries(rows);
+      const [item] = summariesOf(rows);
       return item ?? null;
     },
 
@@ -1247,50 +1234,43 @@ export function createCaseRepository(db: Database) {
       const visible = sql`${activeChannelMember(
         sql`${cases.channelId}`,
         input.actorId,
-      )} AND ${liveRoomOfCases()}`;
+      )} AND ${readableCase}`;
       // 概要の項目・担当部署も同じ batch で読む（先に読んだ概要と混ぜると、間の更新で古い件名と新しい版が1つの応答に入るため）
-      const [
-        caseRows,
-        participantRows,
-        roleRows,
-        departmentRows,
-        summaryRows,
-        summaryDepartmentRows,
-      ] = await db.batch([
-        db
-          .select({
-            description: cases.description,
-            channelId: cases.channelId,
-            createdBy: cases.createdBy,
-            version: cases.version,
-            visible: sql<number>`CASE WHEN ${visible} THEN 1 ELSE 0 END`,
-          })
-          .from(cases)
-          .where(and(eq(cases.id, input.caseId), liveRoomOfCases()))
-          .limit(1),
-        db
-          .select({
-            userId: users.id,
-            displayName: users.displayName,
-            departmentName: departments.name,
-            isActive: users.isActive,
-          })
-          .from(channelMembers)
-          .innerJoin(cases, eq(cases.channelId, channelMembers.channelId))
-          .innerJoin(users, eq(users.id, channelMembers.userId))
-          .leftJoin(departments, eq(departments.id, users.departmentId))
-          .where(and(eq(cases.id, input.caseId), visible))
-          .orderBy(asc(channelMembers.joinedAt), asc(channelMembers.userId)),
-        participantRolesQuery(db, input.caseId, input.actorId),
-        caseDepartmentIdsQuery(db, input.caseId, input.actorId),
-        selectRows(input.actorId)
-          .where(and(eq(cases.id, input.caseId), visible))
-          .limit(1),
-        departmentsOfQuery([input.caseId]),
-      ]);
+      const [caseRows, participantRows, roleRows, departmentRows, summaryRows] =
+        await db.batch([
+          db
+            .select({
+              description: cases.description,
+              channelId: cases.channelId,
+              createdBy: cases.createdBy,
+              version: cases.version,
+              visible: sql<number>`CASE WHEN ${visible} THEN 1 ELSE 0 END`,
+            })
+            .from(cases)
+            .where(and(eq(cases.id, input.caseId), readableCase))
+            .limit(1),
+          db
+            .select({
+              userId: users.id,
+              displayName: users.displayName,
+              departmentName: departments.name,
+              isActive: users.isActive,
+            })
+            .from(channelMembers)
+            .innerJoin(cases, eq(cases.channelId, channelMembers.channelId))
+            .innerJoin(users, eq(users.id, channelMembers.userId))
+            .leftJoin(departments, eq(departments.id, users.departmentId))
+            .where(and(eq(cases.id, input.caseId), visible))
+            .orderBy(asc(channelMembers.joinedAt), asc(channelMembers.userId)),
+          participantRolesQuery(db, input.caseId, input.actorId),
+          caseDepartmentIdsQuery(db, input.caseId, input.actorId),
+          selectRows(input.actorId)
+            .where(and(eq(cases.id, input.caseId), visible))
+            .limit(1),
+        ]);
       const [found] = caseRows;
       if (found === undefined) return "not_found";
-      const [summary] = summariesOf(summaryRows, summaryDepartmentRows);
+      const [summary] = summariesOf(summaryRows);
       if (found.visible !== 1 || summary === undefined) return "not_visible";
       const caseDepartmentIds = departmentRows.map((d) => d.departmentId);
       const activeCount = participantRows.filter((p) => p.isActive).length;

@@ -3,7 +3,6 @@
 //   → 再認証（403 REAUTH_REQUIRED）→ 本文の形（422 fields ["reason"]）→ すでにアーカイブ済み（409 reason "archived"）→ 書き込み。
 // 見える人：進行中のあいだは参加者と管理の資格を持つ人。アーカイブ中は管理の資格を持つ人だけ（それ以外には 404）。
 // 書き込みは、宛先を読んでから1つの batch で行う。前提が崩れたら読み直して理由を決め、宛先だけが変わったときは1回だけやり直す。
-import { z } from "zod";
 import {
   withCaseArchives,
   type CaseArchiveFacts,
@@ -14,7 +13,7 @@ import {
   withRoleAssignments,
   type RoleAssignmentRepository,
 } from "../db/role-assignment.repository";
-import { ARCHIVE_REASON_MAX_LENGTH } from "../../../shared/channel-name-rules";
+import { caseArchiveBodySchema } from "../../../shared/case-rules";
 import { AppError } from "../lib/app-error";
 import { createLogger } from "../lib/logger/logger";
 import { newUlid } from "../lib/ulid";
@@ -33,19 +32,6 @@ const MANAGERS_ONLY_MESSAGE =
   "案件をアーカイブできるのは、担当部署のオーナーと全体管理者だけです";
 const ALREADY_ARCHIVED_MESSAGE = "この案件はすでにアーカイブされています";
 const VALIDATION_MESSAGE = "入力内容を確認してください";
-
-/** 理由は任意。あれば前後の空白を除いた 1〜500 文字（空の文字列・空白だけは受け付けない） */
-const bodySchema = z
-  .object({
-    reason: z
-      .string()
-      .trim()
-      .min(1)
-      .max(ARCHIVE_REASON_MAX_LENGTH)
-      .nullable()
-      .optional(),
-  })
-  .strict();
 
 export function withCaseArchiveService<T>(
   env: Env,
@@ -140,7 +126,7 @@ export function createCaseArchiveService(
         );
       assertCanManage(actor, caseId, first);
       assertRecentReauth(actor.reauthenticatedAt);
-      const parsed = bodySchema.safeParse(body);
+      const parsed = caseArchiveBodySchema.safeParse(body);
       if (!parsed.success)
         throw new AppError("VALIDATION_ERROR", VALIDATION_MESSAGE, {
           fields: ["reason"],

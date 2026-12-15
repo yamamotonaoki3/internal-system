@@ -12,7 +12,7 @@ import { decodeCursor, toPage } from "../lib/cursor";
 import { attachmentVisible } from "./attachment-visibility.sql";
 import { auditLogInsert } from "./audit-log.repository";
 import { canManageSql } from "./case-access.sql";
-import { caseRoomNotArchived } from "./case-room.sql";
+import { caseContentReadableBy, caseRoomNotArchived } from "./case-room.sql";
 import { activeChannelMember } from "./channel-member.sql";
 import { withDatabase, type Database } from "./database";
 import {
@@ -101,7 +101,7 @@ function visibleTo(caseId: string, viewerId: string): SQL {
   return sql`EXISTS (SELECT 1 FROM cases vc WHERE vc.id = ${caseId}
     AND ${activeChannelMember(sql`vc.channel_id`, viewerId)}
     AND ${roomViewableBy(sql`vc.channel_id`, viewerId)}
-    AND ${caseRoomNotArchived(sql`vc.channel_id`)})`;
+    AND ${caseContentReadableBy(sql`vc.channel_id`)})`;
 }
 
 export function createCaseAttachmentRepository(db: Database) {
@@ -122,7 +122,7 @@ export function createCaseAttachmentRepository(db: Database) {
         .where(
           and(
             eq(cases.id, input.caseId),
-            caseRoomNotArchived(sql`${cases.channelId}`),
+            caseContentReadableBy(sql`${cases.channelId}`),
           ),
         )
         .limit(1);
@@ -151,7 +151,7 @@ export function createCaseAttachmentRepository(db: Database) {
           .where(
             and(
               eq(cases.id, input.caseId),
-              caseRoomNotArchived(sql`${cases.channelId}`),
+              caseContentReadableBy(sql`${cases.channelId}`),
             ),
           )
           .limit(1),

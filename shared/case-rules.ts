@@ -1,11 +1,29 @@
 // 案件（#146）の件名・説明・納期の規則の定義元。バックエンドの検証と画面の入力チェックが、ここを参照する。
 // サーバー側の検証は省略しない。「納期が今日以降」の判定は、サーバーが jstDateOf で行う（画面も同じ関数で事前に確かめる）。
 import { z } from "zod";
+import { ARCHIVE_REASON_MAX_LENGTH } from "./channel-name-rules";
 
 /** 件名の最大文字数（UTF-16 の単位。C-90） */
 export const CASE_TITLE_MAX_LENGTH = 100;
 /** 説明の最大文字数（C-90） */
 export const CASE_DESCRIPTION_MAX_LENGTH = 2000;
+
+/**
+ * 案件のアーカイブの本文（EP-5-21）。理由は任意：省略・null は理由なし、文字列は前後の空白を除いた 1〜500 文字。
+ * 空・空白だけの文字列、ほかの型、範囲外は受け付けない（画面は、空・空白だけのときは理由を送らない）。
+ * 部屋（チャンネル）のアーカイブの理由（archiveReasonSchema。空は null に直す）とは意味が違うので、統合しない
+ */
+export const caseArchiveBodySchema = z
+  .object({
+    reason: z
+      .string()
+      .trim()
+      .min(1)
+      .max(ARCHIVE_REASON_MAX_LENGTH)
+      .nullable()
+      .optional(),
+  })
+  .strict();
 
 const FULL_WIDTH_OFFSET = 0xfee0;
 // ハイフン類（U+2010〜2015・マイナス記号・全角ハイフン・小さいハイフン）。長音符「ー」と波ダッシュは含めない

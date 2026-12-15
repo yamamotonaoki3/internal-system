@@ -561,6 +561,15 @@ export function createAttachmentService(
       // 行はあるが実体がない（後始末の途中など）。存在しない添付と同じ扱いにする
       if (object === null)
         throw new AppError("NOT_FOUND", "添付が見つかりません");
+      // 最初の確認の後に、案件のアーカイブなどで閲覧の資格が変わっていないかを、本文を返す直前に確かめ直す。
+      // 失ったら、ファイル名も本文も返さない（取得した本文の流れは使わずに閉じる。#151 R3）
+      const current = await withAttachments(env, (repository) =>
+        repository.findVisible(attachmentId, actor.userId),
+      );
+      if (current === null || current.storageKey !== attachment.storageKey) {
+        await object.body.cancel();
+        throw new AppError("NOT_FOUND", "添付が見つかりません");
+      }
       return {
         name: attachment.originalName,
         kind: attachment.kind,
