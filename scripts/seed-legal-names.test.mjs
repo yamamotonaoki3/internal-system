@@ -9,6 +9,10 @@
 // 実行：node --test scripts/seed-legal-names.test.mjs
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
+import * as fs from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import {
@@ -18,6 +22,7 @@ import {
 import { LocalEnvironmentError } from "./local-env.ts";
 import {
   assertLocalSeedEnvironment,
+  openBoundD1,
   runSeedFile,
   splitSqlStatements,
 } from "./seed-legal-names.ts";
@@ -384,4 +389,389 @@ test("#524 退行: 文の分割は、引用符・コメントの中の ; を無�
     // 文の前のコメントは、その文に付いたまま（実行には影響しない）
     ["SELECT 'a;b'", '-- c;d\nSELECT "x;y" /* e;f */', "SELECT 'it''s;ok'"],
   );
+});
+
+// ---- レビュー 2 回目（#549） ----
+
+const seedOptions = {
+  environment: "development",
+  options: [SEED],
+  values: validValues,
+};
+
+function newFkDatabase() {
+  const db = newDatabase();
+  db.exec(
+    "CREATE TABLE parents (id TEXT PRIMARY KEY); CREATE TABLE children (id TEXT PRIMARY KEY, parent_id TEXT NOT NULL REFERENCES parents(id));",
+  );
+  return db;
+}
+const ids = (db, table) =>
+  db
+    .prepare(`SELECT id FROM ${table} ORDER BY id`)
+    .all()
+    .map((row) => row.id);
+
+test("#524 重大2: 途中で参照が解決する取り込み（子→親の順）は成功する", async () => {
+  const db = newFkDatabase();
+  const { deps } = setup(
+    db,
+    "INSERT INTO children (id, parent_id) VALUES ('c1', 'p1');\nINSERT INTO parents (id) VALUES ('p1');",
+  );
+  await runSeedFile(seedOptions, deps);
+  assert.deepEqual(ids(db, "children"), ["c1"]);
+});
+
+test("#524 重大2: 未解決の参照が残る取り込みは、全体を取り消す（遅延の設定を入力が切り替えても）", async () => {
+  for (const sql of [
+    "INSERT INTO children (id, parent_id) VALUES ('c1', 'missing');",
+    // 後始末の SQL と同じ、遅延の設定の切り替えを含む形
+    "PRAGMA defer_foreign_keys = on;\nINSERT INTO children (id, parent_id) VALUES ('c1', 'missing');\nPRAGMA defer_foreign_keys = off;",
+    "PRAGMA defer_foreign_keys = off;\nINSERT INTO children (id, parent_id) VALUES ('c1', 'missing');\nPRAGMA defer_foreign_keys = on;",
+  ]) {
+    const db = newFkDatabase();
+    const { deps } = setup(
+      db,
+      `${insert("u1", "e2euser_a", "テスト太郎")}\n${sql}`,
+    );
+    await assert.rejects(() => runSeedFile(seedOptions, deps));
+    assert.deepEqual(ids(db, "children"), []);
+    assert.deepEqual(rowsOf(db), []);
+  }
+});
+
+test("#524 重大2: 取り込みの前からある不整合は、無関係な取り込みを止めない（取り込みで増えた分だけを見る）", async () => {
+  const db = newFkDatabase();
+  db.exec(
+    "PRAGMA foreign_keys = OFF; INSERT INTO children (id, parent_id) VALUES ('old', 'gone'); PRAGMA foreign_keys = ON;",
+  );
+  const { deps } = setup(db, insert("u1", "e2euser_a", "テスト太郎"));
+  await runSeedFile(seedOptions, deps);
+  assert.equal(rowsOf(db).length, 1);
+});
+
+test("#524 重大2・軽微1: 取り込みの SQL にトランザクションの制御・トリガー・ほかの PRAGMA があれば、DB を開く前に理由を示して断る", async () => {
+  for (const sql of [
+    "BEGIN;",
+    "COMMIT;",
+    "ROLLBACK;",
+    "SAVEPOINT a;",
+    "ATTACH DATABASE 'x.db' AS x;",
+    "PRAGMA foreign_keys = OFF;",
+    "CREATE TRIGGER t AFTER INSERT ON notes BEGIN INSERT INTO notes (id) VALUES ('x'); END;",
+  ]) {
+    const db = newDatabase();
+    const { calls, deps } = setup(
+      db,
+      `${insert("u1", "e2euser_a", "テスト太郎")}\n${sql}`,
+    );
+    await assert.rejects(
+      () => runSeedFile(seedOptions, deps),
+      (error) =>
+        error instanceof LocalEnvironmentError && error.message.length > 0,
+    );
+    assert.equal(calls.open, 0);
+    assert.deepEqual(rowsOf(db), []);
+  }
+});
+
+test("#524 軽微1: 引用した識別子（二重引用符・バッククォート・角括弧）の中の ; では文を分けない", async () => {
+  assert.deepEqual(
+    splitSqlStatements(
+      "INSERT INTO \"a;b\" (id) VALUES ('1'); INSERT INTO `c;d` (id) VALUES ('2'); INSERT INTO [e;f] (id) VALUES ('3')",
+    ),
+    [
+      "INSERT INTO \"a;b\" (id) VALUES ('1')",
+      "INSERT INTO `c;d` (id) VALUES ('2')",
+      "INSERT INTO [e;f] (id) VALUES ('3')",
+    ],
+  );
+  const db = newDatabase();
+  db.exec(
+    'CREATE TABLE "a;b" (id TEXT); CREATE TABLE `c;d` (id TEXT); CREATE TABLE [e;f] (id TEXT);',
+  );
+  const { deps } = setup(
+    db,
+    "INSERT INTO \"a;b\" (id) VALUES ('1');\nINSERT INTO `c;d` (id) VALUES ('2');\nINSERT INTO [e;f] (id) VALUES ('3');",
+  );
+  await runSeedFile(seedOptions, deps);
+  assert.deepEqual(ids(db, '"a;b"'), ["1"]);
+  assert.deepEqual(ids(db, "`c;d`"), ["2"]);
+  assert.deepEqual(ids(db, "[e;f]"), ["3"]);
+});
+
+test("#524 軽微3: 暗号化の途中に、同じ行が別の平文へ変わったときも、書き戻しを断って全体を取り消す", async () => {
+  const db = newDatabase();
+  const { deps } = setup(
+    db,
+    [
+      insert("u1", "e2euser_a", "テスト太郎"),
+      insert("u2", "e2euser_b", "テスト花子"),
+    ].join("\n"),
+    {
+      encrypt: async (plain, k, aad) => {
+        // v1: で始まらない別の平文に変わる（接頭辞の条件ではなく、読んだ時点の値の条件だけが止められる）
+        db.exec(
+          "UPDATE users SET legal_name = '別の架空の平文' WHERE id = 'u2'",
+        );
+        return encryptLegalName(plain, k, aad);
+      },
+    },
+  );
+  await assert.rejects(
+    () => runSeedFile(seedOptions, deps),
+    LocalEnvironmentError,
+  );
+  assert.deepEqual(rowsOf(db), []);
+});
+
+test("#524 軽微2: 別の接続が書き込み中のときは、待ってから、DB の値を含めずに理由を示して止め、どちらにも途中の変更が残らない", async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "seed524-busy-"));
+  const file = path.join(dir, "busy.sqlite");
+  const holder = new DatabaseSync(file);
+  holder.exec(
+    "CREATE TABLE users (id TEXT PRIMARY KEY, login_id TEXT NOT NULL, legal_name TEXT NOT NULL); BEGIN IMMEDIATE; INSERT INTO users (id, login_id, legal_name) VALUES ('hold', 'plain_user', '保持中の架空の名前');",
+  );
+  const seeder = new DatabaseSync(file, { timeout: 50 });
+  const { deps } = setup(null, insert("u1", "e2euser_a", "テスト太郎"), {
+    openDatabase: () => seeder,
+  });
+  const started = Date.now();
+  await assert.rejects(
+    () => runSeedFile(seedOptions, deps),
+    (error) => {
+      assert.ok(error instanceof LocalEnvironmentError);
+      assert.match(error.message, /別の処理/);
+      assert.ok(!error.message.includes("保持中の架空の名前"));
+      return true;
+    },
+  );
+  assert.ok(Date.now() - started >= 40, "短い競合は待つ");
+  holder.exec("ROLLBACK");
+  assert.deepEqual(
+    holder
+      .prepare("SELECT id FROM users")
+      .all()
+      .map((row) => row.id),
+    [],
+  );
+  holder.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+// ---- 手元の D1 のファイルの特定（重大1。目印の表で、バインディングと同じ DB を選ぶ） ----
+
+const HEX_A = `${"a".repeat(64)}.sqlite`;
+const HEX_B = `${"b".repeat(64)}.sqlite`;
+
+function newState(names = [HEX_A, HEX_B]) {
+  const root = mkdtempSync(path.join(os.tmpdir(), "seed524-state-"));
+  const dir = path.join(root, "v3", "d1", "miniflare-D1DatabaseObject");
+  mkdirSync(dir, { recursive: true });
+  for (const name of names) {
+    const db = new DatabaseSync(path.join(dir, name));
+    db.exec(
+      "CREATE TABLE users (id TEXT PRIMARY KEY, login_id TEXT, legal_name TEXT)",
+    );
+    db.close();
+  }
+  // メタデータの SQLite は、候補に入れない
+  new DatabaseSync(path.join(dir, "metadata.sqlite")).close();
+  return { root, dir };
+}
+
+/** バインディングの代わり：指定したファイル（複数可）に目印の表を作り・消す。呼び出しの記録つき */
+function markerInto(dir, targets, options = {}) {
+  const log = { created: [], dropped: [] };
+  return {
+    log,
+    store: {
+      async create(table, value) {
+        log.created.push({ table, value });
+        if (options.failCreate) throw new Error("目印の作成に失敗（テスト）");
+        for (const name of targets) {
+          const db = new DatabaseSync(path.join(dir, name));
+          db.exec(`CREATE TABLE ${table} (v TEXT NOT NULL)`);
+          db.prepare(`INSERT INTO ${table} (v) VALUES (?)`).run(value);
+          db.close();
+        }
+      },
+      async drop(table) {
+        log.dropped.push(table);
+        if (options.failDrop) throw new Error("消せない（テスト）");
+        for (const name of targets) {
+          const db = new DatabaseSync(path.join(dir, name));
+          db.exec(`DROP TABLE IF EXISTS ${table}`);
+          db.close();
+        }
+      },
+    },
+  };
+}
+
+const tableNames = (file) => {
+  const db = new DatabaseSync(file);
+  const names = db
+    .prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
+    )
+    .all()
+    .map((row) => row.name);
+  db.close();
+  return names;
+};
+
+test("#524 重大1: 目印があるファイルだけを開き、別の DB には書かず、目印は消える", async () => {
+  const { root, dir } = newState();
+  const marker = markerInto(dir, [HEX_B]);
+  const warnings = [];
+  const db = await openBoundD1("development", {
+    stateRoot: root,
+    marker: marker.store,
+    warn: (text) => warnings.push(text),
+  });
+  db.exec(
+    "INSERT INTO users (id, login_id, legal_name) VALUES ('u1', 'e2euser_a', 'x')",
+  );
+  db.close();
+  const count = (name) => {
+    const d = new DatabaseSync(path.join(dir, name));
+    const n = d.prepare("SELECT COUNT(*) AS c FROM users").get().c;
+    d.close();
+    return n;
+  };
+  assert.equal(count(HEX_B), 1);
+  assert.equal(count(HEX_A), 0);
+  // 目印の表の名前・値は、本物の表と取り違えない形で、乱数だけ
+  const [{ table, value }] = marker.log.created;
+  assert.match(table, /^_seed_target_marker_[0-9a-f]{16}$/);
+  assert.match(value, /^[0-9a-f]{32}$/);
+  assert.deepEqual(marker.log.dropped, [table]);
+  assert.ok(!tableNames(path.join(dir, HEX_B)).includes(table));
+  assert.deepEqual(warnings, []);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("#524 重大1: 目印がどのファイルにも無い・複数にある・候補が無いときは、書き込む前に止める（目印は消す）", async () => {
+  for (const [names, targets, expectCreate] of [
+    [[HEX_A, HEX_B], [], true], // 不一致（バインディングの DB が候補の中に無い）
+    [[HEX_A, HEX_B], [HEX_A, HEX_B], true], // あいまい
+    [[], [], false], // 欠落
+  ]) {
+    const { root, dir } = newState(names);
+    const marker = markerInto(dir, targets);
+    await assert.rejects(
+      () => openBoundD1("test", { stateRoot: root, marker: marker.store }),
+      LocalEnvironmentError,
+    );
+    assert.equal(marker.log.created.length, expectCreate ? 1 : 0);
+    assert.equal(marker.log.dropped.length, expectCreate ? 1 : 0);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("#524 重大1: ファイル名の形が違う SQLite は候補に入れない（metadata.sqlite など）", async () => {
+  const { root, dir } = newState([HEX_A]);
+  const marker = markerInto(dir, ["metadata.sqlite"]);
+  await assert.rejects(
+    () => openBoundD1("test", { stateRoot: root, marker: marker.store }),
+    LocalEnvironmentError,
+  );
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("#524 重大1: リンク（別名）・通常のファイルでないもの・保存先の外を指すものは、開かずに止める", async () => {
+  const { root, dir } = newState();
+  const real = fs.realpathSync(root);
+  for (const fake of [
+    { isSymbolicLink: () => true, isFile: () => false },
+    { isSymbolicLink: () => false, isFile: () => false },
+  ]) {
+    const marker = markerInto(dir, [HEX_A]);
+    let opened = 0;
+    await assert.rejects(
+      () =>
+        openBoundD1("development", {
+          stateRoot: root,
+          marker: marker.store,
+          fs: {
+            ...fs,
+            lstatSync: (file) =>
+              String(file).endsWith(HEX_A) ? fake : fs.lstatSync(file),
+          },
+          openSqlite: () => {
+            opened += 1;
+            throw new Error("開いてはいけない");
+          },
+        }),
+      LocalEnvironmentError,
+    );
+    assert.equal(opened, 0);
+    assert.equal(marker.log.created.length, 0);
+  }
+  // 実際のパスが保存先の外
+  const marker = markerInto(dir, [HEX_A]);
+  await assert.rejects(
+    () =>
+      openBoundD1("development", {
+        stateRoot: root,
+        marker: marker.store,
+        fs: {
+          ...fs,
+          realpathSync: (file) =>
+            String(file).endsWith(HEX_A)
+              ? path.join(path.dirname(real), "elsewhere", HEX_A)
+              : fs.realpathSync(file),
+        },
+      }),
+    LocalEnvironmentError,
+  );
+  assert.equal(marker.log.created.length, 0);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("#524 重大1: 目印の作成が途中で失敗しても、目印の消去を試み、主の失敗を隠さない", async () => {
+  const { root, dir } = newState();
+  const marker = markerInto(dir, [HEX_A], { failCreate: true });
+  await assert.rejects(
+    () => openBoundD1("test", { stateRoot: root, marker: marker.store }),
+    /目印の作成に失敗/,
+  );
+  assert.equal(marker.log.dropped.length, 1);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("#524 重大1: 目印を消せなくても、主の結果は変えず、表の名前だけを知らせる", async () => {
+  const { root, dir } = newState();
+  const marker = markerInto(dir, [HEX_A], { failDrop: true });
+  const warnings = [];
+  const db = await openBoundD1("test", {
+    stateRoot: root,
+    marker: marker.store,
+    warn: (text) => warnings.push(text),
+  });
+  db.close();
+  const [{ table, value }] = marker.log.created;
+  assert.equal(warnings.length, 1);
+  assert.ok(warnings[0].includes(table));
+  assert.ok(!warnings[0].includes(value));
+  assert.ok(!warnings[0].includes("消せない（テスト）"));
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("#524 重大1: 確かめたファイルの接続をそのまま書き込みに使う（開き直さない）", async () => {
+  const { root, dir } = newState();
+  const marker = markerInto(dir, [HEX_B]);
+  const opened = [];
+  const db = await openBoundD1("test", {
+    stateRoot: root,
+    marker: marker.store,
+    openSqlite: (file, timeout) => {
+      opened.push(path.basename(file));
+      return new DatabaseSync(file, { timeout });
+    },
+  });
+  db.close();
+  assert.deepEqual(opened.sort(), [HEX_A, HEX_B]);
+  rmSync(root, { recursive: true, force: true });
 });
