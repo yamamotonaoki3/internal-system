@@ -162,6 +162,16 @@ export async function archiveSnapshot() {
     messages: await all(
       "SELECT id, room_id, body, deleted_at, edited_at FROM messages WHERE room_id IN (SELECT channel_id FROM cases) ORDER BY id",
     ),
+    attachments: await all("SELECT * FROM message_attachments ORDER BY id"),
+    reactions: await all(
+      "SELECT * FROM message_reactions ORDER BY message_id, user_id, kind, value",
+    ),
+    readPositions: await all(
+      "SELECT * FROM read_positions ORDER BY user_id, room_id",
+    ),
+    threadReadPositions: await all(
+      "SELECT * FROM thread_read_positions ORDER BY user_id, parent_message_id",
+    ),
     notifications: await all(
       "SELECT id, user_id, kind, room_id, target_id FROM notifications ORDER BY id",
     ),

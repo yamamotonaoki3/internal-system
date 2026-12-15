@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { apiRequest, insertReadyUser } from "../../test/api-request";
+import { archiveCaseRoom } from "../../test/case-archive-fixtures";
 import { cleanupCaseTestData, seedCase } from "../../test/case-fixtures";
 import {
   insertCaseRequest,
@@ -568,4 +569,18 @@ describe("#154 AC-1 版の不一致と付け替え先の不存在", () => {
       expect(await assignments()).toEqual(before);
     },
   );
+});
+
+describe("#151 B-11 W25 アーカイブ中の案件の担当部署の付け替え（D-9：書き込みの禁止の対象外）", () => {
+  it("アーカイブ中の案件も、案件の件数に数えられ、付け替え先の部署に付け替わる", async () => {
+    const target = await addCase(1, [world.source.id]);
+    await archiveCaseRoom(target.roomId, world.admin.userId);
+    const body = await input(1, 0);
+    const response = await reassign(body);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ caseCount: 1 });
+    expect((await assignments()).cases).toEqual([
+      { case_id: target.id, department_id: world.destination.id },
+    ]);
+  });
 });

@@ -10,7 +10,9 @@ import {
   caseAttachmentIdAt,
   seedCaseAttachment,
 } from "../../test/case-attachment-fixtures";
-import { CASES_BASE, addCaseMember } from "../../test/case-fixtures";
+import { CASES_BASE, addCaseMember, joinedAt } from "../../test/case-fixtures";
+import { insertMessage } from "../../test/message-fixtures";
+import { ulidAtMs } from "../../test/thread-fixtures";
 import {
   cleanupCaseRoomWorld,
   seedRoomMessage,
@@ -19,6 +21,10 @@ import {
   type CaseRoomWorld,
 } from "../../test/case-room-fixtures";
 import { insertTodo, todoIdAt } from "../../test/case-todo-fixtures";
+import {
+  buildSearchIndex,
+  cleanupSearchIndex,
+} from "../../test/search-fixtures";
 
 let cw: CaseRoomWorld;
 let parentId: string;
@@ -129,4 +135,73 @@ describe("#151 AC-5 B-4 アーカイブ中の案件の中身は、だれにも 4
     });
     expect(res.status).toBe(200);
   });
+});
+
+describe("#151 AC-5 B-3 アーカイブ中の案件は、未読数・未読の対応表・メッセージの検索にも出ない", () => {
+  const WORD = "151アーカイブ検索語";
+  let searchTargetId: string;
+
+  type Unread = { roomId: string; count: number };
+  const unreadRooms = async (token: string, path: string) => {
+    const res = await apiRequest("GET", `${path}?limit=100`, { token });
+    expect(res.status).toBe(200);
+    return ((await res.json()) as { items: Unread[] }).items.map(
+      (i) => i.roomId,
+    );
+  };
+  const searchIds = async (token: string) => {
+    const res = await apiRequest(
+      "GET",
+      `/api/search/messages?${new URLSearchParams({ q: WORD }).toString()}`,
+      { token },
+    );
+    expect(res.status).toBe(200);
+    return ((await res.json()) as { items: { messageId: string }[] }).items.map(
+      (i) => i.messageId,
+    );
+  };
+
+  beforeEach(async () => {
+    // 未読は、参加の時刻より後のメッセージだけを数える（未読の下限）。参加（joinedAt）より後の時刻で入れる
+    searchTargetId = await insertMessage({
+      roomId: cw.open.roomId,
+      senderId: cw.w.memberD1.id,
+      id: ulidAtMs(Date.parse(joinedAt(60))),
+      body: `[UNIT_TEST]${WORD}`,
+      createdAt: joinedAt(60),
+    });
+    await buildSearchIndex();
+  });
+
+  afterEach(async () => {
+    await cleanupSearchIndex();
+  });
+
+  it("#151 AC-5 B-3（対照）: アーカイブ前は、未読数・未読の対応表・検索に案件の部屋が出る", async () => {
+    const token = cw.w.memberS1.token;
+    expect(await unreadRooms(token, "/api/me/unread")).toContain(
+      cw.open.roomId,
+    );
+    expect(await unreadRooms(token, "/api/me/unread/rooms")).toContain(
+      cw.open.roomId,
+    );
+    expect(await searchIds(token)).toContain(searchTargetId);
+  });
+
+  it.each([
+    ["一般の参加者", () => cw.w.memberS1.token],
+    ["全体管理者（有効な参加者でもある）", () => cw.w.admin.token],
+  ])(
+    "#151 AC-5 B-3: %s の未読数・未読の対応表・検索に、アーカイブした案件の部屋もメッセージも出ない",
+    async (_label, token) => {
+      await archiveCaseRoom(cw.open.roomId, cw.w.ownerS.id);
+      expect(await unreadRooms(token(), "/api/me/unread")).not.toContain(
+        cw.open.roomId,
+      );
+      expect(await unreadRooms(token(), "/api/me/unread/rooms")).not.toContain(
+        cw.open.roomId,
+      );
+      expect(await searchIds(token())).not.toContain(searchTargetId);
+    },
+  );
 });
