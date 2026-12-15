@@ -317,6 +317,27 @@ describe("#500 コードレビュー2回目 重大2: 詳細を取り直すかは
     await advance(500);
     expect(document.body.textContent).toContain(ARCHIVED_MARK);
   });
+
+  it("#544: 前の取得が本当にアーカイブ中なら、キャッシュに手で false を書いても、開き直しの500でアーカイブ中の表示を保ち、下書きは出さない", async () => {
+    const first = await openChannel();
+    await archive();
+    first.unmount();
+    messages.archived = false;
+    first.client.setQueryData<object>(channelKeys.detail(ROOM_ID), (data) => ({
+      ...data,
+      archived: false,
+    }));
+    window.localStorage.setItem(
+      DRAFT_KEY,
+      JSON.stringify({ body: DRAFT, updatedAt: Date.now() }),
+    );
+    detail.failStatus = 500;
+    open({ client: first.client });
+    await screen.findByText(/チャンネルの情報を読み込めませんでした/);
+    await advance(500);
+    expect(document.body.textContent).toContain(ARCHIVED_MARK);
+    expect(copyBox()).toBeNull();
+  });
 });
 
 /** アーカイブした場合は送らず、しない場合（対照）は送る */

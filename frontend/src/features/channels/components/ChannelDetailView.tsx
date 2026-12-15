@@ -5,6 +5,7 @@
 import {
   useIsMutating,
   useQueryClient,
+  type QueryCache,
   type QueryClient,
 } from "@tanstack/react-query";
 import {
@@ -50,6 +51,25 @@ const DEPARTMENT_READ_ONLY_NOTICE =
 
 /** 詳細のキャッシュごとに、最後に実際に取得した（手での書き込みを除く）archived。画面を閉じても残す */
 const lastFetchedArchived = new WeakMap<object, boolean>();
+
+const recordedCaches = new WeakSet<QueryCache>();
+
+/**
+ * 詳細の実際の取得の成功（手での書き込みを除く）を、画面の寿命とは別に記録する。編集の「最新の内容を読み込む」は、
+ * 画面を離れた後も取得を続けるため、画面の購読だけでは取りこぼす。キャッシュごとに 1 回だけ購読する
+ */
+function recordFetchedArchived(cache: QueryCache) {
+  if (recordedCaches.has(cache)) return;
+  recordedCaches.add(cache);
+  cache.subscribe((event) => {
+    if (event.type !== "updated" || event.action.type !== "success") return;
+    const key = event.query.queryKey;
+    if (event.action.manual || key[0] !== "channels" || key[1] !== "detail")
+      return;
+    const data = event.query.state.data as ChannelDetail | undefined;
+    lastFetchedArchived.set(event.query, data?.archived === true);
+  });
+}
 
 function fetchedArchivedBefore(queryClient: QueryClient, channelId: string) {
   const query = queryClient
@@ -162,19 +182,19 @@ function ChannelDetailQueries({
   const queryClient = useQueryClient();
   useLayoutEffect(() => {
     const cache = queryClient.getQueryCache();
+    recordFetchedArchived(cache);
     return cache.subscribe((event) => {
       if (event.type !== "updated" || event.action.type !== "success") return;
       const detail = cache.find<ChannelDetail>({
         queryKey: channelKeys.detail(channelId),
         exact: true,
       });
-      if (event.action.manual || event.query.queryHash !== detail?.queryHash)
+      if (
+        event.action.manual ||
+        event.query.queryHash !== detail?.queryHash ||
+        !detail.state.data?.archived
+      )
         return;
-      lastFetchedArchived.set(
-        event.query,
-        detail.state.data?.archived === true,
-      );
-      if (!detail.state.data?.archived) return;
       // 描画の後の反映では、その間に再認証や通信の復帰を待つ書き込みが送られるため、その場で反映する
       flushSync(() => setArchivedFetched(true));
     });
@@ -274,18 +294,18 @@ function ChannelRoomQueries({
   const roomRead = useRoomRead(data.roomId, false, () =>
     flushSync(confirmArchived),
   );
-  const channel = archiveSeen
-    ? {
-        ...data,
-        archived: true,
-        canPost: false,
-        manage: { ...data.manage, canArchive: false },
-      }
-    : // 取得でも印でも確かめていない archived は、手で書き込んだ値なので使わない
-      // （この画面で読めた後と、読めるまでの間で前の取得も無い場合）
-      data.archived && !archivedTrusted
-      ? { ...data, archived: false }
-      : data;
+  // 表示に使う archived は、この画面での確定と、前に実際に取得した値だけで決める（キャッシュの archived は読まない）
+  const channel =
+    archiveSeen || archivedTrusted
+      ? {
+          ...data,
+          archived: true,
+          canPost: false,
+          manage: { ...data.manage, canArchive: false },
+        }
+      : data.archived
+        ? { ...data, archived: false }
+        : data;
   return (
     <WriteStopContext value={writeStop.signal}>
       <ChannelDetailContent
