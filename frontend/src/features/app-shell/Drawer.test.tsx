@@ -54,6 +54,14 @@ describe("#121 AC-1 Drawer", () => {
     expect(dialogElement().id).not.toBe("");
   });
 
+  it("#523 レビュー指摘: dialog は左端に付けるため、中央寄せ（index.css の dialog:modal の margin: auto）を打ち消す m-0 と left-0 を持つ", async () => {
+    // 実際の位置は e2e/drawer-position.spec.ts で測る（jsdom では測れない）
+    await renderDrawer();
+    const classes = dialogElement().classList;
+    expect(classes.contains("m-0")).toBe(true);
+    expect(classes.contains("left-0")).toBe(true);
+  });
+
   it("#121 AC-1: 開くボタンを押すと dialog が開き、aria-expanded が true になり、フォーカスは閉じるボタンに移る", async () => {
     const { user, opener } = await renderDrawer();
     await user.click(opener);

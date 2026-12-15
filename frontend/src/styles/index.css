@@ -71,6 +71,13 @@
     padding-inline: 1rem;
   }
 
+  /* モーダルの <dialog> を画面の中央に出す（#523）。Tailwind の preflight が全要素に margin: 0 を当て、
+     ブラウザ既定の margin: auto（中央寄せ）を消すため、ここで戻す。全画面などで寄せたくない <dialog> は、
+     部品側で m-0 などを付ける（ユーティリティはこの層より優先される） */
+  dialog:modal {
+    margin: auto;
+  }
+
   /* フォーカスの輪郭はここの1か所だけ。部品では上書きしない */
   :focus-visible {
     outline: 3px solid var(--color-focus);
