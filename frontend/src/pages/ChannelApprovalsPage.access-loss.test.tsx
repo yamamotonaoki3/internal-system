@@ -20,6 +20,7 @@ import {
   leaveAndReturn,
   mutationVariables,
   setUnauthenticatedHandler,
+  signInAgain,
   sleep,
   TARGET_LOST,
   waitForNoMutations,
@@ -993,6 +994,80 @@ describe("#506 AC-1・AC-2 S-11 の離れた画面で送った決裁の 404（W1
     await waitForNoMutations(client);
     expect(held.count).toBe(1);
   });
+});
+
+describe("#506 AC-1・AC-2 S-11 の前のセッションと、離れた後の 403（W20・W21）", () => {
+  it("#506 AC-1 W20: 前のセッションの決裁の 404 は、入り直した画面の別の申請の理由と一覧を変えない", async () => {
+    let reads = 0;
+    server.use(
+      http.get("/api/channel-requests", () => {
+        reads += 1;
+        return HttpResponse.json({ items: [target, other], nextCursor: null });
+      }),
+    );
+    const held = holdNotFound(approvePath);
+    const { user, client, session } = await open();
+    await user.click(screen.getByRole("button", { name: APPROVE_BUTTON }));
+    await waitFor(() => expect(held.count).toBe(1));
+    await signInAgain({ user, client }, "チャンネル承認");
+    await user.click(
+      await screen.findByRole("button", { name: `${OTHER}の申請を却下する` }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "却下の理由" });
+    await user.type(
+      within(dialog).getByRole("textbox", { name: /理由/ }),
+      REASON.replace("[", "[["),
+    );
+    const before = { reads, sessions: session.sessions };
+    await answer(held.release);
+    expect(screen.queryByText(TARGET_LOST)).toBeNull();
+    expect(within(dialog).getByDisplayValue(REASON)).toBeTruthy();
+    expect(screen.getByText(NAME)).toBeTruthy();
+    expect({ reads, sessions: session.sessions }).toEqual(before);
+  });
+
+  it.each([
+    { kept: false, label: "無ければ、中身を消してホームで知らせる" },
+    { kept: true, label: "残れば、今の一覧のまま" },
+  ])(
+    "#506 AC-2 W21: 画面を離れた後に届く決裁の 403 は、開き直した画面で資格を確かめ直し、$label",
+    async ({ kept }) => {
+      let fail = false;
+      server.use(
+        http.get("/api/channel-requests", () =>
+          fail
+            ? HttpResponse.json(
+                { code: "INTERNAL_ERROR", message: "失敗しました" },
+                { status: 500 },
+              )
+            : HttpResponse.json({ items: [target], nextCursor: null }),
+        ),
+      );
+      const held = gate();
+      const sent = posts(approvePath, async () => {
+        await held.promise;
+        return forbidden();
+      });
+      const { user, client, session } = await open();
+      await user.click(screen.getByRole("button", { name: APPROVE_BUTTON }));
+      await waitFor(() => expect(sent.count).toBe(1));
+      await leaveAndReturn(user, "チャンネル承認");
+      await screen.findByRole("button", { name: APPROVE_BUTTON });
+      const before = session.sessions;
+      if (!kept) {
+        fail = true;
+        session.permissions = [];
+      }
+      await answer(held.release);
+      if (kept) {
+        await waitFor(() => expect(session.sessions).toBe(before + 1));
+        expect(screen.getByText(NAME)).toBeTruthy();
+      } else {
+        await expectHomeWithNotice(LOST);
+        expect(cachedData(client)).not.toContain(NAME);
+      }
+    },
+  );
 });
 
 describe("#506 AC-3 S-11 の権限が残る個別の拒否（C-220。W19）", () => {

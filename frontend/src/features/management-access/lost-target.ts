@@ -1,6 +1,7 @@
-// 審査の画面で、申請 1 件だけが審査できなくなったときの片付け（#506）。
+// 審査の画面で送った決裁が断られたときの伝達と、操作ごとの中止の合図（#506）。
 // 決裁を送った後に画面を離れ、開き直すことがあるため、送った画面ではなく、いま開いている画面に伝える。
-// 画面の寿命で中止するのは、まだ送っていない操作だけ。送った決裁の 404 は、離れた後でも伝える。
+// 画面の寿命で中止するのは、まだ送っていない操作だけ。送った決裁の 404・403 は、離れた後でも伝える。
+// 伝えるのは、送ったときと同じセッションの応答だけ（呼び出し側で確かめる）。
 import {
   useQueryClient,
   type QueryClient,
@@ -9,7 +10,11 @@ import {
 import { useEffect, useLayoutEffect, useRef } from "react";
 import { linkAbort } from "./link-abort";
 
-type Listener = (topic: string, targetId: string) => void;
+/** 404 は申請 1 件を失った。403 は、今の守りで画面全体の資格を確かめる */
+export type DecisionDenial =
+  { code: "NOT_FOUND"; targetId: string } | { code: "FORBIDDEN" };
+
+type Listener = (topic: string, denial: DecisionDenial) => void;
 
 const listeners = new WeakMap<QueryClient, Set<Listener>>();
 
@@ -20,28 +25,28 @@ function listenersOf(client: QueryClient) {
 }
 
 /** topic は利用者と画面の種類を分けるキー（書き込みの mutationKey） */
-export function announceLostTarget(
+export function announceDenial(
   client: QueryClient,
   topic: QueryKey,
-  targetId: string,
+  denial: DecisionDenial,
 ) {
   for (const listener of listenersOf(client))
-    listener(JSON.stringify(topic), targetId);
+    listener(JSON.stringify(topic), denial);
 }
 
-export function useLostTargetListener(
+export function useDenialListener(
   topic: QueryKey | undefined,
-  onLost: (targetId: string) => void,
+  onDenied: (denial: DecisionDenial) => void,
 ) {
   const client = useQueryClient();
   const key = JSON.stringify(topic);
-  const latest = useRef(onLost);
+  const latest = useRef(onDenied);
   useLayoutEffect(() => {
-    latest.current = onLost;
+    latest.current = onDenied;
   });
   useEffect(() => {
-    const listener: Listener = (announced, targetId) => {
-      if (announced === key) latest.current(targetId);
+    const listener: Listener = (announced, denial) => {
+      if (announced === key) latest.current(denial);
     };
     const registered = listenersOf(client);
     registered.add(listener);

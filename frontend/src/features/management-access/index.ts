@@ -3,8 +3,8 @@ export { reviewTargetLostText } from "./access-kinds";
 export { discardMutations } from "./discard-mutations";
 export { linkAbort } from "./link-abort";
 export {
-  announceLostTarget,
-  useLostTargetListener,
+  announceDenial,
+  useDenialListener,
   useOperationStop,
 } from "./lost-target";
 export { sendWhenOnline, WAIT_IN_MUTATION_FN } from "./send-when-online";

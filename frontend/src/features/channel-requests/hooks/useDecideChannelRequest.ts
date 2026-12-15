@@ -2,15 +2,16 @@
 // 承認では、チャンネルが増え申請者が参加するため、チャンネルの一覧も取り直す。成功しても失敗（すでに処理されていた等）しても、申請の一覧を取り直す。
 // 審査の画面（S-11）から使うときは、資格の喪失を扱う（C-240 の 5。#506）。守りの合図か画面の終了で、再認証の待ちと通信の復帰待ちを中止し、
 // 403 FORBIDDEN はセッションを取り直して画面全体の資格を確かめ、404 NOT_FOUND はその申請の中身（一覧・理由）を捨てる。
-// 404 は、決裁を送った画面を離れた後でも、いま開いている審査の画面に伝える。応答の本文は使わないので、キャッシュに持たない。
+// 404・403 は、決裁を送った画面を離れた後でも、いま開いている審査の画面に伝える。前のセッションで送った決裁の応答は使わない。
+// 応答の本文は使わないので、キャッシュに持たない。
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { channelKeys } from "../../channels";
 import { channelFolderKeys } from "../../channel-folders/keys";
-import { useReauth } from "../../auth";
+import { captureSession, isSameSession, useReauth } from "../../auth";
 import {
-  announceLostTarget,
+  announceDenial,
   sendWhenOnline,
-  useLostTargetListener,
+  useDenialListener,
   useOperationStop,
   WAIT_IN_MUTATION_FN,
   type ManagementAccess,
@@ -120,19 +121,24 @@ export function useDecideChannelRequest(screen?: ReviewScreen) {
             ),
           )
         : undefined,
-    onError: async (error, { stop, requestId }) => {
-      if (screen === undefined) return;
+    // 送ったときのセッション。同じ利用者の入り直しも区別する
+    onMutate: () => captureSession(queryClient),
+    onError: async (error, { stop, requestId }, session) => {
+      if (screen === undefined || !isSameSession(queryClient, session!)) return;
       if (isTargetLost(error)) {
         // 一覧の中身を同期的に消してから取り直す（古い取得の応答は使わない）
         void queryClient.resetQueries({ queryKey: channelRequestKeys.reviews });
-        announceLostTarget(queryClient, writeKey!, requestId);
-      } else if (
-        !stop?.aborted &&
-        isApiError(error) &&
-        error.code === "FORBIDDEN"
-      )
+        announceDenial(queryClient, writeKey!, {
+          code: "NOT_FOUND",
+          targetId: requestId,
+        });
+      } else if (isApiError(error) && error.code === "FORBIDDEN") {
+        // 送った画面を離れていたら、今の画面の守りで確かめる
+        if (stop!.aborted)
+          announceDenial(queryClient, writeKey!, { code: "FORBIDDEN" });
         // 確かめの失敗で、元の拒否と後の取り直しを失わせない
-        await screen.access.recheck().catch(reportError);
+        else await screen.access.recheck().catch(reportError);
+      }
     },
     onSettled: (_result, error) =>
       // 対象の喪失では、審査一覧を取り直し済み
@@ -147,13 +153,17 @@ export function useDecideChannelRequest(screen?: ReviewScreen) {
       send(TITLES.reject, () => Promise.resolve(), stop),
   });
 
-  useLostTargetListener(writeKey, (requestId) => {
+  useDenialListener(writeKey, (denial) => {
+    if (denial.code === "FORBIDDEN") {
+      void screen!.access.recheck().catch(reportError);
+      return;
+    }
     // この申請の操作を待っていれば送らず、入力（理由）と出ていた文を手放す
-    if (operation.stopTarget(requestId)) {
+    if (operation.stopTarget(denial.targetId)) {
       decide.reset();
       confirmReauth.reset();
     }
-    screen?.onTargetLost(requestId);
+    screen!.onTargetLost(denial.targetId);
   });
 
   return {

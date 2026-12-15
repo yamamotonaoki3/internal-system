@@ -20,6 +20,7 @@ import {
   leaveAndReturn,
   mutationVariables,
   setUnauthenticatedHandler,
+  signInAgain,
   sleep,
   TARGET_LOST,
   waitForNoMutations,
@@ -901,6 +902,88 @@ describe("#506 AC-2 S-29 の喪失の後の未発行の決裁（C11）", () => {
     await waitForNoMutations(client);
     expect(sent.count).toBe(0);
   });
+});
+
+describe("#506 AC-1・AC-2 S-29 の前のセッションと、離れた後の 403（C14・C15）", () => {
+  it.each(["承認", "却下"] as const)(
+    "#506 AC-1 C14: 前のセッションの決裁の 404 は、入り直した画面の同じ申請の%sの確認・入力と一覧を変えない",
+    async (current) => {
+      let reads = 0;
+      server.use(
+        http.get("/api/case-requests", () => {
+          reads += 1;
+          return HttpResponse.json({
+            items: [target, other],
+            nextCursor: null,
+          });
+        }),
+      );
+      const held = holdNotFound(approvePath);
+      const { user, client } = await open();
+      await send(user, "承認");
+      await waitFor(() => expect(held.count).toBe(1));
+      await signInAgain({ user, client }, "案件承認");
+      await screen.findByRole("button", { name: APPROVE_BUTTON });
+      const dialog =
+        current === "承認" ? await openApprove(user) : await openReason(user);
+      const before = reads;
+      await answer(held.release);
+      expect(screen.queryByText(TARGET_LOST)).toBeNull();
+      if (current === "承認")
+        expect(
+          within(dialog).getByRole("button", {
+            name: `${CANDIDATE.displayName}を外す`,
+          }),
+        ).toBeTruthy();
+      else expect(within(dialog).getByDisplayValue(REASON)).toBeTruthy();
+      expect(screen.getByText(NAME)).toBeTruthy();
+      expect(reads).toBe(before);
+    },
+  );
+
+  it.each([
+    { kept: false, label: "無ければ、確認・入力を消してホームで知らせる" },
+    { kept: true, label: "残れば、今の確認と入力を保つ" },
+  ])(
+    "#506 AC-2 C15: 画面を離れた後に届く決裁の 403 は、開き直した画面で資格を確かめ直し、$label",
+    async ({ kept }) => {
+      let fail = false;
+      server.use(
+        http.get("/api/case-requests", () =>
+          fail
+            ? failed()
+            : HttpResponse.json({ items: [target], nextCursor: null }),
+        ),
+      );
+      const held = gate();
+      const sent = posts(approvePath, async () => {
+        await held.promise;
+        return forbidden();
+      });
+      const { user, client, session } = await open();
+      await send(user, "承認");
+      await waitFor(() => expect(sent.count).toBe(1));
+      await leaveAndReturn(user, "案件承認");
+      await screen.findByRole("button", { name: REJECT_BUTTON });
+      const dialog = await openReason(user);
+      const before = session.sessions;
+      if (!kept) {
+        fail = true;
+        session.permissions = [];
+      }
+      await answer(held.release);
+      if (kept) {
+        await waitFor(() => expect(session.sessions).toBe(before + 1));
+        expect(within(dialog).getByDisplayValue(REASON)).toBeTruthy();
+        expect(screen.queryByRole("alert")).toBeNull();
+      } else {
+        await expectHomeWithNotice(LOST);
+        expect(screen.queryByDisplayValue(REASON)).toBeNull();
+        expect(cachedData(client)).not.toContain(NAME);
+      }
+      expect(sent.count).toBe(1);
+    },
+  );
 });
 
 describe("#506 AC-3 S-29 の権限が残る個別の拒否（C-220。C12）", () => {

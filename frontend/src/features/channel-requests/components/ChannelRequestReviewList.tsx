@@ -48,8 +48,8 @@ export function ChannelRequestReviewList() {
   const { decide, confirmReauth, newStop } = useDecideChannelRequest({
     access,
     onTargetLost(requestId) {
-      // 理由のダイアログ・入力を残さない（サーバーの文は hook が手放す）
-      setRejecting(null);
+      // この申請の理由のダイアログ・入力を残さない（サーバーの文は hook が手放す）。別の申請の確認は残す
+      setRejecting((current) => (current?.id === requestId ? null : current));
       setTargetLost(true);
       setLostIds((ids) => new Set(ids).add(requestId));
     },

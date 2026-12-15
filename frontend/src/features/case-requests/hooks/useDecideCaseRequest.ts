@@ -3,13 +3,15 @@
 // 承認の成功では案件と参加者ができるため、案件（サイドバーの参加中の案件など）も取り直す。
 // 資格の喪失（C-240 の 5。#506）：守りの合図か画面の終了で、通信の復帰待ちを中止する。
 // 403 FORBIDDEN はセッションを取り直して画面全体の資格を確かめ、404 NOT_FOUND はその申請の中身（一覧・理由・候補）を捨てる。
-// 404 は、決裁を送った画面を離れた後でも、いま開いている審査の画面に伝える。応答の本文は使わないので、キャッシュに持たない。
+// 404・403 は、決裁を送った画面を離れた後でも、いま開いている審査の画面に伝える。前のセッションで送った決裁の応答は使わない。
+// 応答の本文は使わないので、キャッシュに持たない。
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { captureSession, isSameSession } from "../../auth";
 import { caseKeys } from "../../cases";
 import {
-  announceLostTarget,
+  announceDenial,
   sendWhenOnline,
-  useLostTargetListener,
+  useDenialListener,
   useManagementAccess,
   useOperationStop,
   WAIT_IN_MUTATION_FN,
@@ -58,20 +60,26 @@ export function useDecideCaseRequest({
       input.kind === "approve"
         ? queryClient.invalidateQueries({ queryKey: caseKeys.all })
         : undefined,
-    onError: async (error, { input, stop }) => {
+    // 送ったときのセッション。同じ利用者の入り直しも区別する
+    onMutate: () => captureSession(queryClient),
+    onError: async (error, { input, stop }, session) => {
+      if (!isSameSession(queryClient, session!)) return;
       if (isTargetLost(error)) {
         // 一覧の中身を同期的に消してから取り直す（古い取得の応答は使わない）
         void queryClient.resetQueries({
           queryKey: caseRequestKeys.reviews(access.userId),
         });
-        announceLostTarget(queryClient, writeKey, input.requestId);
-      } else if (
-        !stop.aborted &&
-        isApiError(error) &&
-        error.code === "FORBIDDEN"
-      )
+        announceDenial(queryClient, writeKey, {
+          code: "NOT_FOUND",
+          targetId: input.requestId,
+        });
+      } else if (isApiError(error) && error.code === "FORBIDDEN") {
+        // 送った画面を離れていたら、今の画面の守りで確かめる
+        if (stop.aborted)
+          announceDenial(queryClient, writeKey, { code: "FORBIDDEN" });
         // 確かめの失敗で、元の拒否と後の取り直しを失わせない
-        await access.recheck().catch(reportError);
+        else await access.recheck().catch(reportError);
+      }
     },
     onSettled: (_result, error) =>
       // 対象の喪失では、審査一覧を取り直し済み
@@ -80,10 +88,14 @@ export function useDecideCaseRequest({
         : queryClient.invalidateQueries({ queryKey: caseRequestKeys.all }),
   });
 
-  useLostTargetListener(writeKey, (requestId) => {
+  useDenialListener(writeKey, (denial) => {
+    if (denial.code === "FORBIDDEN") {
+      void access.recheck().catch(reportError);
+      return;
+    }
     // この申請の操作を待っていれば送らず、理由・候補を手放す（gcTime: 0 で MutationCache から消える）
-    if (operation.stopTarget(requestId)) decide.reset();
-    onTargetLost(requestId);
+    if (operation.stopTarget(denial.targetId)) decide.reset();
+    onTargetLost(denial.targetId);
   });
 
   return {

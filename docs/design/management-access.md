@@ -16,11 +16,13 @@
 | 画面全体（S-39・部署・S-11・S-29） | 一覧・1件の取得が `403 FORBIDDEN`（取得の失敗が届いた時点で確定する。描画を待たない） | 同上 |
 | 範囲（S-32 だけ） | 権限 ID は残るが、開いている範囲を管理できない（自部署が替わった、全体管理者の資格だけが無くなった）。一覧の `403` だけでは確定せず、先にセッションと自部署を確かめる。`403` が無くても、セッション・プロフィールの更新で分かれば同じ扱い | 管理できない範囲の管理のキャッシュと書き込みを捨て、管理できる範囲へ切り替える |
 | 対象（S-39） | 1件の取得（EP-2-43）が `404` | その対象のダイアログと入力だけを閉じ、名前の無い文を出す。取り直した一覧が届くまで古い行を出さず、送信中だった操作の完了の文も出さない |
-| 対象（S-11・S-29） | 決裁の送信が `404` | その申請のダイアログ・理由・候補と一覧の中身を捨て、名前の無い文（`reviewTargetLostText`）を出して画面に残り、一覧を取り直す。状態の切り替え中の仮の一覧にも、その申請の行を出さない。決裁を送った後に画面を離れて開き直した場合は、いま開いている画面に伝える（`lost-target.ts`）。閉じるのはその申請の確認だけで、別の申請の確認は残す |
+| 対象（S-11・S-29） | 決裁の送信が `404` | その申請のダイアログ・理由・候補と一覧の中身を捨て、名前の無い文（`reviewTargetLostText`）を出して画面に残り、一覧を取り直す。状態の切り替え中の仮の一覧にも、その申請の行を出さない。決裁を送った後に画面を離れて開き直した場合は、いま開いている画面に伝える（`lost-target.ts`）。閉じるのはその申請の確認だけで、別の申請の確認は残す。ログアウトして入り直した後に届く、前のセッションの決裁の応答は使わない |
 
 権限も範囲も対象も残る拒否は、今までどおり文を出して入力を保つ（C-220）。`403 REAUTH_REQUIRED`・500・通信の失敗は喪失ではない。403 と REAUTH_REQUIRED は応答の `code` で分ける。
 
-S-11・S-29 は範囲を持たない。決裁の `403` でセッションに権限が残る場合（自分の申請など）は、個別の拒否として文を出し、理由・追加の候補を保つ（確認のダイアログは閉じず、中に文を出す）。
+S-11・S-29 は範囲を持たない。決裁の `403` でセッションに権限が残る場合（自分の申請など）は、個別の拒否として文を出し、理由・追加の候補を保つ（確認のダイアログは閉じず、中に文を出す）。決裁を送った画面を離れた後に `403` が届いた場合は、いま開いている画面の守りでセッションを確かめ直す（権限が無ければ画面全体の喪失）。
+
+S-11・S-29 の決裁の応答は、送ったときと同じセッションの場合だけ扱う（`captureSession`・`isSameSession`。同じ利用者の入り直しも別のセッションとする）。
 
 S-11・S-29 の決裁の応答の本文は画面で使わないため、`mutationFn` は本文を返さない（応答の検証は API の層で行う）。喪失の後に届く成功の応答が、却下の理由などを MutationCache に持ち込まないようにする。
 
@@ -35,7 +37,7 @@ S-11・S-29 の決裁の応答の本文は画面で使わないため、`mutatio
 | `frontend/src/features/management-access/access-kinds.ts` | 画面の種類と文の定義元 |
 | `frontend/src/features/management-access/discard-mutations.ts` | 書き込みの変数を MutationCache から除く（送信中は終わってから） |
 | `frontend/src/features/management-access/link-abort.ts` | 守りの中止の合図に、ダイアログの中止をつなぐ |
-| `frontend/src/features/management-access/lost-target.ts` | 対象の喪失を、いま開いている審査の画面へ伝える（`announceLostTarget`・`useLostTargetListener`）。操作ごとの合図を守りと画面の寿命につなぎ、対象を失ったら止める（`useOperationStop`） |
+| `frontend/src/features/management-access/lost-target.ts` | 決裁の拒否（`404`・`403`）を、いま開いている審査の画面へ伝える（`announceDenial`・`useDenialListener`）。操作ごとの合図を守りと画面の寿命につなぎ、対象を失ったら止める（`useOperationStop`） |
 | `frontend/src/features/management-access/send-when-online.ts` | 書き込みの通信の復帰待ちを、合図で取り消せるようにする（`sendWhenOnline`） |
 | `frontend/src/features/auth/session-snapshot.ts` | 待ちや通信の前後で、同じセッションのままかを確かめる |
 | `features/departments/DepartmentsManager.tsx` の `DepartmentManagementGuard` | 部署の守り（共通の守りの包み） |
