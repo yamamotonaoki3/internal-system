@@ -159,7 +159,8 @@ describe("#151 AC-5 B-12 書き込みの batch は、アーカイブ後は取り
           caseId: cw.open.id,
           actorId: cw.w.memberS1.id,
           version: 1,
-          recipientIds: [cw.w.memberD1.id],
+          // 宛先は、有効な参加者から操作者を除いた集合（これが違うと、アーカイブと関係なく取り消されてしまう）
+          recipientIds: [cw.w.memberD1.id, cw.w.admin.id],
           traceId: casereqTraceId(),
         }),
       ).rejects.toBeInstanceOf(CaseStateChangedError);
