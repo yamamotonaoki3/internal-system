@@ -1,6 +1,6 @@
 -- #151（151-b）E2E専用。社員ID e2euser_case151_、部署名 [E2E_TEST]部署151B、取引先名 テスト商事保管 [E2E_TEST]（コード QAR）の識別子だけを後始末する。
 -- 外部キーの順は case-close-cleanup.sql に合わせ、アーカイブの記録（channel_archive_events）を、チャンネルより先に消す。
--- 通知（case.archived）は room_id を持たないため、宛先（この E2E の社員）と target_id（この E2E の案件）で消す。
+-- 通知（case.archived）は room_id（案件の部屋）・target_id（案件）・宛先（この E2E の社員）のどれかで消す。
 DELETE FROM read_positions
 WHERE room_id IN (SELECT room_id FROM channels WHERE purpose = 'case' AND name GLOB 'QAR-*')
    OR user_id IN (SELECT id FROM users WHERE login_id LIKE 'e2euser!_case151!_%' ESCAPE '!');
@@ -67,6 +67,6 @@ SELECT
   (SELECT COUNT(*) FROM rooms WHERE id = '01JTE2E00000000000W0010151') AS remaining_rooms,
   (SELECT COUNT(*) FROM channel_archive_events WHERE channel_id = '01JTE2E00000000000W0010151') AS remaining_archive_events,
   (SELECT COUNT(*) FROM channel_members WHERE channel_id = '01JTE2E00000000000W0010151') AS remaining_case_members,
-  (SELECT COUNT(*) FROM notifications WHERE target_id = '01JTE2E00000000000W0011151') AS remaining_notifications,
+  (SELECT COUNT(*) FROM notifications WHERE room_id = '01JTE2E00000000000W0010151' OR target_id = '01JTE2E00000000000W0011151') AS remaining_notifications,
   (SELECT COUNT(*) FROM audit_logs WHERE target_id = '01JTE2E00000000000W0011151') AS remaining_audits,
   (SELECT COUNT(*) FROM case_departments WHERE case_id NOT IN (SELECT id FROM cases)) AS remaining_orphan_case_departments;

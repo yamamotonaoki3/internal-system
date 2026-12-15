@@ -74,6 +74,11 @@ test("#151 5-1 AC-22・3-3 AC-1: オーナーが案件をアーカイブする�
   const po = (owner as Signed).page;
   const pm = (member as Signed).page;
 
+  // アーカイブの前は、参加者のサイドバーに案件が出る（消えたことの対照）
+  const sidebarLink = pm.locator(`a[href="/cases/${CASE_ID}"]`);
+  await pm.goto("/");
+  await expect(sidebarLink.first()).toBeVisible();
+
   // ---- オーナー：「⋯」→「アーカイブ」→ 理由 → 再認証 → 一覧へ ----
   await po.goto(`/cases/${CASE_ID}`);
   await expect(main(po).getByRole("heading", { level: 1 })).toHaveText(
@@ -106,7 +111,14 @@ test("#151 5-1 AC-22・3-3 AC-1: オーナーが案件をアーカイブする�
   // 一覧にも、直接開いても出ない（存在を明かさない）
   await expect(main(po).getByText(CASE_TITLE)).toHaveCount(0);
 
-  // ---- 参加者：通知 → 押すと案件は開かず、アーカイブの旨が出る ----
+  // ---- 参加者：サイドバーから消え、直接開いても中身が出ない。通知 → 押すと案件は開かず、アーカイブの旨が出る ----
+  await pm.goto("/");
+  await expect(sidebarLink).toHaveCount(0);
+  await pm.goto(`/cases/${CASE_ID}`);
+  await expect(main(pm).getByRole("heading", { name: CASE_TITLE })).toHaveCount(
+    0,
+  );
+  await expect(main(pm).getByText("案件が見つかりません")).toBeVisible();
   await pm.goto("/");
   await pm.getByRole("banner").getByRole("link", { name: /^通知/ }).click();
   await expect(pm).toHaveURL(/\/notifications$/);
