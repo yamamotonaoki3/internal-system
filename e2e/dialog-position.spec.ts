@@ -1,7 +1,9 @@
 // #523 AC-1・AC-2・AC-3：モーダルの <dialog>（確認・再認証のダイアログ）が、画面の中央に出ることを実ブラウザで確かめる。
 // 原因：Tailwind の preflight が全要素に `margin: 0` を当て、<dialog> の既定の `margin: auto`（中央寄せ）を消していた。
-// 確認・再認証のダイアログ（CaseConfirmDialog・ReauthDialog ほか約40個）は、同じクラスの <dialog> を showModal() で開く。
-// ここでは、その共通のクラスを持つ <dialog> を /login の画面の上に作って開き、位置だけを測る（データ・ログイン不要。値はすべて架空）。
+// 確認・再認証のダイアログ（CaseConfirmDialog・ReauthDialog ほか39個）は、同じクラス（中央寄せの指定なし）の <dialog> を showModal() で開く。
+// すでに位置を決めている例外：部署の無効化（m-auto）、全画面の覆い（AccessLossBoundary の2つ。m-0）、スマートフォンのメニュー（Drawer。左端に付けるため m-0。e2e/drawer-position.spec.ts）。
+// ここでは、共通のクラスを持つ <dialog> を /login の画面の上に作って開き、位置だけを測る（データ・ログイン不要。値はすべて架空）。
+// 確かめるブラウザは Chromium。幅は 1280px（パソコン）と 375px（スマートフォン）。
 import type { Page } from "@playwright/test";
 import { expect, test } from "./console-guard";
 import { allowSessionCheck401 } from "./session-console";

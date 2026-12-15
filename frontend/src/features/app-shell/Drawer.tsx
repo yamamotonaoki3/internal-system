@@ -104,7 +104,7 @@ export function Drawer({ id, open, onOpenChange, openerRef }: DrawerProps) {
       onClose={handleClose}
       onClick={handleClick}
       onKeyDown={handleKeyDown}
-      className="fixed inset-y-0 left-0 h-full max-h-full w-4/5 max-w-xs bg-surface text-text shadow-float backdrop:bg-text/40"
+      className="fixed inset-y-0 left-0 m-0 h-full max-h-full w-4/5 max-w-xs bg-surface text-text shadow-float backdrop:bg-text/40"
     >
       <div className="flex h-full flex-col gap-3 overflow-y-auto p-3">
         <div className="flex items-center justify-between">
