@@ -148,6 +148,7 @@ Tailwindは、素のHTML要素のブラウザ標準の見た目をリセット�
   - `<dialog>`（`showModal()`）：スマホのメニューのドロワー（`Drawer.tsx`）
   - `popover="auto"`＋`popoverTarget`：アバターメニュー（`AvatarMenu.tsx`）
   - `<details>`：管理メニューのまとまりの開閉（`AdminMenu.tsx`）
+- モーダルの `<dialog>` を画面の中央に出す決まりは、`index.css` の `@layer base` の `dialog:modal { margin: auto; }` の1か所だけ（#523）。Tailwind の preflight が全要素に `margin: 0` を当て、ブラウザ既定の `margin: auto`（中央寄せ）を消すため、左上に出ていた。全画面などで寄せたくない `<dialog>` は、部品側で `m-0` などを付ける。位置は `e2e/dialog-position.spec.ts` で確かめる（jsdom では測れない）
 - 3つとも `style` 属性や `<style>` を使わず、外部CSSのクラスだけで動く（本番形のE2Eで確かめる）。jsdomでは再現できない動き（フォーカスの閉じ込め・Esc・外側クリック・メディアクエリ）はE2Eが受け持つ
 - 上の3つで足りないとき（以下は従来の方針）
 - 足りなければ、UI部品のライブラリを、**CSPを有効にしたまま動くことを検証して**、利用者の承認を得てから追加する。インラインの `<style>` を注入し、止める手段のない部品は使わない（ADR-0015）
