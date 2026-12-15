@@ -74,3 +74,25 @@ export const waitForNoMutations = (client: QueryClient) =>
   waitFor(() => expect(client.getMutationCache().getAll()).toHaveLength(0));
 
 export const sleep = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+/** 左のメニューで画面を離れて、審査の画面を開き直す（理由の入力は、このテストの描画では確認なしで捨てる） */
+export async function leaveAndReturn(
+  user: AppRender["user"],
+  menu: "チャンネル承認" | "案件承認",
+) {
+  await user.click(screen.getAllByRole("link", { name: "ホーム" })[0]!);
+  await waitFor(() => expect(screen.getByTestId("path").textContent).toBe("/"));
+  if (screen.queryByRole("link", { name: menu }) === null)
+    await user.click(screen.getAllByText("承認", { exact: true })[0]!);
+  await user.click(screen.getAllByRole("link", { name: menu })[0]!);
+}
+
+/** 書き込みの結果の本文を、状態の更新のたびに集める */
+export function watchMutationData(client: QueryClient) {
+  const seen: unknown[] = [];
+  client.getMutationCache().subscribe((event) => {
+    if (event.mutation?.state.data !== undefined)
+      seen.push(event.mutation.state.data);
+  });
+  return () => JSON.stringify(seen);
+}

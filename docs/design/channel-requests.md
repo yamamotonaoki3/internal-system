@@ -60,7 +60,7 @@
 | --- | --- |
 | `frontend/src/features/channel-requests/api/channel-request-api.ts` | `createChannelRequest`・`fetchMyChannelRequests`・`fetchReviewChannelRequests`・`approveChannelRequest`・`rejectChannelRequest`・`withdrawChannelRequest`。`apiClient`だけを使い、応答はZodで検証する |
 | `frontend/src/features/channel-requests/api/query-keys.ts` | `channelRequestKeys` |
-| `frontend/src/features/channel-requests/hooks/` | `useMyChannelRequests`・`useReviewChannelRequests`（状態ごとに別のキャッシュ、カーソルの無限スクロール）・`useCreateChannelRequest`・`useWithdrawChannelRequest`・`useDecideChannelRequest`（承認・却下。再認証を経て送る。再認証が完了しなければ送らず、`NotSentError`にする。S-11からは守りの状態を受け取り、中止の合図・`403`の確かめ・`404`の片付けをする） |
+| `frontend/src/features/channel-requests/hooks/` | `useMyChannelRequests`・`useReviewChannelRequests`（状態ごとに別のキャッシュ、カーソルの無限スクロール）・`useCreateChannelRequest`・`useWithdrawChannelRequest`・`useDecideChannelRequest`（承認・却下。再認証を経て送る。再認証が完了しなければ送らず、`NotSentError`にする。S-11からは守りの状態を受け取り、中止の合図・`403`の確かめ・`404`の片付けをする。応答の本文は返さない） |
 | `frontend/src/features/channel-requests/components/ChannelRequestAccessGuard.tsx` | S-11の資格喪失の守り（[management-access.md](management-access.md)） |
 | `frontend/src/features/channel-requests/schemas/channel-request-form.ts` | S-10の入力チェック。名前・説明は`shared/channel-name-rules.ts`の定義を使う |
 | `frontend/src/features/channel-requests/components/` | `ChannelRequestForm`（S-10の申請フォーム）・`MyChannelRequestList`（自分の申請）・`WithdrawDialog`（取り下げの確認）・`ChannelRequestReviewList`（S-11の審査一覧）・`RejectReasonDialog`（却下の理由） |

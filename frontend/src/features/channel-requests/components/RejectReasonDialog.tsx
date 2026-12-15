@@ -1,17 +1,25 @@
 // 却下の理由の入力（S-11）。前後の空白を除いて 1〜200 文字でなければ確定できない（送らない）。
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { rejectReasonSchema } from "../../../../../shared/channel-name-rules";
+import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
 import { TextAreaField } from "../../../components/TextAreaField";
 import { useGuardedClose } from "../../leave-guard";
 
 type Props = {
   pending: boolean;
+  /** 権限が残る拒否の文。ダイアログと入力は残す（C-220） */
+  deniedMessage?: string;
   onSubmit: (reason: string) => void;
   onClose: () => void;
 };
 
-export function RejectReasonDialog({ pending, onSubmit, onClose }: Props) {
+export function RejectReasonDialog({
+  pending,
+  deniedMessage,
+  onSubmit,
+  onClose,
+}: Props) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const reasonRef = useRef<HTMLTextAreaElement>(null);
   const [reason, setReason] = useState("");
@@ -53,6 +61,11 @@ export function RejectReasonDialog({ pending, onSubmit, onClose }: Props) {
     >
       <section>
         <h2 className="mb-4 text-xl font-bold">却下の理由</h2>
+        {deniedMessage !== undefined && (
+          <Alert tone="error" role="alert">
+            {deniedMessage}
+          </Alert>
+        )}
         <form onSubmit={submit} noValidate>
           <TextAreaField
             ref={reasonRef}

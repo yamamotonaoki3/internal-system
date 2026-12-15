@@ -1,6 +1,7 @@
 // 却下の理由の入力（S-29）。前後の空白を除いて 1〜200 文字でなければ確定できない（送らない）。規則はチャンネルの作成申請と同じ（C-91）。
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { rejectReasonSchema } from "../../../../../shared/channel-name-rules";
+import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
 import { TextAreaField } from "../../../components/TextAreaField";
 import { useGuardedClose } from "../../leave-guard";
@@ -9,6 +10,8 @@ type Props = {
   pending: boolean;
   /** サーバーが理由の欄の誤りとして返した文（422）。入力は残し、欄のエラーとして出す */
   serverError?: string;
+  /** 権限が残る拒否の文。ダイアログと入力は残す（C-220） */
+  deniedMessage?: string;
   onSubmit: (reason: string) => void;
   onClose: () => void;
 };
@@ -16,6 +19,7 @@ type Props = {
 export function RejectReasonDialog({
   pending,
   serverError,
+  deniedMessage,
   onSubmit,
   onClose,
 }: Props) {
@@ -60,6 +64,11 @@ export function RejectReasonDialog({
     >
       <section>
         <h2 className="mb-4 text-xl font-bold">却下の理由</h2>
+        {deniedMessage !== undefined && (
+          <Alert tone="error" role="alert">
+            {deniedMessage}
+          </Alert>
+        )}
         <form onSubmit={submit} noValidate>
           <TextAreaField
             ref={reasonRef}

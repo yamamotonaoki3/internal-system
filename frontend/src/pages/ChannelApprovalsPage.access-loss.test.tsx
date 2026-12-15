@@ -17,11 +17,13 @@ import {
   cachedData,
   expectHomeWithNotice,
   gate,
+  leaveAndReturn,
   mutationVariables,
   setUnauthenticatedHandler,
   sleep,
   TARGET_LOST,
   waitForNoMutations,
+  watchMutationData,
   type AppRender,
 } from "../test/approval-access-loss";
 import {
@@ -136,8 +138,10 @@ async function openReason(user: AppRender["user"]) {
   const dialog = await screen.findByRole("dialog", { name: "却下の理由" });
   await user.type(
     within(dialog).getByRole("textbox", { name: /理由/ }),
-    REASON,
+    // 「[」は user.type ではキーの指定になるので、重ねて文字として打つ
+    REASON.replace("[", "[["),
   );
+  expect(within(dialog).getByDisplayValue(REASON)).toBeTruthy();
   return dialog;
 }
 const submitReason = (user: AppRender["user"], dialog: HTMLElement) =>
@@ -904,4 +908,127 @@ describe("#506 AC-3 S-11 の今までの操作（守りを足しても変えな�
       await waitFor(() => expect(screen.queryByText(TARGET_LOST)).toBeNull());
     },
   );
+});
+
+/** 1 回目の決裁の POST を保留し、解いたら 404 を返す */
+function holdNotFound(path: string) {
+  const held = gate();
+  const state = { count: 0, release: held.release };
+  server.use(
+    http.post(path, async () => {
+      state.count += 1;
+      await held.promise;
+      return notFound();
+    }),
+  );
+  return state;
+}
+/** 対象の 404 の後の取り直しでは、対象の行を返さない一覧 */
+function removableList() {
+  const state = { removed: false };
+  server.use(
+    http.get("/api/channel-requests", () =>
+      HttpResponse.json({
+        items: state.removed ? [other] : [target, other],
+        nextCursor: null,
+      }),
+    ),
+  );
+  return state;
+}
+async function answer(release: () => void) {
+  await act(async () => {
+    release();
+    await sleep();
+  });
+}
+
+describe("#506 AC-1・AC-2 S-11 の離れた画面で送った決裁の 404（W17・W18）", () => {
+  // 前の決裁の POST の間は、再認証の要る次の操作が始められない（理由の入力は作れない）
+  it.each(["承認", "却下"] as const)(
+    "#506 AC-2 W17: %sを送った後に開き直した画面で、申請の行と出ていた文を捨てて、名前の無い文を出す",
+    async (kind) => {
+      const list = removableList();
+      const held = holdNotFound(kind === "承認" ? approvePath : rejectPath);
+      const { user, client } = await open();
+      if (kind === "承認")
+        await user.click(screen.getByRole("button", { name: APPROVE_BUTTON }));
+      else await submitReason(user, await openReason(user));
+      await waitFor(() => expect(held.count).toBe(1));
+      await leaveAndReturn(user, "チャンネル承認");
+      await user.click(
+        await screen.findByRole("button", { name: REJECT_BUTTON }),
+      );
+      await screen.findByRole("alert");
+      list.removed = true;
+      await answer(held.release);
+      expect(await screen.findByText(TARGET_LOST)).toBeTruthy();
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      await waitFor(() => expect(screen.queryByText(NAME)).toBeNull());
+      expect(cachedData(client)).not.toContain(NAME);
+      await waitFor(() =>
+        expect(mutationVariables(client)).not.toContain(REASON),
+      );
+    },
+  );
+
+  it("#506 AC-2 W18: 開き直した画面で通信の復帰を待っている同じ申請の承認は、送らない", async () => {
+    const list = removableList();
+    const held = holdNotFound(approvePath);
+    const { user, client } = await open();
+    await user.click(screen.getByRole("button", { name: APPROVE_BUTTON }));
+    await waitFor(() => expect(held.count).toBe(1));
+    await leaveAndReturn(user, "チャンネル承認");
+    await screen.findByRole("button", { name: APPROVE_BUTTON });
+    onlineManager.setOnline(false);
+    await user.click(screen.getByRole("button", { name: APPROVE_BUTTON }));
+    list.removed = true;
+    await answer(held.release);
+    expect(await screen.findByText(TARGET_LOST)).toBeTruthy();
+    await act(async () => {
+      onlineManager.setOnline(true);
+      await sleep();
+    });
+    await waitForNoMutations(client);
+    expect(held.count).toBe(1);
+  });
+});
+
+describe("#506 AC-3 S-11 の権限が残る個別の拒否（C-220。W19）", () => {
+  it("#506 AC-3 W19: 却下の 403 で権限が残れば、ダイアログと理由を残して、文を出す", async () => {
+    respondReviewRequests([target]);
+    const { user, session } = await open();
+    const sent = posts(rejectPath, forbidden);
+    const before = session.sessions;
+    const dialog = await openReason(user);
+    await submitReason(user, dialog);
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "この申請は承認・却下できません",
+    );
+    expect(session.sessions).toBe(before + 1);
+    expect(within(dialog).getByDisplayValue(REASON)).toBeTruthy();
+    expect(within(dialog).getByRole("alert")).toBeTruthy();
+    expect(sent.count).toBe(1);
+  });
+});
+
+describe("#506 AC-2 S-11 の喪失の後に届く成功の本文（K7）", () => {
+  it("#506 AC-2 K7・W13: 喪失の後に届いた理由付きの成功は、MutationCache に一度も入らない", async () => {
+    respondReviewRequests([target]);
+    const held = gate();
+    const sent = posts(rejectPath, async () => {
+      await held.promise;
+      return rejected();
+    });
+    const { user, client, session } = await open();
+    const data = watchMutationData(client);
+    await submitReason(user, await openReason(user));
+    await waitFor(() => expect(sent.count).toBe(1));
+    await loseBySession(client, session);
+    await expectHomeWithNotice(LOST);
+    await answer(held.release);
+    await waitForNoMutations(client);
+    expect(data()).not.toContain(REASON);
+  });
 });

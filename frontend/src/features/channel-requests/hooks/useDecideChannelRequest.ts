@@ -2,14 +2,16 @@
 // 承認では、チャンネルが増え申請者が参加するため、チャンネルの一覧も取り直す。成功しても失敗（すでに処理されていた等）しても、申請の一覧を取り直す。
 // 審査の画面（S-11）から使うときは、資格の喪失を扱う（C-240 の 5。#506）。守りの合図か画面の終了で、再認証の待ちと通信の復帰待ちを中止し、
 // 403 FORBIDDEN はセッションを取り直して画面全体の資格を確かめ、404 NOT_FOUND はその申請の中身（一覧・理由）を捨てる。
+// 404 は、決裁を送った画面を離れた後でも、いま開いている審査の画面に伝える。応答の本文は使わないので、キャッシュに持たない。
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef } from "react";
 import { channelKeys } from "../../channels";
 import { channelFolderKeys } from "../../channel-folders/keys";
 import { useReauth } from "../../auth";
 import {
-  linkAbort,
+  announceLostTarget,
   sendWhenOnline,
+  useLostTargetListener,
+  useOperationStop,
   WAIT_IN_MUTATION_FN,
   type ManagementAccess,
 } from "../../management-access";
@@ -73,8 +75,7 @@ export function useDecideChannelRequest(screen?: ReviewScreen) {
   const queryClient = useQueryClient();
   const { withReauth } = useReauth();
   // 画面が終わったら、待っている操作を送らない
-  const inFlight = useRef<AbortController | null>(null);
-  useEffect(() => () => inFlight.current?.abort(), []);
+  const operation = useOperationStop(screen?.access.signal);
 
   const writeKey = screen && channelRequestKeys.write(screen.access.userId);
   // 通信の復帰待ちは、合図で取り消せるように mutationFn の中で待つ。理由は画面を離れた後に残さない
@@ -95,24 +96,22 @@ export function useDecideChannelRequest(screen?: ReviewScreen) {
     );
   }
 
-  function forgetTarget({ onTargetLost }: ReviewScreen, id: string) {
-    // 一覧の中身を同期的に消してから取り直す（古い取得の応答は使わない）
-    void queryClient.resetQueries({ queryKey: channelRequestKeys.reviews });
-    // 理由は、画面が書き込みの結果を手放す（reset）と、gcTime: 0 で MutationCache から消える
-    onTargetLost(id);
-  }
-
   const decide = useMutation({
     ...writeOptions,
-    mutationFn: ({ stop, ...input }: DecideInput & Stoppable) =>
-      send(
+    // 応答は API の層で検証する。本文（却下の理由を含む）は返さず、MutationCache に持たない
+    mutationFn: async ({
+      stop,
+      ...input
+    }: DecideInput & Stoppable): Promise<void> => {
+      await send(
         TITLES[input.kind],
         () =>
           input.kind === "approve"
             ? approveChannelRequest(input.requestId)
             : rejectChannelRequest(input.requestId, input.reason),
         stop,
-      ),
+      );
+    },
     onSuccess: (_result, input) =>
       input.kind === "approve"
         ? Promise.all(
@@ -122,9 +121,16 @@ export function useDecideChannelRequest(screen?: ReviewScreen) {
           )
         : undefined,
     onError: async (error, { stop, requestId }) => {
-      if (screen === undefined || stop?.aborted) return;
-      if (isTargetLost(error)) forgetTarget(screen, requestId);
-      else if (isApiError(error) && error.code === "FORBIDDEN")
+      if (screen === undefined) return;
+      if (isTargetLost(error)) {
+        // 一覧の中身を同期的に消してから取り直す（古い取得の応答は使わない）
+        void queryClient.resetQueries({ queryKey: channelRequestKeys.reviews });
+        announceLostTarget(queryClient, writeKey!, requestId);
+      } else if (
+        !stop?.aborted &&
+        isApiError(error) &&
+        error.code === "FORBIDDEN"
+      )
         // 確かめの失敗で、元の拒否と後の取り直しを失わせない
         await screen.access.recheck().catch(reportError);
     },
@@ -141,13 +147,19 @@ export function useDecideChannelRequest(screen?: ReviewScreen) {
       send(TITLES.reject, () => Promise.resolve(), stop),
   });
 
+  useLostTargetListener(writeKey, (requestId) => {
+    // この申請の操作を待っていれば送らず、入力（理由）と出ていた文を手放す
+    if (operation.stopTarget(requestId)) {
+      decide.reset();
+      confirmReauth.reset();
+    }
+    screen?.onTargetLost(requestId);
+  });
+
   return {
     decide,
     confirmReauth,
-    /** 操作 1 回分の合図。守りの合図か、画面の終了で止まる */
-    newStop() {
-      inFlight.current = linkAbort(screen?.access.signal);
-      return inFlight.current.signal;
-    },
+    /** 操作 1 回分の合図。守りの合図か、画面の終了か、対象の喪失で止まる */
+    newStop: operation.start,
   };
 }
