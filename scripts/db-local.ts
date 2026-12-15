@@ -2,11 +2,12 @@
 import { spawn } from "node:child_process";
 import { readFileSync, rmSync } from "node:fs";
 import path from "node:path";
-import {
-  encryptLegalName,
-  isValidPiiKey,
-} from "../backend/src/lib/pii-crypto.ts";
 import { generateArgs } from "./db-generate-args.ts";
+import {
+  PLAIN_LEGAL_NAME_QUERY,
+  assertLocalSeedEnvironment,
+  buildEncryptStatements,
+} from "./seed-legal-names.ts";
 import {
   applyLocalEnvironment,
   loadLocalEnvironment,
@@ -80,6 +81,7 @@ async function main(): Promise<void> {
   // E2E 用のシードは、e2e/seeds/ の下の SQL だけを、選択した環境の保存先へ流す
   if (operation === "seed-file") {
     const file = seedFile(options);
+    assertLocalSeedEnvironment(environment, []);
     // E2E のシードは D1 の test 環境だけで使う。postgres で流した場合は本名の暗号化を行わない（ADR-0005 で DB は D1 のみ）
     if (postgres) return psql([], readFileSync(file, "utf8"));
     await wrangler([
@@ -92,9 +94,8 @@ async function main(): Promise<void> {
       "--file",
       file,
     ]);
-    // 既存のシードは本名を平文で入れる。アプリは暗号化した値（ADR-0013）しか読めないため、test 環境のE2E用の利用者だけ暗号化する
-    if (environment === "test")
-      await encryptSeedLegalNames(values.PII_ENCRYPTION_KEY);
+    // 既存のシードは本名を平文で入れる。アプリは暗号化した値（ADR-0013）しか読めないため、手元の環境（development・test）のテスト用の利用者だけ暗号化する（#524）
+    await encryptSeedLegalNames(values.PII_ENCRYPTION_KEY);
     return;
   }
   if (options.length)
@@ -180,7 +181,7 @@ async function main(): Promise<void> {
 type D1Json = { results?: Record<string, unknown>[] }[];
 
 /** wrangler d1 execute を実行して、標準出力（JSON）を返す。値は画面に出さない */
-function d1Query(sql: string): Promise<D1Json> {
+function d1Query(sql: string, target: LocalEnvironment): Promise<D1Json> {
   return new Promise((resolve, reject) => {
     const wranglerBin = path.resolve(
       "node_modules",
@@ -197,7 +198,7 @@ function d1Query(sql: string): Promise<D1Json> {
         "DB",
         "--local",
         "--persist-to",
-        localStatePath("test"),
+        localStatePath(target),
         "--json",
         "--command",
         sql,
@@ -228,29 +229,15 @@ function d1Query(sql: string): Promise<D1Json> {
 }
 
 async function encryptSeedLegalNames(key: string | undefined): Promise<void> {
+  const target = environment as LocalEnvironment;
   const rows =
-    (
-      await d1Query(
-        "SELECT id, legal_name FROM users WHERE login_id LIKE 'e2euser!_%' ESCAPE '!' AND legal_name NOT LIKE 'v1:%'",
-      )
-    )[0]?.results ?? [];
-  if (rows.length === 0) return;
-  if (key === undefined || !isValidPiiKey(key))
-    throw new LocalEnvironmentError(
-      "PII_ENCRYPTION_KEY を .env.test に設定してください（値は表示しません）。",
-    );
-  const statements: string[] = [];
-  for (const row of rows) {
-    const id = String(row.id);
-    if (!/^[A-Za-z0-9]+$/.test(id))
-      throw new Error("利用者IDの形式が不正です。");
-    const encrypted = await encryptLegalName(String(row.legal_name), key, id);
-    statements.push(
-      `UPDATE users SET legal_name = '${encrypted}' WHERE id = '${id}';`,
-    );
-  }
-  await d1Query(statements.join(" "));
-  console.log(`E2E用の利用者の本名を暗号化しました：${String(rows.length)}件`);
+    (await d1Query(PLAIN_LEGAL_NAME_QUERY, target))[0]?.results ?? [];
+  const statements = await buildEncryptStatements(rows, key);
+  if (statements.length === 0) return;
+  await d1Query(statements.join(" "), target);
+  console.log(
+    `テスト用の利用者の本名を暗号化しました：${String(statements.length)}件`,
+  );
 }
 
 function seedFile(options: string[]): string {

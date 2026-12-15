@@ -13,6 +13,7 @@
 1. 依存を入れる：`npm install`（改行コードは LF に統一しています。既存のクローンは、`docs/project-rules.md` の「改行コード」の節の手順で作業ツリーを更新します）
 1. 開発用の環境変数を用意する：`.env.example` を `.env.development` にコピーして、`APP_ENV=development` と手元の値を入れる（Gitには入りません。項目の説明は `docs/secrets.md`）。不足は `npm run env:check` で確かめられます。初代全体管理者の初回セットアップ（`/setup`）を試すには、`SETUP_TOKEN` と `PII_ENCRYPTION_KEY` も自分で作って入れます（作り方は `docs/secrets.md` の「初回セットアップ用の項目」）。ログインと初回セットアップの試行制限には `LOGIN_THROTTLE_KEY` も要ります（作り方は `docs/secrets.md` の「ログインの試行制限用の項目」。未設定のときは、ログインと `/setup` の登録が 503 になります）。ログイン画面は http://localhost:5173/login です
 1. DB（手元の D1）を用意する：`.env.example`を`.env.development`へコピーして`APP_ENV=development`を設定し、`npm run db:migrate:local`でテーブルを作り、`npm run db:seed:local`で開発用の架空のデータを入れる。続けて`node scripts/db-local.ts development search-reindex`で検索の索引を作る（実行しないと、シードのメッセージが検索に出ない）
+1. （任意）開発用の DB の作り直し：開発サーバーを止めてから、`npm run db:reset:local`（マイグレーションと `backend/db/seeds/seed.sql` を入れ直す）、続けて `node scripts/db-local.ts development seed-file e2e/seeds/<名前>.sql` で、画面の確認に使う架空の利用者（`e2euser_`）を入れる。`seed-file` は本名を本番と同じ形で暗号化して書き戻す（鍵は `.env.development` の `PII_ENCRYPTION_KEY`。鍵が無いときは項目名だけを示して止まる）ので、`/api/me/profile` が 200 になる。最後に `node scripts/db-local.ts development search-reindex` を実行する
 1. 開発サーバーを起動する：`npm run dev`（画面は http://localhost:5173/ 、API は http://localhost:5173/api/health ）
 1. 品質チェックとテストを実行する：`npm run check`（Docker が要る。初回は、セキュリティのテストのイメージを取得するため、通信と時間がかかります）
 
