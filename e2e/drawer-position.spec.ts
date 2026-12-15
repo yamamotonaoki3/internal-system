@@ -4,12 +4,14 @@
 // 前提：pretest:e2e が流す e2e/seeds/login.sql（架空の利用者 e2euser_login_001）。確かめるブラウザは Chromium。
 import type { Page } from "@playwright/test";
 import { expect, test } from "./console-guard";
+import { allowSessionCheck401 } from "./session-console";
 
 const PASSWORD = "TestPass123!";
 const LOGIN_ID = "e2euser_login_001";
 const HEIGHT = 800;
 
 async function openHome(page: Page, width: number) {
+  allowSessionCheck401(page);
   await page.setViewportSize({ width, height: HEIGHT });
   await page.goto("/login");
   await page.getByLabel("ユーザーID", { exact: true }).fill(LOGIN_ID);
