@@ -197,9 +197,9 @@ afterEach(() => {
   state.gate = null;
 });
 
-describe("#151 R4 アーカイブの成功で、案件の行を両方の一覧から外す", () => {
+describe("#151 AC-3 R4 アーカイブの成功で、案件の行を両方の一覧から外す", () => {
   it.each([["hang" as const], ["fail" as const]])(
-    "#151 R4: 一覧の取り直しが %s でも、成功の直後に、参加中・すべての案件の両方から行が消え、ほかの案件は残る",
+    "#151 AC-3 R4: 一覧の取り直しが %s でも、成功の直後に、参加中・すべての案件の両方から行が消え、ほかの案件は残る",
     async (list) => {
       world("participant", { list });
       const { client, user } = renderScreen();
@@ -215,7 +215,7 @@ describe("#151 R4 アーカイブの成功で、案件の行を両方の一覧�
   );
 });
 
-describe("#151 R5 管理の資格を失ったら、確認と再認証を捨てる", () => {
+describe("#151 AC-13 R5 管理の資格を失ったら、確認と再認証を捨てる", () => {
   async function loseManagement(client: QueryClient) {
     state.canManage = false;
     await client.invalidateQueries({
@@ -223,7 +223,7 @@ describe("#151 R5 管理の資格を失ったら、確認と再認証を捨て�
     });
   }
 
-  it("#151 R5: 参加者のまま管理の資格を失うと、確認のダイアログが消え、資格が戻っても出てこない", async () => {
+  it("#151 AC-13 R5: 参加者のまま管理の資格を失うと、確認のダイアログが消え、資格が戻っても出てこない", async () => {
     world("participant");
     const { client, user } = renderScreen();
     await openArchive(user);
@@ -239,7 +239,7 @@ describe("#151 R5 管理の資格を失ったら、確認と再認証を捨て�
     expect(screen.queryByRole("dialog", { name: DIALOG })).toBeNull();
   });
 
-  it("#151 R5: 再認証を待っているあいだに管理の資格を失うと、再認証の入力も消え、アーカイブは送られない", async () => {
+  it("#151 AC-13 R5: 再認証を待っているあいだに管理の資格を失うと、再認証の入力も消え、アーカイブは送られない", async () => {
     world("participant");
     const { client, user } = renderScreen({ reauthenticated: false });
     const dialog = await openArchive(user);
@@ -254,8 +254,8 @@ describe("#151 R5 管理の資格を失ったら、確認と再認証を捨て�
   });
 });
 
-describe("#151 R5 アーカイブの成功の後の画面と資格の扱い", () => {
-  it("#151 R5: 本人のアーカイブの成功は、一覧へ移り、資格の喪失として扱わない（読み込み直しなし・下書きを残す）", async () => {
+describe("#151 AC-13 R5 アーカイブの成功の後の画面と資格の扱い", () => {
+  it("#151 AC-13 R5: 本人のアーカイブの成功は、一覧へ移り、資格の喪失として扱わない（読み込み直しなし・下書きを残す）", async () => {
     world("participant");
     localStorage.setItem(
       DRAFT_KEY,
@@ -272,7 +272,7 @@ describe("#151 R5 アーカイブの成功の後の画面と資格の扱い", ()
     expect(screen.queryByText(/アクセスできなくなりました/)).toBeNull();
   });
 
-  it("#151 R5: 応答が遅れて届いても、別の画面を開いていれば奪わない（片付けはする）", async () => {
+  it("#151 AC-13 R5: 応答が遅れて届いても、別の画面を開いていれば奪わない（片付けはする）", async () => {
     let release: () => void = () => undefined;
     world("participant", {
       gate: new Promise<void>((resolve) => {
@@ -300,7 +300,7 @@ describe("#151 R5 アーカイブの成功の後の画面と資格の扱い", ()
 });
 
 describe("#151 M1・M6・M7 理由の扱い", () => {
-  it("#151 M1: 422（理由）でも成功でも、理由は MutationCache の変数に残らない。失敗のあと、入力と欄のエラーは残る", async () => {
+  it("#151 AC-13 M1: 422（理由）でも成功でも、理由は MutationCache の変数に残らない。失敗のあと、入力と欄のエラーは残る", async () => {
     world("manager");
     server.use(
       http.post("/api/cases/:caseId/delete", async ({ request }) => {
@@ -331,7 +331,7 @@ describe("#151 M1・M6・M7 理由の扱い", () => {
     expect(state.posts[0]?.body).toEqual({ reason: REASON });
   });
 
-  it("#151 M6: 理由が空白だけなら、理由を送らない（送ると 422 になるため）", async () => {
+  it("#151 AC-2 M6: 理由が空白だけなら、理由を送らない（送ると 422 になるため）", async () => {
     world("manager");
     const { user } = renderScreen();
     const dialog = await openArchive(user);
@@ -344,7 +344,7 @@ describe("#151 M1・M6・M7 理由の扱い", () => {
     expect(state.posts[0]?.body).toEqual({});
   });
 
-  it("#151 M7: 残りの文字数は、前後の空白を除いて数える（上限の判定と同じ）", async () => {
+  it("#151 AC-2 M7: 残りの文字数は、前後の空白を除いて数える（上限の判定と同じ）", async () => {
     world("manager");
     const { user } = renderScreen();
     const dialog = await openArchive(user);

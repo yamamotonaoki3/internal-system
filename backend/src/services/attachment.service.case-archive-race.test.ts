@@ -23,13 +23,17 @@ import { createAttachmentService } from "./attachment.service";
 let cw: CaseRoomWorld;
 let attachmentId: string;
 let keysAtStart: string[];
+let errorLines: string[];
 
 const NAME = "[UNIT_TEST]151配信.txt";
 
 beforeEach(async () => {
   vi.spyOn(console, "log").mockImplementation(() => undefined);
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
-  vi.spyOn(console, "error").mockImplementation(() => undefined);
+  errorLines = [];
+  vi.spyOn(console, "error").mockImplementation((line: unknown) => {
+    errorLines.push(String(line));
+  });
   keysAtStart = await storedKeys();
   cw = await setupCaseRoomWorld(1590);
   const messageId = await seedRoomMessage(cw.open.roomId, cw.w.memberS1.id, 1);
@@ -80,12 +84,12 @@ const downloadWith = (
     authorizer: authorizerInterrupting(interrupt) as never,
   }).download(actor(), attachmentId, rangeHeader);
 
-describe("#151 R3 添付の直接の配信：確認の後にアーカイブが確定したら返さない", () => {
+describe("#151 AC-3 R3 添付の直接の配信：確認の後にアーカイブが確定したら返さない", () => {
   it.each([
     ["通常の取得", null],
     ["範囲の取得", "bytes=0-1"],
   ])(
-    "#151 R3（対）: アーカイブしなければ、%s はファイル名と本文を返す",
+    "#151 AC-3 R3（対）: アーカイブしなければ、%s はファイル名と本文を返す",
     async (_name, range) => {
       const result = await downloadWith(async () => undefined, range);
       expect(result.name).toBe(NAME);
@@ -97,7 +101,7 @@ describe("#151 R3 添付の直接の配信：確認の後にアーカイブが�
     ["通常の取得", null],
     ["範囲の取得", "bytes=0-1"],
   ])(
-    "#151 R3: 最初の確認と本文の取得の間にアーカイブが確定すると、%s は 404 で、ファイル名も本文も返さない",
+    "#151 AC-3 R3: 最初の確認と本文の取得の間にアーカイブが確定すると、%s は 404 で、ファイル名も本文も返さない",
     async (_name, range) => {
       const outcome = await downloadWith(
         () => archiveCaseRoom(cw.open.roomId, cw.w.ownerS.id).then(() => {}),
@@ -110,4 +114,104 @@ describe("#151 R3 添付の直接の配信：確認の後にアーカイブが�
       expect(outcome.value).toBeNull();
     },
   );
+});
+
+/** R2 を包み、get が返す本文の流れの cancel だけを失敗させる（呼ばれた回数も数える） */
+function cancelFailingBucket(real: R2Bucket) {
+  const state = { cancelCalls: 0 };
+  const wrapped = new Proxy(real, {
+    get(target, property, receiver) {
+      if (property === "get")
+        return async (...args: Parameters<R2Bucket["get"]>) => {
+          const object = await target.get(...args);
+          if (object === null || !("body" in object)) return object;
+          const body = new Proxy(object.body, {
+            get(stream, key) {
+              if (key === "cancel")
+                return async () => {
+                  state.cancelCalls += 1;
+                  throw new Error("[UNIT_TEST] 注入した本文の閉じる失敗");
+                };
+              const value = Reflect.get(stream, key, stream) as unknown;
+              return typeof value === "function" ? value.bind(stream) : value;
+            },
+          });
+          return new Proxy(object, {
+            get(item, key) {
+              if (key === "body") return body;
+              const value = Reflect.get(item, key, item) as unknown;
+              return typeof value === "function" ? value.bind(item) : value;
+            },
+          });
+        };
+      const value = Reflect.get(target, property, receiver) as unknown;
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  return { bucket: wrapped, state };
+}
+
+const errorLogs = () => errorLines.join("\n");
+
+describe("#151 AC-3 R3（レビュー2回目 S1）後始末の失敗は 404 を変えない", () => {
+  it("#151 AC-3 S1: 見えないと確定した後に本文の cancel が失敗しても、404 を返し、後始末の失敗をログに残す（ファイル名・本文・保存先のキーは出さない）", async () => {
+    const faulty = cancelFailingBucket(bucket());
+    const outcome = await createAttachmentService(
+      { ...env, ATTACHMENTS: faulty.bucket } as unknown as Env,
+      {
+        authorizer: authorizerInterrupting(() =>
+          archiveCaseRoom(cw.open.roomId, cw.w.ownerS.id).then(() => {}),
+        ) as never,
+      },
+    )
+      .download(actor(), attachmentId, null)
+      .then(
+        (value) => ({ value, error: null }),
+        (error: unknown) => ({ value: null, error }),
+      );
+    expect(outcome.error).toMatchObject({ code: "NOT_FOUND", status: 404 });
+    expect(outcome.value).toBeNull();
+    expect(faulty.state.cancelCalls).toBe(1);
+    const logs = errorLogs();
+    expect(logs).toContain("添付の本文の流れを閉じられなかった");
+    expect(logs).not.toContain(NAME);
+    expect(logs).not.toContain(`attachments/${attachmentId}`);
+  });
+
+  it("#151 AC-3 S1: 見えなくなったかを確かめ直す処理が例外のときも、本文の流れを閉じてから元のエラーを届ける", async () => {
+    const faulty = cancelFailingBucket(bucket());
+    const gate = { fail: false };
+    const failingDb = new Proxy(env.DB, {
+      get(target, property, receiver) {
+        if (property === "prepare")
+          return (query: string) => {
+            if (gate.fail) throw new Error("[UNIT_TEST] 注入した D1 の失敗");
+            return target.prepare(query);
+          };
+        const value = Reflect.get(target, property, receiver) as unknown;
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const outcome = await createAttachmentService(
+      {
+        ...env,
+        DB: failingDb,
+        ATTACHMENTS: faulty.bucket,
+      } as unknown as Env,
+      {
+        authorizer: authorizerInterrupting(async () => {
+          gate.fail = true;
+        }) as never,
+      },
+    )
+      .download(actor(), attachmentId, null)
+      .then(
+        (value) => ({ value, error: null }),
+        (error: unknown) => ({ value: null, error }),
+      );
+    expect(outcome.value).toBeNull();
+    expect((outcome.error as Error).message).toContain("注入した D1 の失敗");
+    expect(faulty.state.cancelCalls).toBe(1);
+    expect(errorLogs()).toContain("添付の本文の流れを閉じられなかった");
+  });
 });

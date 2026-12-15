@@ -245,7 +245,10 @@ export function activeCaseWith(caseId: string, extra: SQL): SQL {
 /** 外側の案件（cases）の部屋が、アーカイブ・物理削除の最中でないこと（#151。書き込みの判定の材料を読む文の WHERE に加える） */
 const liveRoomOfCases = () => caseRoomNotArchived(sql`${cases.channelId}`);
 
-/** 外側の案件（cases）の中身を、この閲覧者に見せてよいこと（#151。読み取りの文の WHERE に加える。許可の判定は caseContentReadableBy 1 か所） */
+/**
+ * 外側の案件（cases）の中身（概要・詳細）を、この閲覧者に見せてよいこと（#151。読み取りの文の WHERE に加える。許可の判定は caseContentReadableBy 1 か所）。
+ * 一覧・検索は、アーカイブ中は全体管理者にも出さない（C-245(4)）ので、これではなく liveRoomOfCases を使う
+ */
 const readableCase = caseContentReadableBy(sql`${cases.channelId}`);
 
 /** 参加の行があること（有効性は問わない。退職者の行も含む） */
@@ -1116,7 +1119,10 @@ export function createCaseRepository(db: Database) {
       limit: number;
       cursor?: CursorPayload;
     }): Promise<{ items: CaseSummary[]; nextCursor: string | null }> {
-      const conditions: SQL[] = [eq(cases.status, input.status), readableCase];
+      const conditions: SQL[] = [
+        eq(cases.status, input.status),
+        liveRoomOfCases(),
+      ];
       if (input.scope === "joined")
         conditions.push(
           activeChannelMember(sql`${cases.channelId}`, input.actorId),
@@ -1159,7 +1165,7 @@ export function createCaseRepository(db: Database) {
       const titleMatched = sql`${titleHits.caseId} IS NOT NULL`;
       const conditions: SQL[] = [
         sql`(${titleMatched} OR ${numberMatched} OR ${clientMatched})`,
-        readableCase,
+        liveRoomOfCases(),
       ];
       if (input.cursor !== undefined)
         conditions.push(

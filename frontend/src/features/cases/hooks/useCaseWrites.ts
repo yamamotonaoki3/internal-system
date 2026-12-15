@@ -355,6 +355,24 @@ export function forgetArchivedCase(
 }
 
 /**
+ * 案件の概要を、進行中の取得ごと取り消して捨てる（本人のアーカイブの成功。#151 レビュー2回目 S2）。取り消した取得の応答は書き戻されない。
+ * 概要は、取得で本物の archived を受けた経路では案内のために残すので、forgetArchivedCase には入れない
+ */
+export function forgetCaseSummary(
+  queryClient: QueryClient,
+  userId: string,
+  caseId: string,
+): Promise<void> {
+  const filters: QueryFilters = {
+    queryKey: caseKeys.summary(userId, caseId),
+    exact: true,
+  };
+  const cancelling = queryClient.cancelQueries(filters);
+  queryClient.removeQueries(filters);
+  return cancelling;
+}
+
+/**
  * 資格を失った案件の部屋の、持ち主の端末の下書き（部屋への投稿と、その部屋のスレッドの返信）を消す（#340・C-207）。
  * 下書きは取り直せないので、喪失が確定したときだけ呼ぶ（forgetCaseContent には入れない：確かめられない片付けからも呼ばれるため）。
  * 部屋の ID が分からないときは、何もしない。保存先を開けない・使えないときは、保存した後に使えなくなった可能性があるので failed。

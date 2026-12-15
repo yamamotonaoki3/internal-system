@@ -69,3 +69,32 @@ VALUES ('01JTE2E00000000000W0011151', '01JTE2E00000000000W0002151');
 INSERT INTO channel_members (channel_id, user_id, joined_at) VALUES
   ('01JTE2E00000000000W0010151', '01JTE2E00000000000W0005151', '2026-12-15T00:00:00.000Z'),
   ('01JTE2E00000000000W0010151', '01JTE2E00000000000W0006151', '2026-12-15T00:00:01.000Z');
+
+-- 対照の案件（アーカイブしない。参加者の一覧に残ることで、一覧が読み込まれた後に対象だけが無いことを確かめる）
+INSERT INTO rooms (id, kind, created_at)
+VALUES ('01JTE2E00000000000W0013151', 'channel', '2026-12-15T00:00:00.000Z');
+
+INSERT INTO channels (
+  room_id, department_id, name, name_normalized, description, visibility, purpose,
+  created_by, version, created_at, updated_at, deleted_at, deleted_by
+) VALUES (
+  '01JTE2E00000000000W0013151', NULL, 'QAR-261215-0002', 'case:qar-261215-0002', '', 'private', 'case',
+  '01JTE2E00000000000W0005151', 1, '2026-12-15T00:00:00.000Z', '2026-12-15T00:00:00.000Z', NULL, NULL
+);
+
+INSERT INTO cases (
+  id, case_number, number_client_id, client_id, channel_id, request_id, title, description, due_date,
+  status, created_by, approved_by, version, created_at, updated_at
+) VALUES (
+  '01JTE2E00000000000W0014151', 'QAR-261215-0002', '01JTE2E00000000000W0003151', '01JTE2E00000000000W0003151',
+  '01JTE2E00000000000W0013151', '01JTE2E00000000000W0015151', '[E2E_TEST] アーカイブしない対照', '[E2E_TEST]アーカイブしない対照の案件の説明',
+  NULL, 'active', '01JTE2E00000000000W0005151', '01JTE2E00000000000W0005151', 1,
+  '2026-12-15T00:00:00.000Z', '2026-12-15T00:00:00.000Z'
+);
+
+INSERT INTO case_departments (case_id, department_id)
+VALUES ('01JTE2E00000000000W0014151', '01JTE2E00000000000W0002151');
+
+INSERT INTO channel_members (channel_id, user_id, joined_at) VALUES
+  ('01JTE2E00000000000W0013151', '01JTE2E00000000000W0005151', '2026-12-15T00:00:00.000Z'),
+  ('01JTE2E00000000000W0013151', '01JTE2E00000000000W0006151', '2026-12-15T00:00:01.000Z');

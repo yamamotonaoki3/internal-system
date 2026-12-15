@@ -13,6 +13,8 @@ import { allowSessionCheck401 } from "./session-console";
 const PASSWORD = "TestPass123!";
 const CASE_ID = "01JTE2E00000000000W0011151";
 const CASE_TITLE = "[E2E_TEST] アーカイブの確認";
+// アーカイブしない対照の案件（同じ一覧に残る）
+const CONTROL_CASE_ID = "01JTE2E00000000000W0014151";
 const REASON = "[E2E_TEST]整理のため";
 const ARCHIVED_NOTICE = "参加している案件がアーカイブされました";
 
@@ -113,6 +115,10 @@ test("#151 5-1 AC-22・3-3 AC-1: オーナーが案件をアーカイブする�
 
   // ---- 参加者：サイドバーから消え、直接開いても中身が出ない。通知 → 押すと案件は開かず、アーカイブの旨が出る ----
   await pm.goto("/");
+  // 同じ一覧の対照の行が出てから（一覧が読み込まれてから）、対象が無いことを確かめる
+  await expect(
+    pm.locator(`a[href="/cases/${CONTROL_CASE_ID}"]`).first(),
+  ).toBeVisible();
   await expect(sidebarLink).toHaveCount(0);
   await pm.goto(`/cases/${CASE_ID}`);
   await expect(main(pm).getByRole("heading", { name: CASE_TITLE })).toHaveCount(

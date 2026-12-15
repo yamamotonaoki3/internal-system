@@ -34,6 +34,7 @@ import {
 } from "../case-access-verification";
 import type { CaseSummary } from "../api/case-api";
 import { caseKeys } from "../api/query-keys";
+import { afterOwnArchive } from "../case-own-archive";
 import {
   forgetCaseAfterLeave,
   forgetCaseContent,
@@ -55,12 +56,16 @@ function requestReloadOnce(
   requested: { current: boolean },
   queryClient: QueryClient,
   userId: string,
+  caseId: string,
 ): void {
   if (requested.current) return;
   requested.current = true;
-  void requestAccessLossReload(queryClient, {
-    ownerId: userId,
-    reason: "lost",
+  // 本人のアーカイブの結果を待っているときは、結果が出てから（成功なら求めない。#151 レビュー2回目 S3）
+  afterOwnArchive(queryClient, userId, caseId, () => {
+    void requestAccessLossReload(queryClient, {
+      ownerId: userId,
+      reason: "lost",
+    });
   });
 }
 
@@ -249,7 +254,7 @@ function confirmFirstOutsider(
     )
       return;
     forgetConfirmedOutsider(queryClient, userId, caseId, roomOfCase, verdict);
-    requestReloadOnce(reloadRequested, queryClient, userId);
+    requestReloadOnce(reloadRequested, queryClient, userId, caseId);
     confirmLossOnce(queryClient, userId, caseId, roomOfCase, period);
   });
 }
@@ -362,7 +367,7 @@ export function useCaseAccessLoss({
     previousOutsider.current = outsider;
     previousParticipant.current = isParticipant;
     if (lostHere) {
-      requestReloadOnce(reloadRequested, queryClient, userId);
+      requestReloadOnce(reloadRequested, queryClient, userId, caseId);
       // 参加者だったと見た後の喪失に限る（見ていない非参加は、古い概要かもしれず、消すと戻らない。実績がある初回は confirmFirstOutsider）。
       // 想定外の例外は境界まで伝える
       confirmLossOnce(
@@ -463,7 +468,7 @@ export function useCaseAccessLoss({
         // 確かめの応答の前に画面を離れていても、読み込み直す（利用者の決定 2026-11-21）。同じ案件の画面が作り直されて表示中でも呼ぶ
         // （その画面に新しい拒否が届くとは限らない）。重なった要求は、入口が同じ持ち主の待機に合流する（#338）
         if (verdict !== "participant")
-          requestReloadOnce(reloadRequested, queryClient, userId);
+          requestReloadOnce(reloadRequested, queryClient, userId, caseId);
         // 確かめられない（unverified）ときは、参加者のままかもしれないので消さない（利用者の決定 2026-11-22 の Q2）
         if (verdict === "lost" || verdict === "notFound") {
           confirmLoss(period);
@@ -480,14 +485,14 @@ export function useCaseAccessLoss({
       if (verdict === "lost") {
         setUnverified(false);
         void forgetCaseAfterLeave(queryClient, userId, caseId, roomId);
-        requestReloadOnce(reloadRequested, queryClient, userId);
+        requestReloadOnce(reloadRequested, queryClient, userId, caseId);
         confirmLoss(period);
         return;
       }
       // 概要は書き換えない：404 は既存の概要の失敗の表示に、確かめられないときは unverified の表示に任せる
       setUnverified(verdict === "unverified");
       void forgetCaseContent(queryClient, userId, caseId, roomId);
-      requestReloadOnce(reloadRequested, queryClient, userId);
+      requestReloadOnce(reloadRequested, queryClient, userId, caseId);
       if (verdict === "notFound") {
         confirmLoss(period);
       }

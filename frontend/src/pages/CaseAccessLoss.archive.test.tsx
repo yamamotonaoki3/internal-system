@@ -28,6 +28,7 @@ import {
 import { CASE_ARCHIVED_NOTICE } from "../features/cases/labels";
 import { respondTodos, todoItem, todoTitle } from "../test/case-todo-handlers";
 import { apiErrorResponse, message } from "../test/message-handlers";
+import { chooseCaseMenuItem } from "../test/case-manage-menu";
 import { server } from "../test/server";
 import { CaseDetailPage } from "./CaseDetailPage";
 
@@ -148,7 +149,7 @@ afterEach(() => {
 });
 
 describe("#151 B-15・B-16 開いたままアーカイブされた", () => {
-  it("#151 B-15（下書き）: 概要が archived を返したら、アーカイブの知らせだけを出し、説明・TODO・やり取りを出さない。非公開の表示にはしない。下書きは消さない", async () => {
+  it("#151 AC-13 B-15（下書き）: 概要が archived を返したら、アーカイブの知らせだけを出し、説明・TODO・やり取りを出さない。非公開の表示にはしない。下書きは消さない", async () => {
     const todos = world();
     // 開く前に置く（開いた後に置くと、入力欄が空の状態で上書きしうる）
     localStorage.setItem(
@@ -173,7 +174,7 @@ describe("#151 B-15・B-16 開いたままアーカイブされた", () => {
   });
 });
 
-describe("#151 B-15（続き）・B-16 アーカイブの確定で、開いているダイアログと取り除いた中身", () => {
+describe("#151 AC-13 B-15（続き）・B-16 アーカイブの確定で、開いているダイアログと取り除いた中身", () => {
   const MENTION_KEY = [
     ...messageKeys.roomMentionCandidates(caseRoomId(N)),
     "ab",
@@ -184,7 +185,7 @@ describe("#151 B-15（続き）・B-16 アーカイブの確定で、開いて�
     return screen.findByRole("dialog", { name: "納期の変更" });
   }
 
-  it("#151 B-15（続き）: 納期の変更のダイアログを開いたまま archived を受けると閉じ、指名の候補・一覧の行・TODO・詳細のキャッシュも取り除く", async () => {
+  it("#151 AC-13 B-15（続き）: 納期の変更のダイアログを開いたまま archived を受けると閉じ、指名の候補・一覧の行・TODO・詳細のキャッシュも取り除く", async () => {
     const todos = world();
     const { client } = renderPage();
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
@@ -218,7 +219,7 @@ describe("#151 B-15（続き）・B-16 アーカイブの確定で、開いて�
     }
   });
 
-  it("#151 B-16: 確定の後に遅れて届いた書き込みの成功は、取り除いた詳細・TODO を取り直させない", async () => {
+  it("#151 AC-13 B-16: 確定の後に遅れて届いた書き込みの成功は、取り除いた詳細・TODO を取り直させない", async () => {
     const todos = world();
     let release: () => void = () => undefined;
     const gate = new Promise<void>((resolve) => {
@@ -259,8 +260,70 @@ describe("#151 B-15（続き）・B-16 アーカイブの確定で、開いて�
   });
 });
 
-describe("#151 B-17 archived でない失敗は、アーカイブの知らせにしない", () => {
-  it("#151 B-17: 概要の取り直しが 404 だけなら、アーカイブの知らせを出さない", async () => {
+describe("#151 AC-13 B-15（編集）・B-16（取得）確定の前に始まったものの扱い（レビュー2回目 N2）", () => {
+  it("#151 AC-13 B-15（編集）: 内容の編集のダイアログ（K16）を開いたまま archived を受けると閉じる", async () => {
+    const todos = world();
+    renderPage();
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    await waitForFullView();
+    await chooseCaseMenuItem(user, "内容を編集");
+    await screen.findByRole("dialog", { name: "案件の内容の編集" });
+    archiveOnServer(todos, "archived");
+    await advance(POLL_MS);
+    expect(await screen.findByText(CASE_ARCHIVED_NOTICE)).toBeTruthy();
+    expect(
+      screen.queryByRole("dialog", { name: "案件の内容の編集" }),
+    ).toBeNull();
+  });
+
+  it("#151 AC-13 B-16（取得）: 確定の前に始まった詳細・TODO の取得が、確定の後に遅れて成功しても、キャッシュに戻らず、描かれない", async () => {
+    const todos = world();
+    const { client } = renderPage();
+    await waitForFullView();
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // 確定の前に始まって、止まっている取得（返すときは成功の本文）
+    server.use(
+      http.get("/api/cases/:caseId/detail", async () => {
+        await gate;
+        return HttpResponse.json(
+          caseDetail(N, {
+            description: SECRET,
+            participants: [PARTICIPANT_CREATOR],
+          }),
+        );
+      }),
+    );
+    todos.hold = gate;
+    void client.invalidateQueries({
+      queryKey: caseKeys.detail(TEST_USER.id, caseId(N)),
+    });
+    void client.invalidateQueries({
+      queryKey: caseKeys.todos(TEST_USER.id, caseId(N)),
+    });
+    // 確定（概要が archived を返す）
+    state.summary = "archived";
+    await client.invalidateQueries({
+      queryKey: caseKeys.summary(TEST_USER.id, caseId(N)),
+    });
+    expect(await screen.findByText(CASE_ARCHIVED_NOTICE)).toBeTruthy();
+    release();
+    await advance(POLL_MS);
+    expect(
+      client.getQueryData(caseKeys.detail(TEST_USER.id, caseId(N))),
+    ).toBeUndefined();
+    expect(
+      client.getQueryData(caseKeys.todos(TEST_USER.id, caseId(N))),
+    ).toBeUndefined();
+    expect(screen.queryByText(SECRET)).toBeNull();
+    expect(screen.queryByText(todoTitle(1))).toBeNull();
+  });
+});
+
+describe("#151 AC-13 B-17 archived でない失敗は、アーカイブの知らせにしない", () => {
+  it("#151 AC-13 B-17: 概要の取り直しが 404 だけなら、アーカイブの知らせを出さない", async () => {
     const todos = world();
     renderPage();
     await waitForFullView();
@@ -270,7 +333,7 @@ describe("#151 B-17 archived でない失敗は、アーカイブの知らせに
     expect(screen.queryByText(CASE_ARCHIVED_NOTICE)).toBeNull();
   });
 
-  it("#151 B-17: 概要の取り直しが 5xx なら、確かめられない表示（再試行）で、アーカイブの知らせにしない", async () => {
+  it("#151 AC-13 B-17: 概要の取り直しが 5xx なら、確かめられない表示（再試行）で、アーカイブの知らせにしない", async () => {
     const todos = world();
     renderPage();
     await waitForFullView();

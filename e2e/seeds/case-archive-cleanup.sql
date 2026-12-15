@@ -64,9 +64,9 @@ SELECT
   (SELECT COUNT(*) FROM clients WHERE name = 'テスト商事保管 [E2E_TEST]') AS remaining_clients,
   (SELECT COUNT(*) FROM cases WHERE case_number GLOB 'QAR-*') AS remaining_cases,
   (SELECT COUNT(*) FROM channels WHERE purpose = 'case' AND name GLOB 'QAR-*') AS remaining_case_channels,
-  (SELECT COUNT(*) FROM rooms WHERE id = '01JTE2E00000000000W0010151') AS remaining_rooms,
+  (SELECT COUNT(*) FROM rooms WHERE id IN ('01JTE2E00000000000W0010151', '01JTE2E00000000000W0013151')) AS remaining_rooms,
   (SELECT COUNT(*) FROM channel_archive_events WHERE channel_id = '01JTE2E00000000000W0010151') AS remaining_archive_events,
-  (SELECT COUNT(*) FROM channel_members WHERE channel_id = '01JTE2E00000000000W0010151') AS remaining_case_members,
+  (SELECT COUNT(*) FROM channel_members WHERE channel_id IN ('01JTE2E00000000000W0010151', '01JTE2E00000000000W0013151')) AS remaining_case_members,
   (SELECT COUNT(*) FROM notifications WHERE room_id = '01JTE2E00000000000W0010151' OR target_id = '01JTE2E00000000000W0011151') AS remaining_notifications,
   (SELECT COUNT(*) FROM audit_logs WHERE target_id = '01JTE2E00000000000W0011151') AS remaining_audits,
   (SELECT COUNT(*) FROM case_departments WHERE case_id NOT IN (SELECT id FROM cases)) AS remaining_orphan_case_departments;

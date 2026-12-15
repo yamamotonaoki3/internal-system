@@ -88,8 +88,8 @@ const repositoryOver = (db: D1Database) =>
     createCaseRepository(drizzleDb),
   );
 
-describe("#151 R2 行と担当部署を同じ時点で読む", () => {
-  it("#151 R2: 概要：行を読んだ後にアーカイブ・部署の付け替えが確定しても、古い行に新しい部署が混ざらない", async () => {
+describe("#151 AC-3 R2 行と担当部署を同じ時点で読む", () => {
+  it("#151 AC-3 R2: 概要：行を読んだ後にアーカイブ・部署の付け替えが確定しても、古い行に新しい部署が混ざらない", async () => {
     const { db } = interruptBeforeSecondRead(env.DB, () =>
       archiveAndMove(cw.open.roomId, cw.open.id),
     );
@@ -98,12 +98,12 @@ describe("#151 R2 行と担当部署を同じ時点で読む", () => {
       actorId: cw.w.memberS1.id,
       caseId: cw.open.id,
     });
-    // 読んだ時点の状態（アーカイブ前・担当部署は deptS）か、読めない（null）かのどちらか。混ざった応答（行は見えるのに部署が deptD）は返さない
-    if (summary !== null)
-      expect(summary.departments.map((d) => d.id)).toEqual([cw.w.deptS.id]);
+    // 行と部署を 1 回の読み取りで読むので、読んだ時点の状態（アーカイブ前・担当部署は deptS）がそろって返る。混ざった応答（行は見えるのに部署が deptD）は返さない
+    expect(summary).not.toBeNull();
+    expect(summary?.departments.map((d) => d.id)).toEqual([cw.w.deptS.id]);
   });
 
-  it("#151 R2: 一覧：読んだ時点の行と部署が揃う（混ざらない）", async () => {
+  it("#151 AC-3 R2: 一覧：読んだ時点の行と部署が揃う（混ざらない）", async () => {
     const { db } = interruptBeforeSecondRead(env.DB, () =>
       archiveAndMove(cw.open.roomId, cw.open.id),
     );
@@ -115,11 +115,11 @@ describe("#151 R2 行と担当部署を同じ時点で読む", () => {
       limit: 20,
     });
     const item = page.items.find((i) => i.id === cw.open.id);
-    if (item !== undefined)
-      expect(item.departments.map((d) => d.id)).toEqual([cw.w.deptS.id]);
+    expect(item).toBeDefined();
+    expect(item?.departments.map((d) => d.id)).toEqual([cw.w.deptS.id]);
   });
 
-  it("#151 R2: 確定の後の取得：概要は null、一覧は後ろの見える行でページを作る（件数・次ページが崩れない）", async () => {
+  it("#151 AC-3 R2: 確定の後の取得：概要は null、一覧は後ろの見える行でページを作る（件数・次ページが崩れない）", async () => {
     await archiveAndMove(cw.open.roomId, cw.open.id);
     const repository = await repositoryOver(env.DB);
     expect(

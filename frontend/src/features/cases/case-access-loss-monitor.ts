@@ -27,6 +27,7 @@ import {
   verifyBySummaryFetch,
   type CaseAccessVerdict,
 } from "./case-access-verification";
+import { afterOwnArchive } from "./case-own-archive";
 import { isApiError } from "./describe-error";
 import {
   forgetCaseAfterLeave,
@@ -187,10 +188,13 @@ export function announceCaseAccessLossOnce(
   caseId: string,
   period: number,
 ): void {
-  const marks = marksOf(stateOf(queryClient), markOf(userId, caseId));
-  if (marks.period !== period || marks.announced) return;
-  marks.announced = true;
-  announceCaseAccessLoss({ userId, caseId });
+  // 本人のアーカイブの結果を待っているときは、結果が出てから（成功なら知らせない。#151 レビュー2回目 S3）
+  afterOwnArchive(queryClient, userId, caseId, () => {
+    const marks = marksOf(stateOf(queryClient), markOf(userId, caseId));
+    if (marks.period !== period || marks.announced) return;
+    marks.announced = true;
+    announceCaseAccessLoss({ userId, caseId });
+  });
 }
 
 /**
@@ -205,10 +209,14 @@ export function forgetCaseRoomDraftsOnce(
   roomId: string | null,
   period: number,
 ): void {
-  const marks = marksOf(stateOf(queryClient), markOf(userId, caseId));
-  if (roomId === null || marks.period !== period || marks.draftsHandled) return;
-  marks.draftsHandled = true;
-  forgetCaseRoomDraftsAfterLoss(userId, roomId);
+  // 本人のアーカイブの結果を待っているときは、結果が出てから（成功なら消さない。#151 レビュー2回目 S3）
+  afterOwnArchive(queryClient, userId, caseId, () => {
+    const marks = marksOf(stateOf(queryClient), markOf(userId, caseId));
+    if (roomId === null || marks.period !== period || marks.draftsHandled)
+      return;
+    marks.draftsHandled = true;
+    forgetCaseRoomDraftsAfterLoss(userId, roomId);
+  });
 }
 
 /** 参加者に戻ったと分かったとき：参加の期間を進め、次の喪失で、また知らせ・下書きを消せるようにする */
@@ -262,10 +270,17 @@ function outsideTarget(
 /** 確定の副作用に要る文脈（確かめを始める直前に控える） */
 export type CaseAccessContext = Omit<Candidate, "route">;
 
-function requestLostReload(queryClient: QueryClient, userId: string): void {
-  void requestAccessLossReload(queryClient, {
-    ownerId: userId,
-    reason: "lost",
+function requestLostReload(
+  queryClient: QueryClient,
+  userId: string,
+  caseId: string,
+): void {
+  // 本人のアーカイブの結果を待っているときは、結果が出てから（成功なら求めない。#151 レビュー2回目 S3）
+  afterOwnArchive(queryClient, userId, caseId, () => {
+    void requestAccessLossReload(queryClient, {
+      ownerId: userId,
+      reason: "lost",
+    });
   });
 }
 
@@ -275,7 +290,7 @@ function hideUnconfirmedContent(
   { userId, caseId, roomId }: CaseAccessContext,
 ): void {
   void forgetCaseContent(queryClient, userId, caseId, roomId, "room");
-  requestLostReload(queryClient, userId);
+  requestLostReload(queryClient, userId, caseId);
 }
 
 /**
@@ -291,7 +306,7 @@ function confirmLoss(
     void forgetCaseAfterLeave(queryClient, userId, caseId, roomId, "room");
   // 404 は、概要・案件一覧を非参加に書き換えない
   else void forgetCaseContent(queryClient, userId, caseId, roomId, "room");
-  requestLostReload(queryClient, userId);
+  requestLostReload(queryClient, userId, caseId);
   announceCaseAccessLossOnce(queryClient, userId, caseId, period);
   forgetCaseRoomDraftsOnce(queryClient, userId, caseId, roomId, period);
 }

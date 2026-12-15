@@ -26,6 +26,7 @@ import {
   type CaseRoomWorld,
 } from "../../test/case-room-fixtures";
 import { insertTodo, todoIdAt } from "../../test/case-todo-fixtures";
+import { app } from "../index";
 import { BAD_ORIGIN, caseRequestIdAt } from "../../test/case-request-fixtures";
 import { newSessionFor } from "../../test/message-modify-fixtures";
 
@@ -423,12 +424,12 @@ describe("#151 AC-8 B-18 通知（アーカイブ）", () => {
   });
 });
 
-describe("#151 R6 本文の外形の検証は、資格と再認証の判定の後（EP-5-21 の表 A の順）", () => {
+describe("#151 AC-2 R6 本文の外形の検証は、資格と再認証の判定の後（EP-5-21 の表 A の順）", () => {
   // 本文の外形が不正（オブジェクトでない）。どの状態でも同じ本文を送り、状態ごとの拒否の順を確かめる
   const BAD_BODY: unknown[] = [[1], "text", 5];
 
   it.each(BAD_BODY)(
-    "#151 R6: 不正な本文（%j）：見えない人は 404、権限のない参加者は 403、再認証なしは 403 REAUTH_REQUIRED、認可済みは 422。どれも書き込まない",
+    "#151 AC-2 R6: 不正な本文（%j）：見えない人は 404、権限のない参加者は 403、再認証なしは 403 REAUTH_REQUIRED、認可済みは 422。どれも書き込まない",
     async (badBody) => {
       const before = await archiveSnapshot();
       const outsider = await newSessionFor(cw.w.memberS2.id, 60_000);
@@ -449,4 +450,34 @@ describe("#151 R6 本文の外形の検証は、資格と再認証の判定の�
       expect(await archiveSnapshot()).toEqual(before);
     },
   );
+
+  it("#151 AC-2 N6: 構文の誤った JSON も、同じ順（見えない人は 404・権限のない参加者は 403・再認証なしは 403 REAUTH_REQUIRED・認可済みは 422）。書き込まない", async () => {
+    const before = await archiveSnapshot();
+    // 本文を JSON にせず、壊れた文字列のまま送る
+    const broken = {
+      request: (path: string, init: RequestInit, env: Env, ctx?: unknown) =>
+        app.request(
+          path,
+          { ...init, body: "{ not json" },
+          env,
+          ctx as ExecutionContext,
+        ),
+    } as unknown as typeof app;
+    const send = (token: string) =>
+      apiRequest("POST", archivePath(cw.open.id), {
+        token,
+        body: {},
+        application: broken,
+      });
+    const outsider = await newSessionFor(cw.w.memberS2.id, 60_000);
+    const noReauth = await newSessionFor(cw.w.ownerS.id, null);
+    await expectError(await send(outsider), 404, { code: "NOT_FOUND" });
+    await expectError(await send(memberS1), 403, { code: "FORBIDDEN" });
+    await expectError(await send(noReauth), 403, { code: "REAUTH_REQUIRED" });
+    await expectError(await send(ownerS), 422, {
+      code: "VALIDATION_ERROR",
+      fields: ["reason"],
+    });
+    expect(await archiveSnapshot()).toEqual(before);
+  });
 });

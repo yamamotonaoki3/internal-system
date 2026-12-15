@@ -192,7 +192,11 @@ export function caseRoutes() {
             reauthenticatedAt: c.get("principal")?.reauthenticatedAt ?? null,
           };
           // 読めない本文は null にして渡す（Service が本文の形の 422 として扱う）
-          const body: unknown = await c.req.json().catch(() => null);
+          // （構文の誤りだけ。読み取りの途中の失敗など、ほかの失敗は握りつぶさず投げ直す）
+          const body: unknown = await c.req.json().catch((error: unknown) => {
+            if (error instanceof SyntaxError) return null;
+            throw error;
+          });
           const archived = await withCaseArchiveService(c.env, (service) =>
             service.archive(actor, c.req.valid("param").caseId, body),
           );

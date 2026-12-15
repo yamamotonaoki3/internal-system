@@ -13218,11 +13218,11 @@
               "string",
               "null"
             ],
-            "description": "channel.archived はその回のアーカイブの理由。announcement.message_deleted は投稿者宛ての直接削除の理由。それ以外や理由がない場合は null"
+            "description": "channel.archived・case.archived はその回のアーカイブの理由。announcement.message_deleted は投稿者宛ての直接削除の理由。それ以外や理由がない場合は null"
           },
           "roomArchived": {
             "type": "boolean",
-            "description": "channel_request.approved・channel.archived・channel.restored の行だけ、そのチャンネルが今アーカイブ中か。物理削除の確定後とほかの種類は false"
+            "description": "channel_request.approved・channel.archived・channel.restored・case.archived・case.closed・case.reopened の行だけ、その部屋（チャンネル）が今アーカイブ中か。物理削除の確定後とほかの種類は false"
           },
           "roomDeleted": {
             "type": "boolean",
