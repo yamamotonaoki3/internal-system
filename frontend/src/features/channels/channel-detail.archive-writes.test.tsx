@@ -40,6 +40,8 @@ import { channelKeys } from "./api/query-keys";
 import { ChannelDetailView } from "./index";
 
 const NOTICE = "このチャンネルはアーカイブされています。読むことだけできます";
+/** 見出しに付く、アーカイブ中の印（取得を確かめていない値で出してはいけない） */
+const ARCHIVED_MARK = "（アーカイブ中）";
 const BODY = "[UNIT_TEST] #500 親の本文";
 const REPLY_BODY = "[UNIT_TEST] #500 返信の本文";
 const DRAFT = "[UNIT_TEST] #500 書きかけ";
@@ -281,6 +283,39 @@ describe("#500 コードレビュー2回目 重大2: 詳細を取り直すかは
     detail.failStatus = null;
     await advance(2500);
     await waitFor(() => expect(copyBox()?.value).toBe(DRAFT));
+  });
+
+  it("#544: 前の画面の詳細に手で archived だけを書いて開き直し、今回の取得が500なら、アーカイブ中の表示も下書きも出さない", async () => {
+    const first = await openChannel();
+    first.unmount();
+    first.client.setQueryData<object>(channelKeys.detail(ROOM_ID), (data) => ({
+      ...data,
+      archived: true,
+    }));
+    window.localStorage.setItem(
+      DRAFT_KEY,
+      JSON.stringify({ body: DRAFT, updatedAt: Date.now() }),
+    );
+    detail.failStatus = 500;
+    open({ client: first.client });
+    await screen.findByText(/チャンネルの情報を読み込めませんでした/);
+    await advance(500);
+    expect(document.body.textContent).not.toContain(ARCHIVED_MARK);
+    expect(screen.queryByText(NOTICE)).toBeNull();
+    expect(copyBox()).toBeNull();
+  });
+
+  it("#544: 対照として、前の取得が本当にアーカイブ中なら、同じ500でもアーカイブ中の表示を保つ", async () => {
+    const first = await openChannel();
+    await archive();
+    first.unmount();
+    // 一覧の印では伝わらない状態にし、表示の元が前の取得の詳細だけであることを確かめる
+    messages.archived = false;
+    detail.failStatus = 500;
+    open({ client: first.client });
+    await screen.findByText(/チャンネルの情報を読み込めませんでした/);
+    await advance(500);
+    expect(document.body.textContent).toContain(ARCHIVED_MARK);
   });
 });
 

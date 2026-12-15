@@ -2,7 +2,11 @@
 // 管理できる人には、ヘッダーの「⋯」から名前・説明の編集とアーカイブを出す（#143）。アーカイブしたら、チャンネルの一覧へ移る。
 // 案件専用チャンネル（#148）は、案件の画面（S-17）へ置き換えて移る（?thread= は引き継ぐ）。通知・スレッドの一覧・未読のリンクなど、
 // /channels/<部屋> を作るどの入口からでも案件の画面で開くため。案件の ID は応答の値で受け取り、features/cases を参照しない。
-import { useIsMutating, useQueryClient } from "@tanstack/react-query";
+import {
+  useIsMutating,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query";
 import {
   useEffect,
   useLayoutEffect,
@@ -43,6 +47,16 @@ const ARCHIVED_NOTICE =
   "このチャンネルはアーカイブされています。読むことだけできます";
 const DEPARTMENT_READ_ONLY_NOTICE =
   "部署が無効のため、このチャンネルは読み取り専用です";
+
+/** 詳細のキャッシュごとに、最後に実際に取得した（手での書き込みを除く）archived。画面を閉じても残す */
+const lastFetchedArchived = new WeakMap<object, boolean>();
+
+function fetchedArchivedBefore(queryClient: QueryClient, channelId: string) {
+  const query = queryClient
+    .getQueryCache()
+    .find({ queryKey: channelKeys.detail(channelId), exact: true });
+  return query !== undefined && lastFetchedArchived.get(query) === true;
+}
 
 /** アーカイブの後に移る一覧へ渡す、完了の表示の印（pages/ChannelsPage.tsx が読む） */
 export const CHANNEL_ARCHIVED_STATE = { channelArchived: true } as const;
@@ -154,16 +168,20 @@ function ChannelDetailQueries({
         queryKey: channelKeys.detail(channelId),
         exact: true,
       });
-      if (
-        event.action.manual ||
-        event.query.queryHash !== detail?.queryHash ||
-        !detail.state.data?.archived
-      )
+      if (event.action.manual || event.query.queryHash !== detail?.queryHash)
         return;
+      lastFetchedArchived.set(
+        event.query,
+        detail.state.data?.archived === true,
+      );
+      if (!detail.state.data?.archived) return;
       // 描画の後の反映では、その間に再認証や通信の復帰を待つ書き込みが送られるため、その場で反映する
       flushSync(() => setArchivedFetched(true));
     });
   }, [queryClient, channelId]);
+  // この画面で読めるまでは、前の画面で実際に取得した詳細だけが、アーカイブ中の根拠になる（手で書いた値は含めない）
+  const archivedTrusted =
+    !confirmed && fetchedArchivedBefore(queryClient, channelId);
   const refreshFailed = isTransientReadFailure(channel.error);
   const retryNotice = refreshFailed ? (
     <Alert tone="error" role="alert">
@@ -202,6 +220,7 @@ function ChannelDetailQueries({
       data={data}
       confirmed={confirmed}
       archivedFetched={archivedFetched}
+      archivedTrusted={archivedTrusted}
       onArchived={onArchived}
       notice={retryNotice}
     />
@@ -212,6 +231,7 @@ function ChannelRoomQueries({
   data,
   confirmed,
   archivedFetched,
+  archivedTrusted,
   onArchived,
   notice,
 }: {
@@ -220,6 +240,8 @@ function ChannelRoomQueries({
   confirmed: boolean;
   /** この画面で取得した詳細が、アーカイブ中だった */
   archivedFetched: boolean;
+  /** この画面ではまだ読めていないが、前に実際に取得した詳細がアーカイブ中だった */
+  archivedTrusted: boolean;
   onArchived: () => void;
   notice: ReactNode;
 }) {
@@ -259,8 +281,9 @@ function ChannelRoomQueries({
         canPost: false,
         manage: { ...data.manage, canArchive: false },
       }
-    : // この画面で読めた後の、取得でも印でも確かめていない archived は、手で書き込んだ値なので使わない
-      confirmed && data.archived
+    : // 取得でも印でも確かめていない archived は、手で書き込んだ値なので使わない
+      // （この画面で読めた後と、読めるまでの間で前の取得も無い場合）
+      data.archived && !archivedTrusted
       ? { ...data, archived: false }
       : data;
   return (
