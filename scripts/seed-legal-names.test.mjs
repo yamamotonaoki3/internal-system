@@ -16,7 +16,11 @@ import {
   encryptLegalName,
 } from "../backend/src/lib/pii-crypto.ts";
 import { LocalEnvironmentError } from "./local-env.ts";
-import { assertLocalSeedEnvironment, runSeedFile } from "./seed-legal-names.ts";
+import {
+  assertLocalSeedEnvironment,
+  runSeedFile,
+  splitSqlStatements,
+} from "./seed-legal-names.ts";
 
 // テスト専用の使い捨ての鍵（実際の環境の鍵ではない）
 const key = randomBytes(32).toString("base64url");
@@ -327,4 +331,57 @@ test("#524: 利用者IDが英数字以外なら、書き戻さず止める", asy
     /利用者IDの形式が不正/,
   );
   assert.deepEqual(rowsOf(db), []);
+});
+
+test('#524 退行: SELECT の結果を、E2E の後始末の確認が読む JSON の形（"remaining_x": 0）で標準出力へ出す', async () => {
+  const db = newDatabase();
+  const out = [];
+  const { deps } = setup(
+    db,
+    [
+      "-- 後始末のコメント; セミコロンを含む",
+      "/* ブロックの注釈; も同じ */",
+      insert("u1", "e2euser_a", "テスト;太郎 -- 付き"),
+      "SELECT COUNT(*) AS remaining_users FROM users WHERE login_id = 'none';",
+      "SELECT (SELECT COUNT(*) FROM notes) AS remaining_notes;",
+    ].join("\n"),
+    { write: (text) => out.push(text) },
+  );
+  await runSeedFile(
+    { environment: "test", options: [SEED], values: validValues },
+    deps,
+  );
+  const text = out.join("\n");
+  assert.match(text, /"remaining_users":\s*0\b/);
+  assert.match(text, /"remaining_notes":\s*0\b/);
+  // 文字列の中の ; と -- では文を分けず、本名は元のまま暗号化される
+  const [row] = rowsOf(db);
+  assert.equal(
+    await decryptLegalName(row.legal_name, key, "u1"),
+    "テスト;太郎 -- 付き",
+  );
+});
+
+test("#524 退行: SELECT が無いシードは、何も出力しない", async () => {
+  const out = [];
+  const { deps } = setup(
+    newDatabase(),
+    insert("u1", "e2euser_a", "テスト太郎"),
+    { write: (text) => out.push(text) },
+  );
+  await runSeedFile(
+    { environment: "test", options: [SEED], values: validValues },
+    deps,
+  );
+  assert.deepEqual(out, []);
+});
+
+test("#524 退行: 文の分割は、引用符・コメントの中の ; を無視し、空の文を捨てる", () => {
+  assert.deepEqual(
+    splitSqlStatements(
+      "SELECT 'a;b'; -- c;d\nSELECT \"x;y\" /* e;f */;;\n  ;SELECT 'it''s;ok'",
+    ),
+    // 文の前のコメントは、その文に付いたまま（実行には影響しない）
+    ["SELECT 'a;b'", '-- c;d\nSELECT "x;y" /* e;f */', "SELECT 'it''s;ok'"],
+  );
 });

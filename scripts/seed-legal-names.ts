@@ -56,7 +56,56 @@ export type SeedFileDeps = {
   openDatabase(environment: string): SeedDatabase;
   /** 本番と同じ暗号化（既定）。テストで差し替えるための口 */
   encrypt?: (plain: string, key: string, aad: string) => Promise<string>;
+  /** SELECT の結果の出力先（既定は標準出力） */
+  write?: (text: string) => void;
 };
+
+/**
+ * SQL のファイルを文に分ける。引用符（`'…'`・`"…"`。同じ引用符が 2 つ続くものは引用符そのもの）と、行末までのコメント・ブロックのコメントの中の `;` では分けない。空の文は捨てる。
+ * 取り込みの文は、シードが書く単純な文（INSERT・DELETE・UPDATE・SELECT・PRAGMA）だけを想定する（トリガーの本体の `;` は扱わない）
+ */
+export function splitSqlStatements(sql: string): string[] {
+  const statements: string[] = [];
+  let start = 0;
+  let i = 0;
+  const skipTo = (terminator: string, from: number): number => {
+    const end = sql.indexOf(terminator, from);
+    return end === -1 ? sql.length : end + terminator.length;
+  };
+  while (i < sql.length) {
+    const c = sql[i];
+    if (c === "'" || c === '"') {
+      // 引用符の中。同じ引用符が 2 つ続くものは、引用符そのもの
+      let j = i + 1;
+      while (j < sql.length) {
+        if (sql[j] === c) {
+          if (sql[j + 1] === c) j += 2;
+          else break;
+        } else j += 1;
+      }
+      i = j + 1;
+    } else if (c === "-" && sql[i + 1] === "-") i = skipTo("\n", i);
+    else if (c === "/" && sql[i + 1] === "*") i = skipTo("*/", i + 2);
+    else if (c === ";") {
+      statements.push(sql.slice(start, i));
+      i += 1;
+      start = i;
+    } else i += 1;
+  }
+  statements.push(sql.slice(start));
+  return statements
+    .map((statement) => statement.trim())
+    .filter((statement) => hasCode(statement));
+}
+
+/** 文の先頭のコメントを除いた文字列（種類の判定用）。コメントだけの断片は文ではない */
+function withoutLeadingComments(statement: string): string {
+  return statement.replace(/^(\s+|--[^\n]*|\/\*[\s\S]*?\*\/)+/, "");
+}
+
+function hasCode(statement: string): boolean {
+  return withoutLeadingComments(statement) !== "";
+}
 
 /** Miniflare が保存した手元の D1 の SQLite のファイルを開く（1 つだけ。見つからない・複数なら止める） */
 export function openLocalD1(environment: string): SeedDatabase {
@@ -112,15 +161,27 @@ export async function runSeedFile(
     );
   const sql = deps.readFile(file);
   const encrypt = deps.encrypt ?? encryptLegalName;
+  const write = deps.write ?? console.log;
   const db = deps.openDatabase(environment as string);
   try {
     db.exec("BEGIN IMMEDIATE");
     try {
       // D1 の取り込みと同じく、外部キーは確定のときに確かめる
       db.exec("PRAGMA defer_foreign_keys = ON");
-      db.exec(sql);
+      // SELECT の結果（後始末の SQL の残数など）は、Wrangler の出力と同じ JSON の形で出す。E2E の後始末の確認が読む
+      const selected: { results: Record<string, unknown>[]; success: true }[] =
+        [];
+      for (const statement of splitSqlStatements(sql)) {
+        if (/^(SELECT|WITH)\b/i.test(withoutLeadingComments(statement)))
+          selected.push({
+            results: db.prepare(statement).all(),
+            success: true,
+          });
+        else db.exec(statement);
+      }
       const count = await encryptSeededLegalNames(db, key, encrypt);
       db.exec("COMMIT");
+      if (selected.length > 0) write(JSON.stringify(selected, null, 2));
       if (count > 0)
         console.log(
           `テスト用の利用者の本名を暗号化しました：${String(count)}件`,
