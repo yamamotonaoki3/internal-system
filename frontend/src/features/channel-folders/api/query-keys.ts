@@ -9,4 +9,6 @@ export const channelFolderKeys = {
   /** 書き込みは範囲ごとに分け、範囲の喪失では失った範囲の分だけを捨てる */
   writeIn: (userId: string, scope: string) =>
     [...channelFolderKeys.write(userId), scope] as const,
+  /** 専用の取得で確かめた所属。一覧の取り直しに混ぜないため、all の外に置く */
+  checkedRange: (userId: string) => ["channel-folder-range", userId] as const,
 };

@@ -15,6 +15,7 @@ const forget: AccessForget = (userId) => ({
       predicate: ({ queryKey }) =>
         queryKey[1] === userId && queryKey[3] === "manage",
     },
+    { queryKey: channelFolderKeys.checkedRange(userId), exact: true },
   ],
   // 範囲ごとの書き込みを、まとめて捨てる
   mutations: { mutationKey: channelFolderKeys.write(userId) },

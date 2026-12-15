@@ -12,20 +12,22 @@ import {
 import { profileKeys, readMyProfile } from "../../profile";
 import { channelFolderKeys } from "../api/query-keys";
 import { isApiError } from "../describe-error";
+import {
+  isStillCurrent,
+  keepCheckedRange,
+  type CheckedRange,
+} from "./checked-range";
 
 type MyProfile = Awaited<ReturnType<typeof readMyProfile>>;
-
-/** 共有のプロフィールに書けなかった確かめの結果と、その時点の通常の取得の世代 */
-type CheckedRange = { profile: MyProfile; count: number; updatedAt: number };
 
 export function useManageRange(userId: string) {
   const queryClient = useQueryClient();
   const { recheck, signal } = useManagementAccess();
   const [rangeLost, setRangeLost] = useState(false);
   // 共有のプロフィールに書けなかった確かめの結果。画面は、後で通常の取得が成功するまでこれに従う。
-  // 画面を開き直しても古い範囲に戻らないよう、利用者ごとのキャッシュに持つ（ログアウトで消える）
+  // 画面を開き直しても古い範囲に戻らないよう、利用者ごとのキャッシュに持つ（持つ間は checked-range.ts）
   const checkedKey = useMemo(
-    () => ["channel-folder-range", userId] as const,
+    () => channelFolderKeys.checkedRange(userId),
     [userId],
   );
   const { data: checked } = useQuery<CheckedRange | null>({
@@ -34,15 +36,12 @@ export function useManageRange(userId: string) {
     gcTime: Infinity,
   });
   /** 画面が使う所属。確かめの後に通常の取得が成功していれば、そちらに従う */
-  const currentProfile = useCallback(
-    (profile: MyProfile | undefined) => {
-      const state = queryClient.getQueryState(profileKeys.me);
-      return checked &&
-        checked.count === state?.dataUpdateCount &&
-        checked.updatedAt === state.dataUpdatedAt
-        ? checked.profile
-        : profile;
-    },
+  const currentDepartment = useCallback(
+    (profile: MyProfile | undefined) =>
+      checked &&
+      isStillCurrent(checked, queryClient.getQueryState(profileKeys.me))
+        ? checked.department
+        : profile?.department,
     [checked, queryClient],
   );
   // 管理できると分かっている唯一の範囲（null はどこも不可、undefined は絞らない）
@@ -155,13 +154,8 @@ export function useManageRange(userId: string) {
           () => profile,
           { blockWhileFetching: false },
         );
-        const state = queryClient.getQueryState(profileKeys.me);
-        if (blocked !== null && state !== undefined)
-          queryClient.setQueryData<CheckedRange>(checkedKey, {
-            profile,
-            count: state.dataUpdateCount,
-            updatedAt: state.dataUpdatedAt,
-          });
+        if (blocked !== null)
+          keepCheckedRange(queryClient, userId, profile.department);
         loseRanges(profile.department?.id ?? null);
       }
       async function check() {
@@ -188,11 +182,11 @@ export function useManageRange(userId: string) {
       }
       return current;
     },
-    [checkedKey, loseRanges, queryClient, recheck, signal, userId],
+    [loseRanges, queryClient, recheck, signal, userId],
   );
 
   return {
-    currentProfile,
+    currentDepartment,
     rangeLost,
     clearNotice,
     deny,

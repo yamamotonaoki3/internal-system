@@ -129,11 +129,10 @@ function AdminScopes({ userId, ...props }: ScopeProps) {
 
 function OwnerScope({ userId, ...props }: ScopeProps) {
   const profile = useMyProfile();
-  const { currentProfile, loseRanges } = props.range;
+  const { currentDepartment, loseRanges } = props.range;
   // 通常の取得が確かめより後に成功していなければ、確かめで分かった所属で描く
-  const current = currentProfile(profile.data);
-  const department =
-    profile.data?.id === userId ? current?.department : undefined;
+  const current = currentDepartment(profile.data);
+  const department = profile.data?.id === userId ? current : undefined;
   const managed = department === null ? null : department?.id;
   useLayoutEffect(() => {
     if (managed !== undefined) loseRanges(managed);

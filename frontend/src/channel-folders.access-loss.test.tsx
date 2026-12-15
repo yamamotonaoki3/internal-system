@@ -636,6 +636,68 @@ describe("#506 AC-2 通常のプロフィールが一時的な失敗の間の範
     expect(screen.queryByText(folderName(1))).toBeNull();
   });
 
+  /** 専用の確かめの結果を持つキャッシュ */
+  const checkedQueries = (client: ReturnType<typeof renderApp>["client"]) =>
+    client.getQueryCache().findAll({ queryKey: ["channel-folder-range"] });
+  const checkedText = (client: ReturnType<typeof renderApp>["client"]) =>
+    JSON.stringify(checkedQueries(client).map(({ state }) => state.data));
+  const leaveScreen = async (user: ReturnType<typeof renderApp>["user"]) => {
+    await user.click(screen.getAllByRole("link", { name: "ホーム" })[0]);
+    await findHome();
+  };
+
+  it("#506 AC-2: 確かめの結果を持つキャッシュには、所属だけを入れ、氏名・メールを入れない", async () => {
+    const { client, profile } = await loseByCheck("一覧");
+    await region(OTHER_NAME);
+    expect(checkedText(client)).toContain(OTHER_FOLDER_DEPARTMENT.id);
+    const { legalName, email, displayName, loginId } = profile.body();
+    for (const personal of [legalName, email, displayName, loginId])
+      expect(checkedText(client)).not.toContain(personal);
+  });
+
+  it.each(["開いたまま", "画面を離れた後"])(
+    "#506 AC-2: %sで通常のプロフィールが取れたら、確かめの結果をキャッシュに残さない",
+    async (when) => {
+      const { user, client } = await loseByCheck("一覧");
+      await region(OTHER_NAME);
+      if (when === "画面を離れた後") await leaveScreen(user);
+      expect(checkedText(client)).toContain(OTHER_FOLDER_DEPARTMENT.id);
+      await refetchProfile(client);
+      await waitFor(() =>
+        expect(checkedText(client)).not.toContain(OTHER_FOLDER_DEPARTMENT.id),
+      );
+    },
+  );
+
+  it.each(["開いたまま", "画面を離れた後"])(
+    "#506 AC-2: %sで共通フォルダの資格を失ったら、確かめの結果をキャッシュに残さない",
+    async (when) => {
+      const { user, client, session, profile } = await loseByCheck("一覧");
+      await region(OTHER_NAME);
+      if (when === "画面を離れた後") await leaveScreen(user);
+      profile.state.next = () =>
+        folderFailure(500, "[UNIT_TEST_506]一時的な失敗");
+      expect(checkedText(client)).toContain(OTHER_FOLDER_DEPARTMENT.id);
+      session.permissions = [];
+      await act(() => client.refetchQueries({ queryKey: authKeys.session }));
+      if (when === "開いたまま") {
+        await expectHomeWithNotice(client);
+        await waitFor(() => expect(checkedQueries(client)).toHaveLength(0));
+      } else
+        await waitFor(() =>
+          expect(checkedText(client)).not.toContain(OTHER_FOLDER_DEPARTMENT.id),
+        );
+    },
+  );
+
+  it("#506 AC-3: 資格が残るままのセッションの取り直しでは、確かめの結果を捨てない", async () => {
+    const { client } = await loseByCheck("一覧");
+    await region(OTHER_NAME);
+    await act(() => client.refetchQueries({ queryKey: authKeys.session }));
+    expect(checkedText(client)).toContain(OTHER_FOLDER_DEPARTMENT.id);
+    expect(screen.queryByText(folderName(1))).toBeNull();
+  });
+
   it("#506 AC-3: その後に全体管理者になったら、失った範囲も選んで保存できる", async () => {
     const { user, client, session, writes } = await loseByCheck("一覧");
     await region(OTHER_NAME);
