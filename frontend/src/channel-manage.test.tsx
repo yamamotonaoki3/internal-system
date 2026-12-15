@@ -171,12 +171,13 @@ function DetailRoute() {
   return <ChannelDetailView channelId={ID} />;
 }
 
-function renderDetail() {
-  const client = new QueryClient({
+function renderDetail(
+  client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-  });
+  }),
+) {
   const user = userEvent.setup();
-  render(
+  const { unmount } = render(
     <MemoryRouter initialEntries={[`/channels/${ID}`]}>
       <QueryClientProvider client={client}>
         <ReauthProvider>
@@ -189,7 +190,7 @@ function renderDetail() {
       </QueryClientProvider>
     </MemoryRouter>,
   );
-  return { user, client };
+  return { user, client, unmount };
 }
 
 const currentPath = () => screen.getByTestId("path").textContent;
@@ -917,6 +918,50 @@ describe("#290（#143-b b-AC-4・F9）「最新の内容を読み込む」の応
       version: 7,
       description: "自分の説明",
     });
+  });
+});
+
+describe("#544 版の競合の後の「最新の内容を読み込む」で取得した詳細は、画面を離れた後も、実際の取得として記録する", () => {
+  it("#544: 取得を保留して編集と画面を閉じ、その後に archived: true が届いたら、開き直しの詳細が500でもアーカイブ中の印を出す", async () => {
+    respondWorld({ patch: versionConflict });
+    const first = renderDetail();
+    const dialog = await staleDialog(first.user);
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    server.use(
+      http.get("/api/channels/:channelId", async () => {
+        await gate;
+        return HttpResponse.json({
+          ...detailBody({ name: NAME, description: "最新の説明", version: 7 }),
+          archived: true,
+        });
+      }),
+    );
+    await first.user.click(
+      within(dialog).getByRole("button", { name: "最新の内容を読み込む" }),
+    );
+    first.unmount();
+    const detailKey = ["channels", "detail", ID];
+    release();
+    await waitFor(() =>
+      expect(first.client.getQueryData(detailKey)).toMatchObject({
+        archived: true,
+      }),
+    );
+
+    server.use(
+      http.get("/api/channels/:channelId", () =>
+        HttpResponse.json(
+          { code: "INTERNAL", message: "[UNIT_TEST] 詳細の失敗" },
+          { status: 500 },
+        ),
+      ),
+    );
+    renderDetail(first.client);
+    await screen.findByText(/チャンネルの情報を読み込めませんでした/);
+    expect(document.body.textContent).toContain("（アーカイブ中）");
   });
 });
 

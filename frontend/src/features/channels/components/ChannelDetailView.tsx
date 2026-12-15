@@ -2,7 +2,12 @@
 // 管理できる人には、ヘッダーの「⋯」から名前・説明の編集とアーカイブを出す（#143）。アーカイブしたら、チャンネルの一覧へ移る。
 // 案件専用チャンネル（#148）は、案件の画面（S-17）へ置き換えて移る（?thread= は引き継ぐ）。通知・スレッドの一覧・未読のリンクなど、
 // /channels/<部屋> を作るどの入口からでも案件の画面で開くため。案件の ID は応答の値で受け取り、features/cases を参照しない。
-import { useIsMutating, useQueryClient } from "@tanstack/react-query";
+import {
+  useIsMutating,
+  useQueryClient,
+  type QueryCache,
+  type QueryClient,
+} from "@tanstack/react-query";
 import {
   useEffect,
   useLayoutEffect,
@@ -43,6 +48,35 @@ const ARCHIVED_NOTICE =
   "このチャンネルはアーカイブされています。読むことだけできます";
 const DEPARTMENT_READ_ONLY_NOTICE =
   "部署が無効のため、このチャンネルは読み取り専用です";
+
+/** 詳細のキャッシュごとに、最後に実際に取得した（手での書き込みを除く）archived。画面を閉じても残す */
+const lastFetchedArchived = new WeakMap<object, boolean>();
+
+const recordedCaches = new WeakSet<QueryCache>();
+
+/**
+ * 詳細の実際の取得の成功（手での書き込みを除く）を、画面の寿命とは別に記録する。編集の「最新の内容を読み込む」は、
+ * 画面を離れた後も取得を続けるため、画面の購読だけでは取りこぼす。キャッシュごとに 1 回だけ購読する
+ */
+function recordFetchedArchived(cache: QueryCache) {
+  if (recordedCaches.has(cache)) return;
+  recordedCaches.add(cache);
+  cache.subscribe((event) => {
+    if (event.type !== "updated" || event.action.type !== "success") return;
+    const key = event.query.queryKey;
+    if (event.action.manual || key[0] !== "channels" || key[1] !== "detail")
+      return;
+    const data = event.query.state.data as ChannelDetail | undefined;
+    lastFetchedArchived.set(event.query, data?.archived === true);
+  });
+}
+
+function fetchedArchivedBefore(queryClient: QueryClient, channelId: string) {
+  const query = queryClient
+    .getQueryCache()
+    .find({ queryKey: channelKeys.detail(channelId), exact: true });
+  return query !== undefined && lastFetchedArchived.get(query) === true;
+}
 
 /** アーカイブの後に移る一覧へ渡す、完了の表示の印（pages/ChannelsPage.tsx が読む） */
 export const CHANNEL_ARCHIVED_STATE = { channelArchived: true } as const;
@@ -143,6 +177,31 @@ function ChannelDetailQueries({
   const [confirmed, setConfirmed] = useState(false);
   if (!confirmed && channel.isFetchedAfterMount && channel.isSuccess)
     setConfirmed(true);
+  // この画面で実際に取得した詳細（初回を含む）が、アーカイブ中だった。手でのキャッシュの書き込みは数えない
+  const [archivedFetched, setArchivedFetched] = useState(false);
+  const queryClient = useQueryClient();
+  useLayoutEffect(() => {
+    const cache = queryClient.getQueryCache();
+    recordFetchedArchived(cache);
+    return cache.subscribe((event) => {
+      if (event.type !== "updated" || event.action.type !== "success") return;
+      const detail = cache.find<ChannelDetail>({
+        queryKey: channelKeys.detail(channelId),
+        exact: true,
+      });
+      if (
+        event.action.manual ||
+        event.query.queryHash !== detail?.queryHash ||
+        !detail.state.data?.archived
+      )
+        return;
+      // 描画の後の反映では、その間に再認証や通信の復帰を待つ書き込みが送られるため、その場で反映する
+      flushSync(() => setArchivedFetched(true));
+    });
+  }, [queryClient, channelId]);
+  // この画面で読めるまでは、前の画面で実際に取得した詳細だけが、アーカイブ中の根拠になる（手で書いた値は含めない）
+  const archivedTrusted =
+    !confirmed && fetchedArchivedBefore(queryClient, channelId);
   const refreshFailed = isTransientReadFailure(channel.error);
   const retryNotice = refreshFailed ? (
     <Alert tone="error" role="alert">
@@ -180,6 +239,8 @@ function ChannelDetailQueries({
     <ChannelRoomQueries
       data={data}
       confirmed={confirmed}
+      archivedFetched={archivedFetched}
+      archivedTrusted={archivedTrusted}
       onArchived={onArchived}
       notice={retryNotice}
     />
@@ -189,12 +250,18 @@ function ChannelDetailQueries({
 function ChannelRoomQueries({
   data,
   confirmed,
+  archivedFetched,
+  archivedTrusted,
   onArchived,
   notice,
 }: {
   data: ChannelDetail;
   /** この画面の成功応答で、詳細を読めた */
   confirmed: boolean;
+  /** この画面で取得した詳細が、アーカイブ中だった */
+  archivedFetched: boolean;
+  /** この画面ではまだ読めていないが、前に実際に取得した詳細がアーカイブ中だった */
+  archivedTrusted: boolean;
   onArchived: () => void;
   notice: ReactNode;
 }) {
@@ -202,8 +269,8 @@ function ChannelRoomQueries({
   // アーカイブを一度確かめたら、開き直すまで読むだけを保つ。詳細の取り直しの失敗・古い応答で書き込みを戻さないため、
   // 詳細のキャッシュとは別に、確かめた事実だけを持つ
   const [archiveSeen, setArchiveSeen] = useState(false);
-  // 詳細が先に伝えた場合も同じ記録に入れる（前に開いたときの詳細は数えない）
-  if (confirmed && data.archived && !archiveSeen) setArchiveSeen(true);
+  // 詳細が先に伝えた場合も同じ記録に入れる（前に開いたときの詳細と、手で書き込んだ詳細は数えない）
+  if (archivedFetched && !archiveSeen) setArchiveSeen(true);
   // 切り替えの時点で待っている書き込み（再認証・通信の復帰など）は、この合図を確かめて送らない
   const [writeStop] = useState(() => new AbortController());
   useLayoutEffect(() => {
@@ -212,8 +279,8 @@ function ChannelRoomQueries({
   // 取り足しは開始時の関数を持ち続けるため、詳細を取り直すかは、通知を受けた時点の状態で決める
   const detailArchived = useRef(false);
   useLayoutEffect(() => {
-    detailArchived.current = confirmed && data.archived;
-  }, [confirmed, data.archived]);
+    if (archivedFetched) detailArchived.current = true;
+  }, [archivedFetched]);
   function confirmArchived() {
     writeStop.abort();
     setArchiveSeen(true);
@@ -227,14 +294,18 @@ function ChannelRoomQueries({
   const roomRead = useRoomRead(data.roomId, false, () =>
     flushSync(confirmArchived),
   );
-  const channel = archiveSeen
-    ? {
-        ...data,
-        archived: true,
-        canPost: false,
-        manage: { ...data.manage, canArchive: false },
-      }
-    : data;
+  // 表示に使う archived は、この画面での確定と、前に実際に取得した値だけで決める（キャッシュの archived は読まない）
+  const channel =
+    archiveSeen || archivedTrusted
+      ? {
+          ...data,
+          archived: true,
+          canPost: false,
+          manage: { ...data.manage, canArchive: false },
+        }
+      : data.archived
+        ? { ...data, archived: false }
+        : data;
   return (
     <WriteStopContext value={writeStop.signal}>
       <ChannelDetailContent

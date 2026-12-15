@@ -1,6 +1,10 @@
 // #500 コードレビュー2回目：読むだけに切り替えた後は、待っている間の書き込み・既読の送信を始めない。
 // 通信の復帰・再認証を待つ間に、取得中だった詳細がアーカイブを伝える形で切り替える。API は MSW、データは架空。
-import { onlineManager } from "@tanstack/react-query";
+import {
+  defaultScheduler,
+  notifyManager,
+  onlineManager,
+} from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -31,10 +35,13 @@ import {
   SELF,
 } from "../../test/thread-harness";
 import { authKeys } from "../auth";
+import { messageKeys } from "../messages/api/query-keys";
 import { channelKeys } from "./api/query-keys";
 import { ChannelDetailView } from "./index";
 
 const NOTICE = "このチャンネルはアーカイブされています。読むことだけできます";
+/** 見出しに付く、アーカイブ中の印（取得を確かめていない値で出してはいけない） */
+const ARCHIVED_MARK = "（アーカイブ中）";
 const BODY = "[UNIT_TEST] #500 親の本文";
 const REPLY_BODY = "[UNIT_TEST] #500 返信の本文";
 const DRAFT = "[UNIT_TEST] #500 書きかけ";
@@ -88,6 +95,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   onlineManager.setOnline(true);
+  notifyManager.setScheduler(defaultScheduler);
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
@@ -275,6 +283,60 @@ describe("#500 コードレビュー2回目 重大2: 詳細を取り直すかは
     detail.failStatus = null;
     await advance(2500);
     await waitFor(() => expect(copyBox()?.value).toBe(DRAFT));
+  });
+
+  it("#544: 前の画面の詳細に手で archived だけを書いて開き直し、今回の取得が500なら、アーカイブ中の表示も下書きも出さない", async () => {
+    const first = await openChannel();
+    first.unmount();
+    first.client.setQueryData<object>(channelKeys.detail(ROOM_ID), (data) => ({
+      ...data,
+      archived: true,
+    }));
+    window.localStorage.setItem(
+      DRAFT_KEY,
+      JSON.stringify({ body: DRAFT, updatedAt: Date.now() }),
+    );
+    detail.failStatus = 500;
+    open({ client: first.client });
+    await screen.findByText(/チャンネルの情報を読み込めませんでした/);
+    await advance(500);
+    expect(document.body.textContent).not.toContain(ARCHIVED_MARK);
+    expect(screen.queryByText(NOTICE)).toBeNull();
+    expect(copyBox()).toBeNull();
+  });
+
+  it("#544: 対照として、前の取得が本当にアーカイブ中なら、同じ500でもアーカイブ中の表示を保つ", async () => {
+    const first = await openChannel();
+    await archive();
+    first.unmount();
+    // 一覧の印では伝わらない状態にし、表示の元が前の取得の詳細だけであることを確かめる
+    messages.archived = false;
+    detail.failStatus = 500;
+    open({ client: first.client });
+    await screen.findByText(/チャンネルの情報を読み込めませんでした/);
+    await advance(500);
+    expect(document.body.textContent).toContain(ARCHIVED_MARK);
+  });
+
+  it("#544: 前の取得が本当にアーカイブ中なら、キャッシュに手で false を書いても、開き直しの500でアーカイブ中の表示を保ち、下書きは出さない", async () => {
+    const first = await openChannel();
+    await archive();
+    first.unmount();
+    messages.archived = false;
+    first.client.setQueryData<object>(channelKeys.detail(ROOM_ID), (data) => ({
+      ...data,
+      archived: false,
+    }));
+    window.localStorage.setItem(
+      DRAFT_KEY,
+      JSON.stringify({ body: DRAFT, updatedAt: Date.now() }),
+    );
+    detail.failStatus = 500;
+    open({ client: first.client });
+    await screen.findByText(/チャンネルの情報を読み込めませんでした/);
+    await advance(500);
+    expect(document.body.textContent).toContain(ARCHIVED_MARK);
+    expect(copyBox()).toBeNull();
   });
 });
 
@@ -558,6 +620,137 @@ describe("#500 コードレビュー2回目: 閉じたスレッドに残る添�
     await advance(3000);
     expect(uploads.uploads).toHaveLength(1);
     expect(replies.posts).toHaveLength(0);
+  });
+});
+
+/**
+ * 画面への通知を保留する。取得の結果は Query に確定するが、useQuery の利用側は描き直されない。
+ * 戻り値を呼ぶと、保留した通知を流して元に戻す。
+ */
+function holdRender() {
+  const queue: (() => void)[] = [];
+  notifyManager.setScheduler((callback) => queue.push(callback));
+  return () =>
+    act(async () => {
+      notifyManager.setScheduler(defaultScheduler);
+      queue.splice(0).forEach((callback) => callback());
+    });
+}
+
+const detailFilter = { queryKey: channelKeys.detail(ROOM_ID), exact: true };
+const roomFilter = { queryKey: messageKeys.room(ROOM_ID), exact: true };
+
+describe("#500 コードレビュー3回目: 詳細の成功は、描き直しを待たずに書き込みを止める", () => {
+  describe.each(CASES)("%s", (_label, archived, sent) => {
+    it("#500: 再認証を待つ削除", async () => {
+      const { client, state } = holdReauthentication();
+      const view = await openChannel({ client });
+      await view.user.click(screen.getByRole("button", { name: "削除" }));
+      await view.user.click(screen.getByRole("button", { name: "削除する" }));
+      await submitReauthentication(view);
+      await waitFor(() => expect(state.requested).toBe(true));
+      detail.archived = archived;
+      const releaseRender = holdRender();
+      await act(() => view.client.refetchQueries(detailFilter));
+      await act(async () => state.release());
+      await advance(1000);
+      expect(messages.deletes).toHaveLength(sent);
+      await releaseRender();
+    });
+
+    it("#500: 通信の復帰を待つ編集", async () => {
+      const view = await openChannel();
+      await view.user.click(screen.getByRole("button", { name: "編集" }));
+      const box = screen.getByRole("textbox", { name: "メッセージの編集" });
+      await view.user.type(box, "{End} 直し");
+      detail.archived = archived;
+      const gate = holdResponse();
+      detail.hold = gate.promise;
+      const before = detail.reads;
+      act(() => {
+        void view.client.invalidateQueries(detailFilter);
+      });
+      await waitFor(() => expect(detail.reads).toBe(before + 1));
+      act(() => onlineManager.setOnline(false));
+      await view.user.click(screen.getByRole("button", { name: "保存" }));
+      const releaseRender = holdRender();
+      await act(async () => gate.resolve());
+      detail.hold = null;
+      await advance(100);
+      await act(async () => onlineManager.setOnline(true));
+      await advance(1000);
+      expect(messages.edits).toHaveLength(sent);
+      await releaseRender();
+    });
+  });
+
+  it("#500: 描き直す前に一覧の印を受けても、詳細を取り直さない", async () => {
+    const view = await openChannel();
+    detail.archived = true;
+    const releaseRender = holdRender();
+    await act(() => view.client.refetchQueries(detailFilter));
+    const before = detail.reads;
+    messages.archived = true;
+    await act(() => view.client.refetchQueries(roomFilter));
+    await advance(500);
+    expect(detail.reads).toBe(before);
+    await releaseRender();
+  });
+
+  it("#500: 手で書き込んだ詳細は、今回の取得の成功に数えない", async () => {
+    const view = await openChannel();
+    const releaseRender = holdRender();
+    act(() => {
+      view.client.setQueryData<object>(channelKeys.detail(ROOM_ID), (data) => ({
+        ...data,
+        archived: true,
+      }));
+    });
+    const before = detail.reads;
+    messages.archived = true;
+    await act(() => view.client.refetchQueries(roomFilter));
+    await waitFor(() => expect(detail.reads).toBe(before + 1));
+    await releaseRender();
+  });
+
+  it("#544: 手で書き込んだ詳細を描き直しても読むだけにせず、一覧がアーカイブを伝えて初めて切り替える", async () => {
+    const view = await openChannel();
+    await view.user.click(screen.getByRole("button", { name: "編集" }));
+    const box = screen.getByRole("textbox", { name: "メッセージの編集" });
+    await view.user.type(box, "{End} 直し");
+    act(() => onlineManager.setOnline(false));
+    await view.user.click(screen.getByRole("button", { name: "保存" }));
+    act(() => {
+      view.client.setQueryData<object>(channelKeys.detail(ROOM_ID), (data) => ({
+        ...data,
+        archived: true,
+      }));
+    });
+    await advance(100);
+    expect(composer()).not.toBeNull();
+    expect(screen.queryByText(NOTICE)).toBeNull();
+
+    // 一覧・返信の印より先に通信を戻し、待っていた編集が送られることを確かめる
+    await act(async () => onlineManager.setOnline(true));
+    await advance(1000);
+    expect(messages.edits).toHaveLength(1);
+    expect(screen.queryByText(NOTICE)).toBeNull();
+
+    // 通信の復帰の取り直しで戻らないよう、もう一度手で書いてから、本物の印を受ける
+    act(() => {
+      view.client.setQueryData<object>(channelKeys.detail(ROOM_ID), (data) => ({
+        ...data,
+        archived: true,
+      }));
+    });
+    await advance(100);
+    const before = detail.reads;
+    messages.archived = true;
+    detail.archived = true;
+    await act(() => view.client.refetchQueries(roomFilter));
+    await advance(500);
+    expect(screen.getAllByText(NOTICE)).toHaveLength(1);
+    expect(detail.reads).toBe(before + 1);
   });
 });
 
