@@ -1,20 +1,27 @@
 // #524：シードの本名の暗号化（development・test の手元の D1 だけ）。
 // 期待：
-//   - 入口（runSeedFile）は、環境の名前（development・test だけ・大小も区別）・追加の引数・接続先の種類（D1 以外は拒否）・鍵の検証を、
-//     DB を開く前・ファイルを読む前に行う。拒否のときは DB への呼び出しが 0 件
-//   - 取り込み・暗号化・書き戻しは 1 つのトランザクション。途中で失敗したら、新しい利用者も平文も確定しない
-//   - 書き戻しは、読んだ時点の値を条件にした束縛付きの UPDATE。別の処理が先に更新した行は上書きしない
-//   - 平文の選別は 1 か所（接頭辞 v1: の大小を区別）。壊れた暗号の形は成功として扱わず止める
-// 実際の SQLite（node:sqlite のメモリ上の DB）で確かめる。名前は架空のもの。
+//   - 2 段：①取り込み（wrangler d1 execute --local --file）②暗号化（Wrangler の D1 バインディングで読み、束縛付きの UPDATE を batch で書き戻す）
+//   - 入口の確かめ（環境・引数・ファイル名・接続先の種類・鍵）は、①の前に行う。拒否のときは Wrangler も psql も起動しない
+//   - 書き戻しは、読んだ時点の値を条件にする。変更の件数が 1 でなければ失敗にする
+//   - ②の失敗は、0 以外で終わり、入れ直しの手順を示す。鍵や名前の値は出さない
+// ②は、getPlatformProxy が返す実際の D1（一時の保存先）で確かめる。名前は架空のもの。
 // 実行：node --test scripts/seed-legal-names.test.mjs
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import * as fs from "node:fs";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
-import test from "node:test";
+import test, { after, before, beforeEach } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { getPlatformProxy } from "wrangler";
 import {
   decryptLegalName,
   encryptLegalName,
@@ -22,40 +29,87 @@ import {
 import { LocalEnvironmentError } from "./local-env.ts";
 import {
   assertLocalSeedEnvironment,
-  checkStatements,
-  openBoundD1,
+  encryptSeededLegalNames,
   runSeedFile,
-  splitSqlStatements,
 } from "./seed-legal-names.ts";
 
 // テスト専用の使い捨ての鍵（実際の環境の鍵ではない）
 const key = randomBytes(32).toString("base64url");
 const validValues = { PII_ENCRYPTION_KEY: key };
 const SEED = "e2e/seeds/example.sql";
+const seedInput = {
+  environment: "development",
+  options: [SEED],
+  values: validValues,
+};
 
-function newDatabase() {
-  const db = new DatabaseSync(":memory:");
-  db.exec(
-    "CREATE TABLE users (id TEXT PRIMARY KEY, login_id TEXT NOT NULL, legal_name TEXT NOT NULL); CREATE TABLE notes (id TEXT PRIMARY KEY);",
+// ---- ②で使う実際の D1（一時の保存先） ----
+
+let dir;
+let proxy;
+let d1;
+
+before(async () => {
+  dir = mkdtempSync(path.join(os.tmpdir(), "seed524-d1-"));
+  const config = path.join(dir, "wrangler.json");
+  writeFileSync(
+    config,
+    JSON.stringify({
+      name: "seed524-test",
+      compatibility_date: "2026-01-01",
+      d1_databases: [
+        { binding: "DB", database_name: "seed524", database_id: "seed524" },
+      ],
+    }),
   );
-  return db;
-}
+  proxy = await getPlatformProxy({
+    configPath: config,
+    persist: { path: path.join(dir, "v3") },
+    envFiles: [],
+    remoteBindings: false,
+  });
+  d1 = proxy.env.DB;
+  await d1
+    .prepare(
+      "CREATE TABLE users (id TEXT PRIMARY KEY, login_id TEXT NOT NULL, legal_name TEXT NOT NULL)",
+    )
+    .run();
+});
 
-/** 実際の SQLite を、入口の依存の形（開く・読む）に合わせる。close は呼び出しの記録だけ（結果をあとで調べるため閉じない） */
-function setup(db, sql, overrides = {}) {
-  const calls = { open: 0, read: 0, close: 0 };
+after(async () => {
+  await proxy?.dispose();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+beforeEach(async () => {
+  await d1.prepare("DELETE FROM users").run();
+});
+
+const insert = (id, login, name) =>
+  d1
+    .prepare("INSERT INTO users (id, login_id, legal_name) VALUES (?, ?, ?)")
+    .bind(id, login, name)
+    .run();
+const names = async () =>
+  Object.fromEntries(
+    (
+      await d1.prepare("SELECT id, legal_name FROM users ORDER BY id").all()
+    ).results.map((row) => [row.id, row.legal_name]),
+  );
+
+/** 入口の依存の代わり。呼び出しの順を記録し、②には実際の D1 を渡す */
+function setup(overrides = {}) {
+  const calls = [];
   const deps = {
-    readFile: () => {
-      calls.read += 1;
-      return sql;
+    importSeed: async (environment, file) => {
+      calls.push(`import ${environment} ${file}`);
     },
-    openDatabase: () => {
-      calls.open += 1;
+    openBinding: async (environment) => {
+      calls.push(`open ${environment}`);
       return {
-        exec: (text) => db.exec(text),
-        prepare: (text) => db.prepare(text),
-        close: () => {
-          calls.close += 1;
+        db: d1,
+        dispose: async () => {
+          calls.push("dispose");
         },
       };
     },
@@ -64,10 +118,7 @@ function setup(db, sql, overrides = {}) {
   return { calls, deps };
 }
 
-const rowsOf = (db) =>
-  db.prepare("SELECT id, legal_name FROM users ORDER BY id").all();
-const insert = (id, login, name) =>
-  `INSERT INTO users (id, login_id, legal_name) VALUES ('${id}', '${login}', '${name}');`;
+// ---- 入口の確かめ ----
 
 test("#524 AC-2: development と test の手元の D1 だけを対象にする", () => {
   assert.doesNotThrow(() => assertLocalSeedEnvironment("development", []));
@@ -96,7 +147,7 @@ test("#524 AC-2: ほかの環境・環境名の大小違い・追加の引数は
   }
 });
 
-test("#524 AC-2: 入口が拒否するとき（環境・引数・ファイル・接続先・鍵）は、ファイルも DB も開かない", async () => {
+test("#524 AC-2: 入口が拒否するとき（環境・引数・ファイル・接続先・鍵）は、取り込みも DB を開くことも 0 件", async () => {
   const cases = [
     ["production", [SEED], validValues],
     ["Development", [SEED], validValues],
@@ -104,7 +155,6 @@ test("#524 AC-2: 入口が拒否するとき（環境・引数・ファイル・
     ["development", [SEED, "extra"], validValues],
     ["development", ["../secrets.sql"], validValues],
     ["development", ["e2e/seeds/a.txt"], validValues],
-    // 許可した環境の名前でも、接続先が PostgreSQL なら D1 には流さない（psql・Wrangler とも起動しない）
     [
       "development",
       [SEED],
@@ -119,35 +169,27 @@ test("#524 AC-2: 入口が拒否するとき（環境・引数・ファイル・
           "postgres://localhost/example_test",
       },
     ],
-    // 鍵が無い・不正
     ["development", [SEED], {}],
     ["development", [SEED], { PII_ENCRYPTION_KEY: "" }],
     ["test", [SEED], { PII_ENCRYPTION_KEY: "短すぎる鍵" }],
   ];
   for (const [environment, options, values] of cases) {
-    const db = newDatabase();
-    const { calls, deps } = setup(db, insert("u1", "e2euser_a", "テスト太郎"));
+    const { calls, deps } = setup();
     await assert.rejects(
       () => runSeedFile({ environment, options, values }, deps),
       LocalEnvironmentError,
     );
-    assert.deepEqual(calls, { open: 0, read: 0, close: 0 });
-    assert.deepEqual(rowsOf(db), []);
+    assert.deepEqual(calls, []);
   }
 });
 
 test("#524 AC-2: 鍵が無い・不正なときは項目の名前だけを示し、鍵の値は出さない", async () => {
   for (const bad of [undefined, "", "短すぎる鍵"]) {
-    const { deps } = setup(newDatabase(), "");
     await assert.rejects(
       () =>
         runSeedFile(
-          {
-            environment: "development",
-            options: [SEED],
-            values: { PII_ENCRYPTION_KEY: bad },
-          },
-          deps,
+          { ...seedInput, values: { PII_ENCRYPTION_KEY: bad } },
+          setup().deps,
         ),
       (error) => {
         assert.ok(error instanceof LocalEnvironmentError);
@@ -159,962 +201,290 @@ test("#524 AC-2: 鍵が無い・不正なときは項目の名前だけを示し
   }
 });
 
-test("#524 AC-2・AC-3: 取り込んだ平文の本名を暗号化し、利用者のIDで復号すると日本語の元の名前に戻る", async () => {
-  const db = newDatabase();
-  const { calls, deps } = setup(
-    db,
-    [
-      insert("u1", "e2euser_a", "テスト太郎"),
-      insert("u2", "testuser_b", "テスト花子"),
-      insert("u3", "general_001", "テスト次郎"),
-    ].join("\n"),
-  );
-  await runSeedFile(
-    { environment: "development", options: [SEED], values: validValues },
-    deps,
-  );
-  const rows = Object.fromEntries(rowsOf(db).map((r) => [r.id, r.legal_name]));
+// ---- 2 段の流れ ----
+
+test("#524 AC-2: 取り込み→暗号化の順に行い、最後にバインディングを後片付けする", async () => {
+  const { calls, deps } = setup();
+  await runSeedFile(seedInput, deps);
+  assert.deepEqual(calls, [
+    `import development ${SEED}`,
+    "open development",
+    "dispose",
+  ]);
+});
+
+test("#524: 取り込みが失敗したら、暗号化へ進まず、失敗を呼び出し元へ伝える", async () => {
+  const { calls, deps } = setup({
+    importSeed: async () => {
+      throw new Error("取り込みに失敗（テスト）");
+    },
+  });
+  await assert.rejects(() => runSeedFile(seedInput, deps), /取り込みに失敗/);
+  assert.deepEqual(calls, []);
+});
+
+test("#524 AC-2・AC-3: テスト用の利用者の平文の本名を暗号化し、同じ利用者IDで復号すると元に戻る。暗号化済みの行・一般の利用者は変えない", async () => {
+  const done = await encryptLegalName("テスト三郎", key, "u3");
+  await insert("u1", "e2euser_a", "テスト太郎");
+  await insert("u2", "testuser_b", "テスト花子");
+  await insert("u3", "e2euser_c", done);
+  await insert("u4", "general_001", "テスト次郎");
+  await insert("u5", "E2EUSER_d", "テスト四郎"); // 大小が違う接頭辞
+  await insert("u6", "e2euserX", "テスト五郎"); // _ が違う接頭辞
+  await insert("u7", "e2euser_e", "V1:大文字の版"); // 版の大小が違う＝平文
+  assert.equal(await encryptSeededLegalNames(d1, key), 3);
+  const rows = await names();
   assert.equal(await decryptLegalName(rows.u1, key, "u1"), "テスト太郎");
   assert.equal(await decryptLegalName(rows.u2, key, "u2"), "テスト花子");
-  // テスト用の接頭辞でない利用者には触れない
-  assert.equal(rows.u3, "テスト次郎");
-  assert.equal(calls.close, 1);
+  assert.equal(await decryptLegalName(rows.u7, key, "u7"), "V1:大文字の版");
+  assert.equal(rows.u3, done);
+  assert.equal(rows.u4, "テスト次郎");
+  assert.equal(rows.u5, "テスト四郎");
+  assert.equal(rows.u6, "テスト五郎");
+  // 2 回目は何も変えない（二重に暗号化しない）
+  assert.equal(await encryptSeededLegalNames(d1, key), 0);
+  assert.deepEqual(await names(), rows);
 });
 
-test("#524 AC-3: 同じシードを 2 回流しても、暗号化済みの行を二重に暗号化しない", async () => {
-  const db = newDatabase();
-  const sql = `INSERT OR IGNORE INTO users (id, login_id, legal_name) VALUES ('u1', 'e2euser_a', 'テスト太郎');`;
-  const run = () =>
-    runSeedFile(
-      { environment: "test", options: [SEED], values: validValues },
-      setup(db, sql).deps,
-    );
-  await run();
-  const first = rowsOf(db)[0].legal_name;
-  await run();
-  assert.equal(rowsOf(db)[0].legal_name, first);
-  assert.equal(await decryptLegalName(first, key, "u1"), "テスト太郎");
-});
-
-test("#524 軽微1: 平文の選別は 1 か所。版の大小違い・接頭辞の違う行・一般の利用者を取り違えない", async () => {
-  const good = await encryptLegalName("テスト太郎", key, "u1");
-  const db = newDatabase();
-  const { deps } = setup(
-    db,
-    [
-      insert("u1", "e2euser_a", good), // 暗号化済み：そのまま
-      insert("u2", "e2euser_b", "V1:大文字の版"), // 版の大小が違う：平文として暗号化する
-      insert("u3", "e2euserX", "テスト三郎"), // 接頭辞の _ が違う：触れない
-      insert("u4", "E2EUSER_c", "テスト四郎"), // 大小が違う：触れない
-      insert("u5", "plain_user", "テスト五郎"), // 一般の利用者：触れない
-    ].join("\n"),
-  );
-  await runSeedFile(
-    { environment: "development", options: [SEED], values: validValues },
-    deps,
-  );
-  const rows = Object.fromEntries(rowsOf(db).map((r) => [r.id, r.legal_name]));
-  assert.equal(rows.u1, good);
-  assert.equal(await decryptLegalName(rows.u2, key, "u2"), "V1:大文字の版");
-  assert.equal(rows.u3, "テスト三郎");
-  assert.equal(rows.u4, "テスト四郎");
-  assert.equal(rows.u5, "テスト五郎");
-});
-
-test("#524 軽微1: v1: で始まるが暗号の形でない行は、成功として扱わず止め、何も確定しない", async () => {
-  const db = newDatabase();
-  const { deps } = setup(
-    db,
-    [
-      insert("u1", "e2euser_a", "テスト太郎"),
-      insert("u2", "e2euser_b", "v1:壊れた形"),
-    ].join("\n"),
-  );
-  await assert.rejects(() =>
-    runSeedFile(
-      { environment: "development", options: [SEED], values: validValues },
-      deps,
-    ),
-  );
-  assert.deepEqual(rowsOf(db), []);
-});
-
-test("#524 重大1: 暗号化が途中で失敗したら、取り込んだ利用者も平文も確定しない", async () => {
-  const db = newDatabase();
-  db.exec("INSERT INTO notes (id) VALUES ('existing');");
-  let count = 0;
-  const { calls, deps } = setup(
-    db,
-    [
-      insert("u1", "e2euser_a", "テスト太郎"),
-      insert("u2", "e2euser_b", "テスト花子"),
-      "INSERT INTO notes (id) VALUES ('seeded');",
-    ].join("\n"),
+test("#524: 書き戻しは、束縛付きの UPDATE を 1 回の batch で行う", async () => {
+  await insert("u1", "e2euser_a", "テスト太郎");
+  await insert("u2", "e2euser_b", "テスト花子");
+  const batches = [];
+  const sqls = [];
+  await encryptSeededLegalNames(
     {
-      encrypt: async (plain, k, aad) => {
-        count += 1;
-        if (count === 2) throw new Error("暗号化に失敗（テスト）");
-        return encryptLegalName(plain, k, aad);
+      prepare: (sql) => {
+        sqls.push(sql);
+        return d1.prepare(sql);
+      },
+      batch: (statements) => {
+        batches.push(statements.length);
+        return d1.batch(statements);
       },
     },
+    key,
   );
-  await assert.rejects(
-    () =>
-      runSeedFile(
-        { environment: "development", options: [SEED], values: validValues },
-        deps,
-      ),
-    /暗号化に失敗/,
-  );
-  assert.deepEqual(rowsOf(db), []);
-  assert.deepEqual(
-    db
-      .prepare("SELECT id FROM notes")
-      .all()
-      .map((row) => row.id),
-    ["existing"],
-  );
-  assert.equal(calls.close, 1);
+  assert.deepEqual(batches, [2]);
+  for (const sql of sqls) assert.ok(!sql.includes("テスト"), sql);
 });
 
-test("#524 重大1: シードの途中の文が失敗しても、先の文は確定しない", async () => {
-  const db = newDatabase();
-  const { deps } = setup(
-    db,
-    [
-      insert("u1", "e2euser_a", "テスト太郎"),
-      "INSERT INTO no_such_table VALUES (1);",
-    ].join("\n"),
-  );
-  await assert.rejects(() =>
-    runSeedFile(
-      { environment: "development", options: [SEED], values: validValues },
-      deps,
-    ),
-  );
-  assert.deepEqual(rowsOf(db), []);
-});
-
-test("#524 軽微2: 読んだあとに別の処理が更新した行は、古い値で上書きせず、失敗として全体を取り消す", async () => {
-  const db = newDatabase();
-  const { deps } = setup(
-    db,
-    [
-      insert("u1", "e2euser_a", "テスト太郎"),
-      insert("u2", "e2euser_b", "テスト花子"),
-    ].join("\n"),
-    {
-      encrypt: async (plain, k, aad) => {
-        // 暗号化している間に、別の処理が u2 の本名を更新したことにする
-        db.exec(
-          "UPDATE users SET legal_name = 'v1:別の処理の値' WHERE id = 'u2'",
-        );
-        return encryptLegalName(plain, k, aad);
-      },
-    },
-  );
+test("#524 軽微1: v1: で始まるが暗号の形でない行があれば、何も書かずに止める", async () => {
+  await insert("u1", "e2euser_a", "テスト太郎");
+  await insert("u2", "e2euser_b", "v1:壊れた形");
   await assert.rejects(
-    () =>
-      runSeedFile(
-        { environment: "development", options: [SEED], values: validValues },
-        deps,
-      ),
+    () => encryptSeededLegalNames(d1, key),
     LocalEnvironmentError,
   );
-  // 全体が取り消され、シードで入れた行は確定しない
-  assert.deepEqual(rowsOf(db), []);
+  assert.equal((await names()).u1, "テスト太郎");
 });
 
 test("#524: 利用者IDが英数字以外なら、書き戻さず止める", async () => {
-  const db = newDatabase();
-  const { deps } = setup(db, insert("a-b", "e2euser_a", "テスト太郎"));
+  await insert("a-b", "e2euser_a", "テスト太郎");
   await assert.rejects(
-    () =>
-      runSeedFile(
-        { environment: "development", options: [SEED], values: validValues },
-        deps,
-      ),
+    () => encryptSeededLegalNames(d1, key),
     /利用者IDの形式が不正/,
   );
-  assert.deepEqual(rowsOf(db), []);
+  assert.equal((await names())["a-b"], "テスト太郎");
 });
 
-test('#524 退行: SELECT の結果を、E2E の後始末の確認が読む JSON の形（"remaining_x": 0）で標準出力へ出す', async () => {
-  const db = newDatabase();
-  const out = [];
-  const { deps } = setup(
-    db,
-    [
-      "-- 後始末のコメント; セミコロンを含む",
-      "/* ブロックの注釈; も同じ */",
-      insert("u1", "e2euser_a", "テスト;太郎 -- 付き"),
-      "SELECT COUNT(*) AS remaining_users FROM users WHERE login_id = 'none';",
-      "SELECT (SELECT COUNT(*) FROM notes) AS remaining_notes;",
-    ].join("\n"),
-    { write: (text) => out.push(text) },
-  );
-  await runSeedFile(
-    { environment: "test", options: [SEED], values: validValues },
-    deps,
-  );
-  const text = out.join("\n");
-  assert.match(text, /"remaining_users":\s*0\b/);
-  assert.match(text, /"remaining_notes":\s*0\b/);
-  // 文字列の中の ; と -- では文を分けず、本名は元のまま暗号化される
-  const [row] = rowsOf(db);
-  assert.equal(
-    await decryptLegalName(row.legal_name, key, "u1"),
-    "テスト;太郎 -- 付き",
-  );
-});
-
-test("#524 退行: SELECT が無いシードは、何も出力しない", async () => {
-  const out = [];
-  const { deps } = setup(
-    newDatabase(),
-    insert("u1", "e2euser_a", "テスト太郎"),
-    { write: (text) => out.push(text) },
-  );
-  await runSeedFile(
-    { environment: "test", options: [SEED], values: validValues },
-    deps,
-  );
-  assert.deepEqual(out, []);
-});
-
-test("#524 退行: 文の分割は、引用符・コメントの中の ; を無視し、空の文を捨てる", () => {
-  assert.deepEqual(
-    splitSqlStatements(
-      "SELECT 'a;b'; -- c;d\nSELECT \"x;y\" /* e;f */;;\n  ;SELECT 'it''s;ok'",
-    ),
-    // 文の前のコメントは、その文に付いたまま（実行には影響しない）
-    ["SELECT 'a;b'", '-- c;d\nSELECT "x;y" /* e;f */', "SELECT 'it''s;ok'"],
-  );
-});
-
-// ---- レビュー 2 回目（#549） ----
-
-const seedOptions = {
-  environment: "development",
-  options: [SEED],
-  values: validValues,
-};
-
-function newFkDatabase() {
-  const db = newDatabase();
-  db.exec(
-    "CREATE TABLE parents (id TEXT PRIMARY KEY); CREATE TABLE children (id TEXT PRIMARY KEY, parent_id TEXT NOT NULL REFERENCES parents(id));",
-  );
-  return db;
-}
-const ids = (db, table) =>
-  db
-    .prepare(`SELECT id FROM ${table} ORDER BY id`)
-    .all()
-    .map((row) => row.id);
-
-test("#524 重大2: 途中で参照が解決する取り込み（子→親の順）は成功する", async () => {
-  const db = newFkDatabase();
-  const { deps } = setup(
-    db,
-    "INSERT INTO children (id, parent_id) VALUES ('c1', 'p1');\nINSERT INTO parents (id) VALUES ('p1');",
-  );
-  await runSeedFile(seedOptions, deps);
-  assert.deepEqual(ids(db, "children"), ["c1"]);
-});
-
-test("#524 重大2: 未解決の参照が残る取り込みは、全体を取り消す（遅延の設定を入力が切り替えても）", async () => {
-  for (const sql of [
-    "INSERT INTO children (id, parent_id) VALUES ('c1', 'missing');",
-    // 後始末の SQL と同じ、遅延の設定の切り替えを含む形
-    "PRAGMA defer_foreign_keys = on;\nINSERT INTO children (id, parent_id) VALUES ('c1', 'missing');\nPRAGMA defer_foreign_keys = off;",
-    "PRAGMA defer_foreign_keys = off;\nINSERT INTO children (id, parent_id) VALUES ('c1', 'missing');\nPRAGMA defer_foreign_keys = on;",
-  ]) {
-    const db = newFkDatabase();
-    const { deps } = setup(
-      db,
-      `${insert("u1", "e2euser_a", "テスト太郎")}\n${sql}`,
-    );
-    await assert.rejects(() => runSeedFile(seedOptions, deps));
-    assert.deepEqual(ids(db, "children"), []);
-    assert.deepEqual(rowsOf(db), []);
-  }
-});
-
-test("#524 重大2: 取り込みの前からある不整合は、無関係な取り込みを止めない（取り込みで増えた分だけを見る）", async () => {
-  const db = newFkDatabase();
-  db.exec(
-    "PRAGMA foreign_keys = OFF; INSERT INTO children (id, parent_id) VALUES ('old', 'gone'); PRAGMA foreign_keys = ON;",
-  );
-  const { deps } = setup(db, insert("u1", "e2euser_a", "テスト太郎"));
-  await runSeedFile(seedOptions, deps);
-  assert.equal(rowsOf(db).length, 1);
-});
-
-test("#524 重大2・軽微1: 取り込みの SQL にトランザクションの制御・トリガー・ほかの PRAGMA があれば、DB を開く前に理由を示して断る", async () => {
-  for (const sql of [
-    "BEGIN;",
-    "COMMIT;",
-    "ROLLBACK;",
-    "SAVEPOINT a;",
-    "ATTACH DATABASE 'x.db' AS x;",
-    "PRAGMA foreign_keys = OFF;",
-    "CREATE TRIGGER t AFTER INSERT ON notes BEGIN INSERT INTO notes (id) VALUES ('x'); END;",
-  ]) {
-    const db = newDatabase();
-    const { calls, deps } = setup(
-      db,
-      `${insert("u1", "e2euser_a", "テスト太郎")}\n${sql}`,
-    );
-    await assert.rejects(
-      () => runSeedFile(seedOptions, deps),
-      (error) =>
-        error instanceof LocalEnvironmentError && error.message.length > 0,
-    );
-    assert.equal(calls.open, 0);
-    assert.deepEqual(rowsOf(db), []);
-  }
-});
-
-test("#524 軽微1: 引用した識別子（二重引用符・バッククォート・角括弧）の中の ; では文を分けない", async () => {
-  assert.deepEqual(
-    splitSqlStatements(
-      "INSERT INTO \"a;b\" (id) VALUES ('1'); INSERT INTO `c;d` (id) VALUES ('2'); INSERT INTO [e;f] (id) VALUES ('3')",
-    ),
-    [
-      "INSERT INTO \"a;b\" (id) VALUES ('1')",
-      "INSERT INTO `c;d` (id) VALUES ('2')",
-      "INSERT INTO [e;f] (id) VALUES ('3')",
-    ],
-  );
-  const db = newDatabase();
-  db.exec(
-    'CREATE TABLE "a;b" (id TEXT); CREATE TABLE `c;d` (id TEXT); CREATE TABLE [e;f] (id TEXT);',
-  );
-  const { deps } = setup(
-    db,
-    "INSERT INTO \"a;b\" (id) VALUES ('1');\nINSERT INTO `c;d` (id) VALUES ('2');\nINSERT INTO [e;f] (id) VALUES ('3');",
-  );
-  await runSeedFile(seedOptions, deps);
-  assert.deepEqual(ids(db, '"a;b"'), ["1"]);
-  assert.deepEqual(ids(db, "`c;d`"), ["2"]);
-  assert.deepEqual(ids(db, "[e;f]"), ["3"]);
-});
-
-test("#524 軽微3: 暗号化の途中に、同じ行が別の平文へ変わったときも、書き戻しを断って全体を取り消す", async () => {
-  const db = newDatabase();
-  const { deps } = setup(
-    db,
-    [
-      insert("u1", "e2euser_a", "テスト太郎"),
-      insert("u2", "e2euser_b", "テスト花子"),
-    ].join("\n"),
-    {
-      encrypt: async (plain, k, aad) => {
-        // v1: で始まらない別の平文に変わる（接頭辞の条件ではなく、読んだ時点の値の条件だけが止められる）
-        db.exec(
-          "UPDATE users SET legal_name = '別の架空の平文' WHERE id = 'u2'",
-        );
-        return encryptLegalName(plain, k, aad);
-      },
-    },
-  );
-  await assert.rejects(
-    () => runSeedFile(seedOptions, deps),
-    LocalEnvironmentError,
-  );
-  assert.deepEqual(rowsOf(db), []);
-});
-
-test("#524 軽微2: 別の接続が書き込み中のときは、待ってから、DB の値を含めずに理由を示して止め、どちらにも途中の変更が残らない", async () => {
-  const dir = mkdtempSync(path.join(os.tmpdir(), "seed524-busy-"));
-  const file = path.join(dir, "busy.sqlite");
-  const holder = new DatabaseSync(file);
-  holder.exec(
-    "CREATE TABLE users (id TEXT PRIMARY KEY, login_id TEXT NOT NULL, legal_name TEXT NOT NULL); BEGIN IMMEDIATE; INSERT INTO users (id, login_id, legal_name) VALUES ('hold', 'plain_user', '保持中の架空の名前');",
-  );
-  const seeder = new DatabaseSync(file, { timeout: 50 });
-  const { deps } = setup(null, insert("u1", "e2euser_a", "テスト太郎"), {
-    openDatabase: () => seeder,
-  });
-  const started = Date.now();
-  await assert.rejects(
-    () => runSeedFile(seedOptions, deps),
-    (error) => {
-      assert.ok(error instanceof LocalEnvironmentError);
-      assert.match(error.message, /別の処理/);
-      assert.ok(!error.message.includes("保持中の架空の名前"));
-      return true;
-    },
-  );
-  assert.ok(Date.now() - started >= 40, "短い競合は待つ");
-  holder.exec("ROLLBACK");
-  assert.deepEqual(
-    holder
-      .prepare("SELECT id FROM users")
-      .all()
-      .map((row) => row.id),
-    [],
-  );
-  holder.close();
-  rmSync(dir, { recursive: true, force: true });
-});
-
-// ---- 手元の D1 のファイルの特定（重大1。目印の表で、バインディングと同じ DB を選ぶ） ----
-
-const HEX_A = `${"a".repeat(64)}.sqlite`;
-const HEX_B = `${"b".repeat(64)}.sqlite`;
-
-/** 作業場所（base）の下に `.wrangler/state/development` を作る。root は環境の保存先 */
-function newState(names = [HEX_A, HEX_B]) {
-  const base = mkdtempSync(path.join(os.tmpdir(), "seed524-state-"));
-  const root = path.join(base, ".wrangler", "state", "development");
-  const dir = path.join(root, "v3", "d1", "miniflare-D1DatabaseObject");
-  mkdirSync(dir, { recursive: true });
-  for (const name of names) {
-    const db = new DatabaseSync(path.join(dir, name));
-    db.exec(
-      "CREATE TABLE users (id TEXT PRIMARY KEY, login_id TEXT, legal_name TEXT)",
-    );
-    db.close();
-  }
-  // メタデータの SQLite は、候補に入れない
-  new DatabaseSync(path.join(dir, "metadata.sqlite")).close();
-  return { root, dir };
-}
-
-/** 保存先（root）から、作業場所（`.wrangler/state/<環境>` の 3 つ上）と保存先の指定を作る */
-const locate = (root) => ({
-  workspaceRoot: path.dirname(path.dirname(path.dirname(root))),
-  stateRoot: root,
-});
-const workspaceOf = (root) => locate(root).workspaceRoot;
-
-/** バインディングの代わり：指定したファイル（複数可）に目印の表を作り・消す。呼び出しの記録つき */
-function markerInto(dir, targets, options = {}) {
-  const log = { created: [], dropped: [], closed: 0 };
-  return {
-    log,
-    store: {
-      async close() {
-        log.closed += 1;
-      },
-      async create(table, value) {
-        log.created.push({ table, value });
-        if (options.hangCreate) await new Promise(() => {});
-        if (options.createError) throw new Error(options.createError);
-        if (options.failCreate) throw new Error("目印の作成に失敗（テスト）");
-        for (const name of targets) {
-          const db = new DatabaseSync(path.join(dir, name));
-          db.exec(`CREATE TABLE ${table} (v TEXT NOT NULL)`);
-          db.prepare(`INSERT INTO ${table} (v) VALUES (?)`).run(value);
-          db.close();
-        }
-      },
-      async drop(table) {
-        log.dropped.push(table);
-        if (options.failDrop) throw new Error("消せない（テスト）");
-        if (log.dropped.length <= (options.failDropTimes ?? 0))
-          throw new Error("一時的に消せない（テスト）");
-        for (const name of targets) {
-          const db = new DatabaseSync(path.join(dir, name));
-          db.exec(`DROP TABLE IF EXISTS ${table}`);
-          db.close();
-        }
-      },
-    },
-  };
-}
-
-const tableNames = (file) => {
-  const db = new DatabaseSync(file);
-  const names = db
-    .prepare(
-      "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
-    )
-    .all()
-    .map((row) => row.name);
-  db.close();
-  return names;
-};
-
-test("#524 重大1: 目印があるファイルだけを開き、別の DB には書かず、目印は消える", async () => {
-  const { root, dir } = newState();
-  const marker = markerInto(dir, [HEX_B]);
-  const warnings = [];
-  const db = await openBoundD1("development", {
-    ...locate(root),
-    marker: marker.store,
-    warn: (text) => warnings.push(text),
-  });
-  db.exec(
-    "INSERT INTO users (id, login_id, legal_name) VALUES ('u1', 'e2euser_a', 'x')",
-  );
-  db.close();
-  const count = (name) => {
-    const d = new DatabaseSync(path.join(dir, name));
-    const n = d.prepare("SELECT COUNT(*) AS c FROM users").get().c;
-    d.close();
-    return n;
-  };
-  assert.equal(count(HEX_B), 1);
-  assert.equal(count(HEX_A), 0);
-  // 目印の表の名前・値は、本物の表と取り違えない形で、乱数だけ
-  const [{ table, value }] = marker.log.created;
-  assert.match(table, /^_seed_target_marker_[0-9a-f]{16}$/);
-  assert.match(value, /^[0-9a-f]{32}$/);
-  assert.deepEqual(marker.log.dropped, [table]);
-  assert.ok(!tableNames(path.join(dir, HEX_B)).includes(table));
-  assert.deepEqual(warnings, []);
-  rmSync(workspaceOf(root), { recursive: true, force: true });
-});
-
-test("#524 重大1: 目印がどのファイルにも無い・複数にある・候補が無いときは、書き込む前に止める（目印は消す）", async () => {
-  for (const [names, targets, expectCreate] of [
-    [[HEX_A, HEX_B], [], true], // 不一致（バインディングの DB が候補の中に無い）
-    [[HEX_A, HEX_B], [HEX_A, HEX_B], true], // あいまい
-    [[], [], false], // 欠落
-  ]) {
-    const { root, dir } = newState(names);
-    const marker = markerInto(dir, targets);
+test("#524 軽微2: 読んだあとに別の処理が更新した行は、古い値で上書きせず、失敗で止まる", async () => {
+  for (const changed of ["別の架空の平文", "v1:別の処理の値"]) {
+    await d1.prepare("DELETE FROM users").run();
+    await insert("u1", "e2euser_a", "テスト太郎");
+    await insert("u2", "e2euser_b", "テスト花子");
     await assert.rejects(
       () =>
-        openBoundD1("development", { ...locate(root), marker: marker.store }),
-      LocalEnvironmentError,
-    );
-    assert.equal(marker.log.created.length, expectCreate ? 1 : 0);
-    assert.equal(marker.log.dropped.length, expectCreate ? 1 : 0);
-    rmSync(workspaceOf(root), { recursive: true, force: true });
-  }
-});
-
-test("#524 重大1: ファイル名の形が違う SQLite は候補に入れない（metadata.sqlite など）", async () => {
-  const { root, dir } = newState([HEX_A]);
-  const marker = markerInto(dir, ["metadata.sqlite"]);
-  await assert.rejects(
-    () => openBoundD1("development", { ...locate(root), marker: marker.store }),
-    LocalEnvironmentError,
-  );
-  rmSync(workspaceOf(root), { recursive: true, force: true });
-});
-
-test("#524 重大1: リンク（別名）・通常のファイルでないもの・保存先の外を指すものは、開かずに止める", async () => {
-  const { root, dir } = newState();
-  const real = fs.realpathSync(root);
-  for (const fake of [
-    { isSymbolicLink: () => true, isFile: () => false },
-    { isSymbolicLink: () => false, isFile: () => false },
-  ]) {
-    const marker = markerInto(dir, [HEX_A]);
-    let opened = 0;
-    await assert.rejects(
-      () =>
-        openBoundD1("development", {
-          ...locate(root),
-          marker: marker.store,
-          fs: {
-            ...fs,
-            lstatSync: (file) =>
-              String(file).endsWith(HEX_A) ? fake : fs.lstatSync(file),
-          },
-          openSqlite: () => {
-            opened += 1;
-            throw new Error("開いてはいけない");
-          },
+        encryptSeededLegalNames(d1, key, async (plain, k, aad) => {
+          await d1
+            .prepare("UPDATE users SET legal_name = ? WHERE id = 'u2'")
+            .bind(changed)
+            .run();
+          return encryptLegalName(plain, k, aad);
         }),
       LocalEnvironmentError,
     );
-    assert.equal(opened, 0);
-    assert.equal(marker.log.created.length, 0);
-  }
-  // 実際のパスが保存先の外
-  const marker = markerInto(dir, [HEX_A]);
-  await assert.rejects(
-    () =>
-      openBoundD1("development", {
-        ...locate(root),
-        marker: marker.store,
-        fs: {
-          ...fs,
-          realpathSync: (file) =>
-            String(file).endsWith(HEX_A)
-              ? path.join(path.dirname(real), "elsewhere", HEX_A)
-              : fs.realpathSync(file),
-        },
-      }),
-    LocalEnvironmentError,
-  );
-  assert.equal(marker.log.created.length, 0);
-  rmSync(workspaceOf(root), { recursive: true, force: true });
-});
-
-test("#524 重大1: 目印の作成が途中で失敗しても、目印の消去を試み、主の失敗を隠さない", async () => {
-  const { root, dir } = newState();
-  const marker = markerInto(dir, [HEX_A], { failCreate: true });
-  await assert.rejects(
-    () => openBoundD1("development", { ...locate(root), marker: marker.store }),
-    /目印の作成に失敗/,
-  );
-  assert.equal(marker.log.dropped.length, 1);
-  rmSync(workspaceOf(root), { recursive: true, force: true });
-});
-
-test("#524 軽微3: 目印の消去が一時的に失敗しても、やり直して消える（取り込みは続けられる）", async () => {
-  const { root, dir } = newState();
-  const marker = markerInto(dir, [HEX_A], { failDropTimes: 1 });
-  const db = await openBoundD1("development", {
-    ...locate(root),
-    marker: marker.store,
-    retryDelayMs: 0,
-  });
-  db.close();
-  const [{ table }] = marker.log.created;
-  assert.equal(marker.log.dropped.length, 2);
-  assert.ok(!tableNames(path.join(dir, HEX_A)).includes(table));
-  rmSync(workspaceOf(root), { recursive: true, force: true });
-});
-
-test("#524 軽微3: バインディング経由で消せなくても、確かめた接続で自分の目印だけを消す", async () => {
-  const { root, dir } = newState();
-  const marker = markerInto(dir, [HEX_A], { failDrop: true });
-  const db = await openBoundD1("development", {
-    ...locate(root),
-    marker: marker.store,
-    retryDelayMs: 0,
-  });
-  db.close();
-  const [{ table }] = marker.log.created;
-  assert.ok(!tableNames(path.join(dir, HEX_A)).includes(table));
-  rmSync(workspaceOf(root), { recursive: true, force: true });
-});
-
-test("#524 軽微3: 最後まで消せないときは、取り込みを成功として扱わず（DB を渡さず）、表の名前だけを示して止める", async () => {
-  const { root, dir } = newState();
-  const marker = markerInto(dir, [HEX_A], { failDrop: true });
-  let closed = 0;
-  const seedDb = newDatabase();
-  const { deps } = setup(seedDb, insert("u1", "e2euser_a", "テスト太郎"), {
-    // 実際の入口と同じ形：開くのに失敗したら、シードは 1 文も流れない
-    openDatabase: () =>
-      openBoundD1("development", {
-        ...locate(root),
-        marker: marker.store,
-        retryDelayMs: 0,
-        openSqlite: (file, timeout) => {
-          const real = new DatabaseSync(file, { timeout });
-          return {
-            exec: (sql) => {
-              if (/^DROP TABLE/i.test(sql))
-                throw new Error("消せない（テスト）");
-              real.exec(sql);
-            },
-            prepare: (sql) => real.prepare(sql),
-            close: () => {
-              closed += 1;
-              real.close();
-            },
-          };
-        },
-      }),
-  });
-  await assert.rejects(
-    () => runSeedFile(seedOptions, deps),
-    (error) => {
-      const [{ table, value }] = marker.log.created;
-      assert.ok(error instanceof LocalEnvironmentError);
-      assert.ok(error.message.includes(table));
-      assert.ok(!error.message.includes(value));
-      assert.ok(!error.message.includes("消せない（テスト）"));
-      return true;
-    },
-  );
-  assert.deepEqual(rowsOf(seedDb), []);
-  assert.equal(closed, 2);
-  rmSync(workspaceOf(root), { recursive: true, force: true });
-});
-
-test("#524 重大1: 確かめたファイルの接続をそのまま書き込みに使う（開き直さない）", async () => {
-  const { root, dir } = newState();
-  const marker = markerInto(dir, [HEX_B]);
-  const opened = [];
-  const db = await openBoundD1("development", {
-    ...locate(root),
-    marker: marker.store,
-    openSqlite: (file, timeout) => {
-      opened.push(path.basename(file));
-      return new DatabaseSync(file, { timeout });
-    },
-  });
-  db.close();
-  assert.deepEqual(opened.sort(), [HEX_A, HEX_B]);
-  rmSync(workspaceOf(root), { recursive: true, force: true });
-});
-
-// ---- レビュー 3 回目（#549） ----
-
-const STATE_CHAIN = [
-  ".wrangler",
-  "state",
-  "development",
-  "v3",
-  "d1",
-  "miniflare-D1DatabaseObject",
-];
-
-/** 指定した絶対パスだけを、リンク（ジャンクションを含む）として見せる lstat */
-const linkAt = (target, after = 0) => {
-  let calls = 0;
-  return (file, ...rest) => {
-    const stat = fs.lstatSync(file, ...rest);
-    if (path.resolve(String(file)) === path.resolve(target)) {
-      calls += 1;
-      if (calls > after)
-        return {
-          ...stat,
-          isSymbolicLink: () => true,
-          isFile: () => false,
-          isDirectory: () => false,
-        };
-    }
-    return stat;
-  };
-};
-
-test("#524 重大1: 保存先の経路のどのフォルダがリンク（ジャンクション）でも、目印の作成も SQLite を開くことも 0 件", async () => {
-  for (let i = 0; i < STATE_CHAIN.length; i += 1) {
-    const { root, dir } = newState();
-    const base = workspaceOf(root);
-    const target = path.join(base, ...STATE_CHAIN.slice(0, i + 1));
-    const marker = markerInto(dir, [HEX_A]);
-    let opened = 0;
-    await assert.rejects(
-      () =>
-        openBoundD1("development", {
-          ...locate(root),
-          marker: marker.store,
-          fs: { ...fs, lstatSync: linkAt(target) },
-          openSqlite: () => {
-            opened += 1;
-            throw new Error("開いてはいけない");
-          },
-        }),
-      LocalEnvironmentError,
-    );
-    assert.equal(marker.log.created.length, 0, STATE_CHAIN[i]);
-    assert.equal(opened, 0, STATE_CHAIN[i]);
-    rmSync(base, { recursive: true, force: true });
+    assert.equal((await names()).u2, changed);
   }
 });
 
-test("#524 重大1: 保存先の実パスが、作業場所の `.wrangler/state/<環境>` の下でない（別のフォルダを指す）ときも、0 件で止める", async () => {
-  const { root, dir } = newState();
-  const marker = markerInto(dir, [HEX_A]);
-  let opened = 0;
-  const elsewhere = mkdtempSync(path.join(os.tmpdir(), "seed524-elsewhere-"));
-  await assert.rejects(
-    () =>
-      openBoundD1("development", {
-        ...locate(root),
-        marker: marker.store,
-        fs: {
-          ...fs,
-          realpathSync: (file, ...rest) =>
-            path.resolve(String(file)) ===
-            path.resolve(root, "v3", "d1", "miniflare-D1DatabaseObject")
-              ? elsewhere
-              : fs.realpathSync(file, ...rest),
-        },
-        openSqlite: () => {
-          opened += 1;
-          throw new Error("開いてはいけない");
-        },
-      }),
-    LocalEnvironmentError,
-  );
-  assert.equal(marker.log.created.length, 0);
-  assert.equal(opened, 0);
-  rmSync(workspaceOf(root), { recursive: true, force: true });
-  rmSync(elsewhere, { recursive: true, force: true });
-});
+// ---- 2 段目の失敗 ----
 
-test("#524 重大1: 保存先の指定が `.wrangler/state/<環境>` でなければ、0 件で止める", async () => {
-  const { root, dir } = newState();
-  const marker = markerInto(dir, [HEX_A]);
-  for (const stateRoot of [dir, path.join(root, "..", "test"), os.tmpdir()]) {
-    await assert.rejects(
-      () =>
-        openBoundD1("development", {
-          workspaceRoot: workspaceOf(root),
-          stateRoot,
-          marker: marker.store,
-        }),
-      LocalEnvironmentError,
-    );
-  }
-  assert.equal(marker.log.created.length, 0);
-  rmSync(workspaceOf(root), { recursive: true, force: true });
-});
-
-test("#524 重大1: 目印を作っている間に経路がリンクに入れ替わったら、開く直前の確かめ直しで止める（開くのは 0 件・目印は消す）", async () => {
-  const { root, dir } = newState();
-  const target = path.join(workspaceOf(root), ...STATE_CHAIN.slice(0, 3));
-  const marker = markerInto(dir, [HEX_A]);
-  let opened = 0;
-  // 1 回目（目印を作る前）の確かめは通り、2 回目（開く直前）からリンクに見える
-  await assert.rejects(
-    () =>
-      openBoundD1("development", {
-        ...locate(root),
-        marker: marker.store,
-        fs: { ...fs, lstatSync: linkAt(target, 1) },
-        openSqlite: () => {
-          opened += 1;
-          throw new Error("開いてはいけない");
-        },
-      }),
-    LocalEnvironmentError,
-  );
-  assert.equal(marker.log.created.length, 1);
-  assert.equal(opened, 0);
-  assert.equal(marker.log.dropped.length, 1);
-  rmSync(workspaceOf(root), { recursive: true, force: true });
-});
-
-test("#524 軽微2: 目印の作成が DB のロックの競合になるときは、守る DB を開く前に、競合と分かる理由で止め、後始末も試みる", async () => {
-  for (const options of [
-    { createError: "D1_ERROR: database is locked" },
-    { hangCreate: true },
+test("#524: 2 段目が失敗したら、残りうることと入れ直しの手順を示して失敗にする。鍵・名前・元のエラーの中身は出さない", async () => {
+  await insert("u1", "e2euser_a", "テスト太郎");
+  for (const [environment, reset] of [
+    ["development", "npm run db:reset:local"],
+    ["test", "npm run db:reset:test"],
   ]) {
-    const { root, dir } = newState();
-    const marker = markerInto(dir, [HEX_A], options);
-    let opened = 0;
+    const { calls, deps } = setup({
+      encrypt: async () => {
+        throw new Error(`中身 テスト太郎 ${key}`);
+      },
+    });
     await assert.rejects(
-      () =>
-        openBoundD1("development", {
-          ...locate(root),
-          marker: marker.store,
-          lockWaitMs: 30,
-          retryDelayMs: 0,
-          openSqlite: () => {
-            opened += 1;
-            throw new Error("開いてはいけない");
-          },
-        }),
+      () => runSeedFile({ ...seedInput, environment }, deps),
       (error) => {
         assert.ok(error instanceof LocalEnvironmentError);
-        assert.match(error.message, /別の処理/);
+        assert.match(error.message, /暗号化されないまま残っている可能性/);
+        assert.ok(error.message.includes(reset), error.message);
+        assert.ok(
+          error.message.includes(
+            `node scripts/db-local.ts ${environment} seed-file ${SEED}`,
+          ),
+        );
+        assert.ok(!error.message.includes("テスト太郎"));
+        assert.ok(!error.message.includes(key));
         return true;
       },
     );
-    assert.equal(opened, 0);
-    assert.ok(marker.log.dropped.length >= 1);
-    assert.equal(marker.log.closed, 1);
-    rmSync(workspaceOf(root), { recursive: true, force: true });
+    assert.equal(calls.at(-1), "dispose");
   }
 });
 
-test("#524 軽微1: トリガー・制御文の宣言の途中にコメントがあっても、DB を開く前に、文の種類が分かる理由で断る", async () => {
-  for (const [sql, kind] of [
+test("#524: バインディングを開けないときも、入れ直しの手順を示す", async () => {
+  const { deps } = setup({
+    openBinding: async () => {
+      throw new Error("開けない（テスト）");
+    },
+  });
+  await assert.rejects(
+    () => runSeedFile(seedInput, deps),
+    /暗号化されないまま残っている可能性/,
+  );
+});
+
+test("#524: 後片付けの失敗は、成功した結果を変えず、知らせだけを出す", async (t) => {
+  const errors = [];
+  t.mock.method(console, "error", (text) => errors.push(text));
+  const { deps } = setup({
+    openBinding: async () => ({
+      db: d1,
+      dispose: async () => {
+        throw new Error("後片付けに失敗（テスト）");
+      },
+    }),
+  });
+  await runSeedFile(seedInput, deps);
+  assert.equal(errors.length, 1);
+});
+
+// ---- 実際の入口（node scripts/db-local.ts）を通した確かめ ----
+
+const dbLocal = fileURLToPath(new URL("./db-local.ts", import.meta.url));
+
+/** 一時の作業場所。Wrangler と docker の起動は、記録するだけにする（実行しない） */
+function runEntry({ environment = "development", options = [SEED], env = {} }) {
+  const root = mkdtempSync(path.join(os.tmpdir(), "seed524-entry-"));
+  const log = path.join(root, "spawned.log");
+  const wranglerDir = path.join(root, "node_modules", "wrangler");
+  mkdirSync(wranglerDir, { recursive: true });
+  mkdirSync(path.join(root, "e2e", "seeds"), { recursive: true });
+  writeFileSync(path.join(root, "package.json"), '{"name":"seed524"}');
+  writeFileSync(
+    path.join(wranglerDir, "package.json"),
+    '{"bin":{"wrangler":"fake-wrangler.js"}}',
+  );
+  writeFileSync(path.join(root, SEED), "SELECT 1;");
+  for (const name of ["development", "test"])
+    writeFileSync(
+      path.join(root, `.env.${name}`),
+      Object.entries({ APP_ENV: name, PII_ENCRYPTION_KEY: key, ...env })
+        .map(([k, v]) => `${k}=${v}`)
+        .join("\n"),
+    );
+  const preload = path.join(root, "preload.mjs");
+  writeFileSync(
+    preload,
+    `import childProcess from "node:child_process";
+import { EventEmitter } from "node:events";
+import { appendFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const real = childProcess.spawn;
+childProcess.spawn = (command, args = [], options) => {
+  if (!/docker/.test(command) && !String(args[0]).endsWith("fake-wrangler.js"))
+    return real(command, args, options);
+  appendFileSync(${JSON.stringify(log)}, JSON.stringify([command, args]) + "\\n");
+  const child = new EventEmitter();
+  child.stdin = { end() {} };
+  setImmediate(() => child.emit("exit", 0));
+  return child;
+};
+syncBuiltinESMExports();
+`,
+  );
+  const result = spawnSync(
+    process.execPath,
     [
-      "CREATE /* 注釈 */ TRIGGER t AFTER INSERT ON notes BEGIN SELECT 1; END;",
-      "CREATE TRIGGER",
+      "--import",
+      pathToFileURL(preload).href,
+      dbLocal,
+      environment,
+      "seed-file",
+      ...options,
     ],
+    { cwd: root, encoding: "utf8", timeout: 60_000 },
+  );
+  const spawned = existsSync(log)
+    ? readFileSync(log, "utf8").trim().split("\n").map(JSON.parse)
+    : [];
+  rmSync(root, { recursive: true, force: true });
+  return {
+    status: result.status,
+    output: result.stdout + result.stderr,
+    spawned,
+  };
+}
+
+test("#524: 入口。PostgreSQL の設定があれば、psql も Wrangler も起動しない", () => {
+  const url = "postgres://localhost/example";
+  const testUrl = "postgres://localhost/example_test";
+  for (const [environment, env] of [
+    ["development", { DATABASE_URL: url }],
     [
-      "CREATE -- 注釈\nTEMP /* x */ TRIGGER t AFTER INSERT ON notes BEGIN SELECT 1; END;",
-      "CREATE TRIGGER",
+      "development",
+      { CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE: url },
     ],
-    ["/* a */ PRAGMA /* b */ foreign_keys = OFF;", "PRAGMA"],
-    ["BEGIN /* c */ ;", "BEGIN"],
-    ["ATTACH /* c */ DATABASE 'x.db' AS x;", "ATTACH"],
+    ["test", { DATABASE_URL: testUrl }],
   ]) {
-    const db = newDatabase();
-    const { calls, deps } = setup(
-      db,
-      `${insert("u1", "e2euser_a", "テスト太郎")}\n${sql}`,
-    );
-    await assert.rejects(
-      () => runSeedFile(seedOptions, deps),
-      (error) =>
-        error instanceof LocalEnvironmentError && error.message.includes(kind),
-    );
-    assert.equal(calls.open, 0);
-    assert.deepEqual(rowsOf(db), []);
+    // 片方の環境の設定だけが読まれるので、両方のファイルに同じ項目を書いても結果は変わらない
+    const run = runEntry({ environment, env });
+    assert.equal(run.status, 1);
+    assert.deepEqual(run.spawned, []);
+    assert.match(run.output, /PostgreSQL/);
   }
 });
 
-test("#524 軽微1: コメントが挟まった後始末の遅延の設定も、読み飛ばして取り込める", async () => {
-  const db = newFkDatabase();
-  const { deps } = setup(
-    db,
-    "PRAGMA /* 注釈 */ defer_foreign_keys = /* x */ on;\nINSERT INTO parents (id) VALUES ('p1');\n-- 末尾\nPRAGMA defer_foreign_keys = off;",
-  );
-  await runSeedFile(seedOptions, deps);
-  assert.deepEqual(ids(db, "parents"), ["p1"]);
-});
-
-test("#524 重大2: 既存の違反を変えずに別の行を取り込むときは成功する", async () => {
-  const db = newFkDatabase();
-  db.exec(
-    "PRAGMA foreign_keys = OFF; INSERT INTO children (id, parent_id) VALUES ('old', 'gone'); PRAGMA foreign_keys = ON;",
-  );
-  const { deps } = setup(
-    db,
-    "INSERT INTO parents (id) VALUES ('p1');\nINSERT INTO children (id, parent_id) VALUES ('c1', 'p1');",
-  );
-  await runSeedFile(seedOptions, deps);
-  assert.deepEqual(ids(db, "children"), ["c1", "old"]);
-});
-
-test("#524 重大2: 既存の違反の参照の先が、別の存在しない親に変わるときは、親・子・seed の変更をまとめて取り消す", async () => {
-  const db = newFkDatabase();
-  db.exec(
-    "PRAGMA foreign_keys = OFF; INSERT INTO children (id, parent_id) VALUES ('old', 'gone'); PRAGMA foreign_keys = ON;",
-  );
-  const { deps } = setup(
-    db,
-    [
-      insert("u1", "e2euser_a", "テスト太郎"),
-      "INSERT INTO parents (id) VALUES ('p1');",
-      "UPDATE children SET parent_id = 'gone2' WHERE id = 'old';",
-    ].join("\n"),
-  );
-  await assert.rejects(
-    () => runSeedFile(seedOptions, deps),
-    LocalEnvironmentError,
-  );
-  assert.deepEqual(ids(db, "parents"), []);
-  assert.deepEqual(rowsOf(db), []);
-  assert.equal(
-    db.prepare("SELECT parent_id AS p FROM children WHERE id = 'old'").get().p,
-    "gone",
-  );
-});
-
-test("#524 重大2: 行を識別できない（WITHOUT ROWID の）表の不整合は、まとめて畳まず断る", async () => {
-  const db = newFkDatabase();
-  db.exec(
-    "CREATE TABLE wr (id TEXT PRIMARY KEY, parent_id TEXT REFERENCES parents(id)) WITHOUT ROWID;",
-  );
-  const { deps } = setup(
-    db,
-    "INSERT INTO wr (id, parent_id) VALUES ('w1', 'missing');",
-  );
-  await assert.rejects(
-    () => runSeedFile(seedOptions, deps),
-    LocalEnvironmentError,
-  );
-  assert.deepEqual(ids(db, "wr"), []);
-});
-
-test("#524 退行: 既存の E2E のシード（e2e/seeds の全ファイル）は、取り込みの確かめを通る", () => {
-  const files = fs
-    .readdirSync("e2e/seeds")
-    .filter((name) => name.endsWith(".sql"));
-  assert.ok(files.length > 100);
-  for (const name of files) {
-    const statements = checkStatements(
-      splitSqlStatements(fs.readFileSync(`e2e/seeds/${name}`, "utf8")),
-    );
-    assert.ok(statements.length > 0, name);
+test("#524: 入口。環境の名前の大小違い・追加の引数・鍵なし・不正な鍵は、何も起動せず止まる", () => {
+  for (const input of [
+    { environment: "Development" },
+    { environment: "TEST" },
+    { environment: "production" },
+    { options: [SEED, "--persist-to"] },
+    { env: { PII_ENCRYPTION_KEY: "" } },
+    { env: { PII_ENCRYPTION_KEY: "short" } },
+  ]) {
+    const run = runEntry(input);
+    assert.equal(run.status, 1, JSON.stringify(input));
+    assert.deepEqual(run.spawned, [], JSON.stringify(input));
+    assert.ok(!run.output.includes(key));
   }
+});
+
+test("#524: 入口。D1 では手元の d1 execute --file を 1 回起動し、2 段目の失敗は 0 以外で終わって入れ直しを案内する", () => {
+  const run = runEntry({});
+  assert.equal(run.spawned.length, 1);
+  assert.deepEqual(run.spawned[0][1].slice(1), [
+    "d1",
+    "execute",
+    "DB",
+    "--local",
+    "--persist-to",
+    ".wrangler/state/development",
+    "--file",
+    SEED,
+  ]);
+  // 一時の作業場所には D1 の結び付けが無いので、2 段目は失敗する
+  assert.equal(run.status, 1);
+  assert.match(run.output, /暗号化されないまま残っている可能性/);
+  assert.match(run.output, /npm run db:reset:local/);
+  assert.ok(!run.output.includes(key));
 });

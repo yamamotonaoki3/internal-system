@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { generateArgs } from "./db-generate-args.ts";
-import { localSeedDeps, runSeedFile } from "./seed-legal-names.ts";
+import { openLocalBinding, runSeedFile } from "./seed-legal-names.ts";
 import {
   applyLocalEnvironment,
   loadLocalEnvironment,
@@ -76,8 +76,24 @@ async function main(): Promise<void> {
   if (operation === "generate") return drizzle(generateArgs(options));
   // E2E 用のシードは、e2e/seeds/ の下の SQL だけを、選択した環境の保存先へ流す
   if (operation === "seed-file")
-    // 手元の D1 だけ。取り込みと本名の暗号化を 1 つのトランザクションで確定する（#524。PostgreSQL・追加の引数・不正な鍵は、DB を開く前に拒否する）
-    return runSeedFile({ environment, options, values }, localSeedDeps);
+    // 手元の D1 だけ。取り込みの後に本名を暗号化する（#524。PostgreSQL・追加の引数・不正な鍵は、取り込みの前に拒否する）
+    return runSeedFile(
+      { environment, options, values },
+      {
+        importSeed: (target, file) =>
+          wrangler([
+            "d1",
+            "execute",
+            "DB",
+            "--local",
+            "--persist-to",
+            localStatePath(target),
+            "--file",
+            file,
+          ]),
+        openBinding: openLocalBinding,
+      },
+    );
   if (options.length)
     throw new LocalEnvironmentError("DB 操作に追加の引数は指定できません。");
   if (postgres) {
