@@ -27,7 +27,11 @@ import {
   verifyBySummaryFetch,
   type CaseAccessVerdict,
 } from "./case-access-verification";
-import { afterOwnArchive } from "./case-own-archive";
+import {
+  afterOwnArchive,
+  ownArchiveVerdict,
+  resetOwnArchiveForNewParticipation,
+} from "./case-own-archive";
 import { isApiError } from "./describe-error";
 import {
   forgetCaseAfterLeave,
@@ -229,6 +233,7 @@ export function startCaseParticipationPeriod(
   marks.period += 1;
   marks.announced = false;
   marks.draftsHandled = false;
+  resetOwnArchiveForNewParticipation(queryClient, userId, caseId);
 }
 
 /** 拒否のきっかけを受ける S-17 の担当（中身のキー・部屋・その案件の返信） */
@@ -363,7 +368,7 @@ export function settleVerifiedCaseAccess(
   queryClient: QueryClient,
   context: CaseAccessContext,
   verdict: VerifiedCaseAccessVerdict,
-): VerifiedCaseAccessSettlement {
+): VerifiedCaseAccessSettlement | Promise<VerifiedCaseAccessSettlement> {
   // 別の利用者に替わったときは、セッションの利用者がもう違うので照合せず、切り替えの入口が動いているかだけを見る
   if (verdict === "switched")
     return isUserSwitchReloadRequested() ? "handedOff" : "unverified";
@@ -371,7 +376,23 @@ export function settleVerifiedCaseAccess(
   if (verdict === "participant") return "confirmed";
   if (verdict === "forbidden") hideUnconfirmedContent(queryClient, context);
   else confirmLoss(queryClient, context, verdict);
-  return "handedOff";
+  return handOffAfterOwnArchive(queryClient, context);
+}
+
+/**
+ * 復元の守りへ返す結果。本人のアーカイブの結果を待っている・成功しているときは、読み込み直しは行わないので、覆いを残さないように分ける（T3）：
+ * 成功なら、中身は捨ててあるので参加者と同じに覆いを外す（confirmed）。失敗・時間切れ（読み込み直しを求めた後）は handedOff
+ */
+function handOffAfterOwnArchive(
+  queryClient: QueryClient,
+  { userId, caseId }: CaseAccessContext,
+): VerifiedCaseAccessSettlement | Promise<VerifiedCaseAccessSettlement> {
+  const verdict = ownArchiveVerdict(queryClient, userId, caseId);
+  if (verdict === null) return "handedOff";
+  if (verdict === "succeeded") return "confirmed";
+  return verdict.then((outcome) =>
+    outcome === "succeeded" ? "confirmed" : "handedOff",
+  );
 }
 
 /** 確かめを始めたときの利用者の世代・参加の期間のままか（古い答えを、新しい世代・期間に作用させない。切り替えは verdict の switched で扱う） */

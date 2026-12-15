@@ -17,6 +17,7 @@ import {
 } from "./api/case-api";
 import { caseKeys } from "./api/query-keys";
 import { caseRoomEvidence, sessionUserId } from "./case-access-evidence";
+import { afterOwnArchive } from "./case-own-archive";
 import { isApiError } from "./describe-error";
 
 type HintedVerdict = "outsider" | "participant" | "unknown";
@@ -63,9 +64,13 @@ export function installCaseAccessLossRelay(
       const verdict = await judgeHintedSummary(caseId);
       // 確かめの間に、利用者が替わった・入口が動き出したなら、捨てる
       if (verdict !== "outsider" || !mayRelay(queryClient, userId)) return;
-      void requestAccessLossReload(queryClient, {
-        ownerId: userId,
-        reason: "lost",
+      // このタブの本人のアーカイブの結果を待っているときは、結果が出てから（成功なら読み込み直さない。#151）
+      afterOwnArchive(queryClient, userId, caseId, () => {
+        if (!mayRelay(queryClient, userId)) return;
+        void requestAccessLossReload(queryClient, {
+          ownerId: userId,
+          reason: "lost",
+        });
       });
     } finally {
       verifying.delete(caseId);

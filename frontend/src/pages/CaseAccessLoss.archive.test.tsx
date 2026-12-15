@@ -261,19 +261,40 @@ describe("#151 AC-13 B-15（続き）・B-16 アーカイブの確定で、開�
 });
 
 describe("#151 AC-13 B-15（編集）・B-16（取得）確定の前に始まったものの扱い（レビュー2回目 N2）", () => {
-  it("#151 AC-13 B-15（編集）: 内容の編集のダイアログ（K16）を開いたまま archived を受けると閉じる", async () => {
-    const todos = world();
-    renderPage();
+  // 中身の取得の 403 を経ず、概要の取り直しだけで archived を受ける（403 の経路の後始末でも閉じるため、分けて確かめる）。
+  // 知らせに置き換わるだけではダイアログの開閉の状態は残るので、参加者の表示に戻して、出直さないことを確かめる（レビュー3回目 U1）
+  async function archiveThenRestore(client: QueryClient) {
+    const key = caseKeys.summary(TEST_USER.id, caseId(N));
+    state.summary = "archived";
+    await client.invalidateQueries({ queryKey: key });
+    expect(await screen.findByText(CASE_ARCHIVED_NOTICE)).toBeTruthy();
+    state.summary = "participant";
+    await client.invalidateQueries({ queryKey: key });
+    await screen.findByText(SECRET);
+  }
+
+  it("#151 AC-13 B-15（編集）: 内容の編集のダイアログ（K16）を開いたまま archived を受けると閉じ、表示が戻っても入力ごと出直さない", async () => {
+    world();
+    const { client } = renderPage();
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     await waitForFullView();
     await chooseCaseMenuItem(user, "内容を編集");
     await screen.findByRole("dialog", { name: "案件の内容の編集" });
-    archiveOnServer(todos, "archived");
-    await advance(POLL_MS);
-    expect(await screen.findByText(CASE_ARCHIVED_NOTICE)).toBeTruthy();
+    await archiveThenRestore(client);
     expect(
       screen.queryByRole("dialog", { name: "案件の内容の編集" }),
     ).toBeNull();
+  });
+
+  it("#151 AC-13 B-15（編集）: 納期の変更のダイアログを開いたまま archived を受けると閉じ、表示が戻っても出直さない", async () => {
+    world();
+    const { client } = renderPage();
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    await waitForFullView();
+    await user.click(await screen.findByRole("button", { name: "納期を変更" }));
+    await screen.findByRole("dialog", { name: "納期の変更" });
+    await archiveThenRestore(client);
+    expect(screen.queryByRole("dialog", { name: "納期の変更" })).toBeNull();
   });
 
   it("#151 AC-13 B-16（取得）: 確定の前に始まった詳細・TODO の取得が、確定の後に遅れて成功しても、キャッシュに戻らず、描かれない", async () => {
@@ -285,8 +306,12 @@ describe("#151 AC-13 B-15（編集）・B-16（取得）確定の前に始まっ
       release = resolve;
     });
     // 確定の前に始まって、止まっている取得（返すときは成功の本文）
+    let detailHeld = false;
+    const todoReads = todos.requests.length;
+    todos.hold = gate;
     server.use(
       http.get("/api/cases/:caseId/detail", async () => {
+        detailHeld = true;
         await gate;
         return HttpResponse.json(
           caseDetail(N, {
@@ -296,12 +321,16 @@ describe("#151 AC-13 B-15（編集）・B-16（取得）確定の前に始まっ
         );
       }),
     );
-    todos.hold = gate;
     void client.invalidateQueries({
       queryKey: caseKeys.detail(TEST_USER.id, caseId(N)),
     });
     void client.invalidateQueries({
       queryKey: caseKeys.todos(TEST_USER.id, caseId(N)),
+    });
+    // 両方の取得が保留になってから確定させる
+    await waitFor(() => {
+      expect(detailHeld).toBe(true);
+      expect(todos.requests.length).toBeGreaterThan(todoReads);
     });
     // 確定（概要が archived を返す）
     state.summary = "archived";

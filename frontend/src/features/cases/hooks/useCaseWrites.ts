@@ -355,7 +355,9 @@ export function forgetArchivedCase(
 }
 
 /**
- * 案件の概要を、進行中の取得ごと取り消して捨てる（本人のアーカイブの成功。#151 レビュー2回目 S2）。取り消した取得の応答は書き戻されない。
+ * 案件の概要を、進行中の取得ごと取り消して、この呼び出しの中で捨てる（本人のアーカイブの成功。#151 レビュー2回目 S2・3回目 T1）。
+ * 取り消した取得の応答は書き戻されない。表示していない分は取り除き、表示中の分は resetQueries でデータを消して購読先に知らせる
+ * （removeQueries だけでは、表示中の画面に前の件名・案件番号が残る）。表示中の取り直しの完了は待たない（取り消しの完了だけを待つ）。
  * 概要は、取得で本物の archived を受けた経路では案内のために残すので、forgetArchivedCase には入れない
  */
 export function forgetCaseSummary(
@@ -368,7 +370,12 @@ export function forgetCaseSummary(
     exact: true,
   };
   const cancelling = queryClient.cancelQueries(filters);
-  queryClient.removeQueries(filters);
+  queryClient.removeQueries({
+    ...filters,
+    predicate: (query) => query.getObserversCount() === 0,
+  });
+  // 取り直しの失敗（404）は、画面の側が扱う
+  void queryClient.resetQueries(filters);
   return cancelling;
 }
 

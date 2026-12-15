@@ -62,12 +62,16 @@ export function useArchiveCase(
         input.signal,
       ),
     onSuccess: async () => {
-      await forgetArchivedCase(queryClient, userId, caseId, roomId);
-      // 本人のアーカイブでは、概要も捨てる（開き直したとき、前の件名・案件番号を描かない。レビュー2回目 S2）
-      await forgetCaseSummary(queryClient, userId, caseId);
+      // 中身・一覧の行と、本人のアーカイブでは概要も、この場で同期に捨てる（開き直したとき、前の件名・案件番号を描かない）。
+      // 一覧の取り直しは返らないことがあるので、移動はその完了を待たない
+      const forgotten = Promise.all([
+        forgetArchivedCase(queryClient, userId, caseId, roomId),
+        forgetCaseSummary(queryClient, userId, caseId),
+      ]);
       // 取り直す前に移る（移るかどうかは呼び出し側が決める）
       onArchived();
       await Promise.all([
+        forgotten,
         queryClient.invalidateQueries({
           queryKey: caseKeys.all,
           refetchType: "none",

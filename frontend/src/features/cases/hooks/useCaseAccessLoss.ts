@@ -33,8 +33,11 @@ import {
   type CaseAccessVerdict,
 } from "../case-access-verification";
 import type { CaseSummary } from "../api/case-api";
-import { caseKeys } from "../api/query-keys";
-import { afterOwnArchive } from "../case-own-archive";
+import { CASE_KEY_USER_ID_INDEX, caseKeys } from "../api/query-keys";
+import {
+  afterOwnArchive,
+  forgetSucceededOwnArchive,
+} from "../case-own-archive";
 import {
   forgetCaseAfterLeave,
   forgetCaseContent,
@@ -221,6 +224,13 @@ function watchFreshSummary(
     if (answer === undefined) return;
     fresh.answer = answer;
     if (answer === null) return;
+    // 取得で参加者と分かった（復元された）：本人のアーカイブの成功の記録は、もう使わない（#151）
+    if (answer === "participant")
+      forgetSucceededOwnArchive(
+        queryClient,
+        summaryKey[CASE_KEY_USER_ID_INDEX],
+        summaryKey[CASE_KEY_USER_ID_INDEX + 1],
+      );
     const pending = fresh.pending;
     if (pending?.summaryHash !== summaryHash) return;
     fresh.pending = null;

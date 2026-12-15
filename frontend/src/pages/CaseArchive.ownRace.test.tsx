@@ -96,9 +96,11 @@ function world(opened: Partial<World> = {}) {
     http.get("/api/cases/:caseId", async () => {
       state.summaryReads += 1;
       const body = caseSummary(N, { canManage: true });
+      // 答えは要求を受けた時点の状態で決まる（確定の前に始まった取得は、遅れて返っても 200）
+      const archived = state.archived;
       if (state.summaryHang) await delay("infinite");
       if (state.summaryGate !== null) await state.summaryGate;
-      return state.archived ? notFound() : HttpResponse.json(body);
+      return archived ? notFound() : HttpResponse.json(body);
     }),
     http.get("/api/cases/:caseId/detail", () =>
       state.archived
@@ -146,6 +148,7 @@ function Layout() {
   return (
     <>
       <Link to={`/cases/${caseId(N)}`}>同じ案件を開く</Link>
+      <Link to="/elsewhere">ほかの画面へ</Link>
       <Outlet />
     </>
   );
@@ -175,6 +178,7 @@ function renderScreen() {
             <Route element={<Layout />}>
               <Route path="/cases/:caseId" element={<CaseDetailPage />} />
               <Route path="/cases" element={<p>案件の一覧の画面</p>} />
+              <Route path="/elsewhere" element={<p>ほかの画面</p>} />
             </Route>
           </Routes>
         </ReauthProvider>
@@ -233,7 +237,7 @@ describe("#151 AC-13 S2 本人の成功の後、同じ案件を開き直して�
     world();
     const { client, user } = renderScreen();
     await screen.findByText(SECRET);
-    // 取得の途中（応答は止める。返すときは 200 の本文を返す。サーバーは確定していないふりをする）
+    // 取得の途中（応答は止める。確定の前に受けた要求なので、返すときは 200 の本文を返す）
     state.summaryGate = summary.gate;
     const reading = client.invalidateQueries({
       queryKey: caseKeys.summary(USER, caseId(N)),
@@ -247,13 +251,69 @@ describe("#151 AC-13 S2 本人の成功の後、同じ案件を開き直して�
     );
     await screen.findByText("案件の一覧の画面");
     // サーバー側は確定済みだが、止めておいた取得は、確定の前の本文を返す
-    state.archived = false;
     summary.release();
     await reading;
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(
       client.getQueryData(caseKeys.summary(USER, caseId(N))),
     ).toBeUndefined();
+  });
+});
+
+describe("#151 AC-13 T1 本人の成功は、一覧の取り直しを待たずに、その場で前の件名・番号を消す", () => {
+  it("#151 AC-13 T1: 一覧の初回の取得・取り直しが返らなくても、概要・詳細はその場で捨て、一覧へ移る", async () => {
+    world();
+    const { client, user } = renderScreen();
+    await screen.findByText(SECRET);
+    // サイドバーの初回の取得が返らないまま（データのない、表示中の一覧）
+    const observer = new QueryObserver(client, {
+      queryKey: caseKeys.list(USER, "joined", "active"),
+      queryFn: () => new Promise<never>(() => {}),
+    });
+    const stop = observer.subscribe(() => {});
+    await archiveFromScreen(user);
+    await screen.findByText("案件の一覧の画面");
+    expect(
+      client.getQueryData(caseKeys.summary(USER, caseId(N))),
+    ).toBeUndefined();
+    expect(
+      client.getQueryData(caseKeys.detail(USER, caseId(N))),
+    ).toBeUndefined();
+    stop();
+  });
+
+  it("#151 AC-13 T1: 応答の前に離れて同じ案件を開き直した表示にも、成功で前の件名・番号が残らない", async () => {
+    const response = gateOf();
+    world({ gate: response.gate });
+    const { user } = renderScreen();
+    await archiveFromScreen(user);
+    // 開き直した画面の概要の取り直しは返らない（前のキャッシュが描かれる）
+    state.summaryHang = true;
+    await user.click(screen.getByRole("link", { name: "ほかの画面へ" }));
+    await screen.findByText("ほかの画面");
+    await user.click(screen.getByRole("link", { name: "同じ案件を開く" }));
+    await screen.findByText(TITLE);
+    response.release();
+    await waitFor(() => expect(screen.queryByText(TITLE)).toBeNull());
+    expect(screen.queryByText(caseSummary(N).caseNumber)).toBeNull();
+  });
+});
+
+describe("#151 AC-13 T2 成功の後に、その案件の参加者に戻ってから外されたら、通常の喪失の扱い", () => {
+  it("#151 AC-13 T2: 成功の後に概要が参加者で返り（復元）、その後に 404 になったら、読み込み直しを求める", async () => {
+    world();
+    const { client, user } = renderScreen();
+    await archiveFromScreen(user);
+    await screen.findByText("案件の一覧の画面");
+    state.archived = false;
+    await user.click(screen.getByRole("link", { name: "同じ案件を開く" }));
+    await screen.findByText(SECRET);
+    expect(requestAccessLossReload).not.toHaveBeenCalled();
+    state.archived = true;
+    await client.invalidateQueries({
+      queryKey: caseKeys.summary(USER, caseId(N)),
+    });
+    await waitFor(() => expect(requestAccessLossReload).toHaveBeenCalled());
   });
 });
 
@@ -320,7 +380,7 @@ describe("#151 AC-13 S3 応答より先に 404 が届いても、本人の操作
     return { ...rendered, release: response.release };
   }
 
-  it("#151 S3(a): 保留中に TODO・概要が 404 になると中身は隠れるが、下書きは残り、読み込み直しも求めない。後から成功しても同じ", async () => {
+  it("#151 AC-13 S3(a):保留中に TODO・概要が 404 になると中身は隠れるが、下書きは残り、読み込み直しも求めない。後から成功しても同じ", async () => {
     const { release } = await pending404("success");
     await waitFor(() => expect(screen.queryByText(SECRET)).toBeNull());
     expect(requestAccessLossReload).not.toHaveBeenCalled();
@@ -332,7 +392,7 @@ describe("#151 AC-13 S3 応答より先に 404 が届いても、本人の操作
     expect(localStorage.getItem(DRAFT_KEY)).toContain("151の下書き");
   });
 
-  it("#151 S3(b): 保留中に 404 になった後で、本人の操作が失敗したら、通常の喪失の扱い（読み込み直しを求め、その部屋の下書きを消す）", async () => {
+  it("#151 AC-13 S3(b):保留中に 404 になった後で、本人の操作が失敗したら、通常の喪失の扱い（読み込み直しを求め、その部屋の下書きを消す）", async () => {
     const { release } = await pending404("failure");
     await waitFor(() => expect(screen.queryByText(SECRET)).toBeNull());
     expect(requestAccessLossReload).not.toHaveBeenCalled();

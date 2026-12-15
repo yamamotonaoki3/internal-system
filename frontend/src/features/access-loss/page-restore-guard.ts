@@ -34,6 +34,7 @@ type CaseVerdict =
 /** forbidden は概要の 403（一般の unverified は確定の入口に渡さない） */
 type SettleVerdict =
   "participant" | "lost" | "notFound" | "switched" | "forbidden";
+type SettleResult = "confirmed" | "handedOff" | "unverified";
 
 export type PageRestoreGuardOptions = {
   queryClient: QueryClient;
@@ -48,10 +49,11 @@ export type PageRestoreGuardOptions = {
   verifyCase: (
     caseId: string,
   ) => Promise<{ verdict: CaseVerdict; failureStatus: number | null }>;
+  /** 本人の操作の結果を待つ場合は、Promise で返す（その間は覆ったまま。#151） */
   settleCase: (
     context: PageRestoreContext,
     verdict: SettleVerdict,
-  ) => "confirmed" | "handedOff" | "unverified";
+  ) => SettleResult | Promise<SettleResult>;
 };
 
 /**
@@ -252,7 +254,11 @@ async function checkTarget(
     setState("failed");
     return false;
   }
-  const result = options.settleCase(context, verdict);
+  const settling = options.settleCase(context, verdict);
+  // 同期の結果は、そのまま扱う（Promise を挟むと、確かめの直後の離脱との順序が変わる）
+  const result = typeof settling === "string" ? settling : await settling;
+  // 待つ間に離れた・試行が替わった：古い結果で、覆いや状態を動かさない
+  if (!isVerifying(current)) return false;
   if (result === "confirmed") return true;
   if (result === "handedOff") setState("handedOff");
   else failOrHandOver();
