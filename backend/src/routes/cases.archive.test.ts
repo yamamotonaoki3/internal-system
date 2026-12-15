@@ -480,4 +480,34 @@ describe("#151 AC-2 R6 本文の外形の検証は、資格と再認証の判定
     });
     expect(await archiveSnapshot()).toEqual(before);
   });
+
+  it("#151 AC-2 N6: 本文の読み取り自体の失敗は、本文の形の 422 にせず 500。書き込まない", async () => {
+    const before = await archiveSnapshot();
+    const failing = {
+      request: (path: string, init: RequestInit, env: Env, ctx?: unknown) =>
+        app.request(
+          path,
+          {
+            ...init,
+            body: new ReadableStream({
+              start(controller) {
+                controller.error(
+                  new Error("[UNIT_TEST] 注入した読み取りの失敗"),
+                );
+              },
+            }),
+            duplex: "half",
+          } as RequestInit,
+          env,
+          ctx as ExecutionContext,
+        ),
+    } as unknown as typeof app;
+    const res = await apiRequest("POST", archivePath(cw.open.id), {
+      token: ownerS,
+      body: {},
+      application: failing,
+    });
+    expect(res.status).toBe(500);
+    expect(await archiveSnapshot()).toEqual(before);
+  });
 });

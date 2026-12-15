@@ -2,7 +2,11 @@
 //   S2：本人の成功で、概要・詳細を取り消して捨てる。同じ案件を開き直しても前の件名・番号を描かない。成功の前に始まった取得が遅れて成功しても戻らない。
 //   S3：POST の確定と応答を分けて保留し、保留中に TODO・概要が 404 になる。(a) 後から成功 → 下書きが残り、読み込み直しが無い。(b) 後から失敗 → 通常の喪失の扱い。
 //       中身は、どちらも 404 の時点で隠れる。
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  QueryObserver,
+} from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse, delay } from "msw";
@@ -12,6 +16,10 @@ import { requestAccessLossReload } from "../features/access-loss/reload-after-ac
 import { authKeys } from "../features/auth";
 import { ReauthProvider } from "../features/auth/ReauthProvider";
 import { caseKeys } from "../features/cases";
+import {
+  OWN_ARCHIVE_VERDICT_TIMEOUT_MS,
+  afterOwnArchive,
+} from "../features/cases/case-own-archive";
 import { TEST_USER } from "../test/auth-handlers";
 import {
   CASE_TEXTS,
@@ -246,6 +254,41 @@ describe("#151 AC-13 S2 本人の成功の後、同じ案件を開き直して�
     expect(
       client.getQueryData(caseKeys.summary(USER, caseId(N))),
     ).toBeUndefined();
+  });
+});
+
+describe("#151 AC-13 S3 成功の後の取り直しと記録", () => {
+  it("#151 AC-13 S3: 成功は本人の操作の記録にも知らせる（待ち時間の後も、喪失の処理は行わない）。通知・未読は古い印を付け、ほかのキャッシュには触れず、ほかの案件は取り直さない", async () => {
+    world();
+    const { client, user } = renderScreen();
+    let otherReads = 0;
+    const observer = new QueryObserver(client, {
+      queryKey: caseKeys.detail(USER, "01JTEOTHERCASE000000000000"),
+      queryFn: async () => (otherReads += 1),
+    });
+    const stop = observer.subscribe(() => {});
+    await waitFor(() => expect(otherReads).toBe(1));
+    const keys = [
+      ["notifications", "testuser_marker"],
+      ["unread", "testuser_marker"],
+      ["testuser_unrelated"],
+    ];
+    for (const key of keys) client.setQueryData(key, 1);
+    await archiveFromScreen(user);
+    await screen.findByText("案件の一覧の画面");
+    const stale = keys.map((key) => client.getQueryState(key)?.isInvalidated);
+    expect(stale).toEqual([true, true, false]);
+    expect(otherReads).toBe(1);
+    stop();
+    vi.useFakeTimers();
+    try {
+      const run = vi.fn();
+      afterOwnArchive(client, USER, caseId(N), run);
+      vi.advanceTimersByTime(OWN_ARCHIVE_VERDICT_TIMEOUT_MS + 1);
+      expect(run).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

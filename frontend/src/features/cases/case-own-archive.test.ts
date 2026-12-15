@@ -58,6 +58,36 @@ describe("#151 AC-13 S3 本人のアーカイブの記録", () => {
     expect(run).toHaveBeenCalledTimes(1);
   });
 
+  it("#151 AC-13 S3: 成功の後に失敗を知らせても、成功のまま（後の喪失は行わず、待ちの時計も残らない）", () => {
+    const client = new QueryClient();
+    const operation = beginOwnArchive(client, USER, CASE);
+    operation.succeeded();
+    operation.failed();
+    const run = vi.fn();
+    afterOwnArchive(client, USER, CASE, run);
+    expect(run).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("#151 AC-13 S3: 結果が出たら、待ちの時計を残さない", () => {
+    const client = new QueryClient();
+    const operation = beginOwnArchive(client, USER, CASE);
+    afterOwnArchive(client, USER, CASE, vi.fn());
+    expect(vi.getTimerCount()).toBe(1);
+    operation.succeeded();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("#151 AC-13 S3: 送り直した後に前の操作が失敗しても、新しい操作の待ちは残る", () => {
+    const client = new QueryClient();
+    const first = beginOwnArchive(client, USER, CASE);
+    beginOwnArchive(client, USER, CASE);
+    first.failed();
+    const run = vi.fn();
+    afterOwnArchive(client, USER, CASE, run);
+    expect(run).not.toHaveBeenCalled();
+  });
+
   it("#151 AC-13 S3: ほかの案件・ほかの利用者の記録は影響しない", () => {
     const client = new QueryClient();
     beginOwnArchive(client, USER, CASE);

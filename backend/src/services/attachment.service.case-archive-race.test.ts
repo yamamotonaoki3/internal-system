@@ -174,8 +174,26 @@ describe("#151 AC-3 R3（レビュー2回目 S1）後始末の失敗は 404 を�
     expect(faulty.state.cancelCalls).toBe(1);
     const logs = errorLogs();
     expect(logs).toContain("添付の本文の流れを閉じられなかった");
+    // どの利用者の要求か、失敗の種類は分かる
+    expect(logs).toContain(cw.w.memberS1.id);
+    expect(logs).toContain('"name":"Error"');
     expect(logs).not.toContain(NAME);
     expect(logs).not.toContain(`attachments/${attachmentId}`);
+  });
+
+  it("#151 AC-3 R3: 確認と本文の取得の間に保存先が替わったら、見えていても 404 で返さない", async () => {
+    const outcome = await downloadWith(async () => {
+      await env.DB.prepare(
+        "UPDATE message_attachments SET storage_key = ? WHERE id = ?",
+      )
+        .bind(`attachments/${attachmentId}-moved`, attachmentId)
+        .run();
+    }, null).then(
+      (value) => ({ value, error: null }),
+      (error: unknown) => ({ value: null, error }),
+    );
+    expect(outcome.error).toMatchObject({ code: "NOT_FOUND", status: 404 });
+    expect(outcome.value).toBeNull();
   });
 
   it("#151 AC-3 S1: 見えなくなったかを確かめ直す処理が例外のときも、本文の流れを閉じてから元のエラーを届ける", async () => {
