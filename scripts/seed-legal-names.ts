@@ -47,8 +47,8 @@ export function assertLocalSeedEnvironment(
 export type SeedDatabase = {
   exec(sql: string): void;
   prepare(sql: string): {
-    all(...params: string[]): Record<string, unknown>[];
-    run(...params: string[]): { changes: number | bigint };
+    all(...params: (string | number)[]): Record<string, unknown>[];
+    run(...params: (string | number)[]): { changes: number | bigint };
   };
   close(): void;
 };
@@ -72,26 +72,10 @@ export function splitSqlStatements(sql: string): string[] {
   const statements: string[] = [];
   let start = 0;
   let i = 0;
-  const skipTo = (terminator: string, from: number): number => {
-    const end = sql.indexOf(terminator, from);
-    return end === -1 ? sql.length : end + terminator.length;
-  };
   while (i < sql.length) {
-    const c = sql[i];
-    if (c === "'" || c === '"' || c === "`") {
-      // 引用符の中。同じ引用符が 2 つ続くものは、引用符そのもの
-      let j = i + 1;
-      while (j < sql.length) {
-        if (sql[j] === c) {
-          if (sql[j + 1] === c) j += 2;
-          else break;
-        } else j += 1;
-      }
-      i = j + 1;
-    } else if (c === "[") i = skipTo("]", i + 1);
-    else if (c === "-" && sql[i + 1] === "-") i = skipTo("\n", i);
-    else if (c === "/" && sql[i + 1] === "*") i = skipTo("*/", i + 2);
-    else if (c === ";") {
+    const span = spanAt(sql, i);
+    if (span) i = span.end;
+    else if (sql[i] === ";") {
       statements.push(sql.slice(start, i));
       i += 1;
       start = i;
@@ -103,13 +87,57 @@ export function splitSqlStatements(sql: string): string[] {
     .filter((statement) => hasCode(statement));
 }
 
-/** 文の先頭のコメントを除いた文字列（種類の判定用）。コメントだけの断片は文ではない */
-function withoutLeadingComments(statement: string): string {
-  return statement.replace(/^(\s+|--[^\n]*|\/\*[\s\S]*?\*\/)+/, "");
+/**
+ * 位置 i から始まる、引用符・角括弧・コメントの範囲（終わりの位置と種類）。範囲でなければ null。
+ * 引用符は、同じ引用符が 2 つ続くものを引用符そのものとして扱う。閉じていなければ、末尾までを範囲とする。
+ */
+function spanAt(
+  sql: string,
+  i: number,
+): { end: number; comment: boolean } | null {
+  const c = sql[i];
+  const until = (terminator: string, from: number, comment: boolean) => {
+    const found = sql.indexOf(terminator, from);
+    return {
+      end: found === -1 ? sql.length : found + terminator.length,
+      comment,
+    };
+  };
+  if (c === "'" || c === '"' || c === "`") {
+    let j = i + 1;
+    while (j < sql.length && !(sql[j] === c && sql[j + 1] !== c))
+      j += sql[j] === c ? 2 : 1;
+    return { end: Math.min(j + 1, sql.length), comment: false };
+  }
+  if (c === "[") return until("]", i + 1, false);
+  if (c === "-" && sql[i + 1] === "-") return until("\n", i, true);
+  if (c === "/" && sql[i + 1] === "*") return until("*/", i + 2, true);
+  return null;
 }
 
+/**
+ * 文からコメント（行末までと、ブロック）を取り除き、空白 1 つに置き換える。引用符・角括弧の中は、分割と同じ規則で、そのまま残す。
+ * 文の種類の判定（先頭の語）に使う。トリガーなどの宣言の途中にコメントがあっても、語の並びで判定できる。
+ */
+function codeOf(statement: string): string {
+  let out = "";
+  let i = 0;
+  while (i < statement.length) {
+    const span = spanAt(statement, i);
+    if (span) {
+      out += span.comment ? " " : statement.slice(i, span.end);
+      i = span.end;
+    } else {
+      out += statement[i];
+      i += 1;
+    }
+  }
+  return out.trim();
+}
+
+/** コメントだけの断片は文ではない */
 function hasCode(statement: string): boolean {
-  return withoutLeadingComments(statement) !== "";
+  return codeOf(statement) !== "";
 }
 
 const DEFER_FK_PRAGMA =
@@ -126,12 +154,12 @@ export function checkStatements(
   statements: string[],
 ): { text: string; skip: boolean }[] {
   return statements.map((text) => {
-    const head = withoutLeadingComments(text);
+    const head = codeOf(text);
     if (DEFER_FK_PRAGMA.test(head)) return { text, skip: true };
     const kind = UNSUPPORTED_STATEMENT.exec(head);
     if (kind)
       throw new LocalEnvironmentError(
-        `seed-file が扱えない文（${kind[1].toUpperCase().replace(/\s+/g, " ")}）があります。取り込みは INSERT・UPDATE・DELETE・SELECT などの単純な文だけです。`,
+        `seed-file が扱えない文（${/^CREATE/i.test(kind[1]) ? "CREATE TRIGGER" : kind[1].toUpperCase()}）があります。取り込みは INSERT・UPDATE・DELETE・SELECT などの単純な文だけです。`,
       );
     return { text, skip: false };
   });
@@ -144,14 +172,22 @@ const LOCK_WAIT_MS = 10_000;
 export type MarkerStore = {
   create(table: string, value: string): Promise<void>;
   drop(table: string): Promise<void>;
+  /** 後片付け（プロキシの終了など）。成功・失敗のどちらでも、最後に 1 回呼ぶ */
+  close?(): Promise<void>;
 };
 
 type FsOps = Pick<typeof nodeFs, "readdirSync" | "lstatSync" | "realpathSync">;
 
 export type BoundD1Deps = {
-  /** 環境の保存先（例：`.wrangler/state/development`） */
+  /** 信頼する基準：作業場所（`.wrangler/state/<環境>` の 3 つ上）。保存先の経路は、ここからリンクを通らずに届くものに限る */
+  workspaceRoot: string;
+  /** 環境の保存先（`<作業場所>/.wrangler/state/<環境>`） */
   stateRoot: string;
   marker: MarkerStore;
+  /** 競合を待つ時間（ミリ秒）。既定は 10 秒 */
+  lockWaitMs?: number;
+  /** 目印の消去をやり直す間隔（ミリ秒）。既定は 200 */
+  retryDelayMs?: number;
   fs?: FsOps;
   openSqlite?: (file: string, timeoutMs: number) => SeedDatabase;
   /** 目印を消せなかったときの知らせ（表の名前だけ） */
@@ -182,70 +218,225 @@ export async function openBoundD1(
     new LocalEnvironmentError(
       `手元の D1 を特定できません（${reason}）。先に db:migrate（環境 ${environment}）を実行したか確かめてください。`,
     );
-  const dir = path.join(
-    deps.stateRoot,
-    "v3",
-    "d1",
-    "miniflare-D1DatabaseObject",
-  );
-  let names: string[] = [];
-  try {
-    names = fs.readdirSync(dir).filter((name) => D1_FILE.test(name));
-  } catch {
-    // 保存先が無い＝まだ migration をしていない
-  }
-  if (names.length === 0) throw notFound("保存先に D1 のファイルがありません");
-  const root = fs.realpathSync(deps.stateRoot);
-  const files = names.map((name) => {
-    const file = path.join(dir, name);
-    const stat = fs.lstatSync(file);
-    const real = fs.realpathSync(file);
-    const relative = path.relative(root, real);
-    if (
-      stat.isSymbolicLink() ||
-      !stat.isFile() ||
-      relative.startsWith("..") ||
-      path.isAbsolute(relative)
-    )
-      throw notFound(
-        "D1 のファイルが通常のファイルでない、または保存先の外です",
-      );
-    return file;
-  });
+  // 目印を作る前に、保存先の経路と候補を確かめる。開く直前にも、同じ確かめをやり直す
+  const verifyPaths = (): string[] => {
+    const files = verifyStatePaths(fs, deps, environment, notFound);
+    if (files.length === 0)
+      throw notFound("保存先に D1 のファイルがありません");
+    return files;
+  };
+  verifyPaths();
+  const lockWaitMs = deps.lockWaitMs ?? LOCK_WAIT_MS;
   const table = `_seed_target_marker_${randomBytes(8).toString("hex")}`;
   const value = randomBytes(16).toString("hex");
   const handles: { file: string; db: SeedDatabase }[] = [];
   try {
-    await deps.marker.create(table, value);
+    await createMarker(deps.marker, table, value, lockWaitMs);
+    const files = verifyPaths();
     for (const file of files)
-      handles.push({ file, db: openSqlite(file, LOCK_WAIT_MS) });
-    const matches = handles.filter(({ db }) => hasMarker(db, table, value));
-    if (matches.length !== 1)
-      throw notFound(
-        matches.length === 0
-          ? "バインディングの D1 が保存先の候補の中にありません"
-          : "目印が複数のファイルにあり、決められません",
-      );
-    const [chosen] = matches;
-    // 開いた後に、目印がまだあることを確かめ直す
-    if (!hasMarker(chosen.db, table, value))
-      throw notFound("確かめたあとにファイルが入れ替わりました");
-    for (const { db } of handles) if (db !== chosen.db) db.close();
+      handles.push({ file, db: openSqlite(file, lockWaitMs) });
+    const chosen = pickMarked(
+      handles.map(({ db }) => db),
+      table,
+      value,
+      notFound,
+    );
+    // 目印が残ったまま取り込みを成功させない：消せなければ、ここで失敗にする（シードは 1 文も流れない）
+    await removeMarker(deps, chosen, table, value);
+    for (const { db } of handles) if (db !== chosen) db.close();
     handles.length = 0;
-    return chosen.db;
+    return chosen;
   } catch (error) {
-    for (const { db } of handles) db.close();
+    // 主の失敗を隠さない。後始末は試みるだけで、消せなければ表の名前だけを知らせる
+    await cleanUpAfterFailure(deps, handles, table, value, warn);
     throw error;
   } finally {
-    // 主の処理の結果は変えない。消せなければ、表の名前だけを知らせる
+    await deps.marker.close?.();
+  }
+}
+
+/** 目印があるちょうど 1 つの接続を選ぶ。開いた後に、目印がまだあることを確かめ直す */
+function pickMarked(
+  dbs: SeedDatabase[],
+  table: string,
+  value: string,
+  notFound: (reason: string) => LocalEnvironmentError,
+): SeedDatabase {
+  const matches = dbs.filter((db) => hasMarker(db, table, value));
+  if (matches.length !== 1)
+    throw notFound(
+      matches.length === 0
+        ? "バインディングの D1 が保存先の候補の中にありません"
+        : "目印が複数のファイルにあり、決められません",
+    );
+  if (!hasMarker(matches[0], table, value))
+    throw notFound("確かめたあとにファイルが入れ替わりました");
+  return matches[0];
+}
+
+/** 失敗したときの後始末：目印を消し（自分の目印だけ）、接続を閉じる。消せなければ、表の名前だけを知らせる */
+async function cleanUpAfterFailure(
+  deps: BoundD1Deps,
+  handles: { db: SeedDatabase }[],
+  table: string,
+  value: string,
+  warn: (text: string) => void,
+): Promise<void> {
+  await dropViaBinding(deps, table);
+  let remaining = false;
+  for (const { db } of handles) {
     try {
-      await deps.marker.drop(table);
+      if (hasMarkerTable(db, table) && hasMarker(db, table, value))
+        db.exec(`DROP TABLE ${table}`);
     } catch {
-      warn(
-        `目印の表を消せませんでした：${table}（手元の D1 から手で消してください）`,
-      );
+      // 下で、残っているかを確かめて知らせる
+    }
+    remaining = remaining || hasMarkerTable(db, table);
+    db.close();
+  }
+  if (remaining)
+    warn(
+      `目印の表を消せませんでした：${table}（手元の D1 から手で消してください）`,
+    );
+}
+
+/** 保存先の経路が、作業場所の `.wrangler/state/<環境>` から、リンク（ジャンクションを含む）を通らずに届くことを確かめ、候補のファイルを返す */
+function verifyStatePaths(
+  fs: FsOps,
+  deps: BoundD1Deps,
+  environment: string,
+  notFound: (reason: string) => LocalEnvironmentError,
+): string[] {
+  const chain = [".wrangler", "state", environment];
+  const expected = path.join(deps.workspaceRoot, ...chain);
+  if (path.resolve(deps.stateRoot) !== path.resolve(expected))
+    throw notFound("保存先が作業場所の .wrangler/state/<環境> ではありません");
+  const inner = ["v3", "d1", "miniflare-D1DatabaseObject"];
+  let current = deps.workspaceRoot;
+  for (const part of [...chain, ...inner]) {
+    current = path.join(current, part);
+    let stat: ReturnType<FsOps["lstatSync"]>;
+    try {
+      stat = fs.lstatSync(current);
+    } catch {
+      // 保存先が無い＝まだ migration をしていない
+      throw notFound("保存先がありません");
+    }
+    if (stat.isSymbolicLink() || !stat.isDirectory())
+      throw notFound("保存先の経路にリンクまたはフォルダでないものがあります");
+  }
+  const dir = current;
+  const realDir = fs.realpathSync(dir);
+  const realExpected = path.join(
+    fs.realpathSync(deps.workspaceRoot),
+    ...chain,
+    ...inner,
+  );
+  if (!samePath(realDir, realExpected))
+    throw notFound("保存先の実際のパスが作業場所の外です");
+  return fs
+    .readdirSync(dir)
+    .filter((name) => D1_FILE.test(name))
+    .map((name) => {
+      const file = path.join(dir, name);
+      const stat = fs.lstatSync(file);
+      if (
+        stat.isSymbolicLink() ||
+        !stat.isFile() ||
+        !samePath(path.dirname(fs.realpathSync(file)), realDir)
+      )
+        throw notFound(
+          "D1 のファイルが通常のファイルでない、または保存先の外です",
+        );
+      return file;
+    });
+}
+
+/** パスの比較。Windows は大小を区別しない */
+function samePath(a: string, b: string): boolean {
+  const norm = (p: string) =>
+    process.platform === "win32"
+      ? path.resolve(p).toLowerCase()
+      : path.resolve(p);
+  return norm(a) === norm(b);
+}
+
+const BUSY = /locked|busy/i;
+
+function busyError(): LocalEnvironmentError {
+  return new LocalEnvironmentError(
+    "手元の D1 が別の処理（開発サーバーなど）に使われていて、待っても書き込めませんでした。少し待ってから流し直してください（DB の値は表示しません）。",
+  );
+}
+
+/** 目印の作成。DB のロックの競合（エラー・待ち切れ）は、書き込みと同じ理由で止める */
+async function createMarker(
+  marker: MarkerStore,
+  table: string,
+  value: string,
+  lockWaitMs: number,
+): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      marker.create(table, value),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(busyError()), lockWaitMs);
+      }),
+    ]);
+  } catch (error) {
+    if (error instanceof Error && BUSY.test(error.message)) throw busyError();
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * 目印の表を消す。バインディング経由を数回やり直し、それでも残っていれば、確かめた接続で（自分の目印だと確かめてから）消す。
+ * 最後まで消せなければ、表の名前だけを示して失敗にする。
+ */
+async function removeMarker(
+  deps: BoundD1Deps,
+  db: SeedDatabase,
+  table: string,
+  value: string,
+): Promise<void> {
+  await dropViaBinding(deps, table);
+  if (hasMarkerTable(db, table) && hasMarker(db, table, value)) {
+    try {
+      db.exec(`DROP TABLE ${table}`);
+    } catch {
+      // 下で、まだ残っているかを確かめて、失敗にする
     }
   }
+  if (hasMarkerTable(db, table))
+    throw new LocalEnvironmentError(
+      `目印の表を消せませんでした：${table}。取り込みは行っていません。手元の D1 から手で消してください。`,
+    );
+}
+
+/** バインディング経由で目印を消す。一時的な失敗に備えて数回やり直す（成功したかは、呼び出し側が接続で確かめる） */
+async function dropViaBinding(deps: BoundD1Deps, table: string): Promise<void> {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      await deps.marker.drop(table);
+      return;
+    } catch {
+      await new Promise((r) => setTimeout(r, deps.retryDelayMs ?? 200));
+    }
+  }
+}
+
+function hasMarkerTable(db: SeedDatabase, table: string): boolean {
+  if (!MARKER_TABLE.test(table)) return false;
+  return (
+    db
+      .prepare(
+        "SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = ?",
+      )
+      .all(table).length > 0
+  );
 }
 
 const MARKER_TABLE = /^_seed_target_marker_[0-9a-f]{16}$/;
@@ -257,13 +448,7 @@ function assertMarkerTable(table: string): void {
 }
 
 function hasMarker(db: SeedDatabase, table: string, value: string): boolean {
-  if (!MARKER_TABLE.test(table)) return false;
-  const exists = db
-    .prepare(
-      "SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = ?",
-    )
-    .all(table);
-  if (exists.length === 0) return false;
+  if (!hasMarkerTable(db, table)) return false;
   return db
     .prepare(`SELECT v FROM ${table}`)
     .all()
@@ -292,15 +477,15 @@ export function proxyMarkerStore(environment: string): MarkerStore {
     },
     async drop(table) {
       assertMarkerTable(table);
-      try {
-        if (proxy)
-          await (proxy.env as { DB: D1Database }).DB.prepare(
-            `DROP TABLE IF EXISTS ${table}`,
-          ).run();
-      } finally {
-        await proxy?.dispose();
-        proxy = undefined;
-      }
+      if (proxy)
+        await (proxy.env as { DB: D1Database }).DB.prepare(
+          `DROP TABLE IF EXISTS ${table}`,
+        ).run();
+    },
+    async close() {
+      const current = proxy;
+      proxy = undefined;
+      await current?.dispose();
     },
   };
 }
@@ -404,7 +589,7 @@ async function applyInTransaction(
   const selected: { results: Record<string, unknown>[]; success: true }[] = [];
   for (const { text, skip } of statements) {
     if (skip) continue;
-    if (/^(SELECT|WITH)\b/i.test(withoutLeadingComments(text)))
+    if (/^(SELECT|WITH)\b/i.test(codeOf(text)))
       selected.push({ results: db.prepare(text).all(), success: true });
     else db.exec(text);
   }
@@ -416,16 +601,50 @@ async function applyInTransaction(
   return { selected, count };
 }
 
-/** 外部キーの不整合の行（表・行・親の表・何番目の外部キーか）を、比較できる文字列の集合にする */
+const quoteIdentifier = (name: string): string =>
+  `"${name.replace(/"/g, '""')}"`;
+
+/**
+ * 外部キーの不整合を、比べられる文字列の集合にする。子の行の識別（表・rowid）、親の表・何番目の外部キーか、
+ * 外部キーの列の現在の値の組まで含める（同じ子の行・同じ制約で参照の先だけが変わったものを、別の不整合として見分ける）。
+ * 行を識別できない（rowid が無い＝WITHOUT ROWID の）表の不整合は、まとめて畳まず、断る。
+ */
 function foreignKeyViolations(db: SeedDatabase): Set<string> {
-  return new Set(
-    db
-      .prepare("PRAGMA foreign_key_check")
-      .all()
-      .map((row) =>
-        JSON.stringify([row.table, row.rowid, row.parent, row.fkid]),
-      ),
-  );
+  const keys = new Set<string>();
+  const lists = new Map<string, Record<string, unknown>[]>();
+  for (const row of db.prepare("PRAGMA foreign_key_check").all()) {
+    const table = String(row.table);
+    if (row.rowid === null || row.rowid === undefined)
+      throw new LocalEnvironmentError(
+        `行を識別できない表（${table}。WITHOUT ROWID の表）に外部キーの不整合があります。取り込みは扱えません。`,
+      );
+    let list = lists.get(table);
+    if (list === undefined) {
+      list = db
+        .prepare(`PRAGMA foreign_key_list(${quoteIdentifier(table)})`)
+        .all();
+      lists.set(table, list);
+    }
+    const columns = list
+      .filter((item) => item.id === row.fkid)
+      .sort((a, b) => Number(a.seq) - Number(b.seq))
+      .map((item) => quoteIdentifier(String(item.from)));
+    const values = db
+      .prepare(
+        `SELECT ${columns.join(", ")} FROM ${quoteIdentifier(table)} WHERE rowid = ?`,
+      )
+      .all(Number(row.rowid));
+    keys.add(
+      JSON.stringify([
+        table,
+        row.rowid,
+        row.parent,
+        row.fkid,
+        values.map((value) => Object.values(value)),
+      ]),
+    );
+  }
+  return keys;
 }
 
 /** 平文の本名を暗号化して書き戻す。書き戻しは、読んだ時点の値を条件にする（別の処理が先に更新していたら失敗） */
@@ -468,6 +687,7 @@ export const localSeedDeps: SeedFileDeps = {
   readFile: (file) => readFileSync(file, "utf8"),
   openDatabase: (environment) =>
     openBoundD1(environment, {
+      workspaceRoot: process.cwd(),
       stateRoot: localStatePath(environment as "development" | "test"),
       marker: proxyMarkerStore(environment),
     }),

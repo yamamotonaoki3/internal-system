@@ -22,6 +22,7 @@ import {
 import { LocalEnvironmentError } from "./local-env.ts";
 import {
   assertLocalSeedEnvironment,
+  checkStatements,
   openBoundD1,
   runSeedFile,
   splitSqlStatements,
@@ -564,8 +565,10 @@ test("#524 軽微2: 別の接続が書き込み中のときは、待ってから
 const HEX_A = `${"a".repeat(64)}.sqlite`;
 const HEX_B = `${"b".repeat(64)}.sqlite`;
 
+/** 作業場所（base）の下に `.wrangler/state/development` を作る。root は環境の保存先 */
 function newState(names = [HEX_A, HEX_B]) {
-  const root = mkdtempSync(path.join(os.tmpdir(), "seed524-state-"));
+  const base = mkdtempSync(path.join(os.tmpdir(), "seed524-state-"));
+  const root = path.join(base, ".wrangler", "state", "development");
   const dir = path.join(root, "v3", "d1", "miniflare-D1DatabaseObject");
   mkdirSync(dir, { recursive: true });
   for (const name of names) {
@@ -580,14 +583,26 @@ function newState(names = [HEX_A, HEX_B]) {
   return { root, dir };
 }
 
+/** 保存先（root）から、作業場所（`.wrangler/state/<環境>` の 3 つ上）と保存先の指定を作る */
+const locate = (root) => ({
+  workspaceRoot: path.dirname(path.dirname(path.dirname(root))),
+  stateRoot: root,
+});
+const workspaceOf = (root) => locate(root).workspaceRoot;
+
 /** バインディングの代わり：指定したファイル（複数可）に目印の表を作り・消す。呼び出しの記録つき */
 function markerInto(dir, targets, options = {}) {
-  const log = { created: [], dropped: [] };
+  const log = { created: [], dropped: [], closed: 0 };
   return {
     log,
     store: {
+      async close() {
+        log.closed += 1;
+      },
       async create(table, value) {
         log.created.push({ table, value });
+        if (options.hangCreate) await new Promise(() => {});
+        if (options.createError) throw new Error(options.createError);
         if (options.failCreate) throw new Error("目印の作成に失敗（テスト）");
         for (const name of targets) {
           const db = new DatabaseSync(path.join(dir, name));
@@ -599,6 +614,8 @@ function markerInto(dir, targets, options = {}) {
       async drop(table) {
         log.dropped.push(table);
         if (options.failDrop) throw new Error("消せない（テスト）");
+        if (log.dropped.length <= (options.failDropTimes ?? 0))
+          throw new Error("一時的に消せない（テスト）");
         for (const name of targets) {
           const db = new DatabaseSync(path.join(dir, name));
           db.exec(`DROP TABLE IF EXISTS ${table}`);
@@ -626,7 +643,7 @@ test("#524 重大1: 目印があるファイルだけを開き、別の DB に�
   const marker = markerInto(dir, [HEX_B]);
   const warnings = [];
   const db = await openBoundD1("development", {
-    stateRoot: root,
+    ...locate(root),
     marker: marker.store,
     warn: (text) => warnings.push(text),
   });
@@ -649,7 +666,7 @@ test("#524 重大1: 目印があるファイルだけを開き、別の DB に�
   assert.deepEqual(marker.log.dropped, [table]);
   assert.ok(!tableNames(path.join(dir, HEX_B)).includes(table));
   assert.deepEqual(warnings, []);
-  rmSync(root, { recursive: true, force: true });
+  rmSync(workspaceOf(root), { recursive: true, force: true });
 });
 
 test("#524 重大1: 目印がどのファイルにも無い・複数にある・候補が無いときは、書き込む前に止める（目印は消す）", async () => {
@@ -661,12 +678,13 @@ test("#524 重大1: 目印がどのファイルにも無い・複数にある・
     const { root, dir } = newState(names);
     const marker = markerInto(dir, targets);
     await assert.rejects(
-      () => openBoundD1("test", { stateRoot: root, marker: marker.store }),
+      () =>
+        openBoundD1("development", { ...locate(root), marker: marker.store }),
       LocalEnvironmentError,
     );
     assert.equal(marker.log.created.length, expectCreate ? 1 : 0);
     assert.equal(marker.log.dropped.length, expectCreate ? 1 : 0);
-    rmSync(root, { recursive: true, force: true });
+    rmSync(workspaceOf(root), { recursive: true, force: true });
   }
 });
 
@@ -674,10 +692,10 @@ test("#524 重大1: ファイル名の形が違う SQLite は候補に入れな�
   const { root, dir } = newState([HEX_A]);
   const marker = markerInto(dir, ["metadata.sqlite"]);
   await assert.rejects(
-    () => openBoundD1("test", { stateRoot: root, marker: marker.store }),
+    () => openBoundD1("development", { ...locate(root), marker: marker.store }),
     LocalEnvironmentError,
   );
-  rmSync(root, { recursive: true, force: true });
+  rmSync(workspaceOf(root), { recursive: true, force: true });
 });
 
 test("#524 重大1: リンク（別名）・通常のファイルでないもの・保存先の外を指すものは、開かずに止める", async () => {
@@ -692,7 +710,7 @@ test("#524 重大1: リンク（別名）・通常のファイルでないもの
     await assert.rejects(
       () =>
         openBoundD1("development", {
-          stateRoot: root,
+          ...locate(root),
           marker: marker.store,
           fs: {
             ...fs,
@@ -714,7 +732,7 @@ test("#524 重大1: リンク（別名）・通常のファイルでないもの
   await assert.rejects(
     () =>
       openBoundD1("development", {
-        stateRoot: root,
+        ...locate(root),
         marker: marker.store,
         fs: {
           ...fs,
@@ -727,44 +745,100 @@ test("#524 重大1: リンク（別名）・通常のファイルでないもの
     LocalEnvironmentError,
   );
   assert.equal(marker.log.created.length, 0);
-  rmSync(root, { recursive: true, force: true });
+  rmSync(workspaceOf(root), { recursive: true, force: true });
 });
 
 test("#524 重大1: 目印の作成が途中で失敗しても、目印の消去を試み、主の失敗を隠さない", async () => {
   const { root, dir } = newState();
   const marker = markerInto(dir, [HEX_A], { failCreate: true });
   await assert.rejects(
-    () => openBoundD1("test", { stateRoot: root, marker: marker.store }),
+    () => openBoundD1("development", { ...locate(root), marker: marker.store }),
     /目印の作成に失敗/,
   );
   assert.equal(marker.log.dropped.length, 1);
-  rmSync(root, { recursive: true, force: true });
+  rmSync(workspaceOf(root), { recursive: true, force: true });
 });
 
-test("#524 重大1: 目印を消せなくても、主の結果は変えず、表の名前だけを知らせる", async () => {
+test("#524 軽微3: 目印の消去が一時的に失敗しても、やり直して消える（取り込みは続けられる）", async () => {
   const { root, dir } = newState();
-  const marker = markerInto(dir, [HEX_A], { failDrop: true });
-  const warnings = [];
-  const db = await openBoundD1("test", {
-    stateRoot: root,
+  const marker = markerInto(dir, [HEX_A], { failDropTimes: 1 });
+  const db = await openBoundD1("development", {
+    ...locate(root),
     marker: marker.store,
-    warn: (text) => warnings.push(text),
+    retryDelayMs: 0,
   });
   db.close();
-  const [{ table, value }] = marker.log.created;
-  assert.equal(warnings.length, 1);
-  assert.ok(warnings[0].includes(table));
-  assert.ok(!warnings[0].includes(value));
-  assert.ok(!warnings[0].includes("消せない（テスト）"));
-  rmSync(root, { recursive: true, force: true });
+  const [{ table }] = marker.log.created;
+  assert.equal(marker.log.dropped.length, 2);
+  assert.ok(!tableNames(path.join(dir, HEX_A)).includes(table));
+  rmSync(workspaceOf(root), { recursive: true, force: true });
+});
+
+test("#524 軽微3: バインディング経由で消せなくても、確かめた接続で自分の目印だけを消す", async () => {
+  const { root, dir } = newState();
+  const marker = markerInto(dir, [HEX_A], { failDrop: true });
+  const db = await openBoundD1("development", {
+    ...locate(root),
+    marker: marker.store,
+    retryDelayMs: 0,
+  });
+  db.close();
+  const [{ table }] = marker.log.created;
+  assert.ok(!tableNames(path.join(dir, HEX_A)).includes(table));
+  rmSync(workspaceOf(root), { recursive: true, force: true });
+});
+
+test("#524 軽微3: 最後まで消せないときは、取り込みを成功として扱わず（DB を渡さず）、表の名前だけを示して止める", async () => {
+  const { root, dir } = newState();
+  const marker = markerInto(dir, [HEX_A], { failDrop: true });
+  let closed = 0;
+  const seedDb = newDatabase();
+  const { deps } = setup(seedDb, insert("u1", "e2euser_a", "テスト太郎"), {
+    // 実際の入口と同じ形：開くのに失敗したら、シードは 1 文も流れない
+    openDatabase: () =>
+      openBoundD1("development", {
+        ...locate(root),
+        marker: marker.store,
+        retryDelayMs: 0,
+        openSqlite: (file, timeout) => {
+          const real = new DatabaseSync(file, { timeout });
+          return {
+            exec: (sql) => {
+              if (/^DROP TABLE/i.test(sql))
+                throw new Error("消せない（テスト）");
+              real.exec(sql);
+            },
+            prepare: (sql) => real.prepare(sql),
+            close: () => {
+              closed += 1;
+              real.close();
+            },
+          };
+        },
+      }),
+  });
+  await assert.rejects(
+    () => runSeedFile(seedOptions, deps),
+    (error) => {
+      const [{ table, value }] = marker.log.created;
+      assert.ok(error instanceof LocalEnvironmentError);
+      assert.ok(error.message.includes(table));
+      assert.ok(!error.message.includes(value));
+      assert.ok(!error.message.includes("消せない（テスト）"));
+      return true;
+    },
+  );
+  assert.deepEqual(rowsOf(seedDb), []);
+  assert.equal(closed, 2);
+  rmSync(workspaceOf(root), { recursive: true, force: true });
 });
 
 test("#524 重大1: 確かめたファイルの接続をそのまま書き込みに使う（開き直さない）", async () => {
   const { root, dir } = newState();
   const marker = markerInto(dir, [HEX_B]);
   const opened = [];
-  const db = await openBoundD1("test", {
-    stateRoot: root,
+  const db = await openBoundD1("development", {
+    ...locate(root),
     marker: marker.store,
     openSqlite: (file, timeout) => {
       opened.push(path.basename(file));
@@ -773,5 +847,274 @@ test("#524 重大1: 確かめたファイルの接続をそのまま書き込み
   });
   db.close();
   assert.deepEqual(opened.sort(), [HEX_A, HEX_B]);
-  rmSync(root, { recursive: true, force: true });
+  rmSync(workspaceOf(root), { recursive: true, force: true });
+});
+
+// ---- レビュー 3 回目（#549） ----
+
+const STATE_CHAIN = [
+  ".wrangler",
+  "state",
+  "development",
+  "v3",
+  "d1",
+  "miniflare-D1DatabaseObject",
+];
+
+/** 指定した絶対パスだけを、リンク（ジャンクションを含む）として見せる lstat */
+const linkAt = (target, after = 0) => {
+  let calls = 0;
+  return (file, ...rest) => {
+    const stat = fs.lstatSync(file, ...rest);
+    if (path.resolve(String(file)) === path.resolve(target)) {
+      calls += 1;
+      if (calls > after)
+        return {
+          ...stat,
+          isSymbolicLink: () => true,
+          isFile: () => false,
+          isDirectory: () => false,
+        };
+    }
+    return stat;
+  };
+};
+
+test("#524 重大1: 保存先の経路のどのフォルダがリンク（ジャンクション）でも、目印の作成も SQLite を開くことも 0 件", async () => {
+  for (let i = 0; i < STATE_CHAIN.length; i += 1) {
+    const { root, dir } = newState();
+    const base = workspaceOf(root);
+    const target = path.join(base, ...STATE_CHAIN.slice(0, i + 1));
+    const marker = markerInto(dir, [HEX_A]);
+    let opened = 0;
+    await assert.rejects(
+      () =>
+        openBoundD1("development", {
+          ...locate(root),
+          marker: marker.store,
+          fs: { ...fs, lstatSync: linkAt(target) },
+          openSqlite: () => {
+            opened += 1;
+            throw new Error("開いてはいけない");
+          },
+        }),
+      LocalEnvironmentError,
+    );
+    assert.equal(marker.log.created.length, 0, STATE_CHAIN[i]);
+    assert.equal(opened, 0, STATE_CHAIN[i]);
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("#524 重大1: 保存先の実パスが、作業場所の `.wrangler/state/<環境>` の下でない（別のフォルダを指す）ときも、0 件で止める", async () => {
+  const { root, dir } = newState();
+  const marker = markerInto(dir, [HEX_A]);
+  let opened = 0;
+  const elsewhere = mkdtempSync(path.join(os.tmpdir(), "seed524-elsewhere-"));
+  await assert.rejects(
+    () =>
+      openBoundD1("development", {
+        ...locate(root),
+        marker: marker.store,
+        fs: {
+          ...fs,
+          realpathSync: (file, ...rest) =>
+            path.resolve(String(file)) ===
+            path.resolve(root, "v3", "d1", "miniflare-D1DatabaseObject")
+              ? elsewhere
+              : fs.realpathSync(file, ...rest),
+        },
+        openSqlite: () => {
+          opened += 1;
+          throw new Error("開いてはいけない");
+        },
+      }),
+    LocalEnvironmentError,
+  );
+  assert.equal(marker.log.created.length, 0);
+  assert.equal(opened, 0);
+  rmSync(workspaceOf(root), { recursive: true, force: true });
+  rmSync(elsewhere, { recursive: true, force: true });
+});
+
+test("#524 重大1: 保存先の指定が `.wrangler/state/<環境>` でなければ、0 件で止める", async () => {
+  const { root, dir } = newState();
+  const marker = markerInto(dir, [HEX_A]);
+  for (const stateRoot of [dir, path.join(root, "..", "test"), os.tmpdir()]) {
+    await assert.rejects(
+      () =>
+        openBoundD1("development", {
+          workspaceRoot: workspaceOf(root),
+          stateRoot,
+          marker: marker.store,
+        }),
+      LocalEnvironmentError,
+    );
+  }
+  assert.equal(marker.log.created.length, 0);
+  rmSync(workspaceOf(root), { recursive: true, force: true });
+});
+
+test("#524 重大1: 目印を作っている間に経路がリンクに入れ替わったら、開く直前の確かめ直しで止める（開くのは 0 件・目印は消す）", async () => {
+  const { root, dir } = newState();
+  const target = path.join(workspaceOf(root), ...STATE_CHAIN.slice(0, 3));
+  const marker = markerInto(dir, [HEX_A]);
+  let opened = 0;
+  // 1 回目（目印を作る前）の確かめは通り、2 回目（開く直前）からリンクに見える
+  await assert.rejects(
+    () =>
+      openBoundD1("development", {
+        ...locate(root),
+        marker: marker.store,
+        fs: { ...fs, lstatSync: linkAt(target, 1) },
+        openSqlite: () => {
+          opened += 1;
+          throw new Error("開いてはいけない");
+        },
+      }),
+    LocalEnvironmentError,
+  );
+  assert.equal(marker.log.created.length, 1);
+  assert.equal(opened, 0);
+  assert.equal(marker.log.dropped.length, 1);
+  rmSync(workspaceOf(root), { recursive: true, force: true });
+});
+
+test("#524 軽微2: 目印の作成が DB のロックの競合になるときは、守る DB を開く前に、競合と分かる理由で止め、後始末も試みる", async () => {
+  for (const options of [
+    { createError: "D1_ERROR: database is locked" },
+    { hangCreate: true },
+  ]) {
+    const { root, dir } = newState();
+    const marker = markerInto(dir, [HEX_A], options);
+    let opened = 0;
+    await assert.rejects(
+      () =>
+        openBoundD1("development", {
+          ...locate(root),
+          marker: marker.store,
+          lockWaitMs: 30,
+          retryDelayMs: 0,
+          openSqlite: () => {
+            opened += 1;
+            throw new Error("開いてはいけない");
+          },
+        }),
+      (error) => {
+        assert.ok(error instanceof LocalEnvironmentError);
+        assert.match(error.message, /別の処理/);
+        return true;
+      },
+    );
+    assert.equal(opened, 0);
+    assert.ok(marker.log.dropped.length >= 1);
+    assert.equal(marker.log.closed, 1);
+    rmSync(workspaceOf(root), { recursive: true, force: true });
+  }
+});
+
+test("#524 軽微1: トリガー・制御文の宣言の途中にコメントがあっても、DB を開く前に、文の種類が分かる理由で断る", async () => {
+  for (const [sql, kind] of [
+    [
+      "CREATE /* 注釈 */ TRIGGER t AFTER INSERT ON notes BEGIN SELECT 1; END;",
+      "CREATE TRIGGER",
+    ],
+    [
+      "CREATE -- 注釈\nTEMP /* x */ TRIGGER t AFTER INSERT ON notes BEGIN SELECT 1; END;",
+      "CREATE TRIGGER",
+    ],
+    ["/* a */ PRAGMA /* b */ foreign_keys = OFF;", "PRAGMA"],
+    ["BEGIN /* c */ ;", "BEGIN"],
+    ["ATTACH /* c */ DATABASE 'x.db' AS x;", "ATTACH"],
+  ]) {
+    const db = newDatabase();
+    const { calls, deps } = setup(
+      db,
+      `${insert("u1", "e2euser_a", "テスト太郎")}\n${sql}`,
+    );
+    await assert.rejects(
+      () => runSeedFile(seedOptions, deps),
+      (error) =>
+        error instanceof LocalEnvironmentError && error.message.includes(kind),
+    );
+    assert.equal(calls.open, 0);
+    assert.deepEqual(rowsOf(db), []);
+  }
+});
+
+test("#524 軽微1: コメントが挟まった後始末の遅延の設定も、読み飛ばして取り込める", async () => {
+  const db = newFkDatabase();
+  const { deps } = setup(
+    db,
+    "PRAGMA /* 注釈 */ defer_foreign_keys = /* x */ on;\nINSERT INTO parents (id) VALUES ('p1');\n-- 末尾\nPRAGMA defer_foreign_keys = off;",
+  );
+  await runSeedFile(seedOptions, deps);
+  assert.deepEqual(ids(db, "parents"), ["p1"]);
+});
+
+test("#524 重大2: 既存の違反を変えずに別の行を取り込むときは成功する", async () => {
+  const db = newFkDatabase();
+  db.exec(
+    "PRAGMA foreign_keys = OFF; INSERT INTO children (id, parent_id) VALUES ('old', 'gone'); PRAGMA foreign_keys = ON;",
+  );
+  const { deps } = setup(
+    db,
+    "INSERT INTO parents (id) VALUES ('p1');\nINSERT INTO children (id, parent_id) VALUES ('c1', 'p1');",
+  );
+  await runSeedFile(seedOptions, deps);
+  assert.deepEqual(ids(db, "children"), ["c1", "old"]);
+});
+
+test("#524 重大2: 既存の違反の参照の先が、別の存在しない親に変わるときは、親・子・seed の変更をまとめて取り消す", async () => {
+  const db = newFkDatabase();
+  db.exec(
+    "PRAGMA foreign_keys = OFF; INSERT INTO children (id, parent_id) VALUES ('old', 'gone'); PRAGMA foreign_keys = ON;",
+  );
+  const { deps } = setup(
+    db,
+    [
+      insert("u1", "e2euser_a", "テスト太郎"),
+      "INSERT INTO parents (id) VALUES ('p1');",
+      "UPDATE children SET parent_id = 'gone2' WHERE id = 'old';",
+    ].join("\n"),
+  );
+  await assert.rejects(
+    () => runSeedFile(seedOptions, deps),
+    LocalEnvironmentError,
+  );
+  assert.deepEqual(ids(db, "parents"), []);
+  assert.deepEqual(rowsOf(db), []);
+  assert.equal(
+    db.prepare("SELECT parent_id AS p FROM children WHERE id = 'old'").get().p,
+    "gone",
+  );
+});
+
+test("#524 重大2: 行を識別できない（WITHOUT ROWID の）表の不整合は、まとめて畳まず断る", async () => {
+  const db = newFkDatabase();
+  db.exec(
+    "CREATE TABLE wr (id TEXT PRIMARY KEY, parent_id TEXT REFERENCES parents(id)) WITHOUT ROWID;",
+  );
+  const { deps } = setup(
+    db,
+    "INSERT INTO wr (id, parent_id) VALUES ('w1', 'missing');",
+  );
+  await assert.rejects(
+    () => runSeedFile(seedOptions, deps),
+    LocalEnvironmentError,
+  );
+  assert.deepEqual(ids(db, "wr"), []);
+});
+
+test("#524 退行: 既存の E2E のシード（e2e/seeds の全ファイル）は、取り込みの確かめを通る", () => {
+  const files = fs
+    .readdirSync("e2e/seeds")
+    .filter((name) => name.endsWith(".sql"));
+  assert.ok(files.length > 100);
+  for (const name of files) {
+    const statements = checkStatements(
+      splitSqlStatements(fs.readFileSync(`e2e/seeds/${name}`, "utf8")),
+    );
+    assert.ok(statements.length > 0, name);
+  }
 });
