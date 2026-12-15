@@ -140,9 +140,11 @@ export async function withdrawCaseRequest(requestId: string) {
 export async function fetchReviewCaseRequests(
   status: CaseRequestStatus,
   cursor?: string,
+  signal?: AbortSignal,
 ): Promise<CaseRequestReviewPage> {
   const response = await apiClient.get("/case-requests", {
     params: { status, cursor },
+    signal,
   });
   return reviewPageSchema.parse(response.data);
 }

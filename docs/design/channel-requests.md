@@ -60,7 +60,8 @@
 | --- | --- |
 | `frontend/src/features/channel-requests/api/channel-request-api.ts` | `createChannelRequest`・`fetchMyChannelRequests`・`fetchReviewChannelRequests`・`approveChannelRequest`・`rejectChannelRequest`・`withdrawChannelRequest`。`apiClient`だけを使い、応答はZodで検証する |
 | `frontend/src/features/channel-requests/api/query-keys.ts` | `channelRequestKeys` |
-| `frontend/src/features/channel-requests/hooks/` | `useMyChannelRequests`・`useReviewChannelRequests`（状態ごとに別のキャッシュ、カーソルの無限スクロール）・`useCreateChannelRequest`・`useWithdrawChannelRequest`・`useDecideChannelRequest`（承認・却下。再認証を経て送る。再認証が完了しなければ送らず、`NotSentError`にする） |
+| `frontend/src/features/channel-requests/hooks/` | `useMyChannelRequests`・`useReviewChannelRequests`（状態ごとに別のキャッシュ、カーソルの無限スクロール）・`useCreateChannelRequest`・`useWithdrawChannelRequest`・`useDecideChannelRequest`（承認・却下。再認証を経て送る。再認証が完了しなければ送らず、`NotSentError`にする。S-11からは守りの状態を受け取り、中止の合図・`403`の確かめ・`404`の片付けをする。応答の本文は返さない） |
+| `frontend/src/features/channel-requests/components/ChannelRequestAccessGuard.tsx` | S-11の資格喪失の守り（[management-access.md](management-access.md)） |
 | `frontend/src/features/channel-requests/schemas/channel-request-form.ts` | S-10の入力チェック。名前・説明は`shared/channel-name-rules.ts`の定義を使う |
 | `frontend/src/features/channel-requests/components/` | `ChannelRequestForm`（S-10の申請フォーム）・`MyChannelRequestList`（自分の申請）・`WithdrawDialog`（取り下げの確認）・`ChannelRequestReviewList`（S-11の審査一覧）・`RejectReasonDialog`（却下の理由） |
 | `frontend/src/features/channel-requests/labels.ts`、`describe-error.ts` | 状態・公開範囲の表示名／通信の失敗の文言（`ApiError`のメッセージはそのまま使う） |
@@ -187,7 +188,7 @@
 | 画面 | ファイル | 内容 |
 | --- | --- | --- |
 | S-10 チャンネル作成の申請（`/channel-requests`） | `pages/ChannelRequestPage.tsx`、`features/channel-requests/components/ChannelRequestForm.tsx`・`MyChannelRequestList.tsx` | 入口はS-09の「チャンネルを申請」。フォーム（作る場所：自部署／会社直属、公開範囲、名前、説明）と、AC-12の案内（案件に関する話題は非公開をおすすめする旨と、案件の専用チャンネルは案件の作成が承認されると自動でできる旨。公開も選べる）と、「自分の申請」の一覧。所属がない利用者は「自部署のチャンネル」を選べない（サーバーも422）。自部署名は出さず「自部署のチャンネル」と表記する。422の`fields`は該当の欄に、409は欄の外に出す。却下の理由は文字列として表示する（`dangerouslySetInnerHTML`を使わない）。承認待ちの行に「取り下げ」があり、確認のダイアログ（`WithdrawDialog`）→送信。送信中は押せない |
-| S-11 チャンネル作成の承認（`/channel-approvals`） | `pages/ChannelApprovalsPage.tsx`、`features/channel-requests/components/ChannelRequestReviewList.tsx`・`RejectReasonDialog.tsx` | 状態の絞り込み（初期は承認待ち）、一覧（名前・部署チャンネルでは部署名、会社直属では「会社直属」・公開範囲・申請者の表示名・状態・却下の理由）、`canApprove`のときだけ「承認」「却下」。承認は再認証を経て送る。却下は再認証→理由のダイアログ（1〜200文字。空・201文字では確定できない）→送信。409はサーバーのメッセージ（決裁済み・名前の重複・部署が無効）を表示し、一覧を取り直す。読み込み中・エラー・0件・ありの4状態 |
+| S-11 チャンネル作成の承認（`/channel-approvals`） | `pages/ChannelApprovalsPage.tsx`、`features/channel-requests/components/ChannelRequestReviewList.tsx`・`RejectReasonDialog.tsx` | 状態の絞り込み（初期は承認待ち）、一覧（名前・部署チャンネルでは部署名、会社直属では「会社直属」・公開範囲・申請者の表示名・状態・却下の理由）、`canApprove`のときだけ「承認」「却下」。承認は再認証を経て送る。却下は再認証→理由のダイアログ（1〜200文字。空・201文字では確定できない）→送信。409はサーバーのメッセージ（決裁済み・名前の重複・部署が無効）を表示し、一覧を取り直す。読み込み中・エラー・0件・ありの4状態。開いている間に承認の権限を失ったら中身を捨ててホームに移り、決裁が`404`ならその申請の中身を捨てて名前の無い文を出す（[management-access.md](management-access.md)） |
 | 管理メニュー | `features/app-shell/navigation.ts` | 「承認＞チャンネル承認」。`perm.channel.request.approve.owner`を持つ人にだけ出す（[app-shell.md](app-shell.md)） |
 
 - 取り直し（invalidate）：申請・取り下げは`channelRequestKeys.all`。承認は`channelRequestKeys.all`と`channelKeys.all`（申請者が自分で承認したとき、参加中のチャンネルが変わるため。既定の方針6）
@@ -243,7 +244,7 @@
 - 共有・純粋関数：`backend/src/lib/channel-name-rules.test.ts`（整形・長さ・文字の種類・漢字の範囲）、`backend/src/lib/channel-request-rules.test.ts`（認可の表・通知の宛先）、`backend/src/lib/notification-kinds.channel-request.test.ts`（種類の定義）、`backend/src/services/authorizer.reviewer-facts.test.ts`（`reviewerFactsOf`が`resolvePermissions`と一致すること）
 - route・DB結合（隔離したD1）：`backend/src/routes/channel-requests.test.ts`（申請・名前の規則と重複・監査と通知・自分の申請・取り下げ・401とOrigin）、`channel-requests.decide.test.ts`（承認できる人の表・判定の順番・承認の結果・承認時の名前の重複・batchの原子性・却下・決裁の通知）、`channel-requests.review-list.test.ts`（主体ごとの見える範囲・`canApprove`・絞り込み・ページ送り）。API仕様との契約：`backend/src/openapi.test.ts`
 - テスト部品：`backend/test/channel-request-fixtures.ts`、`frontend/src/test/channel-request-handlers.tsx`（MSW）
-- フロントエンド：`frontend/src/pages/ChannelRequestPage.test.tsx`・`ChannelApprovalsPage.test.tsx`・`ChannelRequestRoutes.test.tsx`、`frontend/src/features/app-shell/navigation.channel-approvals.test.tsx`、`frontend/src/features/notifications/notification-views.channel-request.test.ts`
+- フロントエンド：`frontend/src/pages/ChannelRequestPage.test.tsx`・`ChannelApprovalsPage.test.tsx`・`ChannelApprovalsPage.access-loss.test.tsx`・`ChannelRequestRoutes.test.tsx`、`frontend/src/features/app-shell/navigation.channel-approvals.test.tsx`、`frontend/src/features/notifications/notification-views.channel-request.test.ts`
 - 期待を変えた既存テスト：`backend/src/routes/auth.test.ts`の2件（セッションの`permissions`にオーナーも新しい権限を持つようになったため。決定の置き換えとして、PR本文に列挙した）
 - E2E：`e2e/channel-requests.spec.ts`。シードは`e2e/seeds/channel-requests.sql`と`channel-requests-cleanup.sql`（[e2e.md](../testing/e2e.md)）
 

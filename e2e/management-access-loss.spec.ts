@@ -25,6 +25,7 @@ function seedFile(
 async function cleanup() {
   const { stdout } = await seedFile("management-access-loss-cleanup.sql");
   for (const result of [
+    "requests",
     "folders",
     "audits",
     "sessions",
@@ -47,7 +48,8 @@ async function login(page: Page, loginId: string): Promise<void> {
   await expect(page).toHaveURL(/\/$/);
 }
 
-test.beforeAll(async () => {
+// どのテストも割り当てを外すため、テストごとに入れ直す
+test.beforeEach(async () => {
   await cleanup();
   await seedFile("management-access-loss.sql");
 });
@@ -101,4 +103,37 @@ test("#506 C-240-5: 共通フォルダの削除の確認中にオーナーでな
   await expect(page.getByRole("region", { name: /^フォルダ「/ })).toHaveCount(
     0,
   );
+});
+
+test("#506 C-240-5: 申請の承認の画面（S-11）を開いている間にオーナーでなくなると、申請が消えてホームで知らせ、戻っても出ない", async ({
+  page,
+}) => {
+  const request = "E2E_TEST_506申請";
+  await login(page, "e2euser_506_owner");
+  await page.goto("/channel-approvals");
+  await expect(page.getByText(request, { exact: true })).toBeVisible();
+
+  const { stdout } = await seedFile("management-access-loss-remove-owner.sql");
+  expect(stdout).toMatch(/"remaining_owner_assignments":\s*0\b/);
+  allowConsoleError(
+    page,
+    /Failed to load resource: the server responded with a status of 403/,
+    "割り当てを外した後の審査一覧の取得は拒否される",
+  );
+  await page
+    .getByRole("combobox", { name: "状態", exact: true })
+    .selectOption({ label: "承認済み" });
+
+  await expect(page).toHaveURL(/\/$/);
+  await expect(
+    page.getByText(
+      "チャンネル作成を承認する権限がなくなったため、ホームに移りました。",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  await expect(page.getByText(request, { exact: true })).toHaveCount(0);
+
+  await page.goBack();
+  await expect(page).not.toHaveURL(/\/channel-approvals/);
+  await expect(page.getByText(request, { exact: true })).toHaveCount(0);
 });

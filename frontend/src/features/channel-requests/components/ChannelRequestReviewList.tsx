@@ -4,11 +4,15 @@ import { useState } from "react";
 import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
 import { SelectField } from "../../../components/SelectField";
+import {
+  reviewTargetLostText,
+  useManagementAccess,
+} from "../../management-access";
 import type {
   ChannelRequestReviewItem,
   RequestStatus,
 } from "../api/channel-request-api";
-import { describeError } from "../describe-error";
+import { describeError, isApiError } from "../describe-error";
 import { useDecideChannelRequest } from "../hooks/useDecideChannelRequest";
 import { useReviewChannelRequests } from "../hooks/useReviewChannelRequests";
 import { STATUS_LABELS, VISIBILITY_LABELS } from "../labels";
@@ -36,32 +40,59 @@ export function ChannelRequestReviewList() {
   const [rejecting, setRejecting] = useState<ChannelRequestReviewItem | null>(
     null,
   );
+  // 決裁で審査できなくなった申請。名前の無い文を出し、取り直すまでの仮の一覧にも出さない
+  const [lostIds, setLostIds] = useState<ReadonlySet<string>>(new Set());
+  const [targetLost, setTargetLost] = useState(false);
   const requests = useReviewChannelRequests(status);
-  const { decide, confirmReauth } = useDecideChannelRequest();
+  const access = useManagementAccess();
+  const { decide, confirmReauth, newStop } = useDecideChannelRequest({
+    access,
+    onTargetLost(requestId) {
+      // この申請の理由のダイアログ・入力を残さない（サーバーの文は hook が手放す）。別の申請の確認は残す
+      setRejecting((current) => (current?.id === requestId ? null : current));
+      setTargetLost(true);
+      setLostIds((ids) => new Set(ids).add(requestId));
+    },
+  });
   const busy = decide.isPending || confirmReauth.isPending;
   const error = confirmReauth.error ?? decide.error;
 
-  function resetErrors() {
+  function resetNotices() {
+    setTargetLost(false);
     decide.reset();
     confirmReauth.reset();
   }
 
   function approve(item: ChannelRequestReviewItem) {
-    resetErrors();
-    decide.mutate({ kind: "approve", requestId: item.id });
+    resetNotices();
+    decide.mutate({
+      kind: "approve",
+      requestId: item.id,
+      stop: newStop(item.id),
+    });
   }
 
   function startReject(item: ChannelRequestReviewItem) {
-    resetErrors();
+    resetNotices();
     // 再認証が済んでから理由のダイアログを出す（再認証を中止したら出さない）
-    confirmReauth.mutate(undefined, { onSuccess: () => setRejecting(item) });
+    confirmReauth.mutate(
+      { stop: newStop(item.id) },
+      { onSuccess: () => setRejecting(item) },
+    );
   }
 
   function reject(item: ChannelRequestReviewItem, reason: string) {
-    // 成功しても失敗しても理由のダイアログを閉じる。失敗の理由は一覧の上に出す
+    // 権限が残る個別の拒否（C-220）は、ダイアログと理由を保って、中に文を出す（資格を失っていれば守りが画面ごと外す）。
+    // ほかは、成功でも失敗でもダイアログを閉じ、失敗の理由は一覧の上に出す
     decide.mutate(
-      { kind: "reject", requestId: item.id, reason },
-      { onSettled: () => setRejecting(null) },
+      { kind: "reject", requestId: item.id, reason, stop: newStop(item.id) },
+      {
+        onSuccess: () => setRejecting(null),
+        onError: (failure) => {
+          if (!isApiError(failure) || failure.code !== "FORBIDDEN")
+            setRejecting(null);
+        },
+      },
     );
   }
 
@@ -73,7 +104,9 @@ export function ChannelRequestReviewList() {
           {describeError(requests.error)}
         </Alert>
       );
-    const items = requests.data.pages.flatMap((page) => page.items);
+    const items = requests.data.pages
+      .flatMap((page) => page.items)
+      .filter((item) => !(requests.isPlaceholderData && lostIds.has(item.id)));
     if (items.length === 0) return <p>該当する申請はありません</p>;
     return (
       <>
@@ -147,15 +180,23 @@ export function ChannelRequestReviewList() {
           </option>
         ))}
       </SelectField>
-      {error !== null && (
+      {error !== null && rejecting === null && (
         <Alert tone="error" role="alert">
           {describeError(error)}
         </Alert>
+      )}
+      {targetLost && (
+        <p role="status" className="mb-4">
+          {reviewTargetLostText()}
+        </p>
       )}
       {renderList()}
       {rejecting !== null && (
         <RejectReasonDialog
           pending={decide.isPending}
+          deniedMessage={
+            decide.error === null ? undefined : describeError(decide.error)
+          }
           onSubmit={(reason) => reject(rejecting, reason)}
           onClose={() => setRejecting(null)}
         />

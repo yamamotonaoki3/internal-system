@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { Alert } from "../../components/Alert";
-import { ACCESS_KINDS, accessLostText, type AccessKind } from "./access-kinds";
+import { accessLostText, isAccessKind, type AccessKind } from "./access-kinds";
 
 function lostKind(state: unknown): AccessKind | undefined {
   if (
@@ -12,9 +12,7 @@ function lostKind(state: unknown): AccessKind | undefined {
   )
     return undefined;
   const kind = state.managementAccessLost;
-  return typeof kind === "string" && Object.hasOwn(ACCESS_KINDS, kind)
-    ? (kind as AccessKind)
-    : undefined;
+  return typeof kind === "string" && isAccessKind(kind) ? kind : undefined;
 }
 
 export function ManagementAccessLostNotice() {

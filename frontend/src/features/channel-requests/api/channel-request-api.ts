@@ -98,9 +98,11 @@ export async function fetchMyChannelRequests(
 export async function fetchReviewChannelRequests(
   status: RequestStatus,
   cursor?: string,
+  signal?: AbortSignal,
 ): Promise<ChannelRequestReviewPage> {
   const response = await apiClient.get("/channel-requests", {
     params: { status, cursor },
+    signal,
   });
   return pageOf(reviewItemSchema).parse(response.data);
 }
