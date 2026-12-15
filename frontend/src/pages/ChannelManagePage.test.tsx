@@ -18,6 +18,7 @@ import { HttpResponse, http } from "msw";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { beforeEach, describe, expect, it } from "vitest";
 import { ReauthProvider } from "../features/auth/ReauthProvider";
+import { ChannelAdminAccessGuard } from "../features/channels";
 import { TEST_PASSWORD } from "../test/auth-handlers";
 import {
   DESCRIPTION_ONLY_MANAGE,
@@ -51,7 +52,14 @@ function renderPage() {
       <MemoryRouter initialEntries={["/channel-management"]}>
         <ReauthProvider>
           <Routes>
-            <Route path="/channel-management" element={<ChannelManagePage />} />
+            <Route
+              path="/channel-management"
+              element={
+                <ChannelAdminAccessGuard fallback={null}>
+                  <ChannelManagePage />
+                </ChannelAdminAccessGuard>
+              }
+            />
             <Route path="*" element={<p>別の画面</p>} />
           </Routes>
           <CurrentPath />

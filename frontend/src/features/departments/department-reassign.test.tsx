@@ -1,4 +1,5 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
+import { notifyManager } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
 import { useNavigate } from "react-router";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -234,6 +235,36 @@ function setup(
 const unresolvedSection =
   "無効になった部署を指定している行があります。行ごとに選び直すか「一括と同じ」を選んでください";
 const unresolvedRow = "指定した部署が無効になりました。選び直してください";
+
+describe("#506 AC-2 付け替えの対象の取得の拒否", () => {
+  it("#506 AC-2: 対象の取得の403は、通知を待たずにホームへ移す", async () => {
+    const view = setup("success");
+    await view.open();
+    server.use(
+      http.get("/api/admin/departments/:id/reassignment-targets", () =>
+        HttpResponse.json(
+          { code: "FORBIDDEN", message: "[UNIT_TEST_506]拒否" },
+          { status: 403 },
+        ),
+      ),
+    );
+    const pending: (() => void)[] = [];
+    notifyManager.setScheduler((notify) => pending.push(notify));
+    try {
+      await act(async () => {
+        await view.client.refetchQueries({
+          queryKey: departmentKeys.reassignTargets(SALES.id, TEST_USER.id),
+        });
+      });
+      expect(
+        await screen.findByRole("heading", { name: "ホーム" }),
+      ).toBeTruthy();
+    } finally {
+      notifyManager.setScheduler((notify) => setTimeout(notify, 0));
+      for (const notify of pending.splice(0)) notify();
+    }
+  });
+});
 
 describe("#154 AC-1 S-24 担当部署の付け替え", () => {
   it("対象・現在の部署・有効な候補を出し、一括と個別の選択を再認証して送る", async () => {

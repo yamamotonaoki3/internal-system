@@ -6,8 +6,13 @@ export const channelKeys = {
   all: ["channels"] as const,
   list: (filter: ChannelListFilter) => ["channels", "list", filter] as const,
   detail: (channelId: string) => ["channels", "detail", channelId] as const,
+  adminLists: (userId: string) => ["channels", "admin", userId] as const,
   admin: (userId: string, filter: AdminChannelFilter) =>
-    ["channels", "admin", userId, filter] as const,
+    [...channelKeys.adminLists(userId), filter] as const,
+  /** S-39 で、対象をまだ管理できるかを確かめる取得（EP-2-43） */
+  adminChecks: (userId: string) => ["channels", "admin-check", userId] as const,
+  adminCheck: (userId: string, channelId: string) =>
+    [...channelKeys.adminChecks(userId), channelId] as const,
   archived: (userId: string) => ["channels", "archived", userId] as const,
   confirmation: (userId: string, channelId: string, listFailures: number) =>
     ["channels", "confirmation", userId, channelId, listFailures] as const,

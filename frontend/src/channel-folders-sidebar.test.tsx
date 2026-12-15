@@ -9,7 +9,10 @@ import { useRef, useState } from "react";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { Drawer } from "./features/app-shell/Drawer";
 import { SidebarNav } from "./features/app-shell/SidebarNav";
-import { ChannelFolderManager } from "./features/channel-folders";
+import {
+  ChannelFolderAccessGuard,
+  ChannelFolderManager,
+} from "./features/channel-folders";
 import { JoinedChannelsSection } from "./features/channels";
 import { ChannelsPage } from "./pages/ChannelsPage";
 import { installDomStubs, type DomStubs } from "./test/app-shell-harness";
@@ -182,7 +185,9 @@ it("#419 2-7 AC-3: FE-11 同じキャッシュでS-32の非公開を読んだ後
   });
   const client = displayClient();
   const manager = renderFolderDisplay(
-    <ChannelFolderManager />,
+    <ChannelFolderAccessGuard fallback={null}>
+      <ChannelFolderManager />
+    </ChannelFolderAccessGuard>,
     client,
     `/channel-folders?scope=${FOLDER_DEPARTMENT.id}`,
   );

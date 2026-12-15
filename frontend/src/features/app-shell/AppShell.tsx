@@ -4,6 +4,7 @@ import { useCallback, useId, useRef, useState } from "react";
 import { Outlet } from "react-router";
 import { AccessLossNotice } from "../access-loss";
 import { LogoutFailureNotice, SessionCheckFailureNotice } from "../auth";
+import { useForgetAllDepartmentsOnRoleLoss } from "../departments";
 import { AvatarMenuProvider } from "./AvatarMenu";
 import { Drawer } from "./Drawer";
 import { Header } from "./Header";
@@ -16,6 +17,7 @@ export function AppShell() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const drawerOpenerRef = useRef<HTMLButtonElement>(null);
   const openDrawer = useCallback(() => setDrawerOpen(true), []);
+  useForgetAllDepartmentsOnRoleLoss();
 
   return (
     // body の左右の余白（ログイン前の画面用）を打ち消して、画面いっぱいに広げる

@@ -11,6 +11,11 @@ import { caseRequestChoiceKeys, caseRequestKeys } from "../case-requests";
 import { caseKeys } from "../cases/keys";
 import { profileKeys } from "../profile";
 import {
+  discardMutations,
+  sendWhenOnline,
+  WAIT_IN_MUTATION_FN,
+} from "../management-access";
+import {
   changeDepartmentOwner,
   createDepartment,
   deactivateDepartment,
@@ -54,7 +59,16 @@ async function sendWithReauth<T>(
 export function useDepartmentMutations() {
   const queryClient = useQueryClient();
   const mutationKey = departmentKeys.write(useSignedInUserId());
-  const { withReauth } = useReauth();
+  const { withReauth: reauth } = useReauth();
+  // 通信の復帰待ちは、喪失の合図で取り消せるように mutationFn の中で待つ（各操作の networkMode で指定する）
+  const withReauth = <R>(
+    title: string,
+    operation: () => Promise<R>,
+    signal?: AbortSignal,
+  ) =>
+    sendWhenOnline(queryClient, [signal], () =>
+      reauth(title, operation, signal),
+    );
   const onSuccess = () =>
     Promise.all(
       [departmentKeys.all, channelFolderKeys.all, profileKeys.all].map(
@@ -71,6 +85,7 @@ export function useDepartmentMutations() {
   return {
     create: useMutation({
       mutationKey,
+      networkMode: WAIT_IN_MUTATION_FN,
       mutationFn: ({
         signal,
         ...input
@@ -91,6 +106,7 @@ export function useDepartmentMutations() {
     }),
     rename: useMutation({
       mutationKey,
+      networkMode: WAIT_IN_MUTATION_FN,
       mutationFn: (input: {
         id: string;
         version: number;
@@ -115,6 +131,7 @@ export function useDepartmentMutations() {
     }),
     changeOwner: useMutation({
       mutationKey,
+      networkMode: WAIT_IN_MUTATION_FN,
       mutationFn: (input: {
         department: Pick<Department, "id" | "version">;
         assignment: OwnerAssignment;
@@ -150,6 +167,7 @@ export function useDepartmentMutations() {
     }),
     deactivate: useMutation({
       mutationKey,
+      networkMode: WAIT_IN_MUTATION_FN,
       mutationFn: ({
         id,
         version,
@@ -185,6 +203,7 @@ export function useDepartmentMutations() {
     }),
     reassign: useMutation({
       mutationKey,
+      networkMode: WAIT_IN_MUTATION_FN,
       mutationFn: ({
         id,
         input,
@@ -232,27 +251,8 @@ export function discardDepartmentMutations(
   queryClient: QueryClient,
   userId: string,
 ) {
-  const cache = queryClient.getMutationCache();
-  const mutations = cache.findAll({
+  discardMutations(queryClient, {
     mutationKey: departmentKeys.write(userId),
     exact: true,
-  });
-  const pending = new Set(
-    mutations.filter((mutation) => mutation.state.status === "pending"),
-  );
-  for (const mutation of mutations) {
-    if (!pending.has(mutation)) cache.remove(mutation);
-  }
-  if (pending.size === 0) return;
-
-  // 送信中の操作は、成功・失敗に伴う処理が終わってからキャッシュを片付ける。
-  const stop = cache.subscribe((event) => {
-    if (event.type !== "updated" && event.type !== "removed") return;
-    if (!pending.has(event.mutation)) return;
-    if (event.type === "updated" && event.mutation.state.status === "pending")
-      return;
-    pending.delete(event.mutation);
-    if (pending.size === 0) stop();
-    if (event.type === "updated") cache.remove(event.mutation);
   });
 }

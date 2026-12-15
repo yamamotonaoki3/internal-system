@@ -13,7 +13,8 @@ export function useChannelFolders(
   return useInfiniteQuery({
     queryKey: channelFolderKeys.list(userId ?? "", scope, mode),
     enabled: userId !== undefined && scope !== "",
-    queryFn: ({ pageParam }) => fetchChannelFolders(scope, mode, pageParam),
+    queryFn: ({ pageParam, signal }) =>
+      fetchChannelFolders(scope, mode, pageParam, signal),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last) => last.nextCursor ?? undefined,
     retry: false,

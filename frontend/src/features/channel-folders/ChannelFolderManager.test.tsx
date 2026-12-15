@@ -3,9 +3,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { MemoryRouter, useLocation } from "react-router";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { ChannelFolderManager } from ".";
+import { ChannelFolderAccessGuard, ChannelFolderManager } from ".";
+import { ManagementAccessLostNotice } from "../management-access";
 import { installDomStubs, type DomStubs } from "../../test/app-shell-harness";
 import {
   FOLDER_ADMIN,
@@ -51,7 +52,19 @@ function renderManager(path = "/channel-folders") {
   render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[path]}>
-        <ChannelFolderManager />
+        <Routes>
+          <Route
+            path="/channel-folders"
+            element={
+              <ChannelFolderAccessGuard
+                fallback={<p role="alert">この画面を使う権限がありません</p>}
+              >
+                <ChannelFolderManager />
+              </ChannelFolderAccessGuard>
+            }
+          />
+          <Route path="/" element={<ManagementAccessLostNotice />} />
+        </Routes>
         <CurrentLocation />
       </MemoryRouter>
     </QueryClientProvider>,
@@ -689,10 +702,40 @@ describe("#418 2-7 AC-9: FE-04 名前と競合", () => {
 });
 
 describe("#418 2-7 AC-1: FE-05 管理対象の資格", () => {
-  it("#418 2-7 AC-1: S-32 利用中の一覧再取得が403ならサーバーの案内を出し、ページなしにせず再読み込みできる", async () => {
-    const message = "この操作を行う権限がありません";
+  it("#418 2-7 AC-1・#506 AC-1: S-32 利用中の一覧再取得が403で資格が無ければ、中身を消してホームで知らせる", async () => {
+    let permissions = [FOLDER_PERMISSION];
+    server.use(
+      http.get("/api/auth/session", () =>
+        HttpResponse.json(folderSession(permissions)),
+      ),
+    );
+    respondFolderLists((_url, call) => {
+      if (call !== 2) return folderPage([channelFolder(1)]);
+      permissions = [];
+      return folderFailure(403, "この操作を行う権限がありません");
+    });
+    const { client } = renderManager();
+    await findFolder(folderName(1));
+    await act(async () => {
+      await client.refetchQueries({ queryKey: ["channel-folders"] });
+    });
+    // 場所の表示（output）も role=status のため、文で待つ
+    expect(
+      await screen.findByText(
+        "共通フォルダを管理する権限がなくなったため、ホームに移りました。",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(folderName(1))).toBeNull();
+    expect(
+      screen.queryByRole("heading", { name: "ページが見つかりません" }),
+    ).toBeNull();
+    expect(screen.queryByText("保存しました")).toBeNull();
+  });
+
+  it("#418 2-7 AC-1・#506 AC-3: S-32 一覧の取り直しが500ならサーバーの案内を出し、ページなしにせず再読み込みできる", async () => {
+    const message = "一時的に読み込めません";
     const reads = respondFolderLists((_url, call) =>
-      call === 2 ? folderFailure(403, message) : folderPage([channelFolder(1)]),
+      call === 2 ? folderFailure(500, message) : folderPage([channelFolder(1)]),
     );
     const { user, client } = renderManager();
     await findFolder(folderName(1));
@@ -785,35 +828,48 @@ describe("#418 2-7 AC-1: FE-05 管理対象の資格", () => {
     expect(screen.queryByRole("button", { name: "フォルダを作成" })).toBeNull();
   });
 
-  it.each([false, true])(
-    "#418 2-7 AC-1: S-32 canManage=falseは権限なし、403（HTTP拒否=$0）はサーバーの案内を表示し、操作と名前を出さない",
-    async (forbidden) => {
-      respondFolderLists(() =>
-        forbidden
-          ? folderFailure(403, "この操作はできません")
-          : folderPage([channelFolder(1)], [], { canManage: false }),
-      );
-      renderManager();
-      expect(
-        await screen.findByText(
-          forbidden ? "この操作はできません" : "この画面を使う権限がありません",
-        ),
-      ).toBeTruthy();
-      expect((await screen.findByRole("alert")).textContent).toContain(
-        forbidden ? "この操作はできません" : "この画面を使う権限がありません",
-      );
-      expect(
-        screen.queryByRole("heading", { name: "ページが見つかりません" }),
-      ).toBeNull();
-      expect(screen.queryByText(folderName(1))).toBeNull();
-      expect(
-        screen.queryByRole("button", { name: "フォルダを作成" }),
-      ).toBeNull();
-      expect(
-        screen.queryByRole("button", { name: "チャンネルをフォルダに入れる" }),
-      ).toBeNull();
-    },
-  );
+  it("#418 2-7 AC-1: S-32 canManage=falseは権限なしを表示し、操作と名前を出さない", async () => {
+    respondFolderLists(() =>
+      folderPage([channelFolder(1)], [], { canManage: false }),
+    );
+    renderManager();
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "この画面を使う権限がありません",
+    );
+    expect(
+      screen.queryByRole("heading", { name: "ページが見つかりません" }),
+    ).toBeNull();
+    expect(screen.queryByText(folderName(1))).toBeNull();
+    expect(screen.queryByRole("button", { name: "フォルダを作成" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "チャンネルをフォルダに入れる" }),
+    ).toBeNull();
+  });
+
+  it("#418 2-7 AC-1・#506 AC-1: S-32 初回の403で資格が無ければ、操作と名前を出さずホームで知らせる", async () => {
+    let permissions = [FOLDER_PERMISSION];
+    server.use(
+      http.get("/api/auth/session", () =>
+        HttpResponse.json(folderSession(permissions)),
+      ),
+    );
+    respondFolderLists(() => {
+      permissions = [];
+      return folderFailure(403, "この操作はできません");
+    });
+    renderManager();
+    // 場所の表示（output）も role=status のため、文で待つ
+    expect(
+      await screen.findByText(
+        "共通フォルダを管理する権限がなくなったため、ホームに移りました。",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(folderName(1))).toBeNull();
+    expect(screen.queryByRole("button", { name: "フォルダを作成" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "チャンネルをフォルダに入れる" }),
+    ).toBeNull();
+  });
 
   it("#418 2-7 AC-1: FE-05 全体管理者は会社直属と全ページの全部署を選べ、無効部署に（無効）を付ける", async () => {
     respondFolderSession(

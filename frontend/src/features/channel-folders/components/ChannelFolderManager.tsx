@@ -1,5 +1,5 @@
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { useSearchParams } from "react-router";
 import { z } from "zod";
@@ -9,6 +9,7 @@ import { SelectField } from "../../../components/SelectField";
 import { COMPANY_SCOPE } from "../../../constants/channel-scope";
 import { useSession, useSignedInUserId } from "../../auth";
 import { useAllDepartments } from "../../departments";
+import { useManagementAccess } from "../../management-access";
 import {
   isTemporaryRefreshError,
   StatusRefreshNotice,
@@ -23,6 +24,7 @@ import { describeError, isApiError } from "../describe-error";
 import { useChannelFolders } from "../hooks/useChannelFolders";
 import { useFolderDesktop } from "../hooks/useFolderDesktop";
 import { useManageChannelFolders } from "../hooks/useManageChannelFolders";
+import { useManageRange } from "../hooks/useManageRange";
 import { FolderDeleteDialog } from "./FolderDeleteDialog";
 import { FolderNameDialog } from "./FolderNameDialog";
 import {
@@ -34,6 +36,8 @@ import {
 import { ScopeSelect, type FolderScopeOption } from "./ScopeSelect";
 
 const DENIED = "この画面を使う権限がありません";
+const RANGE_LOST =
+  "この範囲のフォルダを管理できなくなったため、表示を切り替えました";
 type Target = FolderTarget | { action: "create" | "put" };
 
 function QueryFailure({ error, retry }: { error: unknown; retry: () => void }) {
@@ -63,14 +67,47 @@ export function ChannelFolderManager() {
     return <p role="status">確認中です</p>;
   if (!session.data.permissions?.includes("perm.channel.folder.manage"))
     return <p role="alert">{DENIED}</p>;
-  return session.data.permissions.includes("perm.workspace.create") ? (
-    <AdminScopes key={userId} userId={userId} />
-  ) : (
-    <OwnerScope key={userId} userId={userId} />
+  return (
+    <ManagerBody
+      key={userId}
+      userId={userId}
+      isAdmin={session.data.permissions.includes("perm.workspace.create")}
+    />
   );
 }
 
-function AdminScopes({ userId }: { userId: string }) {
+/** 範囲の知らせは、全体管理者とオーナーの表示が入れ替わっても残すため、その上で持つ */
+function ManagerBody({
+  userId,
+  isAdmin,
+}: {
+  userId: string;
+  isAdmin: boolean;
+}) {
+  const range = useManageRange(userId);
+  const { restoreRanges } = range;
+  useLayoutEffect(() => {
+    if (isAdmin) restoreRanges();
+  }, [isAdmin, restoreRanges]);
+  const props = { userId, range };
+  return (
+    <>
+      {range.rangeLost && (
+        <Alert tone="info" role="status">
+          {RANGE_LOST}
+        </Alert>
+      )}
+      {isAdmin ? <AdminScopes {...props} /> : <OwnerScope {...props} />}
+    </>
+  );
+}
+
+type ScopeProps = {
+  userId: string;
+  range: ReturnType<typeof useManageRange>;
+};
+
+function AdminScopes({ userId, ...props }: ScopeProps) {
   const departments = useAllDepartments(userId, true);
   if (departments.isPending) return <p role="status">読み込み中です</p>;
   if (departments.isError)
@@ -87,11 +124,19 @@ function AdminScopes({ userId }: { userId: string }) {
       name: d.isActive ? d.name : `${d.name}（無効）`,
     })),
   ];
-  return <ScopedManager userId={userId} options={options} />;
+  return <ScopedManager userId={userId} options={options} {...props} />;
 }
 
-function OwnerScope({ userId }: { userId: string }) {
+function OwnerScope({ userId, ...props }: ScopeProps) {
   const profile = useMyProfile();
+  const { currentDepartment, loseRanges } = props.range;
+  // 通常の取得が確かめより後に成功していなければ、確かめで分かった所属で描く
+  const current = currentDepartment(profile.data);
+  const department = profile.data?.id === userId ? current : undefined;
+  const managed = department === null ? null : department?.id;
+  useLayoutEffect(() => {
+    if (managed !== undefined) loseRanges(managed);
+  }, [managed, loseRanges]);
   if (profile.isPending) return <p role="status">読み込み中です</p>;
   const refreshFailed = isTemporaryRefreshError(profile.error);
   if (profile.data === undefined || (profile.isError && !refreshFailed))
@@ -102,12 +147,11 @@ function OwnerScope({ userId }: { userId: string }) {
       />
     );
   if (profile.data.id !== userId) return <p role="status">確認中です</p>;
-  const department = profile.data.department;
-  if (department === null) return <p role="alert">{DENIED}</p>;
+  if (!department) return <p role="alert">{DENIED}</p>;
   return (
     <>
       {refreshFailed && <StatusRefreshNotice />}
-      <ScopedManager userId={userId} options={[department]} />
+      <ScopedManager userId={userId} options={[department]} {...props} />
     </>
   );
 }
@@ -115,10 +159,8 @@ function OwnerScope({ userId }: { userId: string }) {
 function ScopedManager({
   userId,
   options,
-}: {
-  userId: string;
-  options: FolderScopeOption[];
-}) {
+  range,
+}: ScopeProps & { options: FolderScopeOption[] }) {
   const [params, setParams] = useSearchParams();
   const requested = params.get("scope");
   const scope =
@@ -135,6 +177,7 @@ function ScopedManager({
     );
   }, [requested, scope, setParams]);
   function select(value: string) {
+    range.clearNotice();
     setParams((previous) => {
       const next = new URLSearchParams(previous);
       next.set("scope", value);
@@ -144,14 +187,36 @@ function ScopedManager({
   return (
     <>
       <ScopeSelect value={scope} options={options} onChange={select} />
-      <FolderContent key={`${userId}:${scope}`} userId={userId} scope={scope} />
+      <FolderContent
+        key={`${userId}:${scope}`}
+        userId={userId}
+        scope={scope}
+        range={range}
+      />
     </>
   );
 }
 
-function FolderContent({ userId, scope }: { userId: string; scope: string }) {
+function FolderContent({
+  userId,
+  scope,
+  range,
+}: ScopeProps & { scope: string }) {
+  const { deny, openScope, scopeSignal } = range;
+  const access = useManagementAccess();
+  useEffect(() => openScope(scope), [openScope, scope]);
   const list = useChannelFolders(userId, scope, "manage");
-  const operations = useManageChannelFolders(scope);
+  const operations = useManageChannelFolders(scope, {
+    userId,
+    onDenied: () => deny(scope),
+    stops: () => [access.signal, scopeSignal(scope)],
+  });
+  const listForbidden =
+    isApiError(list.error) && list.error.code === "FORBIDDEN";
+  const listErrorAt = list.errorUpdatedAt;
+  useEffect(() => {
+    if (listForbidden) void deny(scope);
+  }, [listForbidden, listErrorAt, deny, scope]);
   const desktop = useFolderDesktop();
   const [target, setTarget] = useState<Target | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -202,6 +267,8 @@ function FolderContent({ userId, scope }: { userId: string; scope: string }) {
   async function move(folder: ChannelFolder, direction: MoveDirection) {
     setError(null);
     setSaved(false);
+    // 次のページを待つ間に資格・範囲を失ったら、並べ替えを送らない
+    const started = [access.signal, scopeSignal(scope)];
     try {
       // ページの境目で移動した行も表示に残し、移動後にフォーカスを戻せるようにする。
       if (
@@ -210,6 +277,7 @@ function FolderContent({ userId, scope }: { userId: string; scope: string }) {
         folders.at(-1)?.id === folder.id
       )
         await list.fetchNextPage({ throwOnError: true });
+      if (started.some((signal) => signal.aborted)) return;
       focusAfterMove.current = { id: folder.id, direction };
       await operations.move.mutateAsync({
         folderId: folder.id,

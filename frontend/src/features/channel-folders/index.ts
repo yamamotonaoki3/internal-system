@@ -1,3 +1,4 @@
+export { ChannelFolderAccessGuard } from "./components/ChannelFolderAccessGuard";
 export { ChannelFolderManager } from "./components/ChannelFolderManager";
 export { ChannelSidebarSections } from "./components/ChannelSidebarSections";
 export { FolderedChannelList } from "./components/FolderedChannelList";

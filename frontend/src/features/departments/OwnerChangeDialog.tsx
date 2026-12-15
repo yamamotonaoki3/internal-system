@@ -10,6 +10,7 @@ import {
 } from "./owner-change-summary";
 import { needsSuccessor, reviewOwnerChange } from "./owner-selection";
 import { OwnerSelectFields } from "./OwnerSelectFields";
+import { linkAbort, reportForbiddenRead } from "../management-access";
 import { departmentKeys } from "./query-keys";
 import { useDepartmentMutations } from "./useDepartmentMutations";
 import {
@@ -22,6 +23,7 @@ type Props = {
   department: Department | null;
   userId: string;
   onForbidden: () => void;
+  signal?: AbortSignal;
   reloadTarget: () => Promise<Department | null>;
   onClose: () => void;
   onDone: () => void;
@@ -117,6 +119,7 @@ export function OwnerChangeDialog({
   department,
   userId,
   onForbidden,
+  signal,
   reloadTarget,
   onClose,
   onDone,
@@ -130,7 +133,8 @@ export function OwnerChangeDialog({
   const { changeOwner } = useDepartmentMutations();
   const candidates = useQuery({
     queryKey: departmentKeys.ownerCandidates(userId),
-    queryFn: ({ signal }) => fetchOwnerCandidates(signal),
+    queryFn: ({ signal }) =>
+      reportForbiddenRead(fetchOwnerCandidates(signal), onForbidden),
     retry: false,
   });
   const [phase, setPhase] = useState<Phase>("select");
@@ -143,9 +147,6 @@ export function OwnerChangeDialog({
   const busy = phase === "refreshing" || changeOwner.isPending;
   const forbidden = isDepartmentAccessDenied(candidates.error);
 
-  useLayoutEffect(() => {
-    if (forbidden) onForbidden();
-  }, [forbidden, onForbidden]);
   useLayoutEffect(() => () => pending.current?.abort(), []);
 
   useEffect(() => {
@@ -251,7 +252,7 @@ export function OwnerChangeDialog({
     const { department: target, owner, successor } = confirmed;
     setRefreshReason(undefined);
     setServerError(undefined);
-    const operation = new AbortController();
+    const operation = linkAbort(signal);
     pending.current = operation;
     try {
       await changeOwner.mutateAsync({

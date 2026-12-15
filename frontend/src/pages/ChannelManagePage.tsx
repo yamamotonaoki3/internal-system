@@ -14,10 +14,9 @@ import {
   describeError,
   isApiError,
   useAdminChannels,
-  type AdminChannel,
+  useChannelManageTargets,
   type AdminChannelFilter,
   type AdminChannelState,
-  type ChannelManageAction,
 } from "../features/channels";
 
 const STATE_OPTIONS: { value: AdminChannelState; label: string }[] = [
@@ -28,37 +27,19 @@ const STATE_OPTIONS: { value: AdminChannelState; label: string }[] = [
 
 const Q_ERROR = "名前は1〜55文字で入力してください";
 
-type Target = { action: ChannelManageAction; channel: AdminChannel };
-
 export function ChannelManagePage() {
   const [draftQ, setDraftQ] = useState("");
   const [draftState, setDraftState] = useState<AdminChannelState>("all");
   // 「検索」を押した時点の条件
   const [filter, setFilter] = useState<AdminChannelFilter>({ state: "all" });
-  const [target, setTarget] = useState<Target | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
   const channels = useAdminChannels(filter);
+  const manage = useChannelManageTargets(channels);
+  const { target, notice } = manage;
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const q = draftQ.trim();
     setFilter({ state: draftState, ...(q === "" ? {} : { q }) });
-  }
-
-  function select(channel: AdminChannel, action: ChannelManageAction) {
-    setNotice(null);
-    setTarget({ action, channel });
-  }
-
-  /** 完了せずに閉じた（409 などの後を含む）：最新の一覧を取り直す */
-  function closeDialog() {
-    setTarget(null);
-    void channels.refetch();
-  }
-
-  function done(message: string) {
-    setNotice(message);
-    setTarget(null);
   }
 
   const error = channels.error;
@@ -86,11 +67,20 @@ export function ChannelManagePage() {
       );
     if (channels.data === undefined)
       return channels.isError ? null : <p role="status">読み込み中です</p>;
-    const items = channels.data.pages.flatMap((page) => page.items);
+    const items = manage.visible(
+      channels.data.pages.flatMap((page) => page.items),
+    );
     if (items.length === 0) return <p>該当するチャンネルはありません</p>;
     return (
       <>
-        <AdminChannelTable items={items} onSelect={select} />
+        <AdminChannelTable
+          items={items}
+          onSelect={manage.select}
+          onEditForbidden={manage.forbidden}
+          editMeta={manage.metaFor}
+          editSignal={manage.signalFor}
+          loadLatest={manage.loadLatest}
+        />
         {channels.hasNextPage && (
           <Button
             variant="secondary"
@@ -109,7 +99,7 @@ export function ChannelManagePage() {
       <h1 className="mb-4 text-2xl font-bold">チャンネル管理</h1>
       {notice !== null && (
         <Alert tone="info" role="status">
-          {notice}
+          {notice.text}
         </Alert>
       )}
       <form onSubmit={submit} noValidate className="mb-4">
@@ -141,10 +131,11 @@ export function ChannelManagePage() {
           channelId={target.channel.id}
           channelName={target.channel.name}
           version={target.channel.version}
-          onClose={closeDialog}
-          onArchived={() =>
-            done(`チャンネル「${target.channel.name}」をアーカイブしました`)
-          }
+          onClose={manage.close}
+          onArchived={() => manage.archived(target)}
+          onForbidden={() => manage.forbidden(target.channel.id)}
+          abortSignal={target.signal}
+          meta={manage.metaFor(target.channel.id)}
         />
       )}
       {target?.action === "restore" && (
@@ -152,10 +143,11 @@ export function ChannelManagePage() {
           channelId={target.channel.id}
           channelName={target.channel.name}
           version={target.channel.version}
-          onClose={closeDialog}
-          onRestored={() =>
-            done(`チャンネル「${target.channel.name}」を復元しました`)
-          }
+          onClose={manage.close}
+          onRestored={() => manage.restored(target)}
+          onForbidden={() => manage.forbidden(target.channel.id)}
+          abortSignal={target.signal}
+          meta={manage.metaFor(target.channel.id)}
         />
       )}
     </section>

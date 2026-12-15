@@ -75,6 +75,8 @@ C-243 により、`departments.is_active` が偽の部署に属する専用・�
 
 同じ利用者の新しいセッションが管理の資格を確認するまで、入り直しても管理データを表示しない。拒否の印は、取得したデータから独立した `managementAccess` キーに `setQueryData` で置く。取得が失敗したときや最初の拒否でキーに値がないときにも、片付けに先立って同期的に拒否を有効にするためである。管理データのクエリには書き戻さない（#431）。`DepartmentAccessDeniedNotice` は履歴に入れた種類の印を消費し、ホームで理由を一度表示する。
 
+【#506（506-a）で追記】上の守りは、共通の守り（[management-access.md](management-access.md)）に移し、`DepartmentManagementGuard` はその包みになった。画面の動き・文・公開している名前は変えていない。`discardDepartmentMutations` は共通の `discardMutations` を呼ぶ。
+
 
 #245（C-228）で、`DepartmentCreateForm.tsx` はオーナー・後任の選択も含めて離脱を確認し、作成成功から一覧へ移る前に自分の見張りを解除する。`DepartmentRenameForm.tsx` は画面を離れるときに確認し、欄のキャンセルはすぐに閉じる。 [離脱の確認の設計書](drafts.md)
 
