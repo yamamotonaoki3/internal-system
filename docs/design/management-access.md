@@ -1,22 +1,26 @@
-# 設計書：管理画面の資格喪失の共通の守り（Issue #506 の 506-a）
+# 設計書：管理・決裁の画面の資格喪失の共通の守り（Issue #506 の 506-a・506-b）
 
 管理の画面を開いている間に資格を失ったら、中身とキャッシュを捨てて、理由を知らせて、見られる画面へ移す（C-240 の 5）。#154 で部署の画面に作った形を、共通の部品にした。API・DB は変えない（フロントエンドだけ）。表示の制御であり、認可はサーバーが要求ごとに行う。
 
 ## 目的と範囲
 
 - 506-a の範囲：S-24・S-08（部署。移し替えだけで動きと文は変えない）、S-32（共通フォルダ）、S-39（チャンネル管理）
-- 範囲の外：S-11・S-29（506-b）、S-22・S-23・S-36・退職の審査（506-c）、送信の直前の資格の確かめ（#536）
+- 506-b の範囲：S-11（チャンネル作成の申請の承認）、S-29（案件作成の申請の承認）
+- 範囲の外：S-22・S-23・S-36・退職の審査（506-c）、送信の直前の資格の確かめ（#536）
 
 ## 喪失の 3 つの段
 
 | 段 | 確定する条件 | 画面の動き |
 | --- | --- | --- |
 | 画面全体（共通） | 同じ利用者のセッションに権限 ID が無い | 中身を外し、ホームへ置き換えで移り、理由を一度だけ出す |
-| 画面全体（S-39・部署） | 一覧・1件の取得が `403 FORBIDDEN`（取得の失敗が届いた時点で確定する。描画を待たない） | 同上 |
+| 画面全体（S-39・部署・S-11・S-29） | 一覧・1件の取得が `403 FORBIDDEN`（取得の失敗が届いた時点で確定する。描画を待たない） | 同上 |
 | 範囲（S-32 だけ） | 権限 ID は残るが、開いている範囲を管理できない（自部署が替わった、全体管理者の資格だけが無くなった）。一覧の `403` だけでは確定せず、先にセッションと自部署を確かめる。`403` が無くても、セッション・プロフィールの更新で分かれば同じ扱い | 管理できない範囲の管理のキャッシュと書き込みを捨て、管理できる範囲へ切り替える |
 | 対象（S-39） | 1件の取得（EP-2-43）が `404` | その対象のダイアログと入力だけを閉じ、名前の無い文を出す。取り直した一覧が届くまで古い行を出さず、送信中だった操作の完了の文も出さない |
+| 対象（S-11・S-29） | 決裁の送信が `404` | その申請のダイアログ・理由・候補と一覧の中身を捨て、名前の無い文（`REVIEW_TARGET_LOST_TEXT`）を出して画面に残り、一覧を取り直す。状態の切り替え中の仮の一覧にも、その申請の行を出さない |
 
 権限も範囲も対象も残る拒否は、今までどおり文を出して入力を保つ（C-220）。`403 REAUTH_REQUIRED`・500・通信の失敗は喪失ではない。403 と REAUTH_REQUIRED は応答の `code` で分ける。
+
+S-11・S-29 は範囲を持たない。決裁の `403` でセッションに権限が残る場合（自分の申請など）は、個別の拒否として今までどおり文を出す。
 
 書き込みの拒否の後の確かめの順は、セッション → （S-32）自部署 → （S-39）1件の取得。確かめの取得が失敗したら、今の表示と文のままにする。
 
@@ -38,6 +42,9 @@
 | `features/channels/hooks/useChannelManageTargets.ts` | S-39 の操作の対象・完了の文と、対象を失ったときの片付け |
 | `features/channel-folders/hooks/useManageRange.ts` | S-32 の管理できる範囲の見張りと、範囲を失ったときの片付け |
 | `features/channel-folders/hooks/checked-range.ts` | S-32 の専用の確かめの結果（所属だけ）を、必要な間だけキャッシュに持つ |
+| `features/channel-requests/components/ChannelRequestAccessGuard.tsx` | S-11 の守り（捨てるのは審査一覧と、この画面から送った決裁だけ） |
+| `features/case-requests/components/CaseRequestAccessGuard.tsx` | S-29 の守り（捨てるのは審査一覧と、この画面から送った決裁だけ。社員の検索の結果は残す） |
+| `useDecideChannelRequest`・`useDecideCaseRequest` | 決裁の送信。中止の合図と通信の復帰待ち、`403` の確かめ、`404` の対象の喪失の片付け |
 
 ## 画面全体の喪失の片付けの順
 
@@ -57,8 +64,10 @@
 | S-24・S-08 | 操作ごとの合図を、守りの合図に `linkAbort` でつなぐ |
 | S-32 | 操作を始めた時点の、守りの合図と範囲の合図（`useManageRange` の `scopeSignal`）。送信の関数の開始時にも確かめる |
 | S-39 | 対象ごとの合図（`useChannelManageTargets` の `signalFor`。守りの合図につなぐ）。対象の喪失の確定で止め、次に開く操作には新しい合図を作る |
+| S-11 | 操作ごとの合図を、守りの合図に `linkAbort` でつなぐ。画面の終了でも止める（再認証の待ちと通信の復帰待ち） |
+| S-29 | 守りの合図（再認証は無い） |
 
-506-a の書き込みの通信の復帰待ちは、TanStack Query の待ちではなく、`networkMode: "always"` の `mutationFn` の中の `sendWhenOnline` が持つ。TanStack Query の待ちは外から終わらせられず、MutationCache から除いても決着せず、変数（名前・説明・理由）を持ったまま残るため。合図が止まると取り消しとして決着し、`discardMutations` が除く。待つ間にセッションが替わった（ログアウトを含む）ときも送らない。S-05・S-38 から送る書き込みは、今までどおり TanStack Query の待ちのまま。
+506-a・506-b の書き込みの通信の復帰待ちは、TanStack Query の待ちではなく、`networkMode: "always"` の `mutationFn` の中の `sendWhenOnline` が持つ。TanStack Query の待ちは外から終わらせられず、MutationCache から除いても決着せず、変数（名前・説明・理由）を持ったまま残るため。合図が止まると取り消しとして決着し、`discardMutations` が除く。待つ間にセッションが替わった（ログアウトを含む）ときも送らない。S-05・S-38 から送る書き込みは、今までどおり TanStack Query の待ちのまま。
 
 S-39 の対象の確かめ（`useAdminChannelCheck` の `inspect`）は、キャッシュに読めるかだけを持ち、名前・説明は入れない。対象を失ったら、待っている確かめも取り消す。
 
@@ -78,12 +87,15 @@ S-32 と部署の管理の画面が使う全部署の一覧（オーナー・人
 
 左のメニューが使う共通フォルダの通常の一覧、S-05・S-38 から送ったアーカイブ・復元の書き込みは残す。S-39 から送る書き込みだけに印（`meta`）を付けて見分ける。S-05 の「アーカイブ中」の表示が使う `archiveChannelMutationKey` は変えない。
 
+S-11・S-29 で捨てるのは、審査一覧のキャッシュ（全状態）と、この画面から送った決裁の書き込み（却下の理由・追加の候補を持つ）。本人の申請の一覧（S-10・S-18）と社員の検索の結果は残す。審査一覧と決裁の書き込みは `gcTime: 0` で、画面を離れた後に残さない。
+
 ## テストの場所
 
 - 単体：`frontend/src/features/management-access/*.test.ts(x)`、部署の既存のテスト（期待を変えずに通す）
 - 画面：`frontend/src/channel-folders.access-loss.test.tsx`・`frontend/src/channel-manage.access-loss.test.tsx`・`frontend/src/channel-manage.target-signal.test.tsx`
 - 範囲の確かめ：`features/channel-folders/hooks/useManageRange.test.tsx`
 - 境目：`frontend/src/management-access.boundaries.test.tsx`、`features/channels/hooks/useAdminChannelCheck.test.tsx`、`features/channels/components/ChannelManageDialogs.test.tsx`、`features/channel-folders/ChannelFolderManager.behavior.test.tsx`、`frontend/src/departments.access-loss.test.tsx`
+- S-11・S-29：`frontend/src/pages/ChannelApprovalsPage.access-loss.test.tsx`・`CaseApprovalsPage.access-loss.test.tsx`（共通の準備は `frontend/src/test/approval-access-loss.ts`）
 - E2E：`e2e/management-access-loss.spec.ts`
 
 ## 既知の限界
@@ -91,3 +103,4 @@ S-32 と部署の管理の画面が使う全部署の一覧（オーナー・人
 - 喪失の検出は、セッションの取り直しと、画面の取得・書き込みの拒否だけ。何も操作しないと、次の取り直しまで中身が出たままになる（次の要求はサーバーが断る）
 - 通信の復帰を待ったまま画面を離れると、S-32 の書き込みと S-39 の編集は中止しない（S-24・S-08 は離脱で止める）。復帰の後に送られ、資格を失っていればサーバーが断る。506-a の守りが扱うのは、画面を開いている間（#544）
 - 所属の変更が描画に反映されるまでの間の S-32 の書き込みと、S-39 の行内の編集（対象の確かめに入らない）は、待っていた 1 回が送られうる。サーバーが断る（#544）
+- S-29 の決裁は、通信の復帰を待ったまま画面を離れても中止しない（復帰の後に送られ、資格を失っていればサーバーが断る。S-11 は画面の終了で中止する）（#544）

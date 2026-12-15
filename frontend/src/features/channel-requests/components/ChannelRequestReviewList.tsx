@@ -4,6 +4,10 @@ import { useState } from "react";
 import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
 import { SelectField } from "../../../components/SelectField";
+import {
+  REVIEW_TARGET_LOST_TEXT,
+  useManagementAccess,
+} from "../../management-access";
 import type {
   ChannelRequestReviewItem,
   RequestStatus,
@@ -36,8 +40,21 @@ export function ChannelRequestReviewList() {
   const [rejecting, setRejecting] = useState<ChannelRequestReviewItem | null>(
     null,
   );
+  // 決裁で審査できなくなった申請。名前の無い文を出し、取り直すまでの仮の一覧にも出さない
+  const [lostIds, setLostIds] = useState<ReadonlySet<string>>(new Set());
+  const [targetLost, setTargetLost] = useState(false);
   const requests = useReviewChannelRequests(status);
-  const { decide, confirmReauth } = useDecideChannelRequest();
+  const access = useManagementAccess();
+  const { decide, confirmReauth, newStop } = useDecideChannelRequest({
+    access,
+    onTargetLost(requestId) {
+      // 理由のダイアログ・入力と、サーバーの文を残さない
+      setRejecting(null);
+      resetErrors();
+      setTargetLost(true);
+      setLostIds((ids) => new Set(ids).add(requestId));
+    },
+  });
   const busy = decide.isPending || confirmReauth.isPending;
   const error = confirmReauth.error ?? decide.error;
 
@@ -46,21 +63,29 @@ export function ChannelRequestReviewList() {
     confirmReauth.reset();
   }
 
-  function approve(item: ChannelRequestReviewItem) {
+  function resetNotices() {
+    setTargetLost(false);
     resetErrors();
-    decide.mutate({ kind: "approve", requestId: item.id });
+  }
+
+  function approve(item: ChannelRequestReviewItem) {
+    resetNotices();
+    decide.mutate({ kind: "approve", requestId: item.id, stop: newStop() });
   }
 
   function startReject(item: ChannelRequestReviewItem) {
-    resetErrors();
+    resetNotices();
     // 再認証が済んでから理由のダイアログを出す（再認証を中止したら出さない）
-    confirmReauth.mutate(undefined, { onSuccess: () => setRejecting(item) });
+    confirmReauth.mutate(
+      { stop: newStop() },
+      { onSuccess: () => setRejecting(item) },
+    );
   }
 
   function reject(item: ChannelRequestReviewItem, reason: string) {
     // 成功しても失敗しても理由のダイアログを閉じる。失敗の理由は一覧の上に出す
     decide.mutate(
-      { kind: "reject", requestId: item.id, reason },
+      { kind: "reject", requestId: item.id, reason, stop: newStop() },
       { onSettled: () => setRejecting(null) },
     );
   }
@@ -73,7 +98,9 @@ export function ChannelRequestReviewList() {
           {describeError(requests.error)}
         </Alert>
       );
-    const items = requests.data.pages.flatMap((page) => page.items);
+    const items = requests.data.pages
+      .flatMap((page) => page.items)
+      .filter((item) => !(requests.isPlaceholderData && lostIds.has(item.id)));
     if (items.length === 0) return <p>該当する申請はありません</p>;
     return (
       <>
@@ -151,6 +178,11 @@ export function ChannelRequestReviewList() {
         <Alert tone="error" role="alert">
           {describeError(error)}
         </Alert>
+      )}
+      {targetLost && (
+        <p role="status" className="mb-4">
+          {REVIEW_TARGET_LOST_TEXT}
+        </p>
       )}
       {renderList()}
       {rejecting !== null && (

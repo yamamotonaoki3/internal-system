@@ -14,7 +14,9 @@ import { ArchivePage } from "./pages/ArchivePage";
 import { ChannelApprovalsPage } from "./pages/ChannelApprovalsPage";
 import { ChannelDetailPage } from "./pages/ChannelDetailPage";
 import { ChannelManagePage } from "./pages/ChannelManagePage";
+import { CaseRequestAccessGuard } from "./features/case-requests";
 import { ChannelFolderAccessGuard } from "./features/channel-folders";
+import { ChannelRequestAccessGuard } from "./features/channel-requests";
 import { ChannelAdminAccessGuard } from "./features/channels";
 import { ChannelFoldersPage } from "./pages/ChannelFoldersPage";
 import { CaseApprovalsPage } from "./pages/CaseApprovalsPage";
@@ -51,24 +53,24 @@ function ClientManageRoute() {
   return <ClientsPage />;
 }
 
-// チャンネル作成の承認（全体管理者かいずれかの部署のオーナー）。セッション確認中は拒否せず待つ。表示の制御であり、認可はサーバーが申請ごとに行う
+// チャンネル作成の承認（全体管理者かいずれかの部署のオーナー）。権限が無ければ 404。開いている間の喪失は守りが扱う。
+// 表示の制御であり、認可はサーバーが申請ごとに行う
 function ChannelApprovalsRoute() {
-  const session = useSession();
-  if (session.isPending) return <p role="status">確認中です</p>;
-  if (session.data === undefined) return null;
-  if (!session.data.permissions?.includes("perm.channel.request.approve.owner"))
-    return <NotFoundPage />;
-  return <ChannelApprovalsPage />;
+  return (
+    <ChannelRequestAccessGuard fallback={<NotFoundPage />}>
+      <ChannelApprovalsPage />
+    </ChannelRequestAccessGuard>
+  );
 }
 
-// 案件作成の承認（S-29。全体管理者かいずれかの部署のオーナー）。セッション確認中は拒否せず待つ。表示の制御であり、認可はサーバーが申請ごとに行う
+// 案件作成の承認（S-29。全体管理者かいずれかの部署のオーナー）。権限が無ければ 404。開いている間の喪失は守りが扱う。
+// 表示の制御であり、認可はサーバーが申請ごとに行う
 function CaseApprovalsRoute() {
-  const session = useSession();
-  if (session.isPending) return <p role="status">確認中です</p>;
-  if (session.data === undefined) return null;
-  if (!session.data.permissions?.includes("perm.case.request.approve"))
-    return <NotFoundPage />;
-  return <CaseApprovalsPage />;
+  return (
+    <CaseRequestAccessGuard fallback={<NotFoundPage />}>
+      <CaseApprovalsPage />
+    </CaseRequestAccessGuard>
+  );
 }
 
 // 監査ログ（全体管理者のみ）。セッション確認中は拒否せず待つ。表示の制御であり、認可はサーバーが毎回行う

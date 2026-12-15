@@ -4,8 +4,12 @@
 export const caseRequestKeys = {
   all: ["case-requests"] as const,
   mine: (userId: string) => ["case-requests", "mine", userId] as const,
+  /** 全状態の審査一覧（S-29 の資格を失ったら捨てる） */
+  reviews: (userId: string) => ["case-requests", "review", userId] as const,
   review: (userId: string, status: string) =>
     ["case-requests", "review", userId, status] as const,
+  /** S-29 の決裁の書き込み（理由・候補を含むため、資格を失ったら捨てる） */
+  write: (userId: string) => ["case-requests", "write", userId] as const,
   similar: (clientId: string, title: string, excludeCaseId: string | null) =>
     ["case-requests", "similar-title", clientId, title, excludeCaseId] as const,
 };

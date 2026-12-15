@@ -13,6 +13,7 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { http, HttpResponse, delay } from "msw";
 import { describe, expect, it } from "vitest";
+import { ChannelRequestAccessGuard } from "../features/channel-requests";
 import { TEST_PASSWORD } from "../test/auth-handlers";
 import {
   SERVER_MESSAGES,
@@ -32,11 +33,17 @@ const REJECT_NAME = /の申請を却下する$/;
 function renderPage(
   reauthenticatedAt: string | null = new Date().toISOString(),
 ) {
-  return renderChannelRequestScreen(<ChannelApprovalsPage />, {
-    at: "/channel-approvals",
-    path: "/channel-approvals",
-    reauthenticatedAt,
-  });
+  // S-11 は資格喪失の守り（#506）の中で描く
+  return renderChannelRequestScreen(
+    <ChannelRequestAccessGuard fallback={null}>
+      <ChannelApprovalsPage />
+    </ChannelRequestAccessGuard>,
+    {
+      at: "/channel-approvals",
+      path: "/channel-approvals",
+      reauthenticatedAt,
+    },
+  );
 }
 
 async function findCard(name: string) {
@@ -180,18 +187,19 @@ describe("#131 AC-7・AC-8（S-11）一覧", () => {
     expect(await screen.findByText("該当する申請はありません")).toBeTruthy();
   });
 
-  it("#131 AC-7（frontend-state）: 一覧の取得に失敗（403）したら role=alert を出し、空の一覧として表示しない", async () => {
+  // 403 FORBIDDEN は画面全体の資格喪失になった（#506。access-loss のテストで確かめる）。ここは通常の失敗の表示を守る
+  it("#131 AC-7（frontend-state）: 一覧の取得に失敗（500）したら role=alert を出し、空の一覧として表示しない", async () => {
     server.use(
       http.get("/api/channel-requests", () =>
         HttpResponse.json(
-          { code: "FORBIDDEN", message: "この操作を行う権限がありません" },
-          { status: 403 },
+          { code: "INTERNAL_ERROR", message: "サーバーで失敗しました" },
+          { status: 500 },
         ),
       ),
     );
     renderPage();
     expect((await screen.findByRole("alert")).textContent).toContain(
-      "この操作を行う権限がありません",
+      "サーバーで失敗しました",
     );
     expect(screen.queryByText("該当する申請はありません")).toBeNull();
   });

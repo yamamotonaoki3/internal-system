@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
 import { SelectField } from "../../../components/SelectField";
+import { REVIEW_TARGET_LOST_TEXT } from "../../management-access";
 import {
   CASE_REQUEST_STATUSES,
   type CandidateUser,
@@ -105,8 +106,25 @@ export function CaseRequestReviewList() {
   );
   // 422 で該当の欄が示されたときのサーバーの文（ダイアログの欄に出す）
   const [fieldError, setFieldError] = useState<string>();
+  // 決裁で審査できなくなった申請。名前の無い文を出し、取り直すまでの仮の一覧にも出さない
+  const [lostIds, setLostIds] = useState<ReadonlySet<string>>(new Set());
+  const [targetLost, setTargetLost] = useState(false);
   const requests = useReviewCaseRequests(status);
-  const decide = useDecideCaseRequest();
+  const writes = useDecideCaseRequest({
+    onTargetLost(requestId) {
+      setApproving(null);
+      setRejecting(null);
+      setFieldError(undefined);
+      setTargetLost(true);
+      setLostIds((ids) => new Set(ids).add(requestId));
+    },
+  });
+
+  function resetNotices() {
+    setTargetLost(false);
+    writes.reset();
+    setFieldError(undefined);
+  }
 
   // 該当の欄があれば、ダイアログを閉じずにその欄の文を覚える。なければ閉じて、一覧の上に出す
   function settle(field: string, error: unknown, close: () => void) {
@@ -118,10 +136,10 @@ export function CaseRequestReviewList() {
   }
 
   function approve(item: CaseRequestReviewItem, ids: string[]) {
-    if (decide.isPending) return;
+    if (writes.isPending) return;
     // 成功しても、候補の欄以外の失敗でも確認を閉じる。失敗の理由は一覧の上に出す
     setFieldError(undefined);
-    decide.mutate(
+    writes.decide(
       { kind: "approve", requestId: item.id, additionalCandidateIds: ids },
       {
         onSuccess: () => setApproving(null),
@@ -133,7 +151,7 @@ export function CaseRequestReviewList() {
 
   function reject(item: CaseRequestReviewItem, reason: string) {
     setFieldError(undefined);
-    decide.mutate(
+    writes.decide(
       { kind: "reject", requestId: item.id, reason },
       {
         onSuccess: () => setRejecting(null),
@@ -150,7 +168,9 @@ export function CaseRequestReviewList() {
           {describeError(requests.error)}
         </Alert>
       );
-    const items = requests.data.pages.flatMap((page) => page.items);
+    const items = requests.data.pages
+      .flatMap((page) => page.items)
+      .filter((item) => !(requests.isPlaceholderData && lostIds.has(item.id)));
     if (items.length === 0) return <p>該当する申請はありません</p>;
     return (
       <>
@@ -168,11 +188,10 @@ export function CaseRequestReviewList() {
                 {item.canApprove && (
                   <span className="ml-auto flex gap-2">
                     <Button
-                      disabled={decide.isPending}
+                      disabled={writes.isPending}
                       aria-label={`${item.title}の申請を承認する`}
                       onClick={() => {
-                        decide.reset();
-                        setFieldError(undefined);
+                        resetNotices();
                         setApproving(item);
                       }}
                     >
@@ -180,11 +199,10 @@ export function CaseRequestReviewList() {
                     </Button>
                     <Button
                       variant="danger"
-                      disabled={decide.isPending}
+                      disabled={writes.isPending}
                       aria-label={`${item.title}の申請を却下する`}
                       onClick={() => {
-                        decide.reset();
-                        setFieldError(undefined);
+                        resetNotices();
                         setRejecting(item);
                       }}
                     >
@@ -252,16 +270,21 @@ export function CaseRequestReviewList() {
           </option>
         ))}
       </SelectField>
-      {decide.isError && fieldError === undefined && (
+      {writes.isError && fieldError === undefined && (
         <Alert tone="error" role="alert">
-          {describeError(decide.error)}
+          {describeError(writes.error)}
         </Alert>
+      )}
+      {targetLost && (
+        <p role="status" className="mb-4">
+          {REVIEW_TARGET_LOST_TEXT}
+        </p>
       )}
       {renderList()}
       {approving !== null && (
         <ApproveDialog
           item={approving}
-          pending={decide.isPending}
+          pending={writes.isPending}
           candidateError={fieldError}
           onSubmit={(ids) => approve(approving, ids)}
           onClose={() => setApproving(null)}
@@ -269,7 +292,7 @@ export function CaseRequestReviewList() {
       )}
       {rejecting !== null && (
         <RejectReasonDialog
-          pending={decide.isPending}
+          pending={writes.isPending}
           serverError={fieldError}
           onSubmit={(reason) => reject(rejecting, reason)}
           onClose={() => setRejecting(null)}
