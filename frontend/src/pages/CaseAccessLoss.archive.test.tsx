@@ -2,14 +2,19 @@
 // 偽の時計でポーリングを進める。API は MSW。データはすべて架空（testuser_・[UNIT_TEST]）。
 //   B-15：中身の取得が 403 → 概要の取り直しが archived: true を返したら、「この案件はアーカイブされました…」だけを出し、説明・TODO・やり取りを出さない。
 //         資格を失ったのではないので、非公開の表示（「参加者だけが見られます」）にはしない。
-//   B-16：その案件の部屋の下書き（端末の保存）は消さない（復元されたら続きから書ける）。
+//   B-15（続き）：開いているダイアログ（納期の変更）は閉じ、指名の候補・一覧の行（参加中・すべての案件）・TODO と詳細のキャッシュも取り除く。
+//   B-15（下書き）：その案件の部屋の下書き（端末の保存）は消さない（復元されたら続きから書ける）。
+//   B-16：確定の後に遅れて届いた書き込みの成功は、取り除いた中身（詳細・TODO）を取り直させない。
 //   B-17：概要の取り直しが 404 だけのときは archived にしない（見つからない）。5xx のときは確かめられない表示（再試行）。
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { authKeys } from "../features/auth";
+import { messageKeys } from "../features/messages";
+import { caseKeys } from "../features/cases";
 import { TEST_USER } from "../test/auth-handlers";
 import {
   CASE_TEXTS,
@@ -117,6 +122,7 @@ function renderPage() {
       </MemoryRouter>
     </QueryClientProvider>,
   );
+  return { client };
 }
 
 async function waitForFullView() {
@@ -142,7 +148,7 @@ afterEach(() => {
 });
 
 describe("#151 B-15・B-16 開いたままアーカイブされた", () => {
-  it("#151 B-15: 概要が archived を返したら、アーカイブの知らせだけを出し、説明・TODO・やり取りを出さない。非公開の表示にはしない", async () => {
+  it("#151 B-15（下書き）: 概要が archived を返したら、アーカイブの知らせだけを出し、説明・TODO・やり取りを出さない。非公開の表示にはしない。下書きは消さない", async () => {
     const todos = world();
     // 開く前に置く（開いた後に置くと、入力欄が空の状態で上書きしうる）
     localStorage.setItem(
@@ -162,8 +168,94 @@ describe("#151 B-15・B-16 開いたままアーカイブされた", () => {
     expect(screen.queryByText(todoTitle(1))).toBeNull();
     expect(screen.queryAllByText(MESSAGE_TEXT)).toEqual([]);
     expect(screen.queryByText(CASE_TEXTS.participantsOnly)).toBeNull();
-    // B-16：下書きは消さない
+    // 下書きは消さない
     expect(localStorage.getItem(DRAFT_KEY)).toContain("151の下書きの文");
+  });
+});
+
+describe("#151 B-15（続き）・B-16 アーカイブの確定で、開いているダイアログと取り除いた中身", () => {
+  const MENTION_KEY = [
+    ...messageKeys.roomMentionCandidates(caseRoomId(N)),
+    "ab",
+  ];
+
+  async function openDueDate(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(await screen.findByRole("button", { name: "納期を変更" }));
+    return screen.findByRole("dialog", { name: "納期の変更" });
+  }
+
+  it("#151 B-15（続き）: 納期の変更のダイアログを開いたまま archived を受けると閉じ、指名の候補・一覧の行・TODO・詳細のキャッシュも取り除く", async () => {
+    const todos = world();
+    const { client } = renderPage();
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    await waitForFullView();
+    client.setQueryData(MENTION_KEY, { items: [] });
+    for (const scope of ["joined", "all"] as const)
+      client.setQueryData(caseKeys.list(TEST_USER.id, scope, "active"), {
+        pages: [{ items: [caseSummary(N)], nextCursor: null }],
+        pageParams: [null],
+      });
+    await openDueDate(user);
+    archiveOnServer(todos, "archived");
+    await advance(POLL_MS);
+    expect(await screen.findByText(CASE_ARCHIVED_NOTICE)).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "納期の変更" })).toBeNull();
+    expect(client.getQueryData(MENTION_KEY)).toBeUndefined();
+    expect(
+      client.getQueryData(caseKeys.detail(TEST_USER.id, caseId(N))),
+    ).toBeUndefined();
+    expect(
+      client.getQueryData(caseKeys.todos(TEST_USER.id, caseId(N))),
+    ).toBeUndefined();
+    for (const scope of ["joined", "all"] as const) {
+      const listed = client.getQueryData<{ pages: { items: unknown[] }[] }>(
+        caseKeys.list(TEST_USER.id, scope, "active"),
+      );
+      expect(
+        listed?.pages.flatMap((page) => page.items),
+        scope,
+      ).toEqual([]);
+    }
+  });
+
+  it("#151 B-16: 確定の後に遅れて届いた書き込みの成功は、取り除いた詳細・TODO を取り直させない", async () => {
+    const todos = world();
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let reads = 0;
+    server.use(
+      http.patch("/api/cases/:caseId/due-date", async () => {
+        await gate;
+        return HttpResponse.json({ caseId: caseId(N), dueDate: "2026-12-24" });
+      }),
+    );
+    const { client } = renderPage();
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    await waitForFullView();
+    const dialog = await openDueDate(user);
+    await user.click(within(dialog).getByRole("button", { name: "保存する" }));
+    archiveOnServer(todos, "archived");
+    await advance(POLL_MS);
+    expect(await screen.findByText(CASE_ARCHIVED_NOTICE)).toBeTruthy();
+    server.use(
+      http.get("/api/cases/:caseId/detail", () => {
+        reads += 1;
+        return apiErrorResponse(403, "FORBIDDEN", CASE_TEXTS.participantsOnly);
+      }),
+    );
+    release();
+    await advance(POLL_MS * 2);
+    expect(reads).toBe(0);
+    expect(
+      client.getQueryData(caseKeys.detail(TEST_USER.id, caseId(N))),
+    ).toBeUndefined();
+    expect(
+      client.getQueryData(caseKeys.todos(TEST_USER.id, caseId(N))),
+    ).toBeUndefined();
+    expect(screen.queryByText(SECRET)).toBeNull();
+    expect(screen.getByText(CASE_ARCHIVED_NOTICE)).toBeTruthy();
   });
 });
 

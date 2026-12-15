@@ -37,6 +37,7 @@ import { caseKeys } from "../api/query-keys";
 import {
   forgetCaseAfterLeave,
   forgetCaseContent,
+  forgetArchivedCase,
   forgetCaseInLists,
   invalidateCaseLists,
 } from "./useCaseWrites";
@@ -387,14 +388,12 @@ export function useCaseAccessLoss({
   // 資格を失ったのではないので、読み込み直し・合図・下書きの消去はしない
   useEffect(() => {
     if (!archivedSummary) return;
-    void forgetCaseContent(
+    void forgetArchivedCase(
       queryClient,
       userId,
       caseId,
       roomId ?? participantRoomId ?? knownRoomId.current,
-      "room",
     );
-    void forgetCaseInLists(queryClient, userId, caseId);
     onLost();
   }, [
     archivedSummary,
@@ -424,8 +423,12 @@ export function useCaseAccessLoss({
     // アーカイブされた案件：資格を失ったのではないので、読み込み直し・下書きの消去・喪失の確定はしない。
     // 中身（詳細・TODO・添付・メッセージなど）と一覧の行だけを取り除き、開いているダイアログを閉じて知らせる（#151。AC-5）
     const settleArchived = () => {
-      void forgetCaseContent(queryClient, userId, caseId, roomId, "room");
-      void forgetCaseInLists(queryClient, userId, caseId);
+      void forgetArchivedCase(
+        queryClient,
+        userId,
+        caseId,
+        roomId ?? participantRoomId ?? knownRoomId.current,
+      );
       if (!mounted.current) return;
       onLost();
       setUnverified(false);
@@ -493,7 +496,7 @@ export function useCaseAccessLoss({
       verdict === "archived"
         ? settleArchived()
         : settleLoss(verdict, retried, context);
-  }, [queryClient, userId, caseId, roomId, onLost]);
+  }, [queryClient, userId, caseId, roomId, participantRoomId, onLost]);
 
   // 見張りを冪等に設け（main.tsx の登録が無い画面のテストでも動くように）、この画面を、利用者・案件の担当として登録する
   useEffect(() => installCaseAccessLossMonitor(queryClient), [queryClient]);
@@ -502,7 +505,8 @@ export function useCaseAccessLoss({
     return registerCaseAccessLossHandler(queryClient, {
       userId,
       caseId,
-      roomId,
+      // 画面の外で確定するとき（見張りの片付け）も、詳細が消えた後の部屋の ID を失わない
+      roomId: roomId ?? participantRoomId ?? knownRoomId.current,
       onDenied: (route) => {
         if (handling.current) return;
         // 本人の退出の後片付けで、既に非参加になっている：確かめ直さない（退出の既存の動きのまま）
@@ -539,7 +543,7 @@ export function useCaseAccessLoss({
           .finally(verification.release);
       },
     });
-  }, [queryClient, userId, caseId, roomId]);
+  }, [queryClient, userId, caseId, roomId, participantRoomId]);
 
   return {
     unverified: unverified && !archivedSummary,

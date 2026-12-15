@@ -9,7 +9,7 @@
 // 参加者の本文は、説明 → 参加者 → TODO（#149。CaseTodoSection）→ 添付ファイル（#148。CaseAttachments）→ やり取り（#148。CaseConversation）の順に見出しで縦に並べる（C-184(3)。タブは作らない）。
 // 表示中に外されたこと（#308）は useCaseAccessLoss が見つけ、非公開の表示（概要が非参加）・確かめられない表示（再試行）に切り替え、ダイアログ（添付の公開範囲の変更も）を閉じる。
 // TODO の一覧は、参加者が取る（詳細の失敗の間も、外されたことの検出の契機にする。#308）。添付の一覧は、詳細が取れた参加者だけが取る。参加者のヘッダーの進捗は、区画と同じ TODO の一覧の取得から出す（2秒ごとに両方が一致する。#149 計画 6.9(4)）。非参加者は概要の進捗。
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
@@ -254,6 +254,39 @@ function accessLossNotice(accessLoss: {
   );
 }
 
+/** アーカイブの片付けで使う部屋の ID：詳細の部屋、なければ概要の部屋（参加者でなければ null） */
+function archiveRoomOf(
+  roomId: string | null,
+  summary: ReturnType<typeof useCaseSummary>,
+): string | null {
+  return roomId ?? participantRoomIdOf(summary);
+}
+
+/**
+ * アーカイブの確認の寿命と、成功の後の移動（#151 R5）。
+ * 管理の資格を失ったら（参加者のまま）、確認・再認証・入力を捨てる（戻っても開き直さない）。
+ * 成功で一覧へ移るのは、この案件の画面がまだ表示されているときだけ（遅れて届いた成功で、別の画面を奪わない。片付けは useArchiveCase が必ず行う）
+ */
+function useArchiveScreen(
+  caseId: string,
+  summary: ReturnType<typeof useCaseSummary>,
+  open: OpenDialog,
+  closeDialog: () => void,
+): () => void {
+  const navigate = useNavigate();
+  const shownCaseId = useRef<string | null>(caseId);
+  useEffect(() => {
+    shownCaseId.current = caseId;
+    return () => {
+      shownCaseId.current = null;
+    };
+  }, [caseId]);
+  if (open === "archive" && summary.data?.canManage !== true) closeDialog();
+  return () => {
+    if (shownCaseId.current === caseId) void navigate("/cases");
+  };
+}
+
 export function CaseDetailView({
   caseId,
   selfId,
@@ -271,7 +304,6 @@ export function CaseDetailView({
     caseId,
     isParticipant && detail.isSuccess,
   );
-  const navigate = useNavigate();
   const [open, setOpen] = useState<OpenDialog>(null);
   const [visibilityTarget, setVisibilityTarget] =
     useState<CaseAttachment | null>(null);
@@ -288,6 +320,7 @@ export function CaseDetailView({
     setVisibilityTarget(null);
     setEditBasis(null);
   }, []);
+  const onArchived = useArchiveScreen(caseId, summary, open, closeDialog);
   const accessLoss = useCaseAccessLoss({
     caseId,
     userId: selfId,
@@ -440,10 +473,10 @@ export function CaseDetailView({
           <CaseArchiveDialog
             userId={selfId}
             caseId={caseId}
-            roomId={roomId}
+            roomId={archiveRoomOf(roomId, summary)}
             title={item.title}
             onClose={close}
-            onArchived={() => void navigate("/cases")}
+            onArchived={onArchived}
           />
         )}
         <CaseEditPanel

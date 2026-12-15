@@ -1,6 +1,8 @@
-// 案件のアーカイブの確認（S-17。EP-5-21。#151）。理由は任意で 500 文字まで（規則は shared/channel-name-rules.ts）。「アーカイブ」→ 再認証（S-26）→ 送る。
+// 案件のアーカイブの確認（S-17。EP-5-21。#151）。理由は任意で、前後の空白を除いて 1〜500 文字（規則は shared/case-rules.ts の caseArchiveBodySchema。サーバーと同じ）。
+// 空・空白だけなら理由を送らない。画面が外れたら、再認証の待ちを中止する（送った後の応答には触れない）。「アーカイブ」→ 再認証（S-26）→ 送る。
 // 送信中は二重に送らせない。422 は fields の項目（理由）の欄に出す。成功したら onArchived（画面が一覧へ移る）。
 import { useEffect, useRef, useState } from "react";
+import { caseArchiveBodySchema } from "../../../../../shared/case-rules";
 import { ARCHIVE_REASON_MAX_LENGTH } from "../../../../../shared/channel-name-rules";
 import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
@@ -28,7 +30,12 @@ export function CaseArchiveDialog({
   const [reason, setReason] = useState("");
   const dialogTitle = `案件「${caseTitle}」をアーカイブしますか`;
   const trimmed = reason.trim();
-  const tooLong = trimmed.length > ARCHIVE_REASON_MAX_LENGTH;
+  // 送る本文は、サーバーと同じ規則で確かめる（空・空白だけは理由なし）
+  const parsed = caseArchiveBodySchema.safeParse(
+    trimmed === "" ? {} : { reason: trimmed },
+  );
+  const tooLong = !parsed.success;
+  const reauthWait = useRef<AbortController | null>(null);
   // サーバーが理由の欄を指して拒否した（422 の fields）
   const reasonRejected =
     archive.isError &&
@@ -41,10 +48,18 @@ export function CaseArchiveDialog({
     dialog?.showModal();
     return () => dialog?.close();
   }, []);
+  // 画面・資格がなくなって外れたら、再認証の待ちを中止する（送る前の待ちだけ。送った後は止めない）
+  useEffect(() => () => reauthWait.current?.abort(), []);
 
   function confirm() {
-    if (tooLong || archive.isPending) return;
-    archive.mutate(trimmed === "" ? {} : { reason: trimmed });
+    if (!parsed.success || archive.isPending) return;
+    const waiting = new AbortController();
+    reauthWait.current = waiting;
+    const { reason: checked } = parsed.data;
+    archive.submit(
+      checked === undefined || checked === null ? {} : { reason: checked },
+      waiting.signal,
+    );
   }
 
   return (
@@ -63,7 +78,7 @@ export function CaseArchiveDialog({
       </p>
       <TextAreaField
         label="理由（任意）"
-        hint={`残り${Math.max(0, ARCHIVE_REASON_MAX_LENGTH - reason.length)}文字。参加者への通知に表示されます`}
+        hint={`残り${Math.max(0, ARCHIVE_REASON_MAX_LENGTH - trimmed.length)}文字。参加者への通知に表示されます`}
         error={
           tooLong || reasonRejected
             ? `理由は${ARCHIVE_REASON_MAX_LENGTH}文字以内で入力してください`

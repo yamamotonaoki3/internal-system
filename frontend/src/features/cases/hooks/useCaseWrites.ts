@@ -303,6 +303,8 @@ export function forgetCaseInLists(
   queryClient: QueryClient,
   userId: string,
   caseId: string,
+  /** "outsider"（既定）：すべての案件の行は非参加の形にする。"remove"：どの一覧からも行ごと外す（アーカイブ：件名・番号も残さない） */
+  mode: "outsider" | "remove" = "outsider",
 ): Promise<void> {
   const filters = caseListFilters(userId);
   // まだデータのない一覧は、取り消すと読み込み中のまま止まるので、表示中なら取り直す（取り消した古い応答は書き戻されない）
@@ -314,7 +316,8 @@ export function forgetCaseInLists(
     }),
   );
   for (const [queryKey] of queryClient.getQueriesData(filters)) {
-    const joined = queryKey[CASE_KEY_USER_ID_INDEX + 1] === "joined";
+    const joined =
+      mode === "remove" || queryKey[CASE_KEY_USER_ID_INDEX + 1] === "joined";
     queryClient.setQueryData<InfiniteData<CasePage>>(queryKey, (previous) =>
       previous === undefined
         ? undefined
@@ -332,6 +335,23 @@ export function forgetCaseInLists(
     );
   }
   return cancelling;
+}
+
+/**
+ * アーカイブされた案件（#151）の片付け：中身（forgetCaseContent。スレッドはこの部屋の分だけ）と、一覧の行（参加中・すべての案件の全ページから、件名・番号ごと同期で外す）。
+ * 資格を失ったのではないので、読み込み直し・下書きの消去はしない。概要は案内のために残す。呼び出し側は、部屋の ID を
+ * 詳細 → 概要の部屋 → 最後に分かった部屋の順で決めて渡す（分からなければ null）
+ */
+export function forgetArchivedCase(
+  queryClient: QueryClient,
+  userId: string,
+  caseId: string,
+  roomId: string | null,
+): Promise<void> {
+  return Promise.all([
+    forgetCaseContent(queryClient, userId, caseId, roomId, "room"),
+    forgetCaseInLists(queryClient, userId, caseId, "remove"),
+  ]).then(() => undefined);
 }
 
 /**
