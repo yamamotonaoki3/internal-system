@@ -12,6 +12,7 @@ export function useArchiveCase(
   userId: string,
   caseId: string,
   roomId: string | null,
+  onArchived: () => void,
 ) {
   const queryClient = useQueryClient();
   const { withReauth } = useReauth();
@@ -24,6 +25,8 @@ export function useArchiveCase(
         forgetCaseContent(queryClient, userId, caseId, roomId),
         forgetCaseInLists(queryClient, userId, caseId),
       ]);
+      // 取り直す前に移る：取り直しが 404 を受けて資格の確かめが動くと、ダイアログが先に消え、呼び出し側の onSuccess が呼ばれず移れない
+      onArchived();
       await Promise.all(
         [caseKeys.all, notificationKeys.all, unreadKeys.all].map((queryKey) =>
           queryClient.invalidateQueries({ queryKey }),

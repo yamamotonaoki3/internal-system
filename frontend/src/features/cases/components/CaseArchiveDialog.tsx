@@ -24,7 +24,7 @@ export function CaseArchiveDialog({
   onArchived: () => void;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
-  const archive = useArchiveCase(userId, caseId, roomId);
+  const archive = useArchiveCase(userId, caseId, roomId, onArchived);
   const [reason, setReason] = useState("");
   const dialogTitle = `案件「${caseTitle}」をアーカイブしますか`;
   const trimmed = reason.trim();
@@ -44,9 +44,7 @@ export function CaseArchiveDialog({
 
   function confirm() {
     if (tooLong || archive.isPending) return;
-    archive.mutate(trimmed === "" ? {} : { reason: trimmed }, {
-      onSuccess: onArchived,
-    });
+    archive.mutate(trimmed === "" ? {} : { reason: trimmed });
   }
 
   return (
