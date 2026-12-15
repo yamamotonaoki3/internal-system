@@ -10,7 +10,7 @@ import { LocalEnvironmentError } from "./local-env.ts";
 export const PLAIN_LEGAL_NAME_QUERY =
   "SELECT id, legal_name FROM users WHERE (login_id LIKE 'e2euser!_%' ESCAPE '!' OR login_id LIKE 'testuser!_%' ESCAPE '!') AND legal_name NOT LIKE 'v1:%'";
 
-/** 暗号化は手元の D1 の development・test だけ。追加の引数（--remote など）やほかの環境では、暗号化も流し込みもせず止める */
+/** 暗号化は手元の D1 の development・test だけ。追加の引数（Cloudflare 上の DB を指す指定を含む）やほかの環境では、暗号化も流し込みもせず止める */
 export function assertLocalSeedEnvironment(
   environment: string | undefined,
   extraOptions: string[],

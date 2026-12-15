@@ -32,7 +32,7 @@ test("#524 AC-2: remote・production・そのほかの環境は、暗号化も�
       LocalEnvironmentError,
     );
   }
-  for (const option of ["--remote", "--env", "production"]) {
+  for (const option of ["--persist-to", "--env", "production"]) {
     assert.throws(
       () => assertLocalSeedEnvironment("development", [option]),
       LocalEnvironmentError,
