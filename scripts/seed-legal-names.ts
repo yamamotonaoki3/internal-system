@@ -3,8 +3,9 @@
 //
 // 手元の D1（development・test）だけを対象に、2 段で行う：①取り込み（wrangler d1 execute --local --file）
 // ②暗号化（Wrangler の D1 バインディングで平文の行を読み、束縛付きの UPDATE を batch で書き戻す）。
-// ②が失敗すると、手元の DB に架空のテスト用の名前が平文で残りうる。そのときは作り直して入れ直す。
+// ①が確定の後に失敗を返したときや②が失敗したときは、手元の DB に架空のテスト用の名前が平文で残りうる。そのときは作り直して入れ直す。
 import {
+  decryptLegalName,
   encryptLegalName,
   isValidPiiKey,
 } from "../backend/src/lib/pii-crypto.ts";
@@ -19,8 +20,6 @@ const TEST_USERS_QUERY =
   "SELECT id, legal_name FROM users WHERE login_id GLOB 'e2euser_*' OR login_id GLOB 'testuser_*'";
 /** 暗号化済みの本名の接頭辞。平文かどうかの判定は、ここだけで行う（大小を区別する） */
 const ENCRYPTED_PREFIX = "v1:";
-/** `v1:<iv（12 バイト＝16 文字）>:<暗号文（本名＋タグ 16 バイト）>`（base64url） */
-const ENCRYPTED_SHAPE = /^v1:[A-Za-z0-9_-]{16}:[A-Za-z0-9_-]{23,}$/;
 const SEED_FILE = /^e2e\/seeds\/[A-Za-z0-9_-]+\.sql$/;
 const POSTGRES_SETTINGS = [
   "DATABASE_URL",
@@ -82,7 +81,15 @@ export async function runSeedFile(
   deps: SeedFileDeps,
 ): Promise<void> {
   const { environment, file, key } = validateSeedRequest(input);
-  await deps.importSeed(environment, file);
+  const retry = `架空のテスト用の名前が暗号化されないまま残っている可能性があります。\`${RESET_COMMAND[environment]}\` で作り直してから、\`node scripts/db-local.ts ${environment} seed-file ${file}\` で入れ直してください。`;
+  try {
+    await deps.importSeed(environment, file);
+  } catch {
+    // Wrangler は DB に確定した後でも失敗を返しうるので、確定していないとは言わない
+    throw new LocalEnvironmentError(
+      `シードの取り込みに失敗しました。取り込みが確定したかは分かりません。\n${retry}`,
+    );
+  }
   try {
     const count = await encryptThroughBinding(environment, key, deps);
     if (count > 0)
@@ -93,9 +100,7 @@ export async function runSeedFile(
       error instanceof LocalEnvironmentError
         ? error.message
         : "本名の暗号化に失敗しました。";
-    throw new LocalEnvironmentError(
-      `${reason}\n架空のテスト用の名前が暗号化されないまま残っている可能性があります。\`${RESET_COMMAND[environment]}\` で作り直してから、\`node scripts/db-local.ts ${environment} seed-file ${file}\` で入れ直してください。`,
-    );
+    throw new LocalEnvironmentError(`${reason}\n${retry}`);
   }
 }
 
@@ -128,7 +133,12 @@ function validateSeedRequest(input: {
     throw new LocalEnvironmentError(
       "seed-file は e2e/seeds/ の下の SQL ファイルを1つだけ指定できます。",
     );
-  if (POSTGRES_SETTINGS.some((name) => values[name]))
+  // Windows の環境変数は大小を区別しないので、表記の違う名前も同じ設定として拒否する
+  if (
+    Object.keys(values).some((name) =>
+      POSTGRES_SETTINGS.includes(name.toUpperCase()),
+    )
+  )
     throw new LocalEnvironmentError(
       "seed-file は手元の D1 だけに流せます（PostgreSQL の接続の設定がある環境には流しません）。",
     );
@@ -152,19 +162,23 @@ export async function encryptSeededLegalNames(
   const { results } = await db
     .prepare(TEST_USERS_QUERY)
     .all<{ id: string; legal_name: string }>();
-  const plainRows = results.filter(({ id, legal_name }) => {
-    if (legal_name.startsWith(ENCRYPTED_PREFIX)) {
-      // 暗号化済みの行は触らない。ただし、暗号の形でないものを成功として扱わない
-      if (!ENCRYPTED_SHAPE.test(legal_name))
+  const plainRows = [];
+  for (const row of results) {
+    if (row.legal_name.startsWith(ENCRYPTED_PREFIX)) {
+      // 暗号化済みの行は触らない。ただし、アプリが読めないもの（壊れた形・鍵や利用者 ID の違い）を成功として扱わない
+      try {
+        await decryptLegalName(row.legal_name, key, row.id);
+      } catch {
         throw new LocalEnvironmentError(
-          "v1: で始まるが暗号の形でない本名の行があります（値は表示しません）。",
+          "今の鍵と利用者IDで読めない暗号化済みの本名の行があります（値は表示しません）。",
         );
-      return false;
+      }
+      continue;
     }
-    if (!/^[A-Za-z0-9]+$/.test(id))
+    if (!/^[A-Za-z0-9]+$/.test(row.id))
       throw new LocalEnvironmentError("利用者IDの形式が不正です。");
-    return true;
-  });
+    plainRows.push(row);
+  }
   if (plainRows.length === 0) return 0;
   const statements = [];
   for (const { id, legal_name } of plainRows)

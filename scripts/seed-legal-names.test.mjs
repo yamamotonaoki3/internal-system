@@ -278,6 +278,123 @@ test("#524 軽微1: v1: で始まるが暗号の形でない行があれば、�
   assert.equal((await names()).u1, "テスト太郎");
 });
 
+/** 読めない暗号化済みの行がある状態で 2 段目を流し、何も書かずに失敗して、値を出さないことを確かめる */
+async function assertUnreadableRowStops(stored) {
+  const readable = await encryptLegalName("テスト三郎", key, "u3");
+  await insert("u1", "e2euser_a", "テスト太郎");
+  await insert("u2", "e2euser_b", stored);
+  await insert("u3", "e2euser_c", readable);
+  let batches = 0;
+  const { deps } = setup({
+    openBinding: async () => ({
+      db: {
+        prepare: (sql) => d1.prepare(sql),
+        batch: (statements) => {
+          batches += 1;
+          return d1.batch(statements);
+        },
+      },
+      dispose: async () => {},
+    }),
+  });
+  await assert.rejects(
+    () => runSeedFile(seedInput, deps),
+    (error) => {
+      assert.ok(error instanceof LocalEnvironmentError);
+      assert.match(error.message, /読めない暗号化済みの本名/);
+      assert.match(error.message, /npm run db:reset:local/);
+      for (const secret of [stored, readable, "テスト太郎", key])
+        assert.ok(!error.message.includes(secret), "値が出ている");
+      return true;
+    },
+  );
+  assert.equal(batches, 0);
+  assert.deepEqual(await names(), {
+    u1: "テスト太郎",
+    u2: stored,
+    u3: readable,
+  });
+}
+
+test("#524 V1-a: 形の確かめは通るが本番の復号が拒否する壊れた値は、書き戻さず失敗にする", async () => {
+  await assertUnreadableRowStops(`v1:${"A".repeat(16)}:${"A".repeat(25)}`);
+});
+
+test("#524 V1-b: 別の鍵で暗号化した値は、書き戻さず失敗にする", async () => {
+  const otherKey = randomBytes(32).toString("base64url");
+  await assertUnreadableRowStops(
+    await encryptLegalName("テスト花子", otherKey, "u2"),
+  );
+});
+
+test("#524 V1-c: 別の利用者IDで暗号化した値は、書き戻さず失敗にする", async () => {
+  await assertUnreadableRowStops(
+    await encryptLegalName("テスト花子", key, "u9"),
+  );
+});
+
+test("#524 V2: PostgreSQL の接続の設定は、表記の大小が違っても、取り込みも DB を開くことも 0 件で拒否する", async () => {
+  for (const name of [
+    "DATABASE_URL",
+    "database_url",
+    "Database_Url",
+    "CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE",
+    "cloudflare_hyperdrive_local_connection_string_hyperdrive",
+    "Cloudflare_Hyperdrive_Local_Connection_String_Hyperdrive",
+  ]) {
+    const { calls, deps } = setup();
+    await assert.rejects(
+      () =>
+        runSeedFile(
+          {
+            ...seedInput,
+            values: {
+              ...validValues,
+              [name]: "postgres://localhost/example",
+            },
+          },
+          deps,
+        ),
+      /PostgreSQL/,
+      name,
+    );
+    assert.deepEqual(calls, [], name);
+  }
+});
+
+test("#524 V3: 取り込みが確定した後に失敗を返したら、暗号化せず、段と入れ直しの手順を示す。値は出さない", async () => {
+  for (const [environment, reset] of [
+    ["development", "npm run db:reset:local"],
+    ["test", "npm run db:reset:test"],
+  ]) {
+    await d1.prepare("DELETE FROM users").run();
+    const { calls, deps } = setup({
+      importSeed: async () => {
+        await insert("u1", "e2euser_a", "テスト太郎");
+        throw new Error(`中身 テスト太郎 ${key}`);
+      },
+    });
+    await assert.rejects(
+      () => runSeedFile({ ...seedInput, environment }, deps),
+      (error) => {
+        assert.ok(error instanceof LocalEnvironmentError);
+        assert.match(error.message, /取り込みに失敗/);
+        assert.match(error.message, /暗号化されないまま残っている可能性/);
+        assert.ok(error.message.includes(reset), error.message);
+        assert.ok(
+          error.message.includes(
+            `node scripts/db-local.ts ${environment} seed-file ${SEED}`,
+          ),
+        );
+        assert.ok(!error.message.includes("テスト太郎"));
+        assert.ok(!error.message.includes(key));
+        return true;
+      },
+    );
+    assert.deepEqual(calls, []);
+  }
+});
+
 test("#524: 利用者IDが英数字以外なら、書き戻さず止める", async () => {
   await insert("a-b", "e2euser_a", "テスト太郎");
   await assert.rejects(
@@ -372,7 +489,12 @@ test("#524: 後片付けの失敗は、成功した結果を変えず、知ら�
 const dbLocal = fileURLToPath(new URL("./db-local.ts", import.meta.url));
 
 /** 一時の作業場所。Wrangler と docker の起動は、記録するだけにする（実行しない） */
-function runEntry({ environment = "development", options = [SEED], env = {} }) {
+function runEntry({
+  environment = "development",
+  options = [SEED],
+  env = {},
+  exitCode = 0,
+}) {
   const root = mkdtempSync(path.join(os.tmpdir(), "seed524-entry-"));
   const log = path.join(root, "spawned.log");
   const wranglerDir = path.join(root, "node_modules", "wrangler");
@@ -405,7 +527,7 @@ childProcess.spawn = (command, args = [], options) => {
   appendFileSync(${JSON.stringify(log)}, JSON.stringify([command, args]) + "\\n");
   const child = new EventEmitter();
   child.stdin = { end() {} };
-  setImmediate(() => child.emit("exit", 0));
+  setImmediate(() => child.emit("exit", ${String(exitCode)}));
   return child;
 };
 syncBuiltinESMExports();
@@ -421,7 +543,7 @@ syncBuiltinESMExports();
       "seed-file",
       ...options,
     ],
-    { cwd: root, encoding: "utf8", timeout: 60_000 },
+    { cwd: root, encoding: "utf8", timeout: 60_000, windowsHide: true },
   );
   const spawned = existsSync(log)
     ? readFileSync(log, "utf8").trim().split("\n").map(JSON.parse)
@@ -451,6 +573,29 @@ test("#524: 入口。PostgreSQL の設定があれば、psql も Wrangler も起
     assert.deepEqual(run.spawned, []);
     assert.match(run.output, /PostgreSQL/);
   }
+});
+
+test("#524 V2: 入口。表記の大小が違う PostgreSQL の設定でも、psql も Wrangler も起動しない", () => {
+  const url = "postgres://localhost/example";
+  for (const name of [
+    "database_url",
+    "cloudflare_hyperdrive_local_connection_string_hyperdrive",
+  ]) {
+    const run = runEntry({ env: { [name]: url } });
+    assert.equal(run.status, 1, name);
+    assert.deepEqual(run.spawned, [], name);
+    assert.match(run.output, /PostgreSQL/, name);
+  }
+});
+
+test("#524 V3: 入口。取り込みの Wrangler が失敗で終わったら、0 以外で終わり、入れ直しを案内する", () => {
+  const run = runEntry({ exitCode: 1 });
+  assert.equal(run.spawned.length, 1);
+  assert.equal(run.status, 1);
+  assert.match(run.output, /取り込みに失敗/);
+  assert.match(run.output, /npm run db:reset:local/);
+  assert.match(run.output, /暗号化されないまま残っている可能性/);
+  assert.ok(!run.output.includes(key));
 });
 
 test("#524: 入口。環境の名前の大小違い・追加の引数・鍵なし・不正な鍵は、何も起動せず止まる", () => {
