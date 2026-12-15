@@ -51,6 +51,7 @@
 - 一覧APIのページ送りは、`backend/src/lib/cursor.ts`（`cursorQuerySchema`・`afterCursor`・`toPage`）を使う。OFFSETは使わず、件数は`PAGE_LIMIT`に従う（メッセージ50・その他20・最大100）
 - 監査ログは、`auditLogInsert`が返す文を、業務の更新と同じ`db.batch([...])`に入れて書く（単独で実行しない）。`detail`には、件数・変更前後の識別子や状態・失敗の分類などの概要だけを入れ、入れ子にしない。本文・氏名・メール・電話・CSVの行の値・秘密情報は入れない
 - `channel.purge` の監査には削除を確定した時点のチャンネル名と4種類の件数、理由の原文を記録する。C-181 D-4 と C-241 の利用者承認に基づく。S-25 で理由として表示するのは「理由あり」。
+- `case.purge` の監査には、案件番号と理由の原文だけを記録する（削除した人・日時は監査の列。件数は入れない）。C-142(4) と C-245（Issue #151。D-14）の利用者承認に基づく。S-25 で理由として表示するのは「理由あり」。
 - 本番の権限IDの一覧とResolverは、`createAuthorizer`を呼ぶ1か所で組む。認可の拒否は、`createAuthorizer`の`authorize`が`logger.audit`で必ず記録する（`logger`は必須）。拒否の記録を省く書き方をしない
 - 開発・テスト用の使い捨ての秘密の値（ADR 0014）：AIが書いてよいのは、乱数で作った値を`.env.development`・`.env.test`に入れる場合だけ。本番（`wrangler secret put`・GitHub Secrets）と実在の認証情報は利用者が入れる。値を画面・会話・ログに出さず、ファイルを読まない（項目名だけを`npm run env:check`で確認する）。動作確認で使った値は確認後に作り直す（開発・テスト用の鍵だけ。本番と実データの鍵を入れ替えない規則は`docs/secrets.md`のとおり変わらない）。安全装置に止められたら回避せず、利用者に依頼する
 - 画面のスタイル（ADR 0015）：色・文字・余白などの基準値は `frontend/src/styles/index.css` の `@theme` の1か所だけで定義し、色は用途で名付ける（色を足すときは `tokens.test.ts` の組み合わせにも足す）。画面で素の `button`・`input` にクラスを書かず、`frontend/src/components/` の共通部品を使う（部品は `className` を受け取らない）。クラス名は動的に作らず、任意の値（`[...]`）は使わない。`style` 属性と `<style>` は使わない（本番のCSPは `style-src 'self'`）。フォーカスの輪郭は `index.css` の1か所で決める。詳しくは `docs/design/style-foundation.md`
