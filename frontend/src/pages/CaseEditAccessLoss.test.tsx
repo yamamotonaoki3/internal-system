@@ -25,6 +25,7 @@ import {
 } from "../test/case-handlers";
 import { respondChoices, respondSimilar } from "../test/case-request-handlers";
 import { apiErrorResponse, message } from "../test/message-handlers";
+import { chooseCaseMenuItem } from "../test/case-manage-menu";
 import { server } from "../test/server";
 import { CaseDetailPage } from "./CaseDetailPage";
 
@@ -133,11 +134,7 @@ describe("#150 150-C 編集の途中で外された人の画面（#308 の仕組
       </QueryClientProvider>,
     );
     await screen.findByText(SECRET);
-    const button = await screen.findByRole<HTMLButtonElement>("button", {
-      name: "内容を編集",
-    });
-    await waitFor(() => expect(button.disabled).toBe(false));
-    await user.click(button);
+    await chooseCaseMenuItem(user, "内容を編集");
     const dialog = await screen.findByRole("dialog", {
       name: "案件の内容の編集",
     });
@@ -233,11 +230,7 @@ function renderEditingCase(afterRemoval: () => ReturnType<typeof caseSummary>) {
 
 async function openAndType(user: ReturnType<typeof userEvent.setup>) {
   await screen.findByText(SECRET);
-  const button = await screen.findByRole<HTMLButtonElement>("button", {
-    name: "内容を編集",
-  });
-  await waitFor(() => expect(button.disabled).toBe(false));
-  await user.click(button);
+  await chooseCaseMenuItem(user, "内容を編集");
   const dialog = await screen.findByRole("dialog", {
     name: "案件の内容の編集",
   });
@@ -290,7 +283,7 @@ describe("#150 150-C 概要の取り直しが先に非参加を返す経路（�
       name: "案件の内容の編集",
     });
     expect(dialogs).toEqual([]);
-    await user.click(screen.getByRole("button", { name: "内容を編集" }));
+    await chooseCaseMenuItem(user, "内容を編集");
     const reopened = await screen.findByRole("dialog", {
       name: "案件の内容の編集",
     });

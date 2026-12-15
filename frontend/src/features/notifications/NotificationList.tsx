@@ -28,7 +28,16 @@ type NotificationListProps = {
 
 /** アーカイブ中のチャンネルについての通知か（アーカイブの通知は常に） */
 function isArchived(item: NotificationItem): boolean {
-  return item.kind === "channel.archived" || item.roomArchived;
+  return (
+    item.kind === "channel.archived" ||
+    item.kind === "case.archived" ||
+    item.roomArchived
+  );
+}
+
+/** 案件についての通知か（アーカイブ中の知らせの文言を「案件」にする） */
+function isCaseNotice(item: NotificationItem): boolean {
+  return item.kind.startsWith("case.");
 }
 
 function formatTime(iso: string): string {
@@ -77,7 +86,9 @@ export function NotificationList({
             id: latest.id,
             text: latest.roomDeleted
               ? "このチャンネルは削除済みです"
-              : "このチャンネルはアーカイブされました",
+              : isCaseNotice(latest)
+                ? "この案件はアーカイブされました"
+                : "このチャンネルはアーカイブされました",
           });
           return;
         }

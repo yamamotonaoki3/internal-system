@@ -26,6 +26,7 @@ import {
   auditLogInsert,
   auditLogInsertWithDetailSql,
 } from "./audit-log.repository";
+import { caseRoomNotArchived } from "./case-room.sql";
 import { withDatabase, type BatchItem, type Database } from "./database";
 import { notificationInserts } from "./notification.repository";
 import { syncCaseTitleIndexStatements } from "./search-index.sql";
@@ -592,6 +593,8 @@ export function createCaseRequestRepository(db: Database) {
           and(
             eq(cases.clientId, input.clientId),
             eq(cases.title, input.title),
+            // アーカイブ中の案件は「似た案件」に数えない（#151。C-245）
+            caseRoomNotArchived(sql`${cases.channelId}`),
             input.excludeCaseId === undefined
               ? undefined
               : ne(cases.id, input.excludeCaseId),

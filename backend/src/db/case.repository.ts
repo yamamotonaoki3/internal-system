@@ -35,6 +35,7 @@ import {
   type AuditDetail,
 } from "./audit-log.repository";
 import { canManageSql } from "./case-access.sql";
+import { caseRoomNotArchived } from "./case-room.sql";
 import {
   caseAssigneeScope,
   caseAssigneesScope,
@@ -182,7 +183,8 @@ function roleRowsQuery(db: Database, where: SQL) {
 /** 操作者が、案件（別名 vc）の有効な参加者であること（詳細の付随の読み取りの資格） */
 function visibleTo(caseId: string, actorId: string): SQL {
   return sql`EXISTS (SELECT 1 FROM cases vc WHERE vc.id = ${caseId}
-    AND ${activeChannelMember(sql`vc.channel_id`, actorId)})`;
+    AND ${activeChannelMember(sql`vc.channel_id`, actorId)}
+    AND ${caseRoomNotArchived(sql`vc.channel_id`)})`;
 }
 
 /** 案件の参加者の割り当て（操作者が有効な参加者のときだけ） */
@@ -224,8 +226,12 @@ export const K_ROOM = sql`k.channel_id`;
 
 /** 案件があり、進行中で、extra を満たすこと */
 export function activeCaseWith(caseId: string, extra: SQL): SQL {
-  return sql`EXISTS (SELECT 1 FROM cases k WHERE k.id = ${caseId} AND k.status = 'active' AND ${extra})`;
+  return sql`EXISTS (SELECT 1 FROM cases k WHERE k.id = ${caseId} AND k.status = 'active'
+    AND ${caseRoomNotArchived(K_ROOM)} AND ${extra})`;
 }
+
+/** 外側の案件（cases）の部屋が、アーカイブ・物理削除の最中でないこと（#151。読み取りの文の WHERE に加える） */
+const liveRoomOfCases = () => caseRoomNotArchived(sql`${cases.channelId}`);
 
 /** 参加の行があること（有効性は問わない。退職者の行も含む） */
 function hasMembershipRow(userId: string | SQL): SQL {
@@ -372,6 +378,7 @@ function composeReopen(
   const removeJson = JSON.stringify(input.removeUserIds);
   const condition = sql`EXISTS (SELECT 1 FROM cases k WHERE k.id = ${caseId}
     AND k.status = ${change.from} AND k.version = ${input.version}
+    AND ${caseRoomNotArchived(K_ROOM)}
     AND ${activeChannelMember(K_ROOM, actorId)}
     AND ${recipientsUnchanged(K_ROOM, actorId, input.readRecipientIds)}
     AND ${activeMembersEqual(K_ROOM, input.participantIds)}
@@ -384,7 +391,8 @@ function composeReopen(
   // 先頭の前提を通った後は、削除で「参加者の集合が一致」が崩れるため、後ろの文はこの batch がまだ状態を変えていないことだけを見る
   // （D1 の batch は1つのトランザクションなので、先頭を通れば後ろの文の時点でも前提は保たれる）
   const stillClosed = sql`EXISTS (SELECT 1 FROM cases k WHERE k.id = ${caseId}
-    AND k.status = ${change.from} AND k.version = ${input.version})`;
+    AND k.status = ${change.from} AND k.version = ${input.version}
+    AND ${caseRoomNotArchived(K_ROOM)})`;
   const guard = (expected: number) =>
     guardChanges(db, caseId, sql`${expected}`);
   const recipientIds = [...new Set(input.recipientIds)];
@@ -836,7 +844,7 @@ export function buildEditStatements(
     statements.push(
       db.insert(channelMembers).select(
         sql`SELECT k.channel_id, j.value, ${now} FROM cases k, json_each(${jsonIds(input.joinUserIds)}) j
-            WHERE k.id = ${caseId} AND k.status = 'active'`,
+            WHERE k.id = ${caseId} AND k.status = 'active' AND ${caseRoomNotArchived(K_ROOM)}`,
       ),
       guard(input.joinUserIds.length),
     );
@@ -984,6 +992,7 @@ export function createCaseRepository(db: Database) {
   ): Promise<void> {
     const condition = sql`EXISTS (SELECT 1 FROM cases k WHERE k.id = ${input.caseId}
       AND k.status = ${change.from} AND k.version = ${input.version}
+      AND ${caseRoomNotArchived(K_ROOM)}
       AND ${activeChannelMember(K_ROOM, input.actorId)}
       AND ${recipientsUnchanged(K_ROOM, input.actorId, input.recipientIds)})`;
     const recipientIds = [...new Set(input.recipientIds)];
@@ -1039,7 +1048,7 @@ export function createCaseRepository(db: Database) {
             WHERE am.channel_id = "cases"."channel_id")`,
       })
       .from(cases)
-      .where(eq(cases.id, caseId))
+      .where(and(eq(cases.id, caseId), liveRoomOfCases()))
       .limit(1);
 
   const departmentIdsQuery = (caseId: string) =>
@@ -1117,7 +1126,10 @@ export function createCaseRepository(db: Database) {
       limit: number;
       cursor?: CursorPayload;
     }): Promise<{ items: CaseSummary[]; nextCursor: string | null }> {
-      const conditions: SQL[] = [eq(cases.status, input.status)];
+      const conditions: SQL[] = [
+        eq(cases.status, input.status),
+        liveRoomOfCases(),
+      ];
       if (input.scope === "joined")
         conditions.push(
           activeChannelMember(sql`${cases.channelId}`, input.actorId),
@@ -1160,6 +1172,7 @@ export function createCaseRepository(db: Database) {
       const titleMatched = sql`${titleHits.caseId} IS NOT NULL`;
       const conditions: SQL[] = [
         sql`(${titleMatched} OR ${numberMatched} OR ${clientMatched})`,
+        liveRoomOfCases(),
       ];
       if (input.cursor !== undefined)
         conditions.push(
@@ -1216,7 +1229,7 @@ export function createCaseRepository(db: Database) {
       caseId: string;
     }): Promise<CaseSummary | null> {
       const rows = await selectRows(input.actorId)
-        .where(eq(cases.id, input.caseId))
+        .where(and(eq(cases.id, input.caseId), liveRoomOfCases()))
         .limit(1);
       const [item] = await toSummaries(rows);
       return item ?? null;
@@ -1231,10 +1244,10 @@ export function createCaseRepository(db: Database) {
       caseId: string;
       actorId: string;
     }): Promise<CaseDetail | "not_visible" | "not_found"> {
-      const visible = activeChannelMember(
+      const visible = sql`${activeChannelMember(
         sql`${cases.channelId}`,
         input.actorId,
-      );
+      )} AND ${liveRoomOfCases()}`;
       // 概要の項目・担当部署も同じ batch で読む（先に読んだ概要と混ぜると、間の更新で古い件名と新しい版が1つの応答に入るため）
       const [
         caseRows,
@@ -1253,7 +1266,7 @@ export function createCaseRepository(db: Database) {
             visible: sql<number>`CASE WHEN ${visible} THEN 1 ELSE 0 END`,
           })
           .from(cases)
-          .where(eq(cases.id, input.caseId))
+          .where(and(eq(cases.id, input.caseId), liveRoomOfCases()))
           .limit(1),
         db
           .select({
@@ -1402,7 +1415,7 @@ export function createCaseRepository(db: Database) {
             })
             .from(cases)
             .innerJoin(clients, eq(clients.id, cases.clientId))
-            .where(eq(cases.id, input.caseId))
+            .where(and(eq(cases.id, input.caseId), liveRoomOfCases()))
             .limit(1),
           departmentIdsQuery(input.caseId).orderBy(
             asc(caseDepartments.departmentId),

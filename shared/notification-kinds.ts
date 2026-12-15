@@ -47,6 +47,8 @@ const KINDS = {
   // 案件の終了・再開（#150）：部屋の内容を含まない（概要は全員に見えるため、参加から外された後も残す）。target_id は案件
   "case.closed": { containsRoomContent: false },
   "case.reopened": { containsRoomContent: false },
+  // 案件のアーカイブ（#151）：部屋の内容を含まない。room_id は案件の部屋、target_id はアーカイブの記録（channel.archived と同じ）
+  "case.archived": { containsRoomContent: false },
 } as const satisfies NotificationKindDefinitions;
 
 export type NotificationKind = keyof typeof KINDS;

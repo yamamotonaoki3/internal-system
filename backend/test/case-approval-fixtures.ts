@@ -300,6 +300,10 @@ export async function cleanupCaseApprovalTestData() {
       env.DB.prepare(
         `DELETE FROM channel_members WHERE channel_id IN (${inRooms})`,
       ).bind(rooms),
+      // #151：案件の部屋のアーカイブの記録は、チャンネルより先に消す（外部キーの順）
+      env.DB.prepare(
+        `DELETE FROM channel_archive_events WHERE channel_id IN (${inRooms})`,
+      ).bind(rooms),
       env.DB.prepare(
         `DELETE FROM case_departments WHERE case_id IN (SELECT id FROM cases WHERE client_id IN (${testClients}) OR number_client_id IN (${testClients}))`,
       ).bind(tagged),

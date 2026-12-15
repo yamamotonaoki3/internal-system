@@ -31,6 +31,7 @@ import { isApiError } from "./describe-error";
 import {
   forgetCaseAfterLeave,
   forgetCaseContent,
+  forgetCaseInLists,
   forgetCaseRoomDraftsAfterLoss,
 } from "./hooks/useCaseWrites";
 
@@ -303,6 +304,18 @@ function settleOutside(
 ): void {
   // 利用者の切り替えは、切り替えの入口に任せる
   if (verdict === "switched") return;
+  // アーカイブされた案件：資格を失ったのではないので、読み込み直し・合図・下書きの消去はしない。中身と一覧の行だけを取り除く（#151）
+  if (verdict === "archived") {
+    void forgetCaseContent(
+      queryClient,
+      candidate.userId,
+      candidate.caseId,
+      candidate.roomId,
+      "room",
+    );
+    void forgetCaseInLists(queryClient, candidate.userId, candidate.caseId);
+    return;
+  }
   if (verdict === "participant") {
     startCaseParticipationPeriod(
       queryClient,

@@ -40,10 +40,10 @@ function channelMatches(
  * アーカイブ・復元の通知を、宛先の人数によらず1文で作る（ID と宛先の組を JSON の値1つで渡し、json_each で展開する）。
  * 列は notifications の定義の順（id, user_id, kind, room_id, message_id, target_id, created_at, read_at）
  */
-function archiveNotificationInsert(
+export function archiveNotificationInsert(
   db: Database,
   input: { roomId: string; eventId: string; recipientIds: readonly string[] },
-  kind: "channel.archived" | "channel.restored",
+  kind: "channel.archived" | "channel.restored" | "case.archived",
   onlyWhen: SQL,
 ) {
   const rows = [...new Set(input.recipientIds)].map((userId) => [

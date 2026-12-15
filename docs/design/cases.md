@@ -1734,3 +1734,12 @@ S-17 を開いたまま、ほかの参加者に外された人の画面が、開
 - Issue #298・#376：画面の利用者とセッションの利用者の食い違い。資格の確かめを、取り直した答えで決め、409 `SESSION_USER_MISMATCH`を喪失と取り違えない。決定記録[C-209](../requirements/decision-register.md)、[ADR-0035](../adr/0035-session-user-mismatch-header.md)、設計は[auth-session.md](auth-session.md)・[access-loss.md](access-loss.md)
 - Issue #402（関係 #323）：参加者の削除の確認に、書きかけが消える注意の文を出す（147-B の「画面」）。決定記録[C-214](../requirements/decision-register.md)、運用の手引きは[access-loss-guide.md](../operations/access-loss-guide.md)
 - 関連する設計：[case-requests.md](case-requests.md)、[app-shell.md](app-shell.md)、[notifications.md](notifications.md)、[channels.md](channels.md)、[audit-logs.md](audit-logs.md)
+
+## 151-b の設計（案件のアーカイブ。Issue #151。C-245。EP-5-21）
+
+- **範囲**：アーカイブ（`POST /api/cases/:caseId/delete`）だけ。復元・案件管理（S-40）・アーカイブの一覧の案件・アーカイブ中の閲覧の許可・物理削除は 151-c 以降。マイグレーションはない。
+- **状態**：案件専用チャンネルの`channels.deleted_at`・`deleted_by`と`version`の加算、`channel_archive_events`の1件。判定は`caseRoomNotArchived`（`case-room.sql.ts`。アーカイブ中または削除中の部屋でないこと）に1か所にまとめ、案件の読み書きの SQL（`case.repository.ts`・`case-todo.repository.ts`・`case-attachment.repository.ts`・`case-request.repository.ts`の類似件名）が使う。この版では、アーカイブした案件の概要は**全員に 404**（管理者への扱いは 151-d）。メッセージ・返信・メンション候補・個人スペースの登録は、既存の`roomViewableBy`などで 404 のまま。
+- **ファイル**：`routes/cases.ts`（入口）→`services/case-archive.service.ts`（判定の順：見えない 404 → `perm.case.delete`（`canInAnyScope`。オーナーの権限は部署の範囲）→ 管理できない 403 → 再認証 → 本文 422 → アーカイブ済み 409（管理できる人だけ。`details.reason: archived`）→ 判定の後の変更は 1 回読み直し）→`db/case-archive.repository.ts`→`db/case-archive.sql.ts`（`assertStatement`〔#196 の版の NULL 入れ〕・監査`case.archive`・通知・記録・更新を1つの`db.batch`で確定）。
+- **画面**：S-17 のヘッダーに「⋯」（`CaseManageMenu`。「内容を編集」と「アーカイブ」。D-8）、確認の`CaseArchiveDialog`（理由は任意。再認証の後に送る）、`useArchiveCase`。成功したら案件の中身と一覧のキャッシュを捨てて一覧へ移る。
+- **資格の喪失**：確かめの結果`archived`を足した（`case-access-verification.ts`。概要の`archived: true`、または 404 の後の確かめ）。S-17 は書きかけを残さず、メッセージを出して中身を消す（`useCaseAccessLoss`・`case-access-loss-monitor.ts`）。復元の守りでは`lost`として扱う。概要の`archived`は 151-d で返す（この版のサーバーは返さない。画面は先に対応）。
+- **テスト**：backend は`cases.archive*.test.ts`・`case-archive.sql.db.test.ts`・`case.archive-race.db.test.ts`・`case-archive.interleave.test.ts`・`search.cases.archive.test.ts`・`personal-space.case-archive.test.ts`・`admin-channels.purge.case-room.test.ts`、frontend は`CaseArchive.test.tsx`・`CaseAccessLoss.archive.test.tsx`・`notifications.case-archive.test.tsx`、E2E は`e2e/case-archive.spec.ts`。

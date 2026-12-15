@@ -12,6 +12,7 @@ import { noStore } from "../lib/security";
 import { traceIdOf } from "../lib/trace-id";
 import { isUlid } from "../lib/ulid";
 import { validate } from "../lib/validation";
+import { withCaseArchiveService } from "../services/case-archive.service";
 import { withCaseAttachmentService } from "../services/case-attachment.service";
 import {
   CASE_LIST_SCOPES,
@@ -177,6 +178,27 @@ export function caseRoutes() {
             service.close(actor, c.req.valid("param").caseId),
           );
           return c.json(closed);
+        },
+      )
+      // アーカイブ（#151。EP-5-21）。管理の資格を持つ人だけ・再認証が要る。本文の形は Service が 403 までの判定の後に確かめる
+      .post(
+        "/:caseId/delete",
+        noStore,
+        validate("param", caseParamSchema),
+        validate("json", bodyEnvelopeSchema),
+        async (c) => {
+          const actor = {
+            ...actorOf(c),
+            reauthenticatedAt: c.get("principal")?.reauthenticatedAt ?? null,
+          };
+          const archived = await withCaseArchiveService(c.env, (service) =>
+            service.archive(
+              actor,
+              c.req.valid("param").caseId,
+              c.req.valid("json"),
+            ),
+          );
+          return c.json(archived);
         },
       )
       // 再開は参加者の選び直しの本文を持つ（項目の形は Service が 403 までの判定の後に確かめる）

@@ -17,7 +17,13 @@ import type { caseKeys } from "./api/query-keys";
 import { isApiError } from "./describe-error";
 
 export type CaseAccessVerdict =
-  "participant" | "lost" | "notFound" | "unverified" | "switched";
+  | "participant"
+  | "lost"
+  | "notFound"
+  | "unverified"
+  | "switched"
+  // 案件がアーカイブされた（概要が archived: true を返した。#151）。資格を失ったのではないので、読み込み直しも下書きの消去もしない
+  | "archived";
 
 /** 案件が見つからない（404）。概要の取り直しの失敗のうち、資格を失った証拠になるのはこれだけ（5xx・通信の失敗は含まない） */
 export function isCaseNotFound(error: unknown): boolean {
@@ -25,7 +31,7 @@ export function isCaseNotFound(error: unknown): boolean {
 }
 
 /** 答えが無い（取り消し等）・切り替えの後の確かめ：切り替えの入口が動いていれば switched、そうでなければ確かめられない */
-function switchedOrUnverified(): CaseAccessVerdict {
+function switchedOrUnverified(): "switched" | "unverified" {
   return isUserSwitchReloadRequested() ? "switched" : "unverified";
 }
 
@@ -34,13 +40,19 @@ function switchedOrUnverified(): CaseAccessVerdict {
  * ほかの確かめられない答えと分けるために使う（判定の文字列だけでは、状態が失われるため）
  */
 export type CaseAccessFetchAnswer = {
+  verdict: Exclude<CaseAccessVerdict, "archived">;
+  failureStatus: number | null;
+};
+
+/** 取得の答え（archived を含む）。復元の守りには、archived を lost に読み替えて渡す（保守的に隠して読み込み直す） */
+type RawFetchAnswer = {
   verdict: CaseAccessVerdict;
   failureStatus: number | null;
 };
 
 function verdictOfMismatchOutcome(
   outcome: SessionUserOutcome,
-): CaseAccessVerdict {
+): "switched" | "unverified" {
   return outcome === "switched" ? switchedOrUnverified() : "unverified";
 }
 
@@ -80,8 +92,10 @@ export async function verifyBySummaryRefetch(
   const answer = await refetchAnswerOf<CaseSummary>(queryClient, query, () =>
     queryClient.refetchQueries({ queryKey: summaryKey, exact: true }),
   );
-  if (answer.kind === "data")
+  if (answer.kind === "data") {
+    if (answer.data?.archived === true) return "archived";
     return answer.data?.isParticipant === true ? "participant" : "lost";
+  }
   if (answer.kind === "error") {
     if (isCaseNotFound(answer.error)) return "notFound";
     if (isSessionUserMismatchError(answer.error)) return verdictAfterMismatch();
@@ -91,7 +105,7 @@ export async function verifyBySummaryRefetch(
   return switchedOrUnverified();
 }
 
-async function fetchAnswer(caseId: string): Promise<CaseAccessFetchAnswer> {
+async function fetchAnswer(caseId: string): Promise<RawFetchAnswer> {
   let summary: CaseSummary;
   try {
     summary = await fetchCaseSummaryForVerification(caseId);
@@ -99,7 +113,12 @@ async function fetchAnswer(caseId: string): Promise<CaseAccessFetchAnswer> {
     return answerOfFailure(error);
   }
   return {
-    verdict: summary.isParticipant ? "participant" : "lost",
+    verdict:
+      summary.archived === true
+        ? "archived"
+        : summary.isParticipant
+          ? "participant"
+          : "lost",
     failureStatus: null,
   };
 }
@@ -120,5 +139,8 @@ export async function verifyBySummaryFetch(
   options?: { withFailureStatus: true },
 ): Promise<CaseAccessVerdict | CaseAccessFetchAnswer> {
   const answer = await fetchAnswer(caseId);
-  return options?.withFailureStatus === true ? answer : answer.verdict;
+  if (options?.withFailureStatus !== true) return answer.verdict;
+  return answer.verdict === "archived"
+    ? { ...answer, verdict: "lost" }
+    : (answer as CaseAccessFetchAnswer);
 }

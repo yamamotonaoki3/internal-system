@@ -12,6 +12,7 @@ import { decodeCursor, toPage } from "../lib/cursor";
 import { attachmentVisible } from "./attachment-visibility.sql";
 import { auditLogInsert } from "./audit-log.repository";
 import { canManageSql } from "./case-access.sql";
+import { caseRoomNotArchived } from "./case-room.sql";
 import { activeChannelMember } from "./channel-member.sql";
 import { withDatabase, type Database } from "./database";
 import {
@@ -85,6 +86,7 @@ function visibilityChangeCondition(input: {
       AND ${attachmentVisible(input.actorId)}
       AND ${activeChannelMember(sql`ck.channel_id`, input.actorId)}
       AND ck.status = 'active'
+      AND ${caseRoomNotArchived(sql`ck.channel_id`)}
       AND (message_attachments.uploader_id = ${input.actorId} OR ${canManageSql(input.actorId, sql`ck.id`)})
       AND message_attachments.publication_visibility = ${input.before})`;
 }
@@ -98,7 +100,8 @@ export type CaseAttachmentPage = {
 function visibleTo(caseId: string, viewerId: string): SQL {
   return sql`EXISTS (SELECT 1 FROM cases vc WHERE vc.id = ${caseId}
     AND ${activeChannelMember(sql`vc.channel_id`, viewerId)}
-    AND ${roomViewableBy(sql`vc.channel_id`, viewerId)})`;
+    AND ${roomViewableBy(sql`vc.channel_id`, viewerId)}
+    AND ${caseRoomNotArchived(sql`vc.channel_id`)})`;
 }
 
 export function createCaseAttachmentRepository(db: Database) {
@@ -116,7 +119,12 @@ export function createCaseAttachmentRepository(db: Database) {
             ),
         })
         .from(cases)
-        .where(eq(cases.id, input.caseId))
+        .where(
+          and(
+            eq(cases.id, input.caseId),
+            caseRoomNotArchived(sql`${cases.channelId}`),
+          ),
+        )
         .limit(1);
       if (row === undefined) return null;
       return { isParticipant: row.isParticipant === 1 };
@@ -140,7 +148,12 @@ export function createCaseAttachmentRepository(db: Database) {
             visible: sql<number>`CASE WHEN ${visible} THEN 1 ELSE 0 END`,
           })
           .from(cases)
-          .where(eq(cases.id, input.caseId))
+          .where(
+            and(
+              eq(cases.id, input.caseId),
+              caseRoomNotArchived(sql`${cases.channelId}`),
+            ),
+          )
           .limit(1),
         // 部屋のメッセージ（messages_room_id_id_idx）から添付（message_attachments_message_id_idx）を辿る。
         // CROSS JOIN は SQLite で結合の順を固定する。添付の主キーを逆順に全件走査する計画を選ばせないため
@@ -166,7 +179,7 @@ export function createCaseAttachmentRepository(db: Database) {
               ),
             // 変更の書き込みの条件のうち、参加の資格（WHERE の visible が求める）以外を、同じ文の中で決める
             canChangeVisibility:
-              sql<number>`CASE WHEN EXISTS (SELECT 1 FROM cases vk WHERE vk.id = ${input.caseId} AND vk.status = 'active')
+              sql<number>`CASE WHEN EXISTS (SELECT 1 FROM cases vk WHERE vk.id = ${input.caseId} AND vk.status = 'active' AND ${caseRoomNotArchived(sql`vk.channel_id`)})
               AND (${sql`${messageAttachments.uploaderId}`} = ${input.viewerId} OR ${canManageSql(input.viewerId, sql`${input.caseId}`)})
               THEN 1 ELSE 0 END`.as("can_change_visibility"),
           })

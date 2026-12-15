@@ -14,6 +14,7 @@ import {
   type CaseParticipant,
 } from "../test/case-handlers";
 import { CLIENT_A, DEPT_SALES } from "../test/case-request-handlers";
+import { chooseCaseMenuItem, openCaseMenu } from "../test/case-manage-menu";
 import { server } from "../test/server";
 import {
   disposeUserSwitchApps,
@@ -183,11 +184,7 @@ describe("#150 150-C #284 内容の編集のダイアログで入力している
     const app = renderUserSwitchApp(`/cases/${caseId(N)}`, {
       needles: [A_MARK, A_TYPED, "案件の内容の編集"],
     });
-    const button = await screen.findByRole<HTMLButtonElement>("button", {
-      name: "内容を編集",
-    });
-    await waitFor(() => expect(button.disabled).toBe(false));
-    await app.user.click(button);
+    await chooseCaseMenuItem(app.user, "内容を編集");
     const dialog = await screen.findByRole("dialog", {
       name: "案件の内容の編集",
     });
@@ -207,8 +204,9 @@ describe("#150 150-C #284 内容の編集のダイアログで入力している
     });
     expect(app.watch.hits).toEqual([]);
     gate.release();
+    await openCaseMenu(app.user);
     expect(
-      await screen.findByRole("button", { name: "内容を編集" }),
+      await screen.findByRole("menuitem", { name: "内容を編集" }),
     ).toBeTruthy();
     await waitFor(() => expect(app.watch.commits()).toBeGreaterThan(0));
     expect(app.watch.hits).toEqual([]);
