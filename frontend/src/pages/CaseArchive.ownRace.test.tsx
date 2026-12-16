@@ -300,6 +300,30 @@ describe("#151 AC-13 T1 本人の成功は、一覧の取り直しを待たず�
 });
 
 describe("#151 AC-13 T2 成功の後に、その案件の参加者に戻ってから外されたら、通常の喪失の扱い", () => {
+  it("#151 AC-13 T2: 画面の外で参加者の概要が入った後に開いた画面でも、取得が参加者で返れば、その後の 404 は読み込み直す", async () => {
+    world();
+    const { client, user } = renderScreen();
+    await archiveFromScreen(user);
+    await screen.findByText("案件の一覧の画面");
+    state.archived = false;
+    // 画面の外の取得で、参加者の概要がキャッシュに入った（開いた画面は、初めから参加者で、参加の期間は進まない）
+    client.setQueryData(
+      caseKeys.summary(USER, caseId(N)),
+      caseSummary(N, { canManage: true }),
+    );
+    await user.click(screen.getByRole("link", { name: "同じ案件を開く" }));
+    await screen.findByText(SECRET);
+    await client.invalidateQueries({
+      queryKey: caseKeys.summary(USER, caseId(N)),
+    });
+    expect(requestAccessLossReload).not.toHaveBeenCalled();
+    state.archived = true;
+    await client.invalidateQueries({
+      queryKey: caseKeys.summary(USER, caseId(N)),
+    });
+    await waitFor(() => expect(requestAccessLossReload).toHaveBeenCalled());
+  });
+
   it("#151 AC-13 T2: 成功の後に概要が参加者で返り（復元）、その後に 404 になったら、読み込み直しを求める", async () => {
     world();
     const { client, user } = renderScreen();

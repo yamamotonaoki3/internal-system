@@ -169,6 +169,71 @@ describe("#151 AC-13 T3 本人の成功待ちの間の「戻る」", () => {
   );
 });
 
+describe("#151 AC-13 T3 確かめの後の扱いの順序（復元の守り）", () => {
+  type Settle = Parameters<typeof installPageRestoreGuard>[0]["settleCase"];
+
+  function guardWith(settleCase: Settle) {
+    cleanups.push(
+      attachPageRestoreSurface({
+        captureView: () => {},
+        cover: () => {},
+        release,
+      }),
+      installPageRestoreGuard({
+        queryClient: client,
+        verifySession: async () => "same",
+        onOtherUser: () => {},
+        listTargets: () => [{ caseId: CASE, roomId: ROOM }],
+        contextOf: (userId, target) => ({
+          userId,
+          caseId: target.caseId,
+          roomId: target.roomId,
+          generation: currentUserGeneration(client),
+          period: currentLossPeriod(client, userId, target.caseId),
+        }),
+        verifyCase: async () => ({ verdict: "notFound", failureStatus: 404 }),
+        settleCase,
+      }),
+    );
+  }
+
+  it("#151 AC-13 T3: 同期で返った扱いは、間を空けずに反映する", async () => {
+    vi.useFakeTimers();
+    let observed: string | null = null;
+    guardWith(() => {
+      queueMicrotask(() => {
+        observed = getPageRestoreState();
+      });
+      return "handedOff";
+    });
+    restore();
+    await settleTasks();
+    expect(observed).toBe("handedOff");
+  });
+
+  it("#151 AC-13 T3: 結果を待つ間にページを離れたら、後から届いた扱いで状態を動かさない", async () => {
+    vi.useFakeTimers();
+    let answer: (result: "handedOff") => void = () => {};
+    guardWith(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    );
+    restore();
+    await settleTasks();
+    window.dispatchEvent(
+      new PageTransitionEvent("pagehide", { persisted: true }),
+    );
+    const left = getPageRestoreState();
+    answer("handedOff");
+    await settleTasks();
+    expect(left).not.toBe("handedOff");
+    expect(getPageRestoreState()).toBe(left);
+    expect(release).not.toHaveBeenCalled();
+  });
+});
+
 describe("#151 AC-13 U2 ほかのタブからの合図でも、本人の結果を待つ", () => {
   async function hinted() {
     server.use(
