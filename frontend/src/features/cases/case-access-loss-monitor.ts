@@ -4,10 +4,11 @@
 // （同じ出来事を2つの購読で受けて、後から打ち消し合う形にしないため）。担当が無ければ、概要を直接1回取って確かめ、画面の外の確定をする。
 // 初回の概要（概要を一度も取得していない画面が、初回に非参加・404 を受ける場合）は、S-17 のフックが扱う（ここでは概要を確かめない）。
 // 保つのは、担当・進行中の確かめ・合図を送った印・行の比較の元（{ parentId, caseId, roomId } だけ）。取得の実績は、その場のキャッシュから読む。
-import type {
-  Query,
-  QueryCacheNotifyEvent,
-  QueryClient,
+import {
+  notifyManager,
+  type Query,
+  type QueryCacheNotifyEvent,
+  type QueryClient,
 } from "@tanstack/react-query";
 import { isTransientReadFailure } from "../../lib/read-failure";
 import {
@@ -38,6 +39,7 @@ import {
   forgetCaseContent,
   forgetArchivedCase,
   forgetCaseRoomDraftsAfterLoss,
+  forgetCaseSummary,
 } from "./hooks/useCaseWrites";
 
 const ACCESS_LOSS_STATUSES: readonly number[] = [403, 404];
@@ -355,7 +357,10 @@ function settleOutside(
 export type VerifiedCaseAccessVerdict =
   "participant" | "lost" | "notFound" | "switched" | "forbidden";
 
-/** confirmed：参加者を採用できた／handedOff：片付け・入口への引き渡しが成立した／unverified：照合で採用できなかった */
+/**
+ * confirmed：参加者を採用できた・本人のアーカイブが成功して中身を描き替えた／handedOff：片付け・入口への引き渡しが成立した／
+ * unverified：照合で採用できなかった・本人の結果待ちが破棄されて、読み込み直しを求めていない
+ */
 export type VerifiedCaseAccessSettlement =
   "confirmed" | "handedOff" | "unverified";
 
@@ -381,18 +386,45 @@ export function settleVerifiedCaseAccess(
 
 /**
  * 復元の守りへ返す結果。本人のアーカイブの結果を待っている・成功しているときは、読み込み直しは行わないので、覆いを残さないように分ける（T3）：
- * 成功なら、中身は捨ててあるので参加者と同じに覆いを外す（confirmed）。失敗・時間切れ（読み込み直しを求めた後）は handedOff
+ * 成功（応答の前後どちらでも）は、表示中の件名・番号・本文を捨てて描き替えてから、参加者と同じに覆いを外す（confirmed。R2）。
+ * 失敗・時間切れは、待っていた読み込み直しを求めた後なので handedOff。
+ * 待ちが破棄された（参加し直した・セッションが替わった）ときは、読み込み直しを求めていないので unverified（守りが再試行を出す。R1）
  */
 function handOffAfterOwnArchive(
   queryClient: QueryClient,
-  { userId, caseId }: CaseAccessContext,
+  context: CaseAccessContext,
 ): VerifiedCaseAccessSettlement | Promise<VerifiedCaseAccessSettlement> {
-  const verdict = ownArchiveVerdict(queryClient, userId, caseId);
-  if (verdict === null) return "handedOff";
-  if (verdict === "succeeded") return "confirmed";
-  return verdict.then((outcome) =>
-    outcome === "succeeded" ? "confirmed" : "handedOff",
+  const verdict = ownArchiveVerdict(
+    queryClient,
+    context.userId,
+    context.caseId,
   );
+  if (verdict === null) return "handedOff";
+  if (verdict === "succeeded")
+    return releaseAfterOwnArchive(queryClient, context);
+  return verdict.then((outcome) => {
+    if (outcome === "succeeded")
+      return releaseAfterOwnArchive(queryClient, context);
+    return outcome === "failed" ? "handedOff" : "unverified";
+  });
+}
+
+/**
+ * 本人のアーカイブの成功で、覆いを外す前の出口（R2）。404 の確定は概要・一覧の行を残し、本人の成功の片付け（useArchiveCase）は
+ * この知らせより後に動くので、ここでも同じ片付けを同期で行う（重ねて行っても同じ結果）。
+ * キャッシュの変更は、Query の通知の配布（notifyManager の予定）で画面に届き、React はその購読（useSyncExternalStore）を同期の優先度で描く。
+ * そのため、通知の配布の列の最後に置いた知らせを待ってから外す：外した最初の時点に、前の件名・番号・本文を描かない
+ */
+async function releaseAfterOwnArchive(
+  queryClient: QueryClient,
+  { userId, caseId, roomId }: CaseAccessContext,
+): Promise<VerifiedCaseAccessSettlement> {
+  void forgetArchivedCase(queryClient, userId, caseId, roomId);
+  void forgetCaseSummary(queryClient, userId, caseId);
+  await new Promise<void>((resolve) => {
+    notifyManager.schedule(resolve);
+  });
+  return "confirmed";
 }
 
 /** 確かめを始めたときの利用者の世代・参加の期間のままか（古い答えを、新しい世代・期間に作用させない。切り替えは verdict の switched で扱う） */

@@ -5,21 +5,38 @@
 // 成功なら行わない（案件はアーカイブされただけ）。失敗・結果が分からない（時間切れ）なら、通常の喪失の扱いで行う。
 // 中身を隠す処理（取り除き）は戻せるので、照合を待たない。
 // 記録は、送った時のセッションのものだけが有効（再ログインしても QueryClient は使い回されるので、記録の側でセッションを照らす）。
+// セッションは、Query 本体・利用者 ID に加えて、ログインの世代でも照らす（別のタブで同じ利用者がログインし直しても、
+// このタブの Query・利用者 ID は変わらないため。#151 レビュー4回目 R3。login-generation.ts）。
 // 参加者に戻った（参加の期間が進んだ）ときは、待っている処理と成功の記録を捨てる（その後の喪失は、通常の扱い）。
 import type { QueryClient } from "@tanstack/react-query";
-import { captureSession, isSameSession, type SessionSnapshot } from "../auth";
+import {
+  captureSession,
+  isSameSession,
+  readLoginGeneration,
+  type SessionSnapshot,
+} from "../auth";
 
 /** 結果が分からないまま待つ上限。過ぎたら、失敗と同じ（通常の喪失の扱い）にする */
 export const OWN_ARCHIVE_VERDICT_TIMEOUT_MS = 30_000;
 
 type Settled = "succeeded" | "failed";
-/** dropped：参加し直した・セッションが終わった。待っていた処理は行わない */
+/** dropped：参加し直した・セッションが終わった（別のタブでのログインし直しを含む）。待っていた処理は行わない */
 type Waiter = (outcome: Settled | "dropped") => void;
 type Entry = {
   session: SessionSnapshot;
+  /** 送った時のログインの世代 */
+  loginGeneration: string | null;
   outcome: "pending" | Settled;
   waiters: Set<Waiter>;
 };
+
+/** 送った時のセッションのままか（Query 本体・利用者 ID・ログインの世代のすべてが同じ） */
+function isEntrySession(queryClient: QueryClient, entry: Entry): boolean {
+  return (
+    isSameSession(queryClient, entry.session) &&
+    readLoginGeneration() === entry.loginGeneration
+  );
+}
 
 const entriesByClient = new WeakMap<QueryClient, Map<string, Entry>>();
 
@@ -47,8 +64,7 @@ function currentEntry(
 ): Entry | undefined {
   const entries = entriesOf(queryClient);
   const entry = entries.get(key);
-  if (entry === undefined || isSameSession(queryClient, entry.session))
-    return entry;
+  if (entry === undefined || isEntrySession(queryClient, entry)) return entry;
   entries.delete(key);
   release(entry, "dropped");
   return undefined;
@@ -67,6 +83,7 @@ export function beginOwnArchive(
 ): OwnArchiveOperation {
   const entry: Entry = {
     session: captureSession(queryClient),
+    loginGeneration: readLoginGeneration(),
     outcome: "pending",
     waiters: new Set(),
   };
@@ -87,7 +104,9 @@ export function beginOwnArchive(
   };
 }
 
-/** 結果待ちなら、結果（失敗・時間切れは failed）で解ける Promise。記録がなければ null、成功済みなら "succeeded" */
+/**
+ * 結果待ちの記録の結果で解ける Promise：成功・失敗（時間切れも failed）。待つ間に参加し直した・セッションが替わった（解けた時点で照らす）なら dropped
+ */
 function waitFor(
   queryClient: QueryClient,
   entry: Entry,
@@ -97,7 +116,11 @@ function waitFor(
       clearTimeout(timer);
       entry.waiters.delete(waiter);
       // 行う直前にも、同じセッションのままかを確かめる
-      resolve(isSameSession(queryClient, entry.session) ? outcome : "dropped");
+      resolve(
+        outcome !== "dropped" && isEntrySession(queryClient, entry)
+          ? outcome
+          : "dropped",
+      );
     };
     const timer = setTimeout(
       () => waiter("failed"),
@@ -127,8 +150,7 @@ export function afterOwnArchive(
   const waiter: Waiter = (outcome) => {
     clearTimeout(timer);
     entry.waiters.delete(waiter);
-    if (outcome === "failed" && isSameSession(queryClient, entry.session))
-      run();
+    if (outcome === "failed" && isEntrySession(queryClient, entry)) run();
   };
   const timer = setTimeout(
     () => waiter("failed"),
@@ -139,7 +161,7 @@ export function afterOwnArchive(
 
 /**
  * 本人のアーカイブの結果（復元の守り用。T3）。記録がなければ null（本人の操作は関係ない）。
- * 成功済みなら "succeeded"、結果待ちなら、結果（時間切れは "failed"）で解ける Promise
+ * 成功済みなら "succeeded"、結果待ちなら、結果（時間切れは "failed"。参加し直した・セッションが替わったなら "dropped"）で解ける Promise
  */
 export function ownArchiveVerdict(
   queryClient: QueryClient,
