@@ -32,7 +32,11 @@ export function ChannelSidebarSections(props: SidebarLinkProps) {
   return (
     <>
       <OwnDepartmentChannelsView {...props} ownDepartment={ownDepartment} />
-      <JoinedChannelsSection {...props} excludeChannelIds={channelIds} />
+      <JoinedChannelsSection
+        {...props}
+        excludeChannelIds={channelIds}
+        departmentId={department?.id}
+      />
       <OtherDepartmentSection {...props} {...others} />
     </>
   );

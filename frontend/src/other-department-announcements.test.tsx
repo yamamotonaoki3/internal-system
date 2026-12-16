@@ -3,15 +3,21 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { authKeys } from "./features/auth";
+import {
+  authKeys,
+  installUserSwitchGuard,
+  publishSession,
+} from "./features/auth";
 import { createUnauthenticatedHandler } from "./features/auth/unauthenticated-handler";
 import { ChannelSidebarSections } from "./features/channel-folders";
 import { channelKeys } from "./features/channels";
 import { profileKeys } from "./features/profile";
+import { unreadKeys } from "./features/unread";
 import { setUnauthenticatedHandler } from "./services/api-client";
 import {
   FOLDER_ADMIN,
   FOLDER_DEPARTMENT,
+  FOLDER_OWNER,
   deferredFolderResponse,
   folderChannel,
   folderPage,
@@ -27,11 +33,13 @@ import {
   sectionOf,
 } from "./test/channel-folder-display-harness";
 import { channelItem, type ChannelItem } from "./test/channel-handlers";
+import { createRenderWatch } from "./test/render-watch";
 import { respondUnread } from "./test/unread-handlers";
 import { server } from "./test/server";
 
 const DEPT_B = { id: "test_department_b", name: "[E2E_TEST]開発部" };
 const DEPT_C = { id: "test_department_c", name: "[E2E_TEST]総務部" };
+const DEPT_D = { id: "test_department_d", name: "[E2E_TEST]経理部" };
 
 type OtherItem = ChannelItem & { departmentIsActive: boolean };
 
@@ -76,17 +84,22 @@ const failure = (status: number, code = "INTERNAL_ERROR") =>
     { status },
   );
 
-function respondSidebar(joined: ChannelItem[], others: Others) {
+function respondSidebar(
+  joined: ChannelItem[] | (() => ChannelItem[]),
+  others: Others,
+) {
   const calls: URL[] = [];
   server.use(
     http.get("/api/channels", async ({ request }) => {
       const url = new URL(request.url);
       if (url.searchParams.get("section") === null)
         return HttpResponse.json({
-          items: joined.map(({ ...item }) => {
-            delete (item as Partial<OtherItem>).departmentIsActive;
-            return item;
-          }),
+          items: (typeof joined === "function" ? joined() : joined).map(
+            ({ ...item }) => {
+              delete (item as Partial<OtherItem>).departmentIsActive;
+              return item;
+            },
+          ),
           nextCursor: null,
         });
       calls.push(url);
@@ -121,7 +134,11 @@ beforeEach(() => {
   respondFolderSession();
   respondFolderProfile();
 });
-afterEach(() => setUnauthenticatedHandler(() => undefined));
+const disposers: (() => void)[] = [];
+afterEach(() => {
+  for (const dispose of disposers.splice(0)) dispose();
+  setUnauthenticatedHandler(() => undefined);
+});
 
 it("#483 AC-1: FE-01 他部署のお知らせを「他部署」に出し、無効な部署には（無効）を添えて開けるリンクにする", async () => {
   const calls = respondSidebar([], () => page([OF_B, OF_C]));
@@ -448,4 +465,243 @@ it("#483 AC-2: FE-07 並びは自部署 → 参加中 → 他部署で、リン�
   );
   await user.click(link);
   expect(onNavigate).toHaveBeenCalledTimes(1);
+});
+
+it("#483 AC-1: FE-08 取り直しの途中は続きを取らず、取り直しの結果（参加の後の未読・（無効））を出す。取り直しが終われば続きを読める", async () => {
+  respondUnread({ counts: { [OF_B.roomId]: 3 } });
+  const later = announcement("005", DEPT_C, {
+    name: "[E2E_TEST]後のページのお知らせ",
+  });
+  let first = page([{ ...OF_B, joined: false }], "test_next");
+  const gate = deferredFolderResponse();
+  let holding = false;
+  const calls = respondSidebar([], async (cursor) => {
+    if (cursor !== null) return page([later]);
+    const result = first;
+    if (holding) await gate.promise;
+    return result;
+  });
+  const { client, user } = renderSidebar();
+  await screen.findByRole("link", { name: OF_B.name });
+  // 参加・部署の無効化の成功の後と同じ取り直し（チャンネルのキー）
+  first = page(
+    [{ ...OF_B, joined: true, departmentIsActive: false }],
+    "test_next",
+  );
+  holding = true;
+  act(() => {
+    void client.invalidateQueries({ queryKey: channelKeys.all });
+  });
+  await waitFor(() => expect(calls).toHaveLength(2));
+  await user.click(more());
+  gate.release();
+  const refreshed = `${OF_B.name}（無効） 未読 3件`;
+  await within(section()).findByRole("link", { name: refreshed });
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(calls.map((url) => url.searchParams.get("cursor"))).toEqual([
+    null,
+    null,
+  ]);
+  await user.click(more());
+  await within(section()).findByRole("link", { name: later.name });
+  expect(within(section()).getAllByRole("link")).toHaveLength(2);
+  expect(within(section()).getByRole("link", { name: refreshed })).toBeTruthy();
+});
+
+it("#483 AC-1: FE-09 先頭のページを読んだ後に部署が改名され、同じチャンネルが続きのページにも来ても、新しい名前で1行だけ出す", async () => {
+  const renamed = { ...OF_C, name: "[E2E_TEST]総務第二部のお知らせ" };
+  respondSidebar([], (cursor) =>
+    cursor === null ? page([OF_C, OF_B], "test_next") : page([renamed]),
+  );
+  const { user } = renderSidebar();
+  await screen.findByRole("link", { name: C_LINK });
+  await user.click(more());
+  const renamedLink = `${renamed.name}（無効）`;
+  await within(section()).findByRole("link", { name: renamedLink });
+  expect(linkNames(section())).toEqual([OF_B.name, renamedLink]);
+});
+
+it("#483 AC-2: FE-04b 異動の後、前の部署のお知らせが他部署の欄のまだ読んでいないページにあっても、参加中に前の部署の行を残さない", async () => {
+  const ownA = { ...OF_A, joined: true };
+  let department = "a";
+  respondFolderLists({
+    normal: (url) =>
+      folderPage(
+        [],
+        [
+          url.pathname.includes(DEPT_B.id)
+            ? folderChannel(2, {
+                id: OF_B.id,
+                name: OF_B.name,
+                purpose: "announcement",
+              })
+            : folderChannel(1, {
+                id: OF_A.id,
+                name: OF_A.name,
+                purpose: "announcement",
+              }),
+        ],
+        { canManage: false },
+      ),
+    manage: () => folderPage(),
+  });
+  // 異動では、サーバーが前の部署の専用・お知らせから外し、新しい部署のものに参加させる
+  respondSidebar(
+    () => (department === "a" ? [ownA, COMPANY] : [OF_B, COMPANY]),
+    (cursor) => {
+      if (department === "a") return page([OF_C]);
+      return cursor === null ? page([OF_C], "test_next") : page([OF_A]);
+    },
+  );
+  const { client } = renderSidebar();
+  await screen.findByRole("link", { name: COMPANY.name });
+  await screen.findByRole("link", { name: C_LINK });
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(screen.getAllByRole("link", { name: OF_A.name })).toHaveLength(1);
+  expect(linkNames(joinedSection())).toEqual([COMPANY.name]);
+  department = "b";
+  respondFolderProfile(DEPT_B);
+  await act(() => client.refetchQueries({ queryKey: profileKeys.me }));
+  await screen.findByRole("link", { name: OF_B.name });
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(linkNames(joinedSection())).toEqual([COMPANY.name]);
+  expect(linkNames(section())).toEqual([C_LINK]);
+  expect(screen.queryByRole("link", { name: OF_A.name })).toBeNull();
+  expect(screen.getAllByRole("link", { name: OF_B.name })).toHaveLength(1);
+});
+
+const USER2_SESSION = {
+  user: FOLDER_ADMIN,
+  permissions: [],
+  mustChangePassword: false,
+  reauthenticatedAt: null,
+};
+
+/** main.tsx と同じ共通の処理（401 の処理・利用者の切り替えの見張り）をつなぎ、未読の応答を止められるようにする */
+function connectCommonAuth(client: ReturnType<typeof displayClient>) {
+  const navigate = vi.fn();
+  setUnauthenticatedHandler(
+    createUnauthenticatedHandler({
+      queryClient: client,
+      navigate,
+      currentPath: () => "/",
+    }),
+  );
+  disposers.push(installUserSwitchGuard(client));
+  const unread = {
+    user: "user1" as "user1" | "user2",
+    hold: undefined as Promise<void> | undefined,
+    requests: 0,
+  };
+  server.use(
+    http.get("/api/me/unread", async () => {
+      unread.requests += 1;
+      // 前の利用者の応答は、止めている間に利用者が替わっても前の利用者の件数のまま届く
+      const items =
+        unread.user === "user1" ? [{ roomId: OF_B.roomId, count: 3 }] : [];
+      if (unread.hold !== undefined) await unread.hold;
+      return HttpResponse.json({ items, nextCursor: null });
+    }),
+  );
+  return { navigate, unread };
+}
+
+const STALE = ["未読 3件", OF_C.name];
+
+it("#483 AC-1: FE-05d 共通の処理で利用者が直接替わったとき、前の利用者の遅い続きのページと未読が届いても、途中のどの描画にも前の一覧と同じ部屋の前の未読を出さない", async () => {
+  const listGate = deferredFolderResponse();
+  const unreadGate = deferredFolderResponse();
+  let user2 = false;
+  const calls = respondSidebar([], async (cursor) => {
+    if (user2) return page([OF_B]);
+    if (cursor === null) return page([OF_B], "test_next");
+    await listGate.promise;
+    return page([OF_C]);
+  });
+  const client = displayClient();
+  const { unread } = connectCommonAuth(client);
+  const watch = createRenderWatch(STALE);
+  const { user } = renderFolderDisplay(
+    <watch.Watch>
+      <ChannelSidebarSections linkClassName={displayLinkClassName} />
+    </watch.Watch>,
+    client,
+  );
+  await screen.findByRole("link", { name: `${OF_B.name} 未読 3件` });
+  await user.click(more());
+  await waitFor(() => expect(calls).toHaveLength(2));
+  unread.hold = unreadGate.promise;
+  const before = unread.requests;
+  act(() => {
+    void client.refetchQueries({ queryKey: unreadKeys.all });
+  });
+  await waitFor(() => expect(unread.requests).toBe(before + 1));
+  watch.arm();
+  user2 = true;
+  unread.user = "user2";
+  respondFolderSession([], FOLDER_ADMIN);
+  respondFolderProfile(DEPT_D, FOLDER_ADMIN);
+  await act(() => client.refetchQueries({ queryKey: authKeys.session }));
+  await screen.findByRole("link", { name: OF_B.name });
+  listGate.release();
+  unreadGate.release();
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(unread.requests).toBeGreaterThan(before + 1);
+  expect(linkNames(section())).toEqual([OF_B.name]);
+  expect(watch.commits()).toBeGreaterThan(0);
+  expect(watch.hits).toEqual([]);
+});
+
+it("#483 AC-1: FE-05e この欄の取得が 401 になり別の利用者が入ったとき、前の利用者の遅い未読が届いても、途中のどの描画にも前の一覧と同じ部屋の前の未読を出さない", async () => {
+  const unreadGate = deferredFolderResponse();
+  let state: "user1" | "lost" | "user2" = "user1";
+  respondSidebar([], () => {
+    if (state === "lost") return failure(401, "UNAUTHENTICATED");
+    return state === "user1" ? page([OF_B, OF_C]) : page([OF_B]);
+  });
+  const client = displayClient();
+  const { navigate, unread } = connectCommonAuth(client);
+  const watch = createRenderWatch(STALE);
+  renderFolderDisplay(
+    <watch.Watch>
+      <ChannelSidebarSections linkClassName={displayLinkClassName} />
+    </watch.Watch>,
+    client,
+  );
+  await screen.findByRole("link", { name: `${OF_B.name} 未読 3件` });
+  expect(screen.getByRole("link", { name: C_LINK })).toBeTruthy();
+  unread.hold = unreadGate.promise;
+  const before = unread.requests;
+  act(() => {
+    void client.refetchQueries({ queryKey: unreadKeys.all });
+  });
+  await waitFor(() => expect(unread.requests).toBe(before + 1));
+  state = "lost";
+  // 失効の後は、セッションの取得も 401 になる
+  server.use(
+    http.get("/api/auth/session", () => failure(401, "UNAUTHENTICATED")),
+  );
+  await act(() =>
+    client.refetchQueries({
+      queryKey: channelKeys.otherAnnouncements(
+        FOLDER_OWNER.id,
+        FOLDER_DEPARTMENT.id,
+      ),
+    }),
+  );
+  await waitFor(() => expect(navigate).toHaveBeenCalledWith("/login"));
+  await waitFor(() => expect(heading()).toBeNull());
+  watch.arm();
+  state = "user2";
+  unread.user = "user2";
+  respondFolderSession([], FOLDER_ADMIN);
+  respondFolderProfile(DEPT_D, FOLDER_ADMIN);
+  await act(() => publishSession(client, USER2_SESSION));
+  await screen.findByRole("link", { name: OF_B.name });
+  unreadGate.release();
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(unread.requests).toBeGreaterThan(before + 1);
+  expect(linkNames(section())).toEqual([OF_B.name]);
+  expect(watch.commits()).toBeGreaterThan(0);
+  expect(watch.hits).toEqual([]);
 });

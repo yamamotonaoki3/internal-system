@@ -71,7 +71,8 @@ export function OtherDepartmentSection({
       {list.hasNextPage && !list.isError && (
         <Button
           variant="ghost"
-          disabled={list.isFetchingNextPage}
+          // 取り直しの途中に続きを取ると、取り直しが取り消され、参加・無効化の反映が次の取り直しまで遅れる
+          disabled={list.isFetching}
           onClick={() => void list.fetchNextPage()}
         >
           他部署のお知らせをさらに表示

@@ -14,6 +14,8 @@ type JoinedChannelsSectionProps = {
   onNavigate?: () => void;
   excludeDepartmentId?: string;
   excludeChannelIds?: ReadonlySet<string>;
+  /** 確認済みの本人の所属（異動で替わったら一覧を取り直す） */
+  departmentId?: string;
 };
 
 export function JoinedChannelsSection({
@@ -21,8 +23,9 @@ export function JoinedChannelsSection({
   onNavigate,
   excludeDepartmentId,
   excludeChannelIds,
+  departmentId,
 }: JoinedChannelsSectionProps) {
-  const joined = useJoinedChannels();
+  const joined = useJoinedChannels(departmentId);
   const unread = useUnreadCounts();
   // 取得に失敗している間は、件数を出さない（古い件数を出し続けない）
   const counts = unread.isError ? undefined : unread.data;

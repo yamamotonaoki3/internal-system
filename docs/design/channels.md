@@ -126,8 +126,9 @@
 | ファイル | 役割 |
 | --- | --- |
 | `backend/src/routes/channels.ts`・`backend/src/db/channel.repository.ts` | `GET /api/channels`の任意の`section=otherDepartmentAnnouncements`。公開・未アーカイブのお知らせ専用のうち、有効な本人の所属部署と違う部署のものだけを返す（本人の条件はSQLの`EXISTS`で確かめ、所属のない人・無効な人には0件）。指定したときだけ`departmentIsActive`を返す。`departmentId`・`joined`との併用は422。指定しない一覧は変えない |
-| `frontend/src/features/channels/hooks/useOtherDepartmentAnnouncements.ts` | 欄の取得。クエリキーに本人と所属部署のIDを含め、異動・利用者の切り替えで前の部署の行を出さない。401では行を使わない。取得後に本人の所属部署になった行は落とす |
-| `frontend/src/features/channels/components/OtherDepartmentSection.tsx` | 見出し「他部署」、読み込み中・エラー（「もう一度読み込む」）・なし・続き。無効な部署は「（無効）」。未読の件数は参加中のものだけ |
+| `frontend/src/features/channels/hooks/useOtherDepartmentAnnouncements.ts` | 欄の取得。クエリキーに本人と所属部署のIDを含め、異動・利用者の切り替えで前の部署の行を出さない。401では行を使わない。取得後に本人の所属部署になった行は落とす。先頭のページを読んだ後の改名で同じIDが後のページにも来たら、後に読んだ行だけをその位置に出す |
+| `frontend/src/features/channels/components/OtherDepartmentSection.tsx` | 見出し「他部署」、読み込み中・エラー（「もう一度読み込む」）・なし・続き。無効な部署は「（無効）」。未読の件数は参加中のものだけ。取り直しの途中は「さらに表示」を押せなくする（続きの取得が取り直しを取り消し、参加・無効化の反映が次の取り直しまで遅れるため） |
+| `frontend/src/features/channels/hooks/useJoinedChannels.ts` | 参加中の一覧。確認済みの本人の所属を受け取り、開いたまま異動で所属が替わったら取り直す（サーバーが前の部署の専用・お知らせから外すため、前の部署の行を「参加中」に残さない）。利用者の切り替えは`installUserSwitchGuard`が扱う |
 
 欄の並びと、参加中の欄からの除外は、`ChannelSidebarSections.tsx`が受け持つ（[channel-folders.md](channel-folders.md)）。
 
