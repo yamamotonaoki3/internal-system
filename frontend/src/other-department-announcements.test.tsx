@@ -124,7 +124,7 @@ beforeEach(() => {
 afterEach(() => setUnauthenticatedHandler(() => undefined));
 
 it("#483 AC-1: FE-01 他部署のお知らせを「他部署」に出し、無効な部署には（無効）を添えて開けるリンクにする", async () => {
-  respondSidebar([], () => page([OF_B, OF_C]));
+  const calls = respondSidebar([], () => page([OF_B, OF_C]));
   renderSidebar();
   const link = await screen.findByRole("link", { name: OF_B.name });
   expect(link.getAttribute("href")).toBe(`/channels/${OF_B.id}`);
@@ -132,6 +132,14 @@ it("#483 AC-1: FE-01 他部署のお知らせを「他部署」に出し、無�
     `/channels/${OF_C.id}`,
   );
   expect(linkNames(section())).toEqual([OF_B.name, C_LINK]);
+  expect(calls[0]?.searchParams.get("section")).toBe(
+    "otherDepartmentAnnouncements",
+  );
+  // 行があり続きが無いときは、「ありません」も「さらに表示」も出さない
+  expect(
+    within(section()).queryByText("他部署のお知らせはありません"),
+  ).toBeNull();
+  expect(within(section()).queryByRole("button")).toBeNull();
 });
 
 it("#483 AC-1: FE-01b 未読の件数は参加しているものだけに出し、未読の取得に失敗している間は出さず、回復したら出す", async () => {
@@ -235,6 +243,12 @@ it("#483 AC-2: FE-03 欄に出した行だけを参加中から除く。続き�
   within(joinedSection()).getByRole("link", { name: later.name });
   await user.click(more());
   await within(section()).findByRole("alert");
+  // 失敗している間は「もう一度読み込む」だけを出す
+  expect(
+    within(section()).queryByRole("button", {
+      name: "他部署のお知らせをさらに表示",
+    }),
+  ).toBeNull();
   expect(within(section()).getByRole("link", { name: OF_B.name })).toBeTruthy();
   expect(screen.getAllByRole("link", { name: later.name })).toHaveLength(1);
   within(joinedSection()).getByRole("link", { name: later.name });
