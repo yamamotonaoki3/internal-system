@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import type { Page } from "@playwright/test";
 import { expect, test } from "./console-guard";
+import { roomLinkName } from "./room-link";
 import { allowSessionCheck401 } from "./session-console";
 
 const departmentName = "[E2E_TEST]部署154";
@@ -125,7 +126,12 @@ test("#154 2-1 AC-14・7-2 AC-7⑦: 部署を無効化し、お知らせは読�
       response.url().endsWith(`/api/channels/${announcementId}`) &&
       response.request().method() === "GET",
   );
-  await nav.getByRole("link", { name: announcementName, exact: true }).click();
+  // #483: 他部署のお知らせは「他部署」の欄に移り、無効にした部署は、再読み込みなしで「（無効）」が付く
+  const announcementLink = nav
+    .getByText("他部署", { exact: true })
+    .locator("..")
+    .getByRole("link", { name: roomLinkName(`${announcementName}（無効）`) });
+  await announcementLink.click();
   const response = await detail;
   expect(response.status()).toBe(200);
   expect(await response.json()).toMatchObject({ readOnly: true });

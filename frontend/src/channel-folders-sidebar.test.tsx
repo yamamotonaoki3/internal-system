@@ -40,7 +40,11 @@ import {
   sectionOf,
   watchSidebarLinks,
 } from "./test/channel-folder-display-harness";
-import { channelItem, respondChannels } from "./test/channel-handlers";
+import {
+  channelItem,
+  ignoringSection,
+  respondChannels,
+} from "./test/channel-handlers";
 import { server } from "./test/server";
 import { createRenderWatch } from "./test/render-watch";
 
@@ -523,7 +527,7 @@ function holdSidebarResponses(fail: boolean) {
   server.use(
     http.get("/api/me/profile", responses.profile.respond),
     http.get("/api/auth/session", responses.session.respond),
-    http.get("/api/channels", responses.joined.respond),
+    http.get("/api/channels", ignoringSection(responses.joined.respond)),
   );
   return responses;
 }
@@ -756,15 +760,18 @@ it("#430 AC-3: T-17 2つの続きのボタンは別の名前を持ち、それ�
   });
   const joinedCursors: (string | null)[] = [];
   server.use(
-    http.get("/api/channels", ({ request }) => {
-      const cursor = new URL(request.url).searchParams.get("cursor");
-      joinedCursors.push(cursor);
-      return HttpResponse.json(
-        cursor === null
-          ? { items: [own, company], nextCursor: "test_joined_next" }
-          : { items: [other], nextCursor: null },
-      );
-    }),
+    http.get(
+      "/api/channels",
+      ignoringSection(({ request }) => {
+        const cursor = new URL(request.url).searchParams.get("cursor");
+        joinedCursors.push(cursor);
+        return HttpResponse.json(
+          cursor === null
+            ? { items: [own, company], nextCursor: "test_joined_next" }
+            : { items: [other], nextCursor: null },
+        );
+      }),
+    ),
   );
   const { user } = renderFolderDisplay(<SidebarNav />);
   const departmentMore = await screen.findByRole("button", {

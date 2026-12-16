@@ -3200,6 +3200,17 @@
               ]
             },
             "description": "true は参加中だけ、false は未参加だけ"
+          },
+          {
+            "name": "section",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "otherDepartmentAnnouncements"
+              ]
+            },
+            "description": "本人の所属とは別の部署の、公開のお知らせ専用チャンネルだけを返す。所属の無い利用者には何も返さない。指定したときは各項目に departmentIsActive が付く。departmentId・joined との併用は 422"
           }
         ],
         "responses": {
@@ -12771,6 +12782,10 @@
           },
           "joined": {
             "type": "boolean"
+          },
+          "departmentIsActive": {
+            "type": "boolean",
+            "description": "部署が有効か。section を指定した一覧では必ず返し、指定しない一覧では返さない"
           }
         }
       },

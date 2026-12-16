@@ -224,11 +224,17 @@ test("#128 AC-16・AC-17: 管理者が社員を別の部署へ異動 → 完了�
     await expect(
       mainMenu.getByRole("link", { name: roomLinkName(OLD_DEPT_NAME) }),
     ).toHaveCount(0);
+    // #483: 前の部署のお知らせは「参加中」には無く、「他部署」の欄に1件だけ出る
+    const oldAnnouncement = {
+      name: roomLinkName(`${OLD_DEPT_NAME}のお知らせ`),
+    };
     await expect(
-      mainMenu.getByRole("link", {
-        name: roomLinkName(`${OLD_DEPT_NAME}のお知らせ`),
-      }),
-    ).toHaveCount(0);
+      mainMenu
+        .getByText("他部署", { exact: true })
+        .locator("..")
+        .getByRole("link", oldAnnouncement),
+    ).toBeVisible();
+    await expect(mainMenu.getByRole("link", oldAnnouncement)).toHaveCount(1);
     expect(moved.errors, "コンソールのエラー・処理されなかった例外").toEqual(
       [],
     );

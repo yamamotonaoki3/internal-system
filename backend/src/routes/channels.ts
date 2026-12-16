@@ -55,8 +55,16 @@ const listSchema = cursorQuerySchema({ defaultLimit: PAGE_LIMIT.default })
       .enum(["true", "false"])
       .transform((value) => value === "true")
       .optional(),
+    section: z.enum(["otherDepartmentAnnouncements"]).optional(),
   })
-  .strict();
+  .strict()
+  // section は対象を自分で決める一覧のため、ほかの絞り込みとは併用させない
+  .refine(
+    (query) =>
+      query.section === undefined ||
+      (query.departmentId === undefined && query.joined === undefined),
+    { path: ["section"] },
+  );
 
 // 再認証の時刻は招待（#135）とアーカイブ・復元（#143）が使う
 function actorOf(c: Context<{ Bindings: Env }>): ChannelInviteActor {
@@ -84,6 +92,7 @@ export function channelRoutes() {
             ? {}
             : { departmentId: query.departmentId }),
           ...(query.joined === undefined ? {} : { joined: query.joined }),
+          ...(query.section === undefined ? {} : { section: query.section }),
         }),
       );
       return c.json(page);

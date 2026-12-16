@@ -121,6 +121,16 @@
 - 詳細画面（`ChannelDetailView`）は、404を「チャンネルが見つかりません」と表示する。参加ボタンの成功後は、一覧とサイドバーを取り直す
 - テストでは、サイドバーが一覧を取るため、MSWの既定の応答（`frontend/src/test/server.ts`）に`GET /api/channels`の空の一覧を足した
 
+### 「他部署」の欄（Issue #483。C-246）
+
+| ファイル | 役割 |
+| --- | --- |
+| `backend/src/routes/channels.ts`・`backend/src/db/channel.repository.ts` | `GET /api/channels`の任意の`section=otherDepartmentAnnouncements`。公開・未アーカイブのお知らせ専用のうち、有効な本人の所属部署と違う部署のものだけを返す（本人の条件はSQLの`EXISTS`で確かめ、所属のない人・無効な人には0件）。指定したときだけ`departmentIsActive`を返す。`departmentId`・`joined`との併用は422。指定しない一覧は変えない |
+| `frontend/src/features/channels/hooks/useOtherDepartmentAnnouncements.ts` | 欄の取得。クエリキーに本人と所属部署のIDを含め、異動・利用者の切り替えで前の部署の行を出さない。401では行を使わない。取得後に本人の所属部署になった行は落とす |
+| `frontend/src/features/channels/components/OtherDepartmentSection.tsx` | 見出し「他部署」、読み込み中・エラー（「もう一度読み込む」）・なし・続き。無効な部署は「（無効）」。未読の件数は参加中のものだけ |
+
+欄の並びと、参加中の欄からの除外は、`ChannelSidebarSections.tsx`が受け持つ（[channel-folders.md](channel-folders.md)）。
+
 ## チャンネルへの招待（Issue #135・#132の残り。EP-2-12・S-12）
 
 参加者が有効な社員をチャンネルに追加する。招待の表は作らず、`channel_members`の行と監査ログ`channel.invite`で記録する（C-175）。確定と同時に参加者になり、`201`で`channelId`・`userId`・`joinedAt`を返す。migrationはない。

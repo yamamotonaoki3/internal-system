@@ -6,6 +6,9 @@ export const channelKeys = {
   all: ["channels"] as const,
   list: (filter: ChannelListFilter) => ["channels", "list", filter] as const,
   detail: (channelId: string) => ["channels", "detail", channelId] as const,
+  /** 中身は本人の所属で決まるため、本人と所属をキーに入れる（異動の前の結果を使わない） */
+  otherAnnouncements: (userId: string, departmentId: string) =>
+    ["channels", "list", "other-announcements", userId, departmentId] as const,
   adminLists: (userId: string) => ["channels", "admin", userId] as const,
   admin: (userId: string, filter: AdminChannelFilter) =>
     [...channelKeys.adminLists(userId), filter] as const,
