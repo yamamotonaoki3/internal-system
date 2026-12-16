@@ -371,5 +371,7 @@ describe("#483 一覧の実行計画と SQL の回数", () => {
     expect(plan).toMatch(
       /SEARCH u USING .*(sqlite_autoindex_users_1|PRIMARY KEY).*\(id=\?\)/i,
     );
+    // 参加の結合の u が上の形に当てはまるため、他部署の条件の側が全件走査になっていないことも確かめる
+    expect(plan).not.toMatch(/SCAN u\b/i);
   });
 });
