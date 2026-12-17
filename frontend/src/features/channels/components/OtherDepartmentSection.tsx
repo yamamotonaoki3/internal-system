@@ -5,6 +5,10 @@ import { RoomLinkLabel, useUnreadCounts } from "../../unread";
 import { describeError } from "../describe-error";
 import type { useOtherDepartmentAnnouncements } from "../hooks/useOtherDepartmentAnnouncements";
 
+// 取り直しの途中に続きを取ると、既定では取り直しが取り消され、参加・無効化の反映が次の取り直しまで遅れる。
+// ボタンを止める描画より先にクリックが届くことがあるため、無効にするだけでなく、取り直しの途中なら続きを取らない
+const KEEP_REFETCH = { cancelRefetch: false } as const;
+
 type OtherDepartmentSectionProps = ReturnType<
   typeof useOtherDepartmentAnnouncements
 > & {
@@ -61,7 +65,7 @@ export function OtherDepartmentSection({
           disabled={list.isFetching}
           onClick={() =>
             void (list.isFetchNextPageError
-              ? list.fetchNextPage()
+              ? list.fetchNextPage(KEEP_REFETCH)
               : list.refetch())
           }
         >
@@ -71,9 +75,8 @@ export function OtherDepartmentSection({
       {list.hasNextPage && !list.isError && (
         <Button
           variant="ghost"
-          // 取り直しの途中に続きを取ると、取り直しが取り消され、参加・無効化の反映が次の取り直しまで遅れる
           disabled={list.isFetching}
-          onClick={() => void list.fetchNextPage()}
+          onClick={() => void list.fetchNextPage(KEEP_REFETCH)}
         >
           他部署のお知らせをさらに表示
         </Button>

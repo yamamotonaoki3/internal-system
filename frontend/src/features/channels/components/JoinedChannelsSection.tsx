@@ -74,7 +74,8 @@ export function JoinedChannelsSection({
           type="button"
           className="px-3 text-sm text-primary underline"
           disabled={joined.isFetchingNextPage}
-          onClick={() => void joined.fetchNextPage()}
+          // 取り直しの途中なら続きを取らない（既定では取り直しが取り消され、異動の前の行が残る）
+          onClick={() => void joined.fetchNextPage({ cancelRefetch: false })}
         >
           さらに表示
         </button>

@@ -5,7 +5,7 @@ import {
 } from "@tanstack/react-query";
 import { useSignedInUserId } from "../auth";
 import { useReauth } from "../auth/hooks/useReauth";
-import { channelKeys } from "../channels";
+import { cancelFirstOtherAnnouncements, channelKeys } from "../channels";
 import { channelFolderKeys } from "../channel-folders/keys";
 import { caseRequestChoiceKeys, caseRequestKeys } from "../case-requests";
 import { caseKeys } from "../cases/keys";
@@ -58,7 +58,8 @@ async function sendWithReauth<T>(
 /** 部署の作成・改名・オーナー交代。成功したら、一覧とオーナー候補を取り直す（再読込なしで画面に反映する） */
 export function useDepartmentMutations() {
   const queryClient = useQueryClient();
-  const mutationKey = departmentKeys.write(useSignedInUserId());
+  const userId = useSignedInUserId();
+  const mutationKey = departmentKeys.write(userId);
   const { withReauth: reauth } = useReauth();
   // 通信の復帰待ちは、喪失の合図で取り消せるように mutationFn の中で待つ（各操作の networkMode で指定する）
   const withReauth = <R>(
@@ -185,6 +186,8 @@ export function useDepartmentMutations() {
         ),
       retry: false,
       async onSuccess() {
+        // 「（無効）」を付けるため、他部署の欄の最初の取得を、無効化の前の応答で確定させない
+        await cancelFirstOtherAnnouncements(queryClient, userId);
         await Promise.all([
           queryClient.invalidateQueries({
             queryKey: departmentKeys.all,

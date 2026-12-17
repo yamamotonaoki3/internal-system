@@ -23,7 +23,11 @@ export function useJoinedChannels(departmentId?: string) {
       before === departmentId
     )
       return;
-    void queryClient.invalidateQueries({ queryKey: channelKeys.list(JOINED) });
+    // 最初の取得の途中に無効にするだけだと、その取得に相乗りし、前の所属の結果が残る。取り消してから取り直す
+    const queryKey = channelKeys.list(JOINED);
+    void queryClient
+      .cancelQueries({ queryKey })
+      .then(() => queryClient.invalidateQueries({ queryKey }));
   }, [departmentId, queryClient]);
   return useChannels(JOINED);
 }
