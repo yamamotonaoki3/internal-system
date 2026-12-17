@@ -1,4 +1,5 @@
-// #151（151-b）B-14：S-17 の「⋯」→「アーカイブ」のダイアログ（CaseArchiveDialog・useArchiveCase）。API は MSW。データはすべて架空（[UNIT_TEST]）。
+// #151（151-b）B-19（「⋯」の「アーカイブ」の項目）と、AC-2 の S-17 のアーカイブのダイアログ（CaseArchiveDialog・useArchiveCase。B-21 の E2E の下の層）。
+// レビュー5回目 軽微1：以前は B-14 と書いていた（B-14 は開いている S-17 の 404 の扱いで、CaseAccessLoss.archive.test.tsx にある）。API は MSW。データはすべて架空（[UNIT_TEST]）。
 //   - 「アーカイブ」は管理の資格（canManage）がある人にだけ出る（表示の制御。認可はサーバー）。管理の資格のない参加者には出さない
 //   - 理由は任意。前後の空白を除いて送り、空なら送らない。501 文字以上は送れない
 //   - 再認証（S-26）は、直近の再認証があれば挟まず送る。送信中は二重に送らない
@@ -79,15 +80,15 @@ async function openArchive(user: ReturnType<typeof renderPage>["user"]) {
   return screen.findByRole("dialog", { name: DIALOG });
 }
 
-describe("#151 B-14 S-17 のアーカイブ", () => {
-  it("#151 B-14: 管理の資格のない参加者には「アーカイブ」の項目が出ない", async () => {
+describe("#151 B-19・AC-2 S-17 のアーカイブ", () => {
+  it("#151 B-19: 管理の資格のない参加者には「アーカイブ」の項目が出ない", async () => {
     world("participant");
     const { user } = renderPage();
     await openCaseMenu(user);
     expect(screen.queryByRole("menuitem", { name: "アーカイブ" })).toBeNull();
   });
 
-  it("#151 B-14: 管理の資格のある人は、理由の前後の空白を除いて送り、1回だけ送る", async () => {
+  it("#151 AC-2: 管理の資格のある人は、理由の前後の空白を除いて送り、1回だけ送る", async () => {
     const { posts } = world("manager");
     const { user } = renderPage();
     const dialog = await openArchive(user);
@@ -105,7 +106,7 @@ describe("#151 B-14 S-17 のアーカイブ", () => {
     });
   });
 
-  it("#151 B-14: 理由が空なら、理由を送らない", async () => {
+  it("#151 AC-2: 理由が空なら、理由を送らない", async () => {
     const { posts } = world("manager");
     const { user } = renderPage();
     const dialog = await openArchive(user);
@@ -116,7 +117,7 @@ describe("#151 B-14 S-17 のアーカイブ", () => {
     expect(posts[0]?.body).toEqual({});
   });
 
-  it("#151 B-14: 理由が 500 文字を超えると送れず、欄にエラーを出す", async () => {
+  it("#151 AC-2: 理由が 500 文字を超えると送れず、欄にエラーを出す", async () => {
     const { posts } = world("manager");
     const { user } = renderPage();
     const dialog = await openArchive(user);
@@ -132,7 +133,7 @@ describe("#151 B-14 S-17 のアーカイブ", () => {
     expect(posts).toEqual([]);
   });
 
-  it("#151 B-14: 422（fields reason）は理由の欄に出し、ダイアログを閉じない", async () => {
+  it("#151 AC-2: 422（fields reason）は理由の欄に出し、ダイアログを閉じない", async () => {
     world("manager", 422, {
       code: "VALIDATION_ERROR",
       message: "入力内容を確認してください",
@@ -147,7 +148,7 @@ describe("#151 B-14 S-17 のアーカイブ", () => {
     expect(screen.getByRole("dialog", { name: DIALOG })).toBeTruthy();
   });
 
-  it("#151 B-14: 409 は文をダイアログに出し、閉じない", async () => {
+  it("#151 AC-2: 409 は文をダイアログに出し、閉じない", async () => {
     world("manager", 409, {
       code: "CONFLICT",
       message: "この案件はすでにアーカイブされています",

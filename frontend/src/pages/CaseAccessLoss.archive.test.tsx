@@ -5,9 +5,18 @@
 //   B-15（続き）：開いているダイアログ（納期の変更）は閉じ、指名の候補・一覧の行（参加中・すべての案件）・TODO と詳細のキャッシュも取り除く。
 //   B-15（下書き）：その案件の部屋の下書き（端末の保存）は消さない（復元されたら続きから書ける）。
 //   B-16：確定の後に遅れて届いた書き込みの成功は、取り除いた中身（詳細・TODO）を取り直させない。
-//   B-17：概要の取り直しが 404 だけのときは archived にしない（見つからない）。5xx のときは確かめられない表示（再試行）。
+//   B-14：概要の取り直しが 404 だけのときは archived にしない（見つからない）。5xx のときは確かめられない表示（再試行）。
+//   B-17：書き込み（納期の変更）が 404 になった後、概要の確かめ直しが archived のときだけ B-15 の扱い、概要も 404 なら B-14 の扱い（404 をアーカイブと決めつけない）。
+//   （レビュー5回目 軽微1：以前は B-14 の内容を B-17 と書いていた。計画 #151 の B の表に合わせて直した）
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { MemoryRouter, Route, Routes } from "react-router";
@@ -30,6 +39,7 @@ import { respondTodos, todoItem, todoTitle } from "../test/case-todo-handlers";
 import { apiErrorResponse, message } from "../test/message-handlers";
 import { chooseCaseMenuItem } from "../test/case-manage-menu";
 import { server } from "../test/server";
+import { requestAccessLossReload } from "../features/access-loss/reload-after-access-loss";
 import { CaseDetailPage } from "./CaseDetailPage";
 
 const N = 351;
@@ -131,6 +141,17 @@ async function waitForFullView() {
   await screen.findAllByText(MESSAGE_TEXT);
 }
 
+/** 納期の変更のダイアログで、未来の日付を入れてから保存する（空のままだと入力の誤りで止まり、送られない） */
+async function saveDueDate(
+  user: ReturnType<typeof userEvent.setup>,
+  dialog: HTMLElement,
+) {
+  fireEvent.change(within(dialog).getByLabelText("納期"), {
+    target: { value: "2099-12-24" },
+  });
+  await user.click(within(dialog).getByRole("button", { name: "保存する" }));
+}
+
 function archiveOnServer(todos: ReturnType<typeof world>, to: Summary) {
   state.summary = to;
   todos.failWith = {
@@ -226,8 +247,10 @@ describe("#151 AC-13 B-15（続き）・B-16 アーカイブの確定で、開�
       release = resolve;
     });
     let reads = 0;
+    let patched = 0;
     server.use(
       http.patch("/api/cases/:caseId/due-date", async () => {
+        patched += 1;
         await gate;
         return HttpResponse.json({ caseId: caseId(N), dueDate: "2026-12-24" });
       }),
@@ -236,7 +259,9 @@ describe("#151 AC-13 B-15（続き）・B-16 アーカイブの確定で、開�
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     await waitForFullView();
     const dialog = await openDueDate(user);
-    await user.click(within(dialog).getByRole("button", { name: "保存する" }));
+    await saveDueDate(user, dialog);
+    // 書き込みが送られて、応答が保留になっていること（レビュー5回目 軽微1：以前は日付が空で送られていなかった）
+    await waitFor(() => expect(patched).toBe(1));
     archiveOnServer(todos, "archived");
     await advance(POLL_MS);
     expect(await screen.findByText(CASE_ARCHIVED_NOTICE)).toBeTruthy();
@@ -351,8 +376,8 @@ describe("#151 AC-13 B-15（編集）・B-16（取得）確定の前に始まっ
   });
 });
 
-describe("#151 AC-13 B-17 archived でない失敗は、アーカイブの知らせにしない", () => {
-  it("#151 AC-13 B-17: 概要の取り直しが 404 だけなら、アーカイブの知らせを出さない", async () => {
+describe("#151 AC-13 B-14 archived でない失敗は、アーカイブの知らせにしない", () => {
+  it("#151 AC-13 B-14: 概要の取り直しが 404 だけなら、アーカイブの知らせを出さない", async () => {
     const todos = world();
     renderPage();
     await waitForFullView();
@@ -362,7 +387,7 @@ describe("#151 AC-13 B-17 archived でない失敗は、アーカイブの知ら
     expect(screen.queryByText(CASE_ARCHIVED_NOTICE)).toBeNull();
   });
 
-  it("#151 AC-13 B-17: 概要の取り直しが 5xx なら、確かめられない表示（再試行）で、アーカイブの知らせにしない", async () => {
+  it("#151 AC-13 B-14: 概要の取り直しが 5xx なら、確かめられない表示（再試行）で、アーカイブの知らせにしない", async () => {
     const todos = world();
     renderPage();
     await waitForFullView();
@@ -372,5 +397,67 @@ describe("#151 AC-13 B-17 archived でない失敗は、アーカイブの知ら
       await screen.findByText("案件の情報を確かめられませんでした"),
     ).toBeTruthy();
     expect(screen.queryByText(CASE_ARCHIVED_NOTICE)).toBeNull();
+  });
+});
+
+describe("#151 AC-13 B-17 書き込みの 404 の後は、概要の確かめ直しの答えで分ける（取得の拒否とは別の経路）", () => {
+  /** 納期の変更を送ると、サーバーは 404（アーカイブ後の書き込みはすべて 404）。概要の答えだけを切り替え、中身の取得は成功のままにする */
+  async function writeRejectedWith(summary: "archived" | "notFound") {
+    world();
+    localStorage.setItem(
+      DRAFT_KEY,
+      JSON.stringify({
+        body: "[UNIT_TEST]151B17の下書き",
+        updatedAt: Date.now(),
+      }),
+    );
+    let writes = 0;
+    let summaryReads = 0;
+    const { client } = renderPage();
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    await waitForFullView();
+    vi.mocked(requestAccessLossReload).mockClear();
+    server.use(
+      http.patch("/api/cases/:caseId/due-date", () => {
+        writes += 1;
+        return apiErrorResponse(404, "NOT_FOUND", CASE_TEXTS.notFound);
+      }),
+      http.get("/api/cases/:caseId", () => {
+        summaryReads += 1;
+        return summary === "archived"
+          ? HttpResponse.json({
+              ...outsiderSummary(N, { canManage: true }),
+              archived: true,
+            })
+          : apiErrorResponse(404, "NOT_FOUND", CASE_TEXTS.notFound);
+      }),
+    );
+    await user.click(await screen.findByRole("button", { name: "納期を変更" }));
+    const dialog = await screen.findByRole("dialog", { name: "納期の変更" });
+    await saveDueDate(user, dialog);
+    await waitFor(() => expect(writes).toBe(1));
+    await waitFor(() => expect(summaryReads).toBeGreaterThan(0));
+    return { client };
+  }
+
+  it("#151 AC-13 B-17: 概要が archived なら、アーカイブの知らせを出し、中身を消す。読み込み直さず、下書きは消さない（B-15）", async () => {
+    const { client } = await writeRejectedWith("archived");
+    expect(await screen.findByText(CASE_ARCHIVED_NOTICE)).toBeTruthy();
+    expect(screen.queryByText(SECRET)).toBeNull();
+    expect(
+      client.getQueryData(caseKeys.detail(TEST_USER.id, caseId(N))),
+    ).toBeUndefined();
+    expect(requestAccessLossReload).not.toHaveBeenCalled();
+    expect(localStorage.getItem(DRAFT_KEY)).toContain("B17の下書き");
+  });
+
+  it("#151 AC-13 B-17: 概要も 404 なら、アーカイブの知らせは出さず、見つからない流れ（中身を消して読み込み直す）にする（B-14）", async () => {
+    const { client } = await writeRejectedWith("notFound");
+    await waitFor(() => expect(screen.queryByText(SECRET)).toBeNull());
+    await waitFor(() => expect(requestAccessLossReload).toHaveBeenCalled());
+    expect(screen.queryByText(CASE_ARCHIVED_NOTICE)).toBeNull();
+    expect(
+      client.getQueryData(caseKeys.detail(TEST_USER.id, caseId(N))),
+    ).toBeUndefined();
   });
 });
