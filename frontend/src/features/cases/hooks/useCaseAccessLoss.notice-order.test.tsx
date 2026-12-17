@@ -903,3 +903,135 @@ describe("#151 再レビュー（550a4bfb）① 開き直した画面が同じ�
     },
   );
 });
+
+// #151 再レビュー（550a4bfb）④：S-17 自身が書いた非参加の後の、独立した取得の答えの受け方と、参加者に戻ったときの暫定の喪失の決着。
+// G で S-17 が確かめを始め、別のタブで同じ人が H にログインし直した後に、G の遅い非参加が届く。S-17 は非参加を書き、見張りが H で確かめ直す
+describe("#151 再レビュー（550a4bfb）④ 自分で書いた非参加の後の独立した取得と、再参加での暫定の喪失の決着", () => {
+  type Step = "outsider" | "same" | "participant";
+
+  /** 呼ばれた順の答え（1回目：G の遅い非参加、2回目：H での確かめ直し〔参加者〕、3回目以降：steps）。1・2回目は門で遅らせる */
+  function orderedReplies(client: QueryClient, steps: Step[]) {
+    const state = { calls: 0, late: gate(), recheck: gate() };
+    server.use(
+      http.get("/api/cases/:caseId", async () => {
+        state.calls += 1;
+        if (state.calls === 1) {
+          await state.late.promise;
+          return HttpResponse.json(
+            caseSummary(N, { isParticipant: false, channelId: null }),
+          );
+        }
+        if (state.calls === 2) {
+          await state.recheck.promise;
+          return HttpResponse.json(caseSummary(N));
+        }
+        const step = steps[Math.min(state.calls - 3, steps.length - 1)];
+        if (step === "participant") return HttpResponse.json(caseSummary(N));
+        if (step === "same")
+          return HttpResponse.json(client.getQueryData([...SUMMARY]));
+        return HttpResponse.json(
+          caseSummary(N, { isParticipant: false, channelId: null }),
+        );
+      }),
+    );
+    return state;
+  }
+
+  /** G で確かめを始め、H にログインし直して下書きを書いた後に、G の遅い非参加を届ける（H の確かめ直しは答えを待つ） */
+  async function lateOwnLoss(
+    client: QueryClient,
+    replies: ReturnType<typeof orderedReplies>,
+  ) {
+    await denyContent(client);
+    await waitFor(() => expect(replies.calls).toBe(1));
+    clock.now += 1_000;
+    window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-new");
+    saveDrafts();
+    clock.now += 1_000;
+    replies.late.resolve();
+    await waitFor(() => expect(replies.calls).toBe(2));
+  }
+
+  it("#151 重大（自分で書いた非参加の描画より前に、H の独立した取得が同じ値で届いた）: 確かめ直しの古い参加者の答えで取り下げず、もう一度確かめ直して知らせ・消去・合図を行う", async () => {
+    const client = detailClient();
+    const uninstall = installCaseAccessLossMonitor(client);
+    const releaseWrite = holdWithOtherWrite(client);
+    const screen = detailScreenOf(client);
+    await flushTicks();
+    const replies = orderedReplies(client, ["same", "outsider"]);
+    // 画面への配布を止め、自分で書いた非参加の描画（効果）より先に、H の取得を終わらせる
+    const queue: (() => void)[] = [];
+    notifyManager.setScheduler((callback) => queue.push(callback));
+    try {
+      await lateOwnLoss(client, replies);
+      clock.now += 1_000;
+      const written = client.getQueryData([...SUMMARY]);
+      await client.refetchQueries({ queryKey: [...SUMMARY] });
+      expect(replies.calls).toBe(3);
+      // 同じ値は、構造の共有で自分の書いたオブジェクトがそのまま使われる
+      expect(client.getQueryData([...SUMMARY])).toBe(written);
+    } finally {
+      notifyManager.setScheduler(defaultScheduler);
+    }
+    await act(async () => {
+      for (const callback of queue.splice(0)) callback();
+    });
+    await flushTicks();
+    replies.recheck.resolve();
+    await flushTicks();
+    await flushTicks();
+    expect(replies.calls).toBe(4);
+    const kind = await noticeAfterReload(client, releaseWrite);
+    expect(kind).toBe("lost");
+    expect(present(ROOM_DRAFTS)).toEqual([]);
+    expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(1);
+    screen.unmount();
+    uninstall();
+  });
+
+  async function rejoin(next: Step[]) {
+    const client = detailClient();
+    const uninstall = installCaseAccessLossMonitor(client);
+    const releaseWrite = holdWithOtherWrite(client);
+    const screen = detailScreenOf(client);
+    await flushTicks();
+    const replies = orderedReplies(client, ["participant", ...next]);
+    await lateOwnLoss(client, replies);
+    await flushTicks();
+    // 自分で書いた非参加を描いた後に、H の取得が先に参加者を返す（参加の期間が進む）
+    clock.now += 1_000;
+    await act(async () => {
+      await client.refetchQueries({ queryKey: [...SUMMARY] });
+    });
+    await flushTicks();
+    expect(replies.calls).toBe(3);
+    // H の確かめ直しが、遅れて参加者を返す
+    replies.recheck.resolve();
+    await flushTicks();
+    await flushTicks();
+    for (let index = 0; index < next.length; index += 1) {
+      clock.now += 1_000;
+      await act(async () => {
+        await client.refetchQueries({ queryKey: [...SUMMARY] });
+      });
+      await flushTicks();
+    }
+    const kind = await noticeAfterReload(client, releaseWrite);
+    screen.unmount();
+    uninstall();
+    return kind;
+  }
+
+  it("#151 重大（逆の誤通知：H の取得で参加者に戻った後に、確かめ直しも参加者を返す）: その案件の暫定の喪失だけを取り下げ、知らせず、下書きを消さず、合図も送らない", async () => {
+    expect(await rejoin([])).toBeNull();
+    expect(withdrawAccessLoss).toHaveBeenCalledWith(USER, CASE);
+    expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
+    expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(0);
+  });
+
+  it("#151 対照（#308：参加者に戻った後に、また外された）: 新しい期間の喪失として知らせ、根拠より前の下書きを消し、合図を1回送る", async () => {
+    expect(await rejoin(["outsider"])).toBe("lost");
+    expect(present(ROOM_DRAFTS)).toEqual([]);
+    expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(1);
+  });
+});

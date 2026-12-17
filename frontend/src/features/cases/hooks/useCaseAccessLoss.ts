@@ -646,7 +646,12 @@ export function useCaseAccessLoss({
     if (isParticipant && !previousParticipant.current) {
       handling.current = false;
       reloadRequested.current = false;
-      startCaseParticipationPeriod(queryClient, userId, caseId);
+      startCaseParticipationPeriod(
+        queryClient,
+        userId,
+        caseId,
+        evidenceOfSummaryAnswer(summaryAnswer),
+      );
       freshSummary.current.pending = null;
     }
     rememberParticipantLogin(

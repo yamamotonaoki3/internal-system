@@ -532,13 +532,50 @@ export function confirmCaseAccessLossOnce(
   );
 }
 
+/**
+ * 参加の期間を進める前に、前の期間の暫定の喪失（いまのログインで確かめ直している最中で、まだ合図していない）を決着させる
+ * （#151 再レビュー 550a4bfb ④）。期間を進めると確かめ直しの答えは捨てられるので、決着を期間の更新と分ける：
+ * 参加者の答えが、いまのログインで、確かめ直しを始めた根拠より後に始めた取得のものなら、確かめ直しの参加者の答えと同じく、
+ * その案件の喪失の知らせだけを取り下げる（質問50 A）。確かめ直しの最中に別の根拠が届いていた・同じ時刻・見分けられないときは取り下げない。
+ * 合図した確定した喪失（#308）は取り下げない
+ */
+function settleProvisionalLossOnRejoin(
+  marks: LossMarks,
+  userId: string,
+  caseId: string,
+  participant: LossEvidence | null,
+): void {
+  const started = marks.recheckEvidence;
+  if (
+    participant === null ||
+    started === null ||
+    !marks.rechecking ||
+    marks.reevaluate ||
+    marks.announced ||
+    participant.since <= started.since
+  )
+    return;
+  let match: ReturnType<typeof matchLoginGeneration>;
+  try {
+    match = matchLoginGeneration(participant.login);
+  } catch (error) {
+    // 世代を読めない：取り下げない（知らせを残す側に倒す）。期間の更新は続ける
+    reportError(error);
+    return;
+  }
+  if (match === "same") withdrawAccessLoss(userId, caseId);
+}
+
 /** 参加者に戻ったと分かったとき：参加の期間を進め、次の喪失で、また知らせ・下書きを消せるようにする */
 export function startCaseParticipationPeriod(
   queryClient: QueryClient,
   userId: string,
   caseId: string,
+  /** 参加者と分かった取得の、開始の組（画面が描いた参加者の答えのもの。分からなければ省く） */
+  participantEvidence: LossEvidence | null = null,
 ): void {
   const marks = marksOf(stateOf(queryClient), markOf(userId, caseId));
+  settleProvisionalLossOnRejoin(marks, userId, caseId, participantEvidence);
   marks.period += 1;
   marks.announced = false;
   marks.draftsHandled = false;
