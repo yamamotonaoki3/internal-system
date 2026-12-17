@@ -27,7 +27,9 @@ import {
   evidenceAtSummaryFetch,
   evidenceOfSummaryAnswer,
   isManualSummaryAnswer,
+  isSummaryAnswerSettled,
   type LossEvidence,
+  markSummaryAnswerSettled,
   registerCaseAccessLossHandler,
   resetShownThreadsBeforeOwnArchive,
   startCaseParticipationPeriod,
@@ -549,15 +551,6 @@ function settleLossHere(
     );
 }
 
-/** この画面の確かめが使った答え（オブジェクト）を覚える */
-function rememberAnswer(answers: WeakSet<object>, answer: unknown): void {
-  if (typeof answer === "object" && answer !== null) answers.add(answer);
-}
-
-function isAnsweredHere(answers: WeakSet<object>, answer: unknown): boolean {
-  return typeof answer === "object" && answer !== null && answers.has(answer);
-}
-
 /** 参加者として見始めたとき（初めて・喪失の後にまた参加者になったとき）のログインの世代を控える（#151 レビュー5回目 重大1） */
 function rememberParticipantLogin(
   login: { current: LossEvidence | undefined },
@@ -620,10 +613,9 @@ export function useCaseAccessLoss({
   const previousOutsider = useRef(false);
   // 同じ参加の期間の中で、読み込み直しを1回だけ求める印（(a) の確かめと (b) の効果の両方が喪失を見るため。#338）
   const reloadRequested = useRef(false);
-  // この画面の確かめ（S-17）が使った答え（取り直しのデータ・エラーと、確定の後に自分で書いた非参加。#151 再レビュー 436c94cc ①④）。
-  // 描いたときは参加者として見ていた記録を使い切るが、同じ取り直しを別の根拠として確定し直さない。答えごとに持つ（期間の旗にしない：
-  // 後から別の側が書いた非参加・独立した取得の答えを、この画面の答えと取り違えないため）
-  const answeredHere = useRef(new WeakSet<object>());
+  // 確かめ（S-17）が処理した答え（取り直しのデータ・エラーと、確定の後に自分で書いた非参加。#151 再レビュー 436c94cc ①④）は、
+  // 見張りが取得の番号ごとに持つ（550a4bfb ①：画面を開き直して同じ取り直しに合流しても、別の根拠として確定し直さない）。
+  // 描いたときは参加者として見ていた記録を使い切るが、登録はしない。後の独立した取得は番号が替わるので一度受ける
   // 確定した喪失をほかのタブへ知らせた印（#341）と、下書きの処理の印は、見張りが利用者・案件ごとに持つ
   // （画面の外の確定・作り直した画面と1回にまとめるため。#339）。この部品では、参加者に戻ったときだけ、参加の期間を進めて外す
   // 最後に分かった、この案件の部屋の ID（#340）。喪失の片付けで詳細が消え、非参加の概要には部屋の ID がないため、消す前に覚えておく
@@ -656,7 +648,6 @@ export function useCaseAccessLoss({
       reloadRequested.current = false;
       startCaseParticipationPeriod(queryClient, userId, caseId);
       freshSummary.current.pending = null;
-      answeredHere.current = new WeakSet();
     }
     rememberParticipantLogin(
       participantLogin,
@@ -668,7 +659,7 @@ export function useCaseAccessLoss({
     const loss = lossHere(
       outsider && wasParticipant,
       summaryAnswer,
-      isAnsweredHere(answeredHere.current, summaryAnswer),
+      isSummaryAnswerSettled(queryClient, userId, caseId, summaryAnswer),
     );
     if (loss !== "none") {
       if (loss !== "displayOnly") participantSeen.current = false;
@@ -763,6 +754,32 @@ export function useCaseAccessLoss({
         period,
         evidence,
       );
+    const markSettled = (answer: unknown) =>
+      markSummaryAnswerSettled(queryClient, userId, caseId, answer);
+    const writtenSummary = () =>
+      queryClient.getQueryData(caseKeys.summary(userId, caseId));
+    // 確かめの答えの前に画面を離れていたとき
+    const settleAfterLeave = (
+      verdict: Verdict,
+      { period, login, since, answer }: Omit<VerificationContext, "route">,
+    ) => {
+      // 非参加・404・確かめられないときは、元の案件の中身を取り除く（戻ったときに古い内容を出さない。AC-2）。部屋の分も、ほかの機能のキャッシュに残りうる（#323）。
+      // スレッドは、移動先のものを巻き込まないよう、この部屋のものだけ（"room"）
+      if (verdict === "lost")
+        void forgetCaseAfterLeave(queryClient, userId, caseId, roomId, "room");
+      else if (verdict !== "participant")
+        void forgetCaseContent(queryClient, userId, caseId, roomId, "room");
+      // 確かめの応答の前に画面を離れていても、読み込み直す（利用者の決定 2026-11-21）。同じ案件の画面が作り直されて表示中でも呼ぶ
+      // （その画面に新しい拒否が届くとは限らない）。重なった要求は、入口が同じ持ち主の待機に合流する（#338）
+      if (verdict !== "participant")
+        requestReloadOnce(reloadRequested, queryClient, userId, caseId, login);
+      // 確かめられない（unverified）ときは、参加者のままかもしれないので消さない（利用者の決定 2026-11-22 の Q2）
+      if (verdict !== "lost" && verdict !== "notFound") return;
+      // 画面を離れた後の処理も、開き直した画面が同じ取り直しの答えを描いたときに確定し直さないよう控える（550a4bfb ①）
+      markSettled(answer);
+      if (verdict === "lost") markSettled(writtenSummary());
+      confirmLoss(period, { login, since });
+    };
     // アーカイブされた案件：資格を失ったのではないので、読み込み直し・下書きの消去・喪失の確定はしない。
     // 中身（詳細・TODO・添付・メッセージなど）と一覧の行だけを取り除き、開いているダイアログを閉じて知らせる（#151。AC-5）
     const settleArchived = () => {
@@ -797,32 +814,7 @@ export function useCaseAccessLoss({
         login,
       });
       if (!mounted.current) {
-        // 非参加・404・確かめられないときは、元の案件の中身を取り除く（戻ったときに古い内容を出さない。AC-2）。部屋の分も、ほかの機能のキャッシュに残りうる（#323）。
-        // スレッドは、移動先のものを巻き込まないよう、この部屋のものだけ（"room"）
-        if (verdict === "lost")
-          void forgetCaseAfterLeave(
-            queryClient,
-            userId,
-            caseId,
-            roomId,
-            "room",
-          );
-        else if (verdict !== "participant")
-          void forgetCaseContent(queryClient, userId, caseId, roomId, "room");
-        // 確かめの応答の前に画面を離れていても、読み込み直す（利用者の決定 2026-11-21）。同じ案件の画面が作り直されて表示中でも呼ぶ
-        // （その画面に新しい拒否が届くとは限らない）。重なった要求は、入口が同じ持ち主の待機に合流する（#338）
-        if (verdict !== "participant")
-          requestReloadOnce(
-            reloadRequested,
-            queryClient,
-            userId,
-            caseId,
-            login,
-          );
-        // 確かめられない（unverified）ときは、参加者のままかもしれないので消さない（利用者の決定 2026-11-22 の Q2）
-        if (verdict === "lost" || verdict === "notFound") {
-          confirmLoss(period, { login, since });
-        }
+        settleAfterLeave(verdict, { period, login, since, answer });
         return;
       }
       if (verdict === "participant") {
@@ -834,13 +826,10 @@ export function useCaseAccessLoss({
       onLost();
       if (verdict === "lost") {
         setUnverified(false);
-        rememberAnswer(answeredHere.current, answer);
+        markSettled(answer);
         void forgetCaseAfterLeave(queryClient, userId, caseId, roomId);
-        // 確定の後に自分で書いた非参加も、この確かめの答えとして覚える
-        rememberAnswer(
-          answeredHere.current,
-          queryClient.getQueryData(caseKeys.summary(userId, caseId)),
-        );
+        // 確定の後に自分で書いた非参加も、この確かめの答えとして控える
+        markSettled(writtenSummary());
         requestReloadOnce(reloadRequested, queryClient, userId, caseId, login);
         confirmLoss(period, { login, since });
         return;
@@ -850,7 +839,7 @@ export function useCaseAccessLoss({
       void forgetCaseContent(queryClient, userId, caseId, roomId);
       requestReloadOnce(reloadRequested, queryClient, userId, caseId, login);
       if (verdict === "notFound") {
-        rememberAnswer(answeredHere.current, answer);
+        markSettled(answer);
         confirmLoss(period, { login, since });
       }
     };

@@ -835,3 +835,71 @@ describe("#151 再レビュー（436c94cc）④ S-17 自身が確定して書い
     expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(0);
   });
 });
+
+// #151 再レビュー（550a4bfb）①：世代を見分けられなかった取り直しの 404 に、開き直した画面が合流して同じ答えを描いても、消さず合図しない。
+// 処理済みの記録は画面ではなく見張りが取得ごとに持つ（画面の作り直しをまたぐ）
+describe("#151 再レビュー（550a4bfb）① 開き直した画面が同じ取り直しの答えに合流しても、見分けられない事実を失わない", () => {
+  it.each([
+    ["404", "notFound"],
+    ["非参加", "outsider"],
+  ] as const)(
+    "#151 重大（%s）: 例外は1回だけ報告し、開き直した画面の描画で消去・合図へ進まない",
+    async (_label, reply) => {
+      const reported = vi
+        .spyOn(globalThis, "reportError")
+        .mockImplementation(() => undefined);
+      const client = detailClient();
+      const uninstall = installCaseAccessLossMonitor(client);
+      const releaseWrite = holdWithOtherWrite(client);
+      const first = detailScreenOf(client);
+      await flushTicks();
+      saveDrafts();
+      clock.now += 1_000;
+      const answer = gate();
+      const state = { calls: 0 };
+      server.use(
+        http.get("/api/cases/:caseId", async () => {
+          state.calls += 1;
+          await answer.promise;
+          return reply === "notFound"
+            ? apiErrorResponse(404, "NOT_FOUND", "[UNIT_TEST]5517概要の404")
+            : HttpResponse.json(
+                caseSummary(N, { isParticipant: false, channelId: null }),
+              );
+        }),
+      );
+      const unexpected = new TypeError("[UNIT_TEST]5517世代の取得の想定外");
+      const getItem = Storage.prototype.getItem;
+      let thrown = false;
+      vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (
+        this: Storage,
+        key: string,
+      ) {
+        if (key === GENERATION_KEY && !thrown) {
+          thrown = true;
+          throw unexpected;
+        }
+        return getItem.call(this, key);
+      });
+      await denyContent(client);
+      await waitFor(() => expect(state.calls).toBe(1));
+      // 応答の前に S-17 を離れ、同じ案件を開き直す（参加者のキャッシュで描き、進行中の取り直しに合流する）
+      first.unmount();
+      const second = detailScreenOf(client);
+      await flushTicks();
+      answer.resolve();
+      await flushTicks();
+      await flushTicks();
+      expect(state.calls).toBe(1);
+      expect(thrown).toBe(true);
+      expect(reported).toHaveBeenCalledTimes(1);
+      expect(reported).toHaveBeenCalledWith(unexpected);
+      const kind = await noticeAfterReload(client, releaseWrite);
+      expect(kind).toBe("lostDraftsRemain");
+      expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
+      expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(0);
+      second.unmount();
+      uninstall();
+    },
+  );
+});

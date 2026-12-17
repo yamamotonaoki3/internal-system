@@ -110,6 +110,13 @@ type LossMarks = {
   recheckEvidence: LossEvidence | null;
   /** 確かめ直しの最中に、別の根拠の確定が届いた（参加者の答えで取り下げず、もう一度確かめ直す） */
   reevaluate: boolean;
+  /**
+   * この参加の期間で、確かめが処理した概要の取得の番号（LossEvidence の id。#151 再レビュー 550a4bfb ①）。画面ではなく見張りが持つ：
+   * 開き直した画面が同じ取得の答えに合流して描いても、別の根拠として確定し直さない（見分けられなかった事実を上書きしない）
+   */
+  settledFetches: Set<number>;
+  /** 処理した答えのうち、取得の番号をたどれないもの（確定の後に手で書いた非参加・開始を見ていない取得の答え） */
+  settledAnswers: WeakSet<object>;
 };
 
 type MonitorState = {
@@ -129,8 +136,14 @@ type ListAction = Extract<QueryCacheNotifyEvent, { type: "updated" }>["action"];
 
 const states = new WeakMap<QueryClient, MonitorState>();
 
-/** 喪失の根拠を得始めた時点のログインの世代と時刻（Candidate の login・since） */
-export type LossEvidence = { login: string | null; since: number };
+/**
+ * 喪失の根拠を得始めた時点のログインの世代と時刻（Candidate の login・since）。id は概要の取得ごとの番号（取得の開始で振る。
+ * 同じ時刻・同じ世代・同じ値の別の取得を、1件にまとめないため。#151 再レビュー 550a4bfb ①③）。端末のメモリだけに持つ
+ */
+export type LossEvidence = { login: string | null; since: number; id?: number };
+
+/** 概要の取得の番号の採番（取得の開始ごとに1つ進める） */
+let summaryFetchSeq = 0;
 
 /**
  * 概要の取得を始めた時点のログインの世代と時刻（Query ごと。見張りの購読が、取得の開始の出来事で控える。#151 静的レビュー 重大1・再レビュー 重大2）。
@@ -272,6 +285,8 @@ function marksOf(state: MonitorState, mark: string): LossMarks {
       rechecking: false,
       recheckEvidence: null,
       reevaluate: false,
+      settledFetches: new Set(),
+      settledAnswers: new WeakSet(),
     };
     state.marks.set(mark, marks);
   }
@@ -530,7 +545,41 @@ export function startCaseParticipationPeriod(
   marks.rechecking = false;
   marks.recheckEvidence = null;
   marks.reevaluate = false;
+  marks.settledFetches = new Set();
+  marks.settledAnswers = new WeakSet();
   resetOwnArchiveForNewParticipation(queryClient, userId, caseId);
+}
+
+/**
+ * 確かめ（S-17 の確かめ・取り直し）が処理した概要の答えを、いまの参加の期間の処理済みとして控える（#151 再レビュー 550a4bfb ①）。
+ * 取得の番号をたどれれば番号で（同じ値の後の別の取得は、同じオブジェクトでも番号が替わるので処理済みにならない）、たどれなければ答えのオブジェクトで
+ */
+export function markSummaryAnswerSettled(
+  queryClient: QueryClient,
+  userId: string,
+  caseId: string,
+  answer: unknown,
+): void {
+  if (typeof answer !== "object" || answer === null) return;
+  const marks = marksOf(stateOf(queryClient), markOf(userId, caseId));
+  const id = summaryAnswerEvidence.get(answer)?.id;
+  if (id !== undefined) marks.settledFetches.add(id);
+  else marks.settledAnswers.add(answer);
+}
+
+/** 画面が描いた概要の答えが、いまの参加の期間に確かめが処理した取得のものか（画面の作り直しをまたいで見る） */
+export function isSummaryAnswerSettled(
+  queryClient: QueryClient,
+  userId: string,
+  caseId: string,
+  answer: unknown,
+): boolean {
+  if (typeof answer !== "object" || answer === null) return false;
+  const marks = marksOf(stateOf(queryClient), markOf(userId, caseId));
+  const id = summaryAnswerEvidence.get(answer)?.id;
+  return id !== undefined
+    ? marks.settledFetches.has(id)
+    : marks.settledAnswers.has(answer);
 }
 
 /** 拒否のきっかけを受ける S-17 の担当（中身のキー・部屋・その案件の返信） */
@@ -971,6 +1020,7 @@ function subscribe(queryClient: QueryClient, state: MonitorState): () => void {
         summaryFetchEvidence.set(query, {
           since: Date.now(),
           login: captureLoginGeneration(),
+          id: (summaryFetchSeq += 1),
         });
       else bindSummaryAnswer(query, action);
     }
