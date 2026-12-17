@@ -426,18 +426,22 @@ function hideArchivedPersonalItems(
       !data.items.some((item) => isArchivedPersonalItem(item, caseId, roomId))
     )
       continue;
-    if (query.state.status === "error") {
-      failed.push(query);
-      continue;
-    }
-    queryClient.setQueryData<PersonalItemPages>(query.queryKey, {
-      ...data,
-      items: data.items.map((item) =>
-        isArchivedPersonalItem(item, caseId, roomId)
-          ? asArchivedPersonalItem(item)
-          : item,
-      ),
-    });
+    // 取得が失敗した状態は、手書きで成功に変えない（Issue #431 の守りを通す。進行中の取得は上で取り消し済み）
+    const block = setQueryDataUnlessBlocked<PersonalItemPages>(
+      queryClient,
+      query.queryKey,
+      (previous) =>
+        previous && {
+          ...previous,
+          items: previous.items.map((item) =>
+            isArchivedPersonalItem(item, caseId, roomId)
+              ? asArchivedPersonalItem(item)
+              : item,
+          ),
+        },
+      { blockWhileFetching: false },
+    );
+    if (block !== null) failed.push(query);
   }
   if (failed.length > 0)
     void queryClient.resetQueries({

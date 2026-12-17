@@ -39,7 +39,7 @@ EP-2-25 のクエリは必須の `folder`。ULID または `none` を取り、`I
 
 `App.tsx` の `/personal-space` はセッションの利用者 ID を `key` にしてページを作る。`navigation.ts` が案件の次に全員向けの入口を置く。狭い幅ではドロワーに入口があり、登録カードの操作は共通の `components/RowActionsMenu.tsx` にまとめる。画面幅の判定は `hooks/useFolderDesktop.ts` を共通フォルダと共有する。
 
-`PersonalSpaceView` はフォルダを応答順に並べ、最後にフォルダなしを置く。各区画は開いた時に登録を取得し、0 件の区画では取得を省く。`usePersonalItems` は区画を離れたら取得を中止してキャッシュを除き、ページを足すときは `utils/fetch-pages.ts` の `fetchPages` で先頭から取り直す。取得に失敗した場合は前の内容を描かない。同じ画面の取り直し中は直前の成功結果を表示する。フォルダの一覧は利用者ごとのキャッシュを使う。操作の後は `invalidateQueries` で取り直す。手動のキャッシュ書き込みは使わない。
+`PersonalSpaceView` はフォルダを応答順に並べ、最後にフォルダなしを置く。各区画は開いた時に登録を取得し、0 件の区画では取得を省く。`usePersonalItems` は区画を離れたら取得を中止してキャッシュを除き、ページを足すときは `utils/fetch-pages.ts` の `fetchPages` で先頭から取り直す。取得に失敗した場合は前の内容を描かない。同じ画面の取り直し中は直前の成功結果を表示する。フォルダの一覧は利用者ごとのキャッシュを使う。操作の後は `invalidateQueries` で取り直す。整理スペースの操作では、手動のキャッシュ書き込みは使わない。例外は案件のアーカイブの確定（#151 レビュー5回目 重大3・K12）：`features/cases/hooks/useCaseWrites.ts` の `forgetArchivedCase` が、進行中の登録の取得を取り消し、その案件とその部屋のメッセージ・ファイルの項目を、サーバーと同じ「アーカイブされた」形（`display`・`destination` なし）に `setQueryDataUnlessBlocked` で書き換えてから取り直す。取り直しの応答を待つ間も、件名・番号・リンクを描かないため。取得が失敗した状態の一覧は書き換えず、初期の状態に戻す。
 
 `RegisterToPersonalSpaceButton` はチャンネル・DM・案件詳細の見出しで使い、ボタンを押した時点で登録する。`item-link.ts` はチャンネル・DM・案件の画面へ移動する。案件のカードに出す案件番号と件名は整理スペースの SQL 内で取得する。
 

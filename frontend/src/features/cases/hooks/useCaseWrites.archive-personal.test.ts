@@ -239,4 +239,21 @@ describe("#151 レビュー5回目 重大3 K12 アーカイブの確定の後に
     expect(seen.slice(after).some(showsArchivedContent)).toBe(false);
     expect(observer.getCurrentResult().data).toEqual(afterArchive());
   });
+
+  it("#151 重大3 K12 (d): 取り直しが失敗した状態の一覧（前の内容が残る）は、成功に書き換えず、初期の状態に戻して取り直す", async () => {
+    const { observer, seen } = showPersonalSpace([
+      () => Promise.resolve(beforeArchive()),
+      () => Promise.reject(new Error("[UNIT_TEST]5515取り直しの失敗")),
+      () => Promise.resolve(afterArchive()),
+    ]);
+    await settle();
+    await observer.refetch();
+    expect(client.getQueryState(ITEMS_KEY)?.status).toBe("error");
+    const after = seen.length;
+    await forgetArchivedCase(client, USER, CASE, ROOM);
+    await settle();
+    await settle();
+    expect(seen.slice(after).some(showsArchivedContent)).toBe(false);
+    expect(observer.getCurrentResult().data).toEqual(afterArchive());
+  });
 });
