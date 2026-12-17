@@ -36,6 +36,7 @@ import {
 import { fetchLatestReplies } from "../../messages/api/message-api";
 import { server } from "../../../test/server";
 import { installCaseAccessLossMonitor } from "../case-access-loss-monitor";
+import { isApiError } from "../describe-error";
 import { useCaseAccessLoss } from "./useCaseAccessLoss";
 
 vi.mock(
@@ -666,7 +667,10 @@ describe("#151 再レビュー 手で書いた非参加で、確かめ直しを�
         queryFn: () => fetchLatestReplies(PARENT),
         staleTime: 0,
       })
-      .catch(() => undefined);
+      .catch((error: unknown) => {
+        // 狙った 404 だけを受け止める（ほかの失敗は試験の失敗として伝える）
+        if (!isApiError(error) || error.status !== 404) throw error;
+      });
   }
 
   function screenOf(client: QueryClient) {

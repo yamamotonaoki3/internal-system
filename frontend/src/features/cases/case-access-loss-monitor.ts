@@ -106,6 +106,10 @@ type LossMarks = {
   announced: boolean;
   draftsHandled: boolean;
   rechecking: boolean;
+  /** 進行中の確かめ直しを始めた根拠（同じ根拠の確定だけを合流させる。#151 再レビュー ab13afc3） */
+  recheckEvidence: LossEvidence | null;
+  /** 確かめ直しの最中に、別の根拠の確定が届いた（参加者の答えで取り下げず、もう一度確かめ直す） */
+  reevaluate: boolean;
 };
 
 type MonitorState = {
@@ -154,6 +158,24 @@ export function evidenceOfSummaryAnswer(answer: unknown): LossEvidence | null {
     : null;
 }
 
+/**
+ * 手で書いた概要の答え（setQueryData）。取得の答えで同じオブジェクトが使い回されたら外す（#151 再レビュー ab13afc3）。
+ * 取得の開始を見ていない答え（見張りの登録の前に始まった取得）とは分ける：そちらは取得の根拠なので、画面が確定に進む
+ */
+const manualSummaryAnswers = new WeakSet<object>();
+
+/**
+ * 画面が描いた概要の答えが、手で書いたものか。手で書いた側（見張りの確定・退出・S-17 の片付け）が、入口・合図・消去・確かめ直しを
+ * それぞれの根拠で受け持つので、画面はこの答えだけで喪失を入口に登録しない（取り下げた喪失を登録し直さない）
+ */
+export function isManualSummaryAnswer(answer: unknown): boolean {
+  return (
+    typeof answer === "object" &&
+    answer !== null &&
+    manualSummaryAnswers.has(answer)
+  );
+}
+
 function bindSummaryAnswer(query: Query, action: ListAction): void {
   // 手で書いた答えは、取得の根拠ではない。同じ内容で前の答えのオブジェクトが使い回されても、手で書いた後は結び付けを外す
   // （#151 再レビュー：見張りが手で書いた非参加を、S-17 が新しい喪失の根拠にしない）
@@ -164,6 +186,7 @@ function bindSummaryAnswer(query: Query, action: ListAction): void {
     action.data !== null
   ) {
     summaryAnswerEvidence.delete(action.data);
+    manualSummaryAnswers.add(action.data);
     return;
   }
   const answer =
@@ -172,9 +195,10 @@ function bindSummaryAnswer(query: Query, action: ListAction): void {
       : action.type === "error"
         ? action.error
         : undefined;
+  if (typeof answer !== "object" || answer === null) return;
+  manualSummaryAnswers.delete(answer);
   const evidence = summaryFetchEvidence.get(query);
-  if (typeof answer === "object" && answer !== null && evidence !== undefined)
-    summaryAnswerEvidence.set(answer, evidence);
+  if (evidence !== undefined) summaryAnswerEvidence.set(answer, evidence);
 }
 
 function stateOf(queryClient: QueryClient): MonitorState {
@@ -246,6 +270,8 @@ function marksOf(state: MonitorState, mark: string): LossMarks {
       announced: false,
       draftsHandled: false,
       rechecking: false,
+      recheckEvidence: null,
+      reevaluate: false,
     };
     state.marks.set(mark, marks);
   }
@@ -289,8 +315,19 @@ function applyLossEffects(
   rechecked: boolean,
 ): void {
   const { userId, caseId, roomId, since } = context;
-  // 同じ参加の期間で、いまのログインの確かめ直しが進んでいる：その答えに任せ、別の経路から合図・消去へ進まない（#151 再レビュー）
-  if (!rechecked && marks.rechecking) return;
+  // 同じ参加の期間で、いまのログインの確かめ直しが進んでいる：その答えに任せ、別の経路から合図・消去へ進まない（#151 再レビュー）。
+  // 合流するのは、確かめ直しを始めた根拠と同じ根拠の確定だけ。別の根拠（独立した取得の非参加・404）なら、確かめ直しの答えが
+  // 参加者でも取り下げず、もう一度確かめ直す（#151 再レビュー ab13afc3：古い参加者の答えで、後から外された本当の喪失を消さない）
+  if (!rechecked && marks.rechecking) {
+    const started = marks.recheckEvidence;
+    if (
+      started === null ||
+      started.since !== since ||
+      started.login !== context.login
+    )
+      marks.reevaluate = true;
+    return;
+  }
   if (
     !rechecked &&
     roomId !== null &&
@@ -341,16 +378,24 @@ function recheckInCurrentLogin(
   context: CaseLossEffectContext,
 ): void {
   if (marks.rechecking) return;
-  marks.rechecking = true;
   const { userId, caseId, period } = context;
+  // いまのログインで得る根拠の時刻と世代（消すのは、この時刻までに書かれた下書きだけ。#151 再レビュー 重大2）。
+  // 保留・印を持つ前に控える：世代の取得の想定外の例外は標準の報告に渡し、保留も印も残さない（次の確定で確かめ直せる。
+  // 消さず、旧方式の「残っている」の印も付けない。質問59 A：本人への注意は #555 の仕組みで行う）
+  let login: string | null;
+  try {
+    login = captureLoginGeneration();
+  } catch (error) {
+    reportError(error);
+    return;
+  }
+  const recheckContext = { ...context, since: Date.now(), login };
+  marks.rechecking = true;
+  marks.recheckEvidence = { login: context.login, since: context.since };
+  marks.reevaluate = false;
   const release = holdAccessLossReload(userId);
-  // いまのログインで得る根拠の時刻と世代（消すのは、この時刻までに書かれた下書きだけ。#151 再レビュー 重大2）
-  const recheckContext = {
-    ...context,
-    since: Date.now(),
-    login: captureLoginGeneration(),
-  };
-  const { login } = recheckContext;
+  /** 確かめ直しの最中に別の根拠の確定が届き、参加者の答えを使わずに、もう一度確かめ直す */
+  let again = false;
   const stillThisLoss = () =>
     marks.period === period && sessionUserId(queryClient) === userId;
   // 答えの後の処理。いまのログインの本人の操作の結果を待つときは、その結果で処理を終えるまで解けない（#151 再レビュー 指摘3：
@@ -364,6 +409,10 @@ function recheckInCurrentLogin(
     // いまのログインのまま参加者と分かった：この案件の喪失の知らせを取り下げる（読み込み直しは行う。質問50 A）。
     // 確かめ直しの間にまたログインし直したなら、誰の答えか見分けられないので、取り下げずに残っている可能性を知らせる
     if (verdict === "participant") {
+      if (marks.reevaluate) {
+        again = true;
+        return;
+      }
       if (matchLoginGeneration(login) === "same")
         withdrawAccessLoss(userId, caseId);
       else noteUndecidedDrafts(marks, context);
@@ -372,7 +421,8 @@ function recheckInCurrentLogin(
     if (verdict !== "lost" && verdict !== "notFound") return;
     // いまのログインで得た根拠なので、前のログインの本人の操作は待たない（#151 再レビュー 重大4。前の操作の結果をもう一度待たない）。
     // 決着まで解けない。例外は失敗として伝える。いまのログインの本人の操作が成功していたら、その案件の喪失の知らせだけを取り下げる
-    // （本人のアーカイブは喪失ではない。ほかの案件の喪失・退出は残す。破棄・別のセッションでは取り下げない。#151 再レビュー）
+    // （本人のアーカイブは喪失ではない。ほかの案件の喪失・退出は残す。破棄・別のセッションでは取り下げない。#151 再レビュー）。
+    // 成功は、記録を始めたセッションの本人の操作の答えなので、世代を読まずに取り下げる（読めない・読み取りの例外で未決のまま残さない。ab13afc3）
     return new Promise<void>((resolve, reject) => {
       afterOwnArchive(
         queryClient,
@@ -386,20 +436,20 @@ function recheckInCurrentLogin(
         },
         login,
         (settlement) => {
-          // 答えの後の処理の想定外の例外：どこまで消せたか分からないので、残っている可能性を記録してから失敗として伝える
-          // （すぐ行った場合も、本人の操作の結果を待ってから行った場合も同じ。#151 再レビュー）
-          if (settlement.kind === "threw") {
-            if (context.roomId !== null) noteDraftsRemain(userId);
-            reject(settlement.error);
-            return;
+          // 答えの後の処理の想定外の例外は、失敗として伝える（すぐ行った場合も、本人の操作の結果を待ってから行った場合も同じ）。
+          // 消せたか分からないときの本人への注意は、#555 の本人だけの仕組みで行う。#551 だけで、宛先も期限もない旧方式の印へ広げない
+          // （質問59 A。直接の確定と同じ）。決着の処理そのものの例外も、待ち手の外へ投げずに失敗として伝え、保留を必ず1回だけ解く
+          try {
+            if (settlement.kind === "threw") {
+              reject(settlement.error);
+              return;
+            }
+            if (settlement.kind === "succeeded" && stillThisLoss())
+              withdrawAccessLoss(userId, caseId);
+            resolve();
+          } catch (error) {
+            reject(error);
           }
-          if (
-            settlement.kind === "succeeded" &&
-            stillThisLoss() &&
-            matchLoginGeneration(login) === "same"
-          )
-            withdrawAccessLoss(userId, caseId);
-          resolve();
         },
       );
     });
@@ -411,7 +461,12 @@ function recheckInCurrentLogin(
       throw error;
     })
     .finally(() => {
-      if (marks.period === period) marks.rechecking = false;
+      if (marks.period === period) {
+        marks.rechecking = false;
+        // もう一度確かめ直すときは、新しい保留を持ってから前の保留を解く（読み込み直しの待ちを途切れさせない）
+        if (again && stillThisLoss())
+          recheckInCurrentLogin(queryClient, marks, context);
+      }
       release();
     })
     .catch((error: unknown) => reportError(error));
@@ -458,6 +513,8 @@ export function startCaseParticipationPeriod(
   marks.announced = false;
   marks.draftsHandled = false;
   marks.rechecking = false;
+  marks.recheckEvidence = null;
+  marks.reevaluate = false;
   resetOwnArchiveForNewParticipation(queryClient, userId, caseId);
 }
 
@@ -526,11 +583,17 @@ function requestLostReload(
 
 /**
  * 本人のアーカイブの記録がある案件では、片付けで取り除く前に、表示中のこの部屋の返信を初期の状態に戻す（#151 静的レビュー K3）。
- * 本人の成功で読み込み直しを行わないとき、取り除いた返信の前の本文が、表示中の画面に残らないように。記録がなければ従来どおり（読み込み直しで消える）
+ * 本人の成功で読み込み直しを行わないとき、取り除いた返信の前の本文が、表示中の画面に残らないように。記録がなければ従来どおり（読み込み直しで消える）。
+ * 見張りと S-17 の片付けの両方が使う（#151 再レビュー ab13afc3 K3：S-17 を離れた後の遅い 404 と本人の成功の順）
  */
-function resetShownThreadsBeforeOwnArchive(
+export function resetShownThreadsBeforeOwnArchive(
   queryClient: QueryClient,
-  { userId, caseId, roomId, login }: CaseAccessContext,
+  {
+    userId,
+    caseId,
+    roomId,
+    login,
+  }: Pick<CaseAccessContext, "userId" | "caseId" | "roomId" | "login">,
 ): void {
   if (roomId !== null && hasOwnArchive(queryClient, userId, caseId, login))
     void resetShownRoomThreads(queryClient, roomId);

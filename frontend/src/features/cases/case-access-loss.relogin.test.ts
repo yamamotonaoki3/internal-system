@@ -1074,7 +1074,9 @@ describe("#151 再レビュー 確かめ直しの後の本人の操作の結果�
     expect(hold.release).toHaveBeenCalledTimes(1);
   });
 
-  it("#151 例外（本人の操作の記録なし・すぐ行う）: 下書きの消去の想定外の例外を標準の報告に渡し、残っている可能性を知らせ、保留を1回だけ解く", async () => {
+  // 質問59 A（2026-12-17）：消せたか分からないときの本人への注意は、#555 の本人だけの仕組みで行う。#551 だけで、宛先も期限もない
+  // 旧方式の「残っている」の印へ広げない（直接の確定の #339 AC-1・#340 AC-5 の試験と同じ）。例外の伝達と保留の解除は保つ
+  it("#151 例外（本人の操作の記録なし・すぐ行う）: 下書きの消去の想定外の例外を標準の報告に1回渡し、旧方式の「残っている」の印は付けず、保留を1回だけ解く", async () => {
     const reported = vi
       .spyOn(globalThis, "reportError")
       .mockImplementation(() => undefined);
@@ -1084,11 +1086,11 @@ describe("#151 再レビュー 確かめ直しの後の本人の操作の結果�
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(reported).toHaveBeenCalledWith(unexpected);
     expect(reported).toHaveBeenCalledTimes(1);
-    expect(noteDraftsRemain).toHaveBeenCalledWith(USER);
+    expect(noteDraftsRemain).not.toHaveBeenCalled();
     expect(hold.release).toHaveBeenCalledTimes(1);
   });
 
-  it("#151 例外（本人の操作の失敗の後に行う）: ほかの待ち手を止めず、例外を標準の報告に1回渡し、残っている可能性を知らせ、保留を1回だけ解く", async () => {
+  it("#151 例外（本人の操作の失敗の後に行う）: ほかの待ち手を止めず、例外を標準の報告に1回渡し、旧方式の「残っている」の印は付けず、保留を1回だけ解く", async () => {
     const reported = vi
       .spyOn(globalThis, "reportError")
       .mockImplementation(() => undefined);
@@ -1105,7 +1107,149 @@ describe("#151 再レビュー 確かめ直しの後の本人の操作の結果�
     expect(otherWaiter).toHaveBeenCalledTimes(1);
     expect(reported).toHaveBeenCalledWith(unexpected);
     expect(reported).toHaveBeenCalledTimes(1);
-    expect(noteDraftsRemain).toHaveBeenCalledWith(USER);
+    expect(noteDraftsRemain).not.toHaveBeenCalled();
     expect(hold.release).toHaveBeenCalledTimes(1);
   });
+});
+
+// #151 再レビュー（ab13afc3）：確かめ直しの保留は、始めるときの世代の取得・本人の操作の遅い決着の想定外の例外でも、標準の報告に渡し、
+// 必ず1回だけ解いて、次のきっかけで確かめ直せる状態に戻す。本人の操作の成功は、世代を読まずに、その案件の喪失だけを取り下げる
+describe("#151 再レビュー（ab13afc3）確かめ直しの保留の後始末と本人の成功", () => {
+  function fixClock() {
+    const clock = { now: 1_700_000_000_000 };
+    vi.spyOn(Date, "now").mockImplementation(() => clock.now);
+    return clock;
+  }
+
+  /** 世代の読み取りを、arm() の後の n 回目だけ失敗させる */
+  function failGenerationRead(error: Error, nth: number) {
+    const getItem = Storage.prototype.getItem;
+    const state = { armed: false, reads: 0 };
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (
+      this: Storage,
+      key: string,
+    ) {
+      if (key === GENERATION_KEY && state.armed) {
+        state.reads += 1;
+        if (state.reads === nth) throw error;
+      }
+      return getItem.call(this, key);
+    });
+    return { arm: () => (state.armed = true) };
+  }
+
+  it("#151 確かめ直しを始めるときの世代の取得の想定外の例外: 標準の報告に1回渡し、保留を残さず、旧方式の印も付けず、次の確定で確かめ直せる", async () => {
+    window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+    const clock = fixClock();
+    const reported = vi
+      .spyOn(globalThis, "reportError")
+      .mockImplementation(() => undefined);
+    const { summary, release } = await startOutsideVerification();
+    clock.now += 1_000;
+    otherTabLogsIn();
+    saveDrafts([...ROOM_DRAFTS, ...OTHER_DRAFTS]);
+    const unexpected = new TypeError("[UNIT_TEST]5515世代の取得の想定外");
+    // 1回目：確定の直前の照合（別のログインと見分ける）、2回目：確かめ直しを始めるときの取得
+    const failure = failGenerationRead(unexpected, 2);
+    failure.arm();
+    release();
+    await settle();
+    expect(reported).toHaveBeenCalledTimes(1);
+    expect(reported).toHaveBeenCalledWith(unexpected);
+    expect(summary.calls).toBe(1);
+    expect(hold.release).toHaveBeenCalledTimes(
+      vi.mocked(holdAccessLossReload).mock.calls.length,
+    );
+    expect(noteDraftsRemain).not.toHaveBeenCalled();
+    expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
+    // 次の確定（同じ根拠の別のきっかけ）で、いまのログインの確かめ直しを始められる
+    summary.recheck = "participant";
+    confirmCaseAccessLossOnce(client, {
+      userId: USER,
+      caseId: CASE,
+      roomId: ROOM,
+      period: currentLossPeriod(client, USER, CASE),
+      login: "unit-test-generation-old",
+      since: 0,
+    });
+    await settleRecheck(summary);
+    expect(withdrawAccessLoss).toHaveBeenCalledWith(USER, CASE);
+    expect(hold.release).toHaveBeenCalledTimes(
+      vi.mocked(holdAccessLossReload).mock.calls.length,
+    );
+  });
+
+  it("#151 本人の操作の成功の決着の処理が想定外の例外を投げても: 標準の報告に1回渡し、ほかの待ち手を止めず、保留を1回だけ解く", async () => {
+    window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+    const clock = fixClock();
+    const reported = vi
+      .spyOn(globalThis, "reportError")
+      .mockImplementation(() => undefined);
+    const { summary, release } = await startOutsideVerification();
+    summary.recheck = "notFound";
+    clock.now += 1_000;
+    otherTabLogsIn();
+    const operation = beginOwnArchive(client, USER, CASE);
+    saveDrafts([...ROOM_DRAFTS, ...OTHER_DRAFTS]);
+    release();
+    await settle();
+    await settleRecheck(summary);
+    const otherWaiter = vi.fn();
+    afterOwnArchive(client, USER, CASE, otherWaiter, captureLoginGeneration());
+    const unexpected = new TypeError("[UNIT_TEST]5515取り下げの想定外");
+    vi.mocked(withdrawAccessLoss).mockImplementationOnce(() => {
+      throw unexpected;
+    });
+    expect(() => operation.succeeded()).not.toThrow();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(reported).toHaveBeenCalledTimes(1);
+    expect(reported).toHaveBeenCalledWith(unexpected);
+    expect(hold.release).toHaveBeenCalledTimes(1);
+    expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
+    expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(0);
+    // 本人の成功は、ほかの待ち手には「成功」として伝わり、喪失の処理は行わない
+    expect(otherWaiter).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      "保存先の参照の拒否",
+      () => new DOMException("[UNIT_TEST]5515拒否", "SecurityError"),
+    ],
+    ["想定外の例外", () => new TypeError("[UNIT_TEST]5515世代の想定外")],
+  ] as const)(
+    "#151 本人の操作の成功の時に世代を読めなくても（%s）: 世代に頼らず、その案件の喪失だけを取り下げ、消さず、保留を1回だけ解く",
+    async (_name, makeError) => {
+      window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+      const clock = fixClock();
+      const reported = vi
+        .spyOn(globalThis, "reportError")
+        .mockImplementation(() => undefined);
+      const { summary, release } = await startOutsideVerification();
+      summary.recheck = "notFound";
+      clock.now += 1_000;
+      otherTabLogsIn();
+      const operation = beginOwnArchive(client, USER, CASE);
+      saveDrafts([...ROOM_DRAFTS, ...OTHER_DRAFTS]);
+      release();
+      await settle();
+      await settleRecheck(summary);
+      const getItem = Storage.prototype.getItem;
+      vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (
+        this: Storage,
+        key: string,
+      ) {
+        if (key === GENERATION_KEY) throw makeError();
+        return getItem.call(this, key);
+      });
+      operation.succeeded();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(withdrawAccessLoss).toHaveBeenCalledTimes(1);
+      expect(withdrawAccessLoss).toHaveBeenCalledWith(USER, CASE);
+      expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
+      expect(noteDraftsRemain).not.toHaveBeenCalled();
+      expect(reported).not.toHaveBeenCalled();
+      expect(hold.release).toHaveBeenCalledTimes(1);
+    },
+  );
 });

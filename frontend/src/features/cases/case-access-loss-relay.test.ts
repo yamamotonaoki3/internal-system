@@ -959,3 +959,72 @@ describe("#151 再レビュー 中継：確かめを始めた時点のログイ�
     },
   );
 });
+
+// #151 再レビュー（ab13afc3）：中継の確かめの印は、世代の取得の想定外の例外でも必ず外し（次の合図で確かめ直せる）、例外は標準の報告に渡す。
+// 確かめを始めた後に別のタブで同じ人がログインし直したら、前のログインで得た答えだけで喪失の知らせを出さず、いまのログインで確かめ直す
+describe("#151 再レビュー（ab13afc3）中継：世代の例外と、確かめの途中のログインのし直し", () => {
+  const GENERATION_KEY = "internal-system:login-generation:v1";
+
+  it("#151 中継: 世代の取得が想定外の例外を1回投げても、標準の報告に1回渡し、同じ案件の次の合図で確かめ直す", async () => {
+    window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+    const summary = respondSummary({ kind: "status", status: 404 });
+    primeParticipantTab();
+    const unexpected = new TypeError("[UNIT_TEST]551世代の読み取りの想定外");
+    const getItem = Storage.prototype.getItem;
+    let thrown = false;
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (
+      this: Storage,
+      key: string,
+    ) {
+      if (key === GENERATION_KEY && !thrown) {
+        thrown = true;
+        throw unexpected;
+      }
+      return getItem.call(this, key);
+    });
+    postFromOtherTab(CHANNEL, hint());
+    await flushTasks();
+    await flushTasks();
+    expect(reportError).toHaveBeenCalledTimes(1);
+    expect(reportError).toHaveBeenCalledWith(unexpected);
+    postFromOtherTab(CHANNEL, hint());
+    await flushTasks();
+    await flushTasks();
+    expect(summary.calls).toBe(1);
+    expect(entryCalls()).toHaveLength(1);
+    expect(reportError).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["いまのログインでは参加者", "participant", 0],
+    ["いまのログインでも 404（対照）", "notFound", 1],
+  ] as const)(
+    "#151 中継: 確かめの途中で別のタブがログインし直し、前のログインの 404 が届いたら、いまのログインで確かめ直す（%s）",
+    async (_name, second, expectedCalls) => {
+      window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+      const gate = deferred();
+      const summary = { calls: 0 };
+      server.use(
+        http.get("/api/cases/:caseId", async () => {
+          summary.calls += 1;
+          if (summary.calls === 1) await gate.promise;
+          return summary.calls > 1 && second === "participant"
+            ? HttpResponse.json(caseSummary(N))
+            : apiErrorResponse(404, "NOT_FOUND", "[UNIT_TEST]551概要の404");
+        }),
+      );
+      primeParticipantTab();
+      postFromOtherTab(CHANNEL, hint());
+      await flushTasks();
+      expect(summary.calls).toBe(1);
+      window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-new");
+      gate.release();
+      await flushTasks();
+      await flushTasks();
+      await flushTasks();
+      expect(summary.calls).toBe(2);
+      expect(entryCalls()).toHaveLength(expectedCalls);
+      expect(reportError).not.toHaveBeenCalled();
+    },
+  );
+});

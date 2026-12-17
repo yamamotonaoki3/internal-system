@@ -26,8 +26,10 @@ import {
   installCaseAccessLossMonitor,
   evidenceAtSummaryFetch,
   evidenceOfSummaryAnswer,
+  isManualSummaryAnswer,
   type LossEvidence,
   registerCaseAccessLossHandler,
+  resetShownThreadsBeforeOwnArchive,
   startCaseParticipationPeriod,
 } from "../case-access-loss-monitor";
 import {
@@ -346,6 +348,12 @@ function confirmFirstOutsider(
         currentLossPeriod(queryClient, userId, caseId) !== period
       )
         return;
+      resetShownThreadsBeforeOwnArchive(queryClient, {
+        userId,
+        caseId,
+        roomId: roomOfCase,
+        login: evidence.login,
+      });
       forgetConfirmedOutsider(queryClient, userId, caseId, roomOfCase, verdict);
       requestReloadOnce(
         reloadRequested,
@@ -378,6 +386,11 @@ function settleLostHere(
   participantEvidence: LossEvidence | undefined,
   summaryAnswer: unknown,
 ): void {
+  // 描いた答えが手で書いた非参加なら、入口への登録・合図・消去をしない（#151 再レビュー ab13afc3）：書いた側（見張りの確定・退出・
+  // S-17 の片付け）が、それぞれの根拠で入口・合図・消去・確かめ直しを受け持つ。画面がこの答えで入口に登録すると、確かめ直しで
+  // 取り下げた喪失を登録し直してしまう。表示は、書いた側の入口の待機（覆い）と、概要の非参加の表示に任せる。
+  // 取得の開始を見ていない答え（見張りの登録の前に始まった取得）は取得の根拠なので、参加者として見始めた時点を根拠に進む
+  if (isManualSummaryAnswer(summaryAnswer)) return;
   const evidence = lossEvidence(
     queryClient,
     userId,
@@ -393,14 +406,7 @@ function settleLostHere(
     evidence.login,
   );
   // 参加者だったと見た後の喪失に限る（見ていない非参加は、古い概要かもしれず、消すと戻らない。実績がある初回は confirmFirstOutsider）。
-  // 描いた答えが取得の答えに結び付かない（手で書いた非参加）なら、合図・消去へ進まない（#151 再レビュー）：
-  // 取得の根拠ではなく、書いた側（見張りの確定・退出・復元の守り）が、それぞれの根拠で合図・消去・確かめ直しを行う。
   // 想定外の例外は境界まで伝える
-  if (
-    summaryAnswer !== undefined &&
-    evidenceOfSummaryAnswer(summaryAnswer) === null
-  )
-    return;
   confirmLossOnce(
     queryClient,
     userId,
@@ -409,6 +415,19 @@ function settleLostHere(
     currentLossPeriod(queryClient, userId, caseId),
     evidence,
   );
+}
+
+/**
+ * 確かめの答えで中身を取り除く前に、本人のアーカイブの記録があれば、表示中のこの部屋の返信を初期の状態に戻す
+ * （本人の成功では読み込み直さないため。#151 再レビュー ab13afc3 K3）。参加者のままなら取り除かないので何もしない
+ */
+function resetShownThreadsBeforeForget(
+  queryClient: QueryClient,
+  verdict: Verdict,
+  context: Parameters<typeof resetShownThreadsBeforeOwnArchive>[1],
+): void {
+  if (verdict !== "participant")
+    resetShownThreadsBeforeOwnArchive(queryClient, context);
 }
 
 /** 参加者として見始めたとき（初めて・喪失の後にまた参加者になったとき）のログインの世代を控える（#151 レビュー5回目 重大1） */
@@ -632,6 +651,12 @@ export function useCaseAccessLoss({
         (verdict === "unverified" || verdict === "participant")
       )
         return;
+      resetShownThreadsBeforeForget(queryClient, verdict, {
+        userId,
+        caseId,
+        roomId,
+        login,
+      });
       if (!mounted.current) {
         // 非参加・404・確かめられないときは、元の案件の中身を取り除く（戻ったときに古い内容を出さない。AC-2）。部屋の分も、ほかの機能のキャッシュに残りうる（#323）。
         // スレッドは、移動先のものを巻き込まないよう、この部屋のものだけ（"room"）

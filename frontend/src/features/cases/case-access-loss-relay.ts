@@ -17,7 +17,7 @@ import {
 } from "./api/case-api";
 import { caseKeys } from "./api/query-keys";
 import { caseRoomEvidence, sessionUserId } from "./case-access-evidence";
-import { captureLoginGeneration } from "../auth";
+import { captureLoginGeneration, matchLoginGeneration } from "../auth";
 import { afterOwnArchive } from "./case-own-archive";
 import { isApiError } from "./describe-error";
 
@@ -61,11 +61,18 @@ export function installCaseAccessLossRelay(
       return;
     if (verifying.has(caseId)) return;
     verifying.add(caseId);
-    // 確かめを始める前のログインの世代。待つのは、このログインで送った本人の操作だけ（#151 再レビュー：前のログインの操作が
-    // 結果待ちのまま、ログインし直した後の確かめの 404 で、前の操作を待って入口を遅らせない）
-    const login = captureLoginGeneration();
     try {
-      const verdict = await judgeHintedSummary(caseId);
+      // 確かめを始める前のログインの世代。待つのは、このログインで送った本人の操作だけ（#151 再レビュー：前のログインの操作が
+      // 結果待ちのまま、ログインし直した後の確かめの 404 で、前の操作を待って入口を遅らせない）。
+      // 取得の想定外の例外でも印を外す（finally。次の合図で確かめ直せる。#151 再レビュー ab13afc3）
+      let login = captureLoginGeneration();
+      let verdict = await judgeHintedSummary(caseId);
+      // 確かめの間に、別のタブで同じ人がログインし直した：前のログインの答えだけで喪失の知らせを出さず、いまのログインで1回確かめ直す
+      // （#151 再レビュー ab13afc3。もう一度ログインし直した・見分けられないときは、これまでどおり読み込み直して画面を隠す）
+      if (verdict === "outsider" && matchLoginGeneration(login) === "changed") {
+        login = captureLoginGeneration();
+        verdict = await judgeHintedSummary(caseId);
+      }
       // 確かめの間に、利用者が替わった・入口が動き出したなら、捨てる
       if (verdict !== "outsider" || !mayRelay(queryClient, userId)) return;
       // このタブの本人のアーカイブの結果を待っているときは、結果が出てから（成功なら読み込み直さない。#151）
