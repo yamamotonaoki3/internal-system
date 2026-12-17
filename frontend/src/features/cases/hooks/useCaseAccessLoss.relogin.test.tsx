@@ -6,7 +6,13 @@
 //   見分けられない（照合の時だけ保存先を読めない）：確かめ直さず、消さずに知らせる。
 // 確かめ直しの答えは MSW（GET /api/cases/:caseId）、画面の概要の取り直しは Query の queryFn で返す。
 // 別のタブは、同じ端末の保存先（localStorage）の世代の書き換えで表す。キーはリテラルで独立に書く。データは架空。
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  defaultScheduler,
+  notifyManager,
+  QueryClient,
+  QueryClientProvider,
+  useQuery,
+} from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import type { ReactNode } from "react";
@@ -407,5 +413,178 @@ describe("#151 再レビュー 重大1 S-17 を開き直した後に届いた、
     expectErased();
     second.unmount();
     uninstall();
+  });
+});
+
+// #151 再レビュー（57e90d6b）指摘1：実際の概要の購読（useQuery）で、前の取得 a の非参加の答えが届いた後、画面への配布の前に
+// 同じ概要の取得 b が始まった（再接続・書き込みの後の無効化など）。画面は a の答えを描くので、根拠は a の開始の世代・時刻で照らす
+// （b の開始の組を使うと、a の後に別のタブでログインし直して書いた下書きを、確かめ直さずに消してしまう）。
+// 画面の概要の購読と判定は CaseDetailView と同じ形で写す（isParticipantOf・isOutsiderOf）。配布は notifyManager の予定を止めて順を作る
+describe("#151 再レビュー 指摘1 取得 a の答えの配布の前に取得 b が始まっても、a の開始の組で照らす", () => {
+  type Answer = "participant" | "lost" | 500;
+  type Gate = { release: () => void };
+
+  function subscribedScreen() {
+    const fetches: { answer: Answer; gate: Promise<void> }[] = [];
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    client.setQueryData(["auth", "session"], SESSION);
+    client.setQueryDefaults([...SUMMARY], {
+      queryFn: async () => {
+        const next = fetches.shift();
+        if (next === undefined) return caseSummary(N);
+        await next.gate;
+        if (next.answer === 500)
+          throw Object.assign(new Error("[UNIT_TEST]5516概要の500"), {
+            status: 500,
+            code: "INTERNAL",
+          });
+        return next.answer === "participant"
+          ? caseSummary(N)
+          : caseSummary(N, { isParticipant: false, channelId: null });
+      },
+    });
+    client.setQueryData([...SUMMARY], caseSummary(N));
+    // main.tsx と同じく、見張りを描画より先に登録する
+    const uninstall = installCaseAccessLossMonitor(client);
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    const view = renderHook(
+      () => {
+        const summary = useQuery<ReturnType<typeof caseSummary>>({
+          queryKey: [...SUMMARY],
+        });
+        const isParticipant = summary.isSuccess && summary.data.isParticipant;
+        return useCaseAccessLoss({
+          caseId: CASE,
+          userId: USER,
+          roomId: ROOM,
+          participantRoomId: isParticipant ? ROOM : null,
+          isParticipant,
+          outsider: summary.isSuccess && !summary.data.isParticipant,
+          summaryAnswer: summary.isError ? summary.error : summary.data,
+          onLost: () => undefined,
+        });
+      },
+      { wrapper },
+    );
+    /** 概要の取得を始める（答えは release まで保留） */
+    function startFetch(answer: Answer): Gate & { done: Promise<void> } {
+      let release!: () => void;
+      fetches.push({
+        answer,
+        gate: new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+      });
+      const done = client.refetchQueries({ queryKey: [...SUMMARY] });
+      return { release, done };
+    }
+    return { client, uninstall, startFetch, ...view };
+  }
+
+  async function flushTicks() {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  }
+
+  /**
+   * a を始める → （relogin なら別のタブでログインし直す）→ 下書きを書く（drafts）→ a の非参加が届く（配布は止める）→
+   * b を始める → 止めた配布を流す（画面は a の非参加を描き、b は取得中）。時計は固定し、出来事ごとに進める
+   */
+  async function aThenB(
+    relogin: boolean,
+    drafts: "beforeA" | "afterA",
+    bAnswer: Answer | null,
+  ) {
+    const clock = { now: 1_700_000_000_000 };
+    vi.spyOn(Date, "now").mockImplementation(() => clock.now);
+    const screen = subscribedScreen();
+    clock.now += 1_000;
+    if (drafts === "beforeA") saveDrafts();
+    clock.now += 1_000;
+    const a = screen.startFetch("lost");
+    clock.now += 1_000;
+    if (relogin) otherTabLogsIn();
+    if (drafts === "afterA") saveDrafts();
+    clock.now += 1_000;
+    const queue: (() => void)[] = [];
+    notifyManager.setScheduler((callback) => queue.push(callback));
+    let b: (Gate & { done: Promise<void> }) | null = null;
+    try {
+      a.release();
+      await a.done;
+      expect(
+        (screen.client.getQueryData([...SUMMARY]) as { isParticipant: boolean })
+          .isParticipant,
+      ).toBe(false);
+      if (bAnswer !== null) b = screen.startFetch(bAnswer);
+      clock.now += 1_000;
+    } finally {
+      notifyManager.setScheduler(defaultScheduler);
+    }
+    await act(async () => {
+      for (const callback of queue.splice(0)) callback();
+    });
+    return { ...screen, b };
+  }
+
+  async function finish(
+    screen: Awaited<ReturnType<typeof aThenB>>,
+    recheck: { calls: number },
+    expectedRechecks: number,
+  ) {
+    await flushTicks();
+    if (expectedRechecks > 0)
+      await waitFor(() => expect(recheck.calls).toBe(expectedRechecks));
+    await flushTicks();
+    if (screen.b !== null) {
+      screen.b.release();
+      await act(async () => {
+        await screen.b?.done;
+      });
+      await flushTicks();
+    }
+    expect(recheck.calls).toBe(expectedRechecks);
+    screen.unmount();
+    screen.uninstall();
+  }
+
+  it.each(["participant", "lost", 500] as const)(
+    "#151 指摘1: a の後に別のタブでログインし直して書いた下書きは、b（答え %s）の開始の世代で消さず、いまのログインで確かめ直す。参加者なら残し、合図も知らせもしない",
+    async (bAnswer) => {
+      const recheck = respondRecheck("participant");
+      const screen = await aThenB(true, "afterA", bAnswer);
+      await finish(screen, recheck, 1);
+      expectKept();
+      expect(noteDraftsRemain).not.toHaveBeenCalled();
+    },
+  );
+
+  it("#151 指摘1: ログインし直していなくても、a の開始の後に書いた下書きは、b の開始の時刻で消さず、いまのログインで確かめ直す（参加者なら残す）", async () => {
+    const recheck = respondRecheck("participant");
+    const screen = await aThenB(false, "afterA", "participant");
+    await finish(screen, recheck, 1);
+    expectKept();
+    expect(noteDraftsRemain).not.toHaveBeenCalled();
+  });
+
+  it("#151 指摘1 対照: いまのログインの確かめ直しでも非参加なら、確かめ直しの後に消して合図を1回送る", async () => {
+    const recheck = respondRecheck("lost");
+    const screen = await aThenB(true, "afterA", "lost");
+    await finish(screen, recheck, 1);
+    expectErased();
+  });
+
+  it("#151 指摘1 対照（取得1本）: ログインし直しておらず、下書きが a の開始より前からあれば、確かめ直さずに消して合図を1回送る", async () => {
+    const recheck = respondRecheck("participant");
+    const screen = await aThenB(false, "beforeA", null);
+    await finish(screen, recheck, 0);
+    expectErased();
+    expect(requestAccessLossReload).toHaveBeenCalledTimes(1);
   });
 });

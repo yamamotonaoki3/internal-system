@@ -44,7 +44,7 @@ import {
   forgetCaseContent,
   forgetArchivedCase,
   forgetCaseRoomDrafts,
-  hasCaseRoomDraftsWrittenAfter,
+  caseRoomDraftsWrittenAfter,
   forgetCaseSummary,
   resetShownRoomThreads,
 } from "./hooks/useCaseWrites";
@@ -137,6 +137,33 @@ const summaryFetchEvidence = new WeakMap<Query, LossEvidence>();
 /** その概要の Query の、最後の取得を始めた時点の世代と時刻。見張りが開始を見ていなければ null（見分けられない） */
 export function evidenceAtSummaryFetch(query: Query): LossEvidence | null {
   return summaryFetchEvidence.get(query) ?? null;
+}
+
+/**
+ * 取得で届いた概要の答え（データかエラーのオブジェクト）ごとの、その取得を始めた時点の世代と時刻（#151 再レビュー 指摘1）。
+ * 答えが届いてから画面へ配る前に、同じ Query の次の取得が始まることがある（配布は次のタスク）。画面は前の答えを描くので、
+ * 最後の取得の開始ではなく、描いた答えに結び付いた組で照らす。同じ内容の答えは Query が前のオブジェクトを使い回すので、
+ * 後の取得の組で上書きされるが、その取得も同じ答えを返している
+ */
+const summaryAnswerEvidence = new WeakMap<object, LossEvidence>();
+
+/** 画面が描いた概要の答えの、取得を始めた時点の世代と時刻。手で書いた・開始を見ていない答えは null（結び付けられない） */
+export function evidenceOfSummaryAnswer(answer: unknown): LossEvidence | null {
+  return typeof answer === "object" && answer !== null
+    ? (summaryAnswerEvidence.get(answer) ?? null)
+    : null;
+}
+
+function bindSummaryAnswer(query: Query, action: ListAction): void {
+  const answer =
+    action.type === "success" && action.manual !== true
+      ? action.data
+      : action.type === "error"
+        ? action.error
+        : undefined;
+  const evidence = summaryFetchEvidence.get(query);
+  if (typeof answer === "object" && answer !== null && evidence !== undefined)
+    summaryAnswerEvidence.set(answer, evidence);
 }
 
 function stateOf(queryClient: QueryClient): MonitorState {
@@ -255,10 +282,11 @@ function applyLossEffects(
     !rechecked &&
     roomId !== null &&
     !marks.draftsHandled &&
-    hasCaseRoomDraftsWrittenAfter(userId, roomId, since)
+    caseRoomDraftsWrittenAfter(userId, roomId, since) !== "none"
   ) {
     // 根拠より後に書かれた下書きがある：同じログインかを世代だけでは確かめきれない（前の世代を消せなかったログイン・別の文書・
-    // 第3のタブ）ので、合図・消去の前に、いまのログインで確かめ直す（#151 再レビュー 重大2）
+    // 第3のタブ）ので、合図・消去の前に、いまのログインで確かめ直す（#151 再レビュー 重大2）。
+    // 有無を読めないときも同じ（「無い」にしない。#151 再レビュー 指摘2）
     recheckInCurrentLogin(queryClient, marks, context);
     return;
   }
@@ -312,7 +340,9 @@ function recheckInCurrentLogin(
   const { login } = recheckContext;
   const stillThisLoss = () =>
     marks.period === period && sessionUserId(queryClient) === userId;
-  const settle = (verdict: CaseAccessVerdict) => {
+  // 答えの後の処理。いまのログインの本人の操作の結果を待つときは、その結果で処理を終えるまで解けない（#151 再レビュー 指摘3：
+  // それまで読み込み直しの保留を持ち続ける。上限の5秒に達したら、入口が「残っている」の知らせにする）
+  const settle = (verdict: CaseAccessVerdict): Promise<void> | undefined => {
     if (!stillThisLoss()) return;
     if (verdict === "unverified") {
       noteUndecidedDrafts(marks, context);
@@ -328,18 +358,21 @@ function recheckInCurrentLogin(
     }
     if (verdict !== "lost" && verdict !== "notFound") return;
     // いまのログインで得た根拠なので、前のログインの本人の操作は待たない（#151 再レビュー 重大4。前の操作の結果をもう一度待たない）
-    afterOwnArchive(
-      queryClient,
-      userId,
-      caseId,
-      () => {
-        if (!stillThisLoss()) return;
-        if (matchLoginGeneration(login) === "same")
-          applyLossEffects(queryClient, marks, recheckContext, true);
-        else noteUndecidedDrafts(marks, context);
-      },
-      login,
-    );
+    return new Promise<void>((resolve) => {
+      afterOwnArchive(
+        queryClient,
+        userId,
+        caseId,
+        () => {
+          if (!stillThisLoss()) return;
+          if (matchLoginGeneration(login) === "same")
+            applyLossEffects(queryClient, marks, recheckContext, true);
+          else noteUndecidedDrafts(marks, context);
+        },
+        login,
+        resolve,
+      );
+    });
   };
   verifyBySummaryFetch(caseId)
     .then(settle, (error: unknown) => {
@@ -824,15 +857,14 @@ function subscribe(queryClient: QueryClient, state: MonitorState): () => void {
     }
     if (event.type !== "updated") return;
     const { query, action } = event;
-    if (
-      action.type === "fetch" &&
-      query.queryKey[0] === "cases" &&
-      query.queryKey[1] === "summary"
-    )
-      summaryFetchEvidence.set(query, {
-        since: Date.now(),
-        login: captureLoginGeneration(),
-      });
+    if (query.queryKey[0] === "cases" && query.queryKey[1] === "summary") {
+      if (action.type === "fetch")
+        summaryFetchEvidence.set(query, {
+          since: Date.now(),
+          login: captureLoginGeneration(),
+        });
+      else bindSummaryAnswer(query, action);
+    }
     // 捨てられた Query に遅れて届いた応答は、使わない
     if (cache.get(query.queryHash) !== query) return;
     const isList =

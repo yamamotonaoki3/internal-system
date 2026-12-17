@@ -19,6 +19,7 @@ import {
   vi,
 } from "vitest";
 import {
+  holdAccessLossReload,
   noteDraftsRemain,
   requestAccessLossReload,
   withdrawAccessLoss,
@@ -49,11 +50,15 @@ import {
   installCaseAccessLossMonitor,
 } from "./case-access-loss-monitor";
 
+// 読み込み直しの保留（holdAccessLossReload）の解除は、呼ばれた順を確かめるために記録する。入口（requestAccessLossReload）を
+// 置き換えているので、本物の保留も待機が無く何もしない（置き換えても動きは同じ）
+const hold = vi.hoisted(() => ({ release: vi.fn() }));
 vi.mock("../access-loss/reload-after-access-loss", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   requestAccessLossReload: vi.fn(() => Promise.resolve()),
   noteDraftsRemain: vi.fn(),
   withdrawAccessLoss: vi.fn(),
+  holdAccessLossReload: vi.fn(() => hold.release),
 }));
 
 const N = 5515;
@@ -179,6 +184,8 @@ beforeEach(() => {
   vi.mocked(requestAccessLossReload).mockClear();
   vi.mocked(noteDraftsRemain).mockClear();
   vi.mocked(withdrawAccessLoss).mockClear();
+  vi.mocked(holdAccessLossReload).mockClear();
+  hold.release.mockClear();
   client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   });
@@ -591,7 +598,12 @@ describe("#151 レビュー5回目 重大1 対照：ログインし直してい�
 describe("#151 質問48 同じ参加の期間で既に消した後の、見分けられない確定", () => {
   it("#151 質問48: 同じログインで消した後に、見分けられない確定が届いても、その後に書いた下書きを消さず、残っている知らせも付けない", () => {
     window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+    // 時計を固定し、下書きを確かめの開始より前の別の時刻に書く（ミリ秒をまたいで「開始の後の下書き」に変わらないように。#151 再レビュー 対照の不安定）
+    const clock = { now: 1_700_000_000_000 };
+    vi.spyOn(Date, "now").mockImplementation(() => clock.now);
     const period = currentLossPeriod(client, USER, CASE);
+    saveDrafts(ROOM_DRAFTS);
+    clock.now += 1_000;
     const context = {
       userId: USER,
       caseId: CASE,
@@ -599,7 +611,6 @@ describe("#151 質問48 同じ参加の期間で既に消した後の、見分�
       period,
       since: Date.now(),
     };
-    saveDrafts(ROOM_DRAFTS);
     confirmCaseAccessLossOnce(client, {
       ...context,
       login: "unit-test-generation-old",
@@ -824,5 +835,148 @@ describe("#151 再レビュー 重大2 確かめを始めた後に書かれた�
     await new Promise((resolve) => setTimeout(resolve, 0));
     expectErasedInCurrentLogin();
     expect(summary.calls).toBe(1);
+  });
+});
+
+// #151 再レビュー（57e90d6b）指摘2：合図・消去の前の「確かめの開始の後に書かれた下書きがあるか」の読み取りが拒まれたとき、
+// 「無い」と扱わない（エラーを成功の値にしない）。読めなければ、合図も消去もせず、いまのログインで確かめ直す。
+// 部屋には、確かめの開始より前の投稿の下書きと、後の返信の下書きがある。世代は読める（同じログインに見える）。時計は固定する
+describe("#151 再レビュー 指摘2 下書きの有無を読めないときは「無い」としない", () => {
+  const [POST_DRAFT = "", REPLY_DRAFT = ""] = ROOM_DRAFTS;
+
+  /** その部屋の持ち主の下書きを読む次の n 回だけ、保存先の参照を拒む（n が無限なら拒み続ける） */
+  function refuseRoomDraftReads(times: number, error?: unknown) {
+    const getItem = Storage.prototype.getItem;
+    let left = times;
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (
+      this: Storage,
+      key: string,
+    ) {
+      if (ROOM_DRAFTS.includes(key) && left > 0) {
+        left -= 1;
+        throw error ?? new DOMException("[UNIT_TEST]5515拒否", "SecurityError");
+      }
+      return getItem.call(this, key);
+    });
+  }
+
+  async function verifyWithRefusal(recheck: Recheck, refusals: number) {
+    window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+    const clock = { now: 1_700_000_000_000 };
+    vi.spyOn(Date, "now").mockImplementation(() => clock.now);
+    saveDrafts([POST_DRAFT]);
+    clock.now += 1_000;
+    const { summary, release } = await startOutsideVerification();
+    summary.recheck = recheck;
+    clock.now += 1_000;
+    saveDrafts([REPLY_DRAFT, ...OTHER_DRAFTS]);
+    clock.now += 1_000;
+    refuseRoomDraftReads(refusals);
+    release();
+    await settle();
+    await settleRecheck(summary);
+    return summary;
+  }
+
+  it("#151 指摘2: 最初の読み取りだけが拒まれてすぐ回復しても、合図も消去もせず確かめ直し、参加者なら前の投稿・後の返信とも残す", async () => {
+    const summary = await verifyWithRefusal("participant", 1);
+    expect(summary.calls).toBe(2);
+    expectNewSessionKept();
+    expect(noteDraftsRemain).not.toHaveBeenCalled();
+  });
+
+  it("#151 指摘2: 最初の読み取りだけが拒まれ、確かめ直しでも非参加なら、確かめ直しの後に消して合図を1回送る", async () => {
+    const summary = await verifyWithRefusal("lost", 1);
+    expect(summary.calls).toBe(2);
+    expectErasedInCurrentLogin();
+  });
+
+  it("#151 指摘2: 拒まれ続けるなら、確かめ直しで喪失が確定しても消せないので、残して、残っている可能性を持ち主に知らせる", async () => {
+    const summary = await verifyWithRefusal("lost", Number.POSITIVE_INFINITY);
+    expect(summary.calls).toBe(2);
+    vi.mocked(Storage.prototype.getItem).mockRestore();
+    expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
+    expect(present(OTHER_DRAFTS)).toEqual(OTHER_DRAFTS);
+    expect(noteDraftsRemain).toHaveBeenCalledWith(USER);
+  });
+
+  it("#151 指摘2: 想定外の例外（保存先が使えない以外）は、無いことにせず、そのまま投げる（合図も消去もしない）", () => {
+    window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+    saveDrafts(ROOM_DRAFTS);
+    const unexpected = new TypeError("[UNIT_TEST]5515想定外");
+    refuseRoomDraftReads(1, unexpected);
+    expect(() =>
+      confirmCaseAccessLossOnce(client, {
+        userId: USER,
+        caseId: CASE,
+        roomId: ROOM,
+        period: currentLossPeriod(client, USER, CASE),
+        login: "unit-test-generation-old",
+        since: 0,
+      }),
+    ).toThrow(unexpected);
+    vi.mocked(Storage.prototype.getItem).mockRestore();
+    expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
+    expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(0);
+  });
+});
+
+// #151 再レビュー（57e90d6b）指摘3：前のログインで始めた確かめの 404 の後、いまのログインで確かめ直して 404 が確定したが、
+// いまのログインで送った本人のアーカイブ（別の操作）がまだ結果待ち。結果が出るまで、読み込み直しの保留（holdAccessLossReload）を解かない。
+// 解くと、入口は結果を待たず、下書きが残る印も付けずに読み込み直す（保留したまま上限の5秒に達したら、入口が lostDraftsRemain にする。
+// 入口の側は reload-after-access-loss.test.ts の「解除されないまま上限（5秒）に達したら」で確かめている。上限は延ばさない）
+describe("#151 再レビュー 指摘3 確かめ直しの後に、いまのログインの本人の操作を待つ間は、読み込み直しの保留を解かない", () => {
+  it.each([
+    ["失敗", "failed", true],
+    ["成功", "succeeded", false],
+  ] as const)(
+    "#151 指摘3: 本人の操作が%sで解けるまで保留を持ち、解けたら1回だけ解く（失敗なら消して合図、成功なら消さない）",
+    async (_name, outcome, erased) => {
+      window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+      const clock = { now: 1_700_000_000_000 };
+      vi.spyOn(Date, "now").mockImplementation(() => clock.now);
+      const { summary, release } = await startOutsideVerification();
+      summary.recheck = "notFound";
+      clock.now += 1_000;
+      // 別のタブで同じ人がログインし直し、いまのログインでアーカイブを送った（結果待ち）
+      otherTabLogsIn();
+      const operation = beginOwnArchive(client, USER, CASE);
+      saveDrafts([...ROOM_DRAFTS, ...OTHER_DRAFTS]);
+      clock.now += 1_000;
+      release();
+      await settle();
+      await settleRecheck(summary);
+      expect(holdAccessLossReload).toHaveBeenCalledTimes(1);
+      // 確かめ直しの答え（404）は出たが、本人の操作の結果がまだ：保留を解かず、消さず、合図もしない
+      expect(hold.release).not.toHaveBeenCalled();
+      expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
+      expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(0);
+      clock.now += 1_000;
+      if (outcome === "failed") operation.failed();
+      else operation.succeeded();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(hold.release).toHaveBeenCalledTimes(1);
+      expect(present(ROOM_DRAFTS)).toEqual(erased ? [] : ROOM_DRAFTS);
+      expect(present(OTHER_DRAFTS)).toEqual(OTHER_DRAFTS);
+      expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(erased ? 1 : 0);
+    },
+  );
+
+  it("#151 指摘3 対照: 本人の操作の記録が無ければ、確かめ直しの答えで消して合図し、すぐに保留を解く", async () => {
+    window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+    const clock = { now: 1_700_000_000_000 };
+    vi.spyOn(Date, "now").mockImplementation(() => clock.now);
+    const { summary, release } = await startOutsideVerification();
+    summary.recheck = "notFound";
+    clock.now += 1_000;
+    otherTabLogsIn();
+    saveDrafts([...ROOM_DRAFTS, ...OTHER_DRAFTS]);
+    clock.now += 1_000;
+    release();
+    await settle();
+    await settleRecheck(summary);
+    expect(hold.release).toHaveBeenCalledTimes(1);
+    expectErasedInCurrentLogin();
   });
 });

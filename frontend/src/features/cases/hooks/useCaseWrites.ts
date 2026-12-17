@@ -546,19 +546,22 @@ export function forgetCaseRoomDrafts(
 
 /**
  * その部屋の持ち主の下書きに、その時刻より後に書かれたものがあるか（#151 再レビュー 重大2）。
- * 保存先を開けない・使えないときは偽（消す処理の側で、消せなかったと扱う）
+ * 保存先を開けない・使えないときは unreadable（「無い」にしない。#151 再レビュー 指摘2：一時的な拒否の後に回復すると、
+ * 後に書かれた下書きを見落としたまま消してしまうため）。ほかの例外は受け止めない
  */
-export function hasCaseRoomDraftsWrittenAfter(
+export function caseRoomDraftsWrittenAfter(
   userId: string,
   roomId: string,
   time: number,
-): boolean {
+): "some" | "none" | "unreadable" {
   const storage = openDraftStorage();
-  if (storage === null) return false;
+  if (storage === null) return "unreadable";
   try {
-    return hasRoomDraftsWrittenAfter(storage, userId, roomId, time);
+    return hasRoomDraftsWrittenAfter(storage, userId, roomId, time)
+      ? "some"
+      : "none";
   } catch (error) {
-    if (error instanceof DraftStorageUnavailableError) return false;
+    if (error instanceof DraftStorageUnavailableError) return "unreadable";
     throw error;
   }
 }

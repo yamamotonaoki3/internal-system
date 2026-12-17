@@ -25,6 +25,7 @@ import {
   confirmCaseAccessLossOnce,
   installCaseAccessLossMonitor,
   evidenceAtSummaryFetch,
+  evidenceOfSummaryAnswer,
   type LossEvidence,
   registerCaseAccessLossHandler,
   startCaseParticipationPeriod,
@@ -86,6 +87,8 @@ function requestReloadOnce(
 /**
  * 参加者だったと見た後の喪失の根拠のログイン（#151 再レビュー 重大1）：概要のいまの状態を作った取得を、始めた時点の世代（見張りが控えたもの）。
  * 参加者の概要を表示し直した時点（participantLogin）ではない：前のログインで始めた取得に、表示し直した画面が合流して答えを受けることがあるため。
+ * 画面が描いた答え（summaryAnswer）を渡されたら、その答えに結び付いた取得の開始の組を使う（#151 再レビュー 指摘1：答えの配布の前に
+ * 次の取得が始まると、最後の取得の開始は、描いた答えのものではない）。渡されなければ、最後の取得の開始。
  * 取得をたどれなければ（見張りの登録の前に始まった・手で書いた状態）、参加者として見始めた時点
  */
 function lossEvidence(
@@ -93,15 +96,18 @@ function lossEvidence(
   userId: string,
   caseId: string,
   participantEvidence: LossEvidence | undefined,
+  summaryAnswer: unknown,
 ): LossEvidence {
   const query = queryClient
     .getQueryCache()
     .find({ queryKey: caseKeys.summary(userId, caseId), exact: true });
-  return (
-    (query === undefined ? null : evidenceAtSummaryFetch(query)) ??
-    participantEvidence ??
-    UNTRACED
-  );
+  const traced =
+    summaryAnswer !== undefined
+      ? evidenceOfSummaryAnswer(summaryAnswer)
+      : query === undefined
+        ? null
+        : evidenceAtSummaryFetch(query);
+  return traced ?? participantEvidence ?? UNTRACED;
 }
 
 /** 根拠をたどれない：世代は見分けられず（下書きを消さない）、どの下書きも根拠より後とみなす */
@@ -378,6 +384,7 @@ export function useCaseAccessLoss({
   isParticipant,
   outsider = !isParticipant,
   archivedSummary = false,
+  summaryAnswer,
   onLost,
 }: {
   caseId: string;
@@ -396,6 +403,11 @@ export function useCaseAccessLoss({
   outsider?: boolean;
   /** 概要が archived: true を返している（#151）。中身を取り除き、アーカイブされたと知らせる（資格を失ったのではない） */
   archivedSummary?: boolean;
+  /**
+   * 画面が描いた概要の答え（成功ならデータ、失敗ならエラーのオブジェクト）。喪失の根拠を、この答えの取得の開始の組で照らす
+   * （#151 再レビュー 指摘1）。本番の呼び出しは必ず渡す。省くと、その概要の最後の取得の開始の組
+   */
+  summaryAnswer?: unknown;
   /** 中身を描かなくなるとき（開いているダイアログを閉じる）。参照が変わらない関数を渡す */
   onLost: () => void;
 }) {
@@ -491,6 +503,7 @@ export function useCaseAccessLoss({
         userId,
         caseId,
         participantLogin.current,
+        summaryAnswer,
       );
       requestReloadOnce(
         reloadRequested,
@@ -519,6 +532,7 @@ export function useCaseAccessLoss({
     caseId,
     roomId,
     participantRoomId,
+    summaryAnswer,
   ]);
 
   // 概要が archived を返した（#151）：中身と一覧の行を取り除き、開いているダイアログを閉じて知らせる。

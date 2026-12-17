@@ -160,7 +160,9 @@ function waitFor(
 
 /**
  * 資格の喪失として戻せない処理（run）を行う。本人のアーカイブの結果を待っているときは、結果が出てから：
- * 成功なら行わない。失敗・時間切れなら行う。待つ間にセッションが終わった・参加し直したなら行わない。記録がなければ、すぐ行う
+ * 成功なら行わない。失敗・時間切れなら行う。待つ間にセッションが終わった・参加し直したなら行わない。記録がなければ、すぐ行う。
+ * settled は、run を行った・行わないと決まった後に、どの場合も1回だけ呼ぶ（run が例外を投げても呼ぶ。#151 再レビュー 指摘3：
+ * 結果を待つ間、呼び出し側が読み込み直しの保留を持ち続けるため）
  */
 export function afterOwnArchive(
   queryClient: QueryClient,
@@ -169,23 +171,36 @@ export function afterOwnArchive(
   run: () => void,
   /** 喪失の根拠を得た時点のログインの世代（分からなければ null） */
   evidenceLogin: string | null = null,
+  settled: () => void = () => undefined,
 ): void {
   const entry = entryFor(queryClient, entryKey(userId, caseId), evidenceLogin);
   if (entry === undefined) {
-    run();
+    runThenSettle(run, settled);
     return;
   }
-  if (entry.outcome === "succeeded") return;
+  if (entry.outcome === "succeeded") {
+    settled();
+    return;
+  }
   // 既に時間切れの操作は、もう待たない（重大4）
   if (entry.timedOut) {
-    run();
+    runThenSettle(run, settled);
     return;
   }
   // 結果が出た知らせの中で、そのまま行う（Promise を挟むと、結果の直後の順序が崩れる）
   addWaiter(entry, (outcome) => {
     if (outcome === "failed" && isSameSession(queryClient, entry.session))
-      run();
+      runThenSettle(run, settled);
+    else settled();
   });
+}
+
+function runThenSettle(run: () => void, settled: () => void): void {
+  try {
+    run();
+  } finally {
+    settled();
+  }
 }
 
 /** 本人のアーカイブの記録がある（結果待ち・成功済み）。この後に読み込み直しを行わないことがある */

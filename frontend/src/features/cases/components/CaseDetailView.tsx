@@ -89,6 +89,11 @@ function isParticipantOf(summary: ReturnType<typeof useCaseSummary>): boolean {
   return summary.isSuccess && summary.data.isParticipant;
 }
 
+/** 描いている概要の答え（成功ならデータ、失敗ならエラー）。喪失の根拠を、この答えの取得の開始で照らす（#151 再レビュー 指摘1） */
+function summaryAnswerOf(summary: ReturnType<typeof useCaseSummary>): unknown {
+  return summary.isError ? summary.error : summary.data;
+}
+
 /** 参加者の概要から分かる部屋の ID（非参加者には null が返る。#340） */
 function participantRoomIdOf(
   summary: ReturnType<typeof useCaseSummary>,
@@ -329,6 +334,7 @@ export function CaseDetailView({
     isParticipant,
     outsider: isOutsiderOf(summary),
     archivedSummary: isArchivedSummary(summary),
+    summaryAnswer: summaryAnswerOf(summary),
     onLost: closeDialog,
   });
 
