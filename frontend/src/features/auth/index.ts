@@ -12,7 +12,7 @@ export {
 } from "./session-snapshot";
 export {
   captureLoginGeneration,
-  isSameLoginGeneration,
+  matchLoginGeneration,
   readLoginGeneration,
   renewLoginGeneration,
 } from "./login-generation";

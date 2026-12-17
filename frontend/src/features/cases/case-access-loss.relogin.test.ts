@@ -3,19 +3,39 @@
 //   本人の POST の失敗が、404 より前でも後でも、新しいセッションの下書きを消さず、ほかのタブへの合図も送らない。拒否を受けた中身は隠して、読み込み直しで確かめ直す。
 // 経路B：ログインの世代がまだ無い（記録なし）まま操作を始め、別のタブのログインで世代の書き込みだけが失敗した。記録なし同士を同じセッションと見なさない。
 // 対照：ログインし直していなければ、喪失として従来どおり（下書きを消し、合図を送り、読み込み直しを求める）。
+// 質問48（利用者の回答 A。2026-12-17）：別のログインと見分けた（世代が替わった・消えた）ときは、いまのログインで概要を確かめ直し、
+//   いまのログインでも喪失が確定したら、従来どおり消して合図を送る（既存の保護）。参加者なら消さない。確かめられなければ消さずに知らせる。
+//   見分けられない（控えが無い・照合の時だけ保存先を読めない）ときは、確かめ直さず、消さずに「残っている可能性」を知らせる（noteDraftsRemain）。
 // 別のタブは、同じ端末の保存先（localStorage）の書き換えで表す。データは架空（testuser_・[UNIT_TEST]）。
 import { QueryClient } from "@tanstack/react-query";
-import { http } from "msw";
+import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { requestAccessLossReload } from "../access-loss/reload-after-access-loss";
+import {
+  noteDraftsRemain,
+  requestAccessLossReload,
+} from "../access-loss/reload-after-access-loss";
 import { fetchLatestReplies } from "../messages/api/message-api";
 import { TEST_USER } from "../../test/auth-handlers";
-import { caseId as caseIdOf, caseRoomId } from "../../test/case-handlers";
+import {
+  caseId as caseIdOf,
+  caseRoomId,
+  caseSummary,
+} from "../../test/case-handlers";
 import { FakeBroadcastChannel } from "../../test/fake-broadcast-channel";
 import { apiErrorResponse, message, reply } from "../../test/message-handlers";
 import { server } from "../../test/server";
 import { beginOwnArchive, type OwnArchiveOperation } from "./case-own-archive";
-import { installCaseAccessLossMonitor } from "./case-access-loss-monitor";
+import {
+  confirmCaseAccessLossOnce,
+  currentLossPeriod,
+  installCaseAccessLossMonitor,
+} from "./case-access-loss-monitor";
+
+vi.mock("../access-loss/reload-after-access-loss", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  requestAccessLossReload: vi.fn(() => Promise.resolve()),
+  noteDraftsRemain: vi.fn(),
+}));
 
 const N = 5515;
 const USER = TEST_USER.id;
@@ -81,14 +101,39 @@ function deferred() {
   return { promise, release };
 }
 
-type Summary = { calls: number; gate: Promise<void> | null };
-/** 概要の確かめ。応答は 404（アーカイブ・喪失と同じ見え方）。gate で応答を遅らせる */
+/** 2回目からの概要の答え（いまのログインでの確かめ直し） */
+type Recheck = "participant" | "notFound" | "lost" | 500;
+type Summary = {
+  calls: number;
+  gate: Promise<void> | null;
+  recheck: Recheck;
+  /** 確かめ直しの応答の前に行うこと（利用者の切り替えなど） */
+  beforeRecheck: (() => void) | null;
+};
+/** 概要の確かめ。最初の応答は 404（アーカイブ・喪失と同じ見え方）で、gate で遅らせる。2回目からは recheck の答え */
 function respondSummaryNotFound(): Summary {
-  const state: Summary = { calls: 0, gate: null };
+  const state: Summary = {
+    calls: 0,
+    gate: null,
+    recheck: "notFound",
+    beforeRecheck: null,
+  };
   server.use(
     http.get("/api/cases/:caseId", async () => {
       state.calls += 1;
-      if (state.gate !== null) await state.gate;
+      if (state.calls === 1) {
+        if (state.gate !== null) await state.gate;
+        return apiErrorResponse(404, "NOT_FOUND", "[UNIT_TEST]5515概要の404");
+      }
+      state.beforeRecheck?.();
+      if (state.recheck === "participant")
+        return HttpResponse.json(caseSummary(N));
+      if (state.recheck === "lost")
+        return HttpResponse.json(
+          caseSummary(N, { isParticipant: false, channelId: null }),
+        );
+      if (state.recheck === 500)
+        return apiErrorResponse(500, "INTERNAL", "[UNIT_TEST]5515概要の500");
       return apiErrorResponse(404, "NOT_FOUND", "[UNIT_TEST]5515概要の404");
     }),
   );
@@ -113,6 +158,7 @@ let uninstall: () => void;
 
 beforeEach(() => {
   vi.mocked(requestAccessLossReload).mockClear();
+  vi.mocked(noteDraftsRemain).mockClear();
   client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   });
@@ -170,6 +216,23 @@ function expectNewSessionKept() {
   expect(requestAccessLossReload).toHaveBeenCalledTimes(1);
 }
 
+/** いまのログインでも喪失が確定した：その部屋の投稿・返信の下書きを消し、合図を1回送る。ほかの部屋・ほかの利用者は残す */
+function expectErasedInCurrentLogin() {
+  expect(present(ROOM_DRAFTS)).toEqual([]);
+  expect(present(OTHER_DRAFTS)).toEqual(OTHER_DRAFTS);
+  expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(1);
+  expect(client.getQueryData(threadKey(PARENT))).toBeUndefined();
+  expect(requestAccessLossReload).toHaveBeenCalledTimes(1);
+  expect(noteDraftsRemain).not.toHaveBeenCalled();
+}
+
+/** 確かめ直しの答えが出て、その後の処理が終わるまで待つ */
+async function settleRecheck(summary: Summary) {
+  await vi.waitFor(() => expect(summary.calls).toBe(2));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
 type Order = "POST の失敗が 404 より後" | "POST の失敗が 404 より前";
 const orders: Order[] = [
   "POST の失敗が 404 より後",
@@ -180,9 +243,11 @@ async function runPathA(
   order: Order,
   relogin: () => void,
   begin: () => OwnArchiveOperation,
-) {
+  recheck: Recheck = "participant",
+): Promise<Summary> {
   const operation = begin();
-  const { release } = await startOutsideVerification();
+  const { summary, release } = await startOutsideVerification();
+  summary.recheck = recheck;
   relogin();
   saveDrafts([...ROOM_DRAFTS, ...OTHER_DRAFTS]);
   if (order === "POST の失敗が 404 より前") operation.failed();
@@ -190,49 +255,139 @@ async function runPathA(
   await settle();
   if (order === "POST の失敗が 404 より後") operation.failed();
   await new Promise((resolve) => setTimeout(resolve, 0));
+  return summary;
 }
 
 describe("#151 レビュー5回目 重大1 経路A：確かめの応答が、別のタブのログインし直しより後に届く", () => {
   it.each(orders)(
-    "#151 重大1 A（%s）: 新しいセッションの部屋の投稿・返信の下書きを消さず、合図も送らない。中身は隠して読み込み直す",
+    "#151 重大1 A・質問48（%s）: いまのログインで確かめ直して参加者なら、新しいセッションの部屋の投稿・返信の下書きを消さず、合図も送らない。中身は隠して読み込み直す",
     async (order) => {
       window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
-      await runPathA(order, otherTabLogsIn, () =>
+      const summary = await runPathA(order, otherTabLogsIn, () =>
         beginOwnArchive(client, USER, CASE),
       );
+      await settleRecheck(summary);
       expectNewSessionKept();
+      expect(noteDraftsRemain).not.toHaveBeenCalled();
     },
   );
 
-  it("#151 重大1 A（本人の操作なし）: 本人のアーカイブが無くても、ログインし直しより前に始めた確かめの 404 で、新しいセッションの下書きを消さない", async () => {
+  it("#151 重大1 A（本人の操作なし）: 本人のアーカイブが無くても、ログインし直しより前に始めた確かめの 404 で、新しいセッションの下書きを消さない（確かめ直しは参加者）", async () => {
     window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
-    const { release } = await startOutsideVerification();
+    const { summary, release } = await startOutsideVerification();
+    summary.recheck = "participant";
     otherTabLogsIn();
     saveDrafts([...ROOM_DRAFTS, ...OTHER_DRAFTS]);
     release();
     await settle();
+    await settleRecheck(summary);
     expectNewSessionKept();
   });
 
-  it("#151 重大1 A（遅い成功）: ログインし直しの後に本人の POST が成功しても、下書きを消さず、合図も送らない", async () => {
+  it("#151 重大1 A（遅い成功）: ログインし直しの後に本人の POST が成功しても、下書きを消さず、合図も送らない（確かめ直しは参加者）", async () => {
     window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
     const operation = beginOwnArchive(client, USER, CASE);
-    const { release } = await startOutsideVerification();
+    const { summary, release } = await startOutsideVerification();
+    summary.recheck = "participant";
     otherTabLogsIn();
     saveDrafts([...ROOM_DRAFTS, ...OTHER_DRAFTS]);
     release();
     await settle();
     operation.succeeded();
     await new Promise((resolve) => setTimeout(resolve, 0));
+    await settleRecheck(summary);
     expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
     expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(0);
   });
-  it("#151 重大1 A（世代ありで、別のタブの世代の書き込みが失敗）: 前の世代が消えるので、新しいセッションの下書きを消さない", async () => {
+  it("#151 重大1 A（世代ありで、別のタブの世代の書き込みが失敗）: 前の世代が消えるので別のログインと見分け、確かめ直しが参加者なら、新しいセッションの下書きを消さない", async () => {
     window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
-    await runPathA("POST の失敗が 404 より後", otherTabLoginFailsToWrite, () =>
-      beginOwnArchive(client, USER, CASE),
+    const summary = await runPathA(
+      "POST の失敗が 404 より後",
+      otherTabLoginFailsToWrite,
+      () => beginOwnArchive(client, USER, CASE),
     );
+    await settleRecheck(summary);
     expectNewSessionKept();
+    expect(noteDraftsRemain).not.toHaveBeenCalled();
+  });
+});
+
+describe("#151 質問48 別のログインと見分けたら、いまのログインで確かめ直す", () => {
+  it.each([
+    ["404", "notFound"],
+    ["非参加", "lost"],
+  ] as const)(
+    "#151 質問48: いまのログインの確かめ直しでも喪失（%s）が確定したら、既存の保護どおり、その部屋の投稿・返信の下書きを消し、合図を1回送る",
+    async (_name, recheck) => {
+      window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+      const summary = await runPathA(
+        "POST の失敗が 404 より後",
+        otherTabLogsIn,
+        () => beginOwnArchive(client, USER, CASE),
+        recheck,
+      );
+      await settleRecheck(summary);
+      expectErasedInCurrentLogin();
+    },
+  );
+
+  it("#151 質問48: 別のタブの世代の書き込みが失敗した（世代が消えた）後でも、いまのログインで喪失が確定したら消す", async () => {
+    window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+    const summary = await runPathA(
+      "POST の失敗が 404 より後",
+      otherTabLoginFailsToWrite,
+      () => beginOwnArchive(client, USER, CASE),
+      "notFound",
+    );
+    await settleRecheck(summary);
+    expectErasedInCurrentLogin();
+  });
+
+  it("#151 質問48: 確かめ直しが確かめられない（500）なら、消さず、合図も送らず、残っている可能性を持ち主に知らせる", async () => {
+    window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+    const summary = await runPathA(
+      "POST の失敗が 404 より後",
+      otherTabLogsIn,
+      () => beginOwnArchive(client, USER, CASE),
+      500,
+    );
+    await settleRecheck(summary);
+    expectNewSessionKept();
+    expect(noteDraftsRemain).toHaveBeenCalledWith(USER);
+  });
+
+  it("#151 質問48: 確かめ直しの間に、さらに別のタブでログインし直したら（見分けられ続ける）、喪失でも消さずに知らせる", async () => {
+    window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+    const { summary, release } = await startOutsideVerification();
+    summary.recheck = "notFound";
+    summary.beforeRecheck = otherTabLogsIn;
+    otherTabLogsIn();
+    saveDrafts([...ROOM_DRAFTS, ...OTHER_DRAFTS]);
+    release();
+    await settle();
+    await settleRecheck(summary);
+    expectNewSessionKept();
+    expect(noteDraftsRemain).toHaveBeenCalledWith(USER);
+  });
+
+  it("#151 質問48（本人と別の ID）: 確かめ直しの間に別の利用者に替わったら、前の利用者の下書きを消さず、知らせも付けない（切り替えの入口に任せる）", async () => {
+    window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+    const { summary, release } = await startOutsideVerification();
+    summary.recheck = "notFound";
+    summary.beforeRecheck = () =>
+      client.setQueryData(["auth", "session"], {
+        ...SESSION,
+        user: { ...TEST_USER, id: OTHER_USER },
+      });
+    otherTabLogsIn();
+    saveDrafts([...ROOM_DRAFTS, ...OTHER_DRAFTS]);
+    release();
+    await settle();
+    await settleRecheck(summary);
+    expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
+    expect(present(OTHER_DRAFTS)).toEqual(OTHER_DRAFTS);
+    expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(0);
+    expect(noteDraftsRemain).not.toHaveBeenCalled();
   });
 });
 
@@ -248,7 +403,7 @@ describe("#151 レビュー5回目 重大1 経路B：ログインの世代が無
     },
   );
 
-  it("#151 重大1 B（世代を書けない端末）: 確かめの開始で世代を書けなければ、同じセッションと見なせないので、下書きを消さず、中身を隠して読み込み直す", async () => {
+  it("#151 重大1 B・質問48（世代を書けない端末）: 確かめの開始で世代を書けなければ、見分けられないので、確かめ直さず、下書きを消さず、中身を隠して読み込み直し、残っている可能性を持ち主に知らせる", async () => {
     const setItem = Storage.prototype.setItem;
     vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
       this: Storage,
@@ -264,7 +419,7 @@ describe("#151 レビュー5回目 重大1 経路B：ログインの世代が無
       .spyOn(globalThis, "reportError")
       .mockImplementation(() => undefined);
     const operation = beginOwnArchive(client, USER, CASE);
-    const { release } = await startOutsideVerification();
+    const { summary, release } = await startOutsideVerification();
     saveDrafts([...ROOM_DRAFTS, ...OTHER_DRAFTS]);
     release();
     await settle();
@@ -272,7 +427,46 @@ describe("#151 レビュー5回目 重大1 経路B：ログインの世代が無
     await new Promise((resolve) => setTimeout(resolve, 0));
     expectNewSessionKept();
     expect(reported).toHaveBeenCalled();
+    expect(noteDraftsRemain).toHaveBeenCalledWith(USER);
+    expect(summary.calls).toBe(1);
   });
+});
+
+describe("#151 質問48 見分けられないとき（照合の時だけ保存先を読めない）", () => {
+  /** 次に世代を読むときだけ、保存先の参照を拒む（すぐ回復する） */
+  function refuseNextGenerationRead() {
+    const getItem = Storage.prototype.getItem;
+    let refused = false;
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (
+      this: Storage,
+      key: string,
+    ) {
+      if (key === GENERATION_KEY && !refused) {
+        refused = true;
+        throw new DOMException("[UNIT_TEST]5515拒否", "SecurityError");
+      }
+      return getItem.call(this, key);
+    });
+  }
+
+  it.each([
+    ["別のタブで再ログインあり", true],
+    ["再ログインなし", false],
+  ] as const)(
+    "#151 質問48（%s）: 照合の時だけ読めずにすぐ回復しても、確かめ直さず、下書きを消さず、合図も送らず、残っている可能性を持ち主に知らせる",
+    async (_name, relogin) => {
+      window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+      const { summary, release } = await startOutsideVerification();
+      if (relogin) otherTabLogsIn();
+      saveDrafts([...ROOM_DRAFTS, ...OTHER_DRAFTS]);
+      refuseNextGenerationRead();
+      release();
+      await settle();
+      expectNewSessionKept();
+      expect(noteDraftsRemain).toHaveBeenCalledWith(USER);
+      expect(summary.calls).toBe(1);
+    },
+  );
 });
 
 describe("#151 レビュー5回目 重大1 対照：ログインし直していなければ、喪失として従来どおり", () => {
@@ -285,17 +479,74 @@ describe("#151 レビュー5回目 重大1 対照：ログインし直してい�
       if (hasGeneration)
         window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
       const operation = beginOwnArchive(client, USER, CASE);
-      const { release } = await startOutsideVerification();
+      const { summary, release } = await startOutsideVerification();
       saveDrafts([...ROOM_DRAFTS, ...OTHER_DRAFTS]);
       release();
       await settle();
       expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
       operation.failed();
       await new Promise((resolve) => setTimeout(resolve, 0));
-      expect(present(ROOM_DRAFTS)).toEqual([]);
-      expect(present(OTHER_DRAFTS)).toEqual(OTHER_DRAFTS);
-      expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(1);
-      expect(requestAccessLossReload).toHaveBeenCalledTimes(1);
+      expectErasedInCurrentLogin();
+      // 同じログインなら確かめ直さない
+      expect(summary.calls).toBe(1);
     },
   );
+
+  it("#151 質問48 対照（別のタブの世代の書き込みが照合より後＝合図の遅れ）: 照合の時点では同じログインなので、その時点の下書きを消す。その後に新しいセッションで書いた下書きは消さない", async () => {
+    window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+    const { summary, release } = await startOutsideVerification();
+    saveDrafts(ROOM_DRAFTS);
+    release();
+    await settle();
+    expect(present(ROOM_DRAFTS)).toEqual([]);
+    // 別のタブのログインの世代の書き込みが、照合の後に届き、その後に新しいセッションの下書きを書いた
+    otherTabLogsIn();
+    saveDrafts([...ROOM_DRAFTS, ...OTHER_DRAFTS]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
+    expect(present(OTHER_DRAFTS)).toEqual(OTHER_DRAFTS);
+    expect(summary.calls).toBe(1);
+    expect(noteDraftsRemain).not.toHaveBeenCalled();
+  });
+});
+
+describe("#151 質問48 同じ参加の期間で既に消した後の、見分けられない確定", () => {
+  it("#151 質問48: 同じログインで消した後に、見分けられない確定が届いても、その後に書いた下書きを消さず、残っている知らせも付けない", () => {
+    window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+    const period = currentLossPeriod(client, USER, CASE);
+    const context = { userId: USER, caseId: CASE, roomId: ROOM, period };
+    saveDrafts(ROOM_DRAFTS);
+    confirmCaseAccessLossOnce(client, {
+      ...context,
+      login: "unit-test-generation-old",
+    });
+    expect(present(ROOM_DRAFTS)).toEqual([]);
+    saveDrafts(ROOM_DRAFTS);
+    confirmCaseAccessLossOnce(client, { ...context, login: null });
+    expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
+    expect(noteDraftsRemain).not.toHaveBeenCalled();
+  });
+
+  it("#151 質問48 対照: まだ消していない期間の、見分けられない確定は、消さずに残っている知らせを付ける。部屋が分からなければ付けない", () => {
+    const period = currentLossPeriod(client, USER, CASE);
+    saveDrafts(ROOM_DRAFTS);
+    confirmCaseAccessLossOnce(client, {
+      userId: USER,
+      caseId: CASE,
+      roomId: null,
+      period,
+      login: null,
+    });
+    expect(noteDraftsRemain).not.toHaveBeenCalled();
+    confirmCaseAccessLossOnce(client, {
+      userId: USER,
+      caseId: CASE,
+      roomId: ROOM,
+      period,
+      login: null,
+    });
+    expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
+    expect(noteDraftsRemain).toHaveBeenCalledWith(USER);
+    expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(0);
+  });
 });

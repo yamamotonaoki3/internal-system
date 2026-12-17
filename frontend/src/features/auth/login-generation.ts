@@ -46,14 +46,25 @@ export function captureLoginGeneration(): string | null {
 }
 
 /**
- * 控えた世代のときと同じログインか（下書きの消去・ほかのタブへの合図など、新しいセッションの分に及びうる処理の直前に照らす）。
- * 見分けられない（控えた世代が null）ときは、同じと見なさない。いま保存先を読めない（参照を拒まれた）ときは、
- * タブが共有する下書きも読み書きできないので、これまでどおり同じと見なす
+ * 控えた世代と、いまの世代の照らし合わせの答え（下書きの消去・ほかのタブへの合図など、新しいセッションの分に及びうる処理の直前に照らす）。
+ * same：同じログイン／changed：別のログインと見分けた（いまのログインで確かめ直す）／
+ * unknown：見分けられない（下書きを消さず、残っている可能性を知らせる。質問48 の利用者の回答 A。2026-12-17）
  */
-export function isSameLoginGeneration(captured: string | null): boolean {
-  if (captured === null) return false;
+export type LoginGenerationMatch = "same" | "changed" | "unknown";
+
+/**
+ * 控えた世代のときと同じログインか。控えが無い（null）・控えた時かいまの片方だけ保存先を読めないときは、見分けられない：
+ * 記録や合図が無いことだけで、同じログインと見なさない。照合の時だけ読めずにすぐ回復した場合も、ここでは見分けられない。
+ * 控えた時もいまも保存先の参照を拒まれるときは、これまでどおり同じと見なす（その端末には、タブが共有する下書きも無い）
+ */
+export function matchLoginGeneration(
+  captured: string | null,
+): LoginGenerationMatch {
+  if (captured === null) return "unknown";
   const current = readLoginGeneration();
-  return current === UNREADABLE || current === captured;
+  if (current === captured) return "same";
+  if (current === UNREADABLE || captured === UNREADABLE) return "unknown";
+  return "changed";
 }
 
 /**

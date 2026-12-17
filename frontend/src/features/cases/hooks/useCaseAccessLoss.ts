@@ -19,11 +19,10 @@ import { requestAccessLossReload } from "../../access-loss";
 import { captureLoginGeneration } from "../../auth";
 import { caseRoomEvidence, sessionUserId } from "../case-access-evidence";
 import {
-  announceCaseAccessLossOnce,
   claimCaseVerification,
   type CaseAccessLossRoute,
   currentLossPeriod,
-  forgetCaseRoomDraftsOnce,
+  confirmCaseAccessLossOnce,
   installCaseAccessLossMonitor,
   registerCaseAccessLossHandler,
   startCaseParticipationPeriod,
@@ -87,7 +86,8 @@ type VerificationContext = {
 
 /**
  * 確定した喪失の、合図と下書きの処理（どちらも、同じ参加の期間で1回だけ。入口の後に呼ぶ）。
- * login は、喪失の根拠を得る前のログインの世代。今の世代と違う・見分けられないときは、どちらもしない（見張りの側で照らす）
+ * login は、喪失の根拠を得る前のログインの世代。見張りの側で照らす：別のログインと見分けたら、いまのログインで確かめ直してから行い、
+ * 見分けられなければ、消さずに残っている可能性を知らせる（#151 質問48）
  */
 function confirmLossOnce(
   queryClient: QueryClient,
@@ -97,8 +97,13 @@ function confirmLossOnce(
   period: number,
   login: string | null,
 ): void {
-  announceCaseAccessLossOnce(queryClient, userId, caseId, period, login);
-  forgetCaseRoomDraftsOnce(queryClient, userId, caseId, roomId, period, login);
+  confirmCaseAccessLossOnce(queryClient, {
+    userId,
+    caseId,
+    roomId,
+    period,
+    login,
+  });
 }
 
 function verificationContext(

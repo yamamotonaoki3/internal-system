@@ -40,6 +40,10 @@ type Waiting = {
   leftCasePath: string | undefined;
   /** その案件の部屋の下書きを消せなかった（noteDraftsRemain。#340） */
   draftsRemain: boolean;
+  /** 下書きの扱いを、いまのログインで確かめ直している数（holdAccessLossReload。#151 質問48） */
+  holds: number;
+  /** 待つべきものが減ったときに、確かめ直す */
+  wake: () => void;
   cancel: () => void;
   /** 切り替えの入口に引き継ぐ：抑止を外さず、idle に戻さず、知らせを書かずに止める */
   handOver: () => void;
@@ -132,6 +136,8 @@ function startWaiting(
     reason: request.reason,
     leftCasePath: request.leftCasePath,
     draftsRemain: false,
+    holds: 0,
+    wake: () => undefined,
     done,
     cancel: () => {
       stopAll();
@@ -156,7 +162,7 @@ function startWaiting(
     if (pending.some((mutation) => isOwnersLogout(mutation, entry.ownerId)))
       return true;
     if (limitReached) return false;
-    return hasPendingOperations(queryClient);
+    return entry.holds > 0 || hasPendingOperations(queryClient);
   };
 
   const finish = () => {
@@ -169,6 +175,8 @@ function startWaiting(
     if (mustWait()) return;
     stopAll();
     waiting = null;
+    // 確かめ直しの答えを待たずに上限で読み込み直す：下書きを消せていないので、残っている可能性を知らせる
+    if (entry.holds > 0) entry.draftsRemain = true;
     // セッションが無い（ログアウト・401 の後）なら、誰に出す知らせか分からないので書かない
     if (readUserId(queryClient) !== undefined)
       writeAccessLossNotice(
@@ -191,6 +199,7 @@ function startWaiting(
     check();
   }, WAIT_LIMIT_MS);
 
+  entry.wake = check;
   waiting = entry;
   suppressBeforeUnload();
   setState("waiting");
@@ -237,6 +246,25 @@ export function requestAccessLossReload(
 export function noteDraftsRemain(ownerId: string): void {
   if (waiting === null || waiting.ownerId !== ownerId) return;
   waiting.draftsRemain = true;
+}
+
+/**
+ * 下書きの扱いを、いまのログインで確かめ直す間（#151 質問48）、同じ持ち主の読み込み直しを待たせる。返り値は解除の関数（2回目からは何もしない）。
+ * 待つのは、ほかの進行中の操作と同じ上限（最初の要求から5秒）まで。上限で読み込み直すときは、下書きを消せていないので、残っている可能性を知らせる。
+ * 待機がない・持ち主が違う・読み込み直しが始まった後は、何も待たせない
+ */
+export function holdAccessLossReload(ownerId: string): () => void {
+  const entry = waiting;
+  if (entry === null || entry.ownerId !== ownerId) return () => undefined;
+  entry.holds += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    entry.holds -= 1;
+    // 取りやめた・引き継いだ・読み込み直しを始めた待機は、もう動かさない
+    if (waiting === entry) entry.wake();
+  };
 }
 
 function startUserSwitchWaiting(queryClient: QueryClient): void {

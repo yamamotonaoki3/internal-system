@@ -14,7 +14,7 @@ import { server } from "../../test/server";
 import { useLogin } from "./hooks/useLogin";
 import {
   captureLoginGeneration,
-  isSameLoginGeneration,
+  matchLoginGeneration,
   readLoginGeneration,
   renewLoginGeneration,
 } from "./login-generation";
@@ -139,7 +139,15 @@ describe("#151 AC-13 R3 ログインの世代", () => {
 
 // #151（レビュー5回目 重大1）：確かめ・操作を始めるときの世代の控えと、戻せない処理の直前の照合。
 // 記録なし（null）同士を同じログインと見なさない（別のタブのログインで世代の書き込みだけが失敗した場合と見分けられないため）。
+// 質問48（利用者の回答 A。2026-12-17）：照合の答えは3つ。same（同じログイン）・changed（別のログインと見分けた。いまのログインで確かめ直す）・
+// unknown（見分けられない。下書きを消さず、残っている可能性を知らせる）。合図・記録が無いことだけで同じと見なさない。
 const GENERATION_KEY = "internal-system:login-generation:v1";
+
+function refuseStorageRead() {
+  return vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+    throw new DOMException("[UNIT_TEST]拒否", "SecurityError");
+  });
+}
 
 describe("#151 レビュー5回目 重大1 世代の控えと照合", () => {
   it("#151 重大1: 記録が無ければ、控えるときに新しい世代を書き、その値を控える。記録があれば書き換えない", () => {
@@ -147,18 +155,18 @@ describe("#151 レビュー5回目 重大1 世代の控えと照合", () => {
     expect(captured).toMatch(/^[0-9a-f]{32}$/);
     expect(localStorage.getItem(GENERATION_KEY)).toBe(captured);
     expect(captureLoginGeneration()).toBe(captured);
-    expect(isSameLoginGeneration(captured)).toBe(true);
+    expect(matchLoginGeneration(captured)).toBe("same");
   });
 
-  it("#151 重大1: 控えた後に、別のタブがログインし直した・世代を消した後の書き込みに失敗したら、同じログインと見なさない", () => {
+  it("#151 重大1: 控えた後に、別のタブがログインし直した・世代を消した後の書き込みに失敗したら、別のログインと見分ける（changed）", () => {
     const captured = captureLoginGeneration();
     localStorage.setItem(GENERATION_KEY, "unit-test-generation-other-tab");
-    expect(isSameLoginGeneration(captured)).toBe(false);
+    expect(matchLoginGeneration(captured)).toBe("changed");
     localStorage.removeItem(GENERATION_KEY);
-    expect(isSameLoginGeneration(captured)).toBe(false);
+    expect(matchLoginGeneration(captured)).toBe("changed");
   });
 
-  it("#151 重大1: 控えるときに世代を書けなければ null を控え、失敗を報告する。null は、記録なしのままでも同じログインと見なさない", () => {
+  it("#151 重大1・質問48: 控えるときに世代を書けなければ null を控え、失敗を報告する。null は、記録なしのままでも同じと見なさず、見分けられない（unknown）", () => {
     const reported = vi
       .spyOn(globalThis, "reportError")
       .mockImplementation(() => {});
@@ -169,23 +177,42 @@ describe("#151 レビュー5回目 重大1 世代の控えと照合", () => {
     expect(captured).toBeNull();
     expect(reported).toHaveBeenCalledTimes(1);
     expect(readLoginGeneration()).toBeNull();
-    expect(isSameLoginGeneration(captured)).toBe(false);
+    expect(matchLoginGeneration(captured)).toBe("unknown");
+    // 後から別のタブが世代を書いても、控えが無いので見分けられないまま
+    vi.restoreAllMocks();
+    localStorage.setItem(GENERATION_KEY, "unit-test-generation-other-tab");
+    expect(matchLoginGeneration(captured)).toBe("unknown");
   });
 
   it("#151 重大1: 保存先の参照を拒まれる端末では、控えた値といまの値が同じになり、同じログインと見なす（タブが共有する下書きも無い）", () => {
-    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
-      throw new DOMException("[UNIT_TEST]拒否", "SecurityError");
-    });
+    refuseStorageRead();
     const captured = captureLoginGeneration();
     expect(captured).not.toBeNull();
-    expect(isSameLoginGeneration(captured)).toBe(true);
+    expect(matchLoginGeneration(captured)).toBe("same");
   });
 
-  it("#151 重大1: 控えた後に保存先の参照を拒まれるようになっても、同じログインと見なす（下書きの消去は、保存先を開けない扱いになる）", () => {
+  it.each([
+    ["別のタブで再ログインあり", true, "changed"],
+    ["再ログインなし", false, "same"],
+  ] as const)(
+    "#151 質問48（%s）: 控えた後、照合の時だけ保存先を読めないと、見分けられない（unknown）。すぐ回復した後の照合は、また見分ける",
+    (_name, relogin, afterRecovery) => {
+      localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+      const captured = captureLoginGeneration();
+      if (relogin)
+        localStorage.setItem(GENERATION_KEY, "unit-test-generation-new");
+      const refused = refuseStorageRead();
+      expect(matchLoginGeneration(captured)).toBe("unknown");
+      refused.mockRestore();
+      expect(matchLoginGeneration(captured)).toBe(afterRecovery);
+    },
+  );
+
+  it("#151 質問48: 控えた時は保存先を読めず、照合の時に読めるようになっていたら、見分けられない（unknown）", () => {
+    const refused = refuseStorageRead();
     const captured = captureLoginGeneration();
-    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
-      throw new DOMException("[UNIT_TEST]拒否", "SecurityError");
-    });
-    expect(isSameLoginGeneration(captured)).toBe(true);
+    refused.mockRestore();
+    localStorage.setItem(GENERATION_KEY, "unit-test-generation-new");
+    expect(matchLoginGeneration(captured)).toBe("unknown");
   });
 });

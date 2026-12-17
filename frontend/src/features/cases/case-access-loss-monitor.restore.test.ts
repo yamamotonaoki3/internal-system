@@ -35,7 +35,7 @@ import {
 } from "../../test/read-policy-harness";
 import { server } from "../../test/server";
 import {
-  announceCaseAccessLossOnce,
+  confirmCaseAccessLossOnce,
   currentLossPeriod,
   currentUserGeneration,
   installCaseAccessLossMonitor,
@@ -239,24 +239,26 @@ describe("#342 AC-4 U8 participant：確かめの成功だけを返す", () => {
 
   it("#342 AC-4 U8: 参加者の確定は、合図・下書きの印を外さない（同じ期間で合図を送った後に confirmed でも、同じ期間の2回目の合図は送らない）", () => {
     const period = currentLossPeriod(client, USER, CASE);
-    announceCaseAccessLossOnce(
-      client,
-      USER,
-      CASE,
+    // 部屋を渡さない：合図だけを行う（下書きの消去は、この試験の対象外）
+    confirmCaseAccessLossOnce(client, {
+      userId: USER,
+      caseId: CASE,
+      roomId: null,
       period,
-      captureLoginGeneration(),
-    );
+      login: captureLoginGeneration(),
+    });
     expect(announced()).toHaveLength(1);
     expect(
       settleVerifiedCaseAccess(client, currentContext(), "participant"),
     ).toBe("confirmed");
-    announceCaseAccessLossOnce(
-      client,
-      USER,
-      CASE,
+    // 部屋を渡さない：合図だけを行う（下書きの消去は、この試験の対象外）
+    confirmCaseAccessLossOnce(client, {
+      userId: USER,
+      caseId: CASE,
+      roomId: null,
       period,
-      captureLoginGeneration(),
-    );
+      login: captureLoginGeneration(),
+    });
     expect(announced()).toHaveLength(1);
   });
 });

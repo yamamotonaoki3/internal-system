@@ -13,10 +13,12 @@ import {
 import { isTransientReadFailure } from "../../lib/read-failure";
 import {
   announceCaseAccessLoss,
+  holdAccessLossReload,
   isUserSwitchReloadRequested,
+  noteDraftsRemain,
   requestAccessLossReload,
 } from "../access-loss";
-import { captureLoginGeneration, isSameLoginGeneration } from "../auth";
+import { captureLoginGeneration, matchLoginGeneration } from "../auth";
 import { threadKeys } from "../threads";
 import {
   caseIdOfRoom,
@@ -86,8 +88,16 @@ type Candidate = {
   login: string | null;
 };
 
-/** 利用者・案件ごとの、確定の副作用の印。参加の期間（period）は、参加者に戻ったと分かるたびに進める */
-type LossMarks = { period: number; announced: boolean; draftsHandled: boolean };
+/**
+ * 利用者・案件ごとの、確定の副作用の印。参加の期間（period）は、参加者に戻ったと分かるたびに進める。
+ * rechecking：別のログインと見分けた後の、いまのログインでの確かめ直しが進行中（重ねない。#151 質問48）
+ */
+type LossMarks = {
+  period: number;
+  announced: boolean;
+  draftsHandled: boolean;
+  rechecking: boolean;
+};
 
 type MonitorState = {
   handlers: Set<CaseAccessLossHandler>;
@@ -170,7 +180,12 @@ export function claimCaseVerification(
 function marksOf(state: MonitorState, mark: string): LossMarks {
   let marks = state.marks.get(mark);
   if (marks === undefined) {
-    marks = { period: 0, announced: false, draftsHandled: false };
+    marks = {
+      period: 0,
+      announced: false,
+      draftsHandled: false,
+      rechecking: false,
+    };
     state.marks.set(mark, marks);
   }
   return marks;
@@ -190,49 +205,110 @@ export function currentUserGeneration(queryClient: QueryClient): number {
   return stateOf(queryClient).generation;
 }
 
+/** 確定した喪失の副作用に要る文脈（login は、喪失の根拠を得る前に控えたログインの世代） */
+export type CaseLossEffectContext = {
+  userId: string;
+  caseId: string;
+  roomId: string | null;
+  period: number;
+  login: string | null;
+};
+
 /**
- * 確定した喪失を、ほかのタブへ1回だけ知らせる（読み込み直しの印とは別。入口の後・下書きの消去の前に呼ぶ。送る処理は投げない）。
- * 古い参加の期間の確定では送らない。確かめを始めた後に別のタブでログインし直した（login が今の世代と違う・見分けられない）ときも送らない
+ * 同じログインで確定した喪失の副作用：ほかのタブへの合図（入口の後・下書きの消去の前。送る処理は投げない）と、その部屋の下書きの消去。
+ * どちらも同じ参加の期間で1回だけ（C-207(5)〜(9)）：消去は呼んだ時点の保存の内容を消すため、1回目の後に同じ持ち主が書いた新しい下書きを、
+ * 同じ喪失の2回目の確定・遅れて届いた古い確定で消さない。部屋が分からないときは消さない（処理済みにもしない）
  */
-export function announceCaseAccessLossOnce(
-  queryClient: QueryClient,
-  userId: string,
-  caseId: string,
-  period: number,
-  login: string | null,
+function applyLossEffects(
+  marks: LossMarks,
+  { userId, caseId, roomId }: CaseLossEffectContext,
 ): void {
-  // 本人のアーカイブの結果を待っているときは、結果が出てから（成功なら知らせない。#151 レビュー2回目 S3）
-  afterOwnArchive(queryClient, userId, caseId, () => {
-    const marks = marksOf(stateOf(queryClient), markOf(userId, caseId));
-    if (marks.period !== period || marks.announced) return;
-    if (!isSameLoginGeneration(login)) return;
+  if (!marks.announced) {
     marks.announced = true;
     announceCaseAccessLoss({ userId, caseId });
-  });
+  }
+  if (roomId === null || marks.draftsHandled) return;
+  marks.draftsHandled = true;
+  forgetCaseRoomDraftsAfterLoss(userId, roomId);
 }
 
 /**
- * 確定した喪失の、その部屋の下書きを、同じ参加の期間で1回だけ消す（C-207(5)〜(9)）。消去は呼んだ時点の保存の内容を消すため、
- * 1回目の後に同じ持ち主が書いた新しい下書きを、同じ喪失の2回目の確定・遅れて届いた古い確定で消さない。
- * 部屋が分からないときは何もしない（処理済みにもしない）。確かめを始めた後に別のタブでログインし直した（login が今の世代と違う・
- * 見分けられない）ときも消さない：同じ端末の保存先を共有する新しいセッションの下書きかもしれないため（#151 レビュー5回目 重大1）
+ * 再ログインの前後を見分けられないとき（質問48 の利用者の回答 A）：下書きを消さず、合図も送らず、読み込み直した後の知らせで、
+ * 残っている可能性を持ち主にだけ伝える（#340 Q3 の仕組み。知らせは種類だけで、本文を持たない）。中身の片付けと読み込み直しは呼ぶ側が済ませている。
+ * 同じ参加の期間で既に消した後なら知らせない（その後に書いた下書きは、C-207 で消さない新しいもの）
  */
-export function forgetCaseRoomDraftsOnce(
-  queryClient: QueryClient,
-  userId: string,
-  caseId: string,
-  roomId: string | null,
-  period: number,
-  login: string | null,
+function noteUndecidedDrafts(
+  marks: LossMarks,
+  { userId, roomId }: CaseLossEffectContext,
 ): void {
-  // 本人のアーカイブの結果を待っているときは、結果が出てから（成功なら消さない。#151 レビュー2回目 S3）
+  if (roomId !== null && !marks.draftsHandled) noteDraftsRemain(userId);
+}
+
+/**
+ * 別のログインと見分けた（確かめを始めた後に、別のタブで同じ利用者がログインし直した）とき：いまのログインで概要を直接確かめ直す（質問48）。
+ * 答えまで、同じ持ち主の読み込み直しを待たせる（読み込み直すと、確かめ直しが途切れる）。
+ * いまのログインのまま喪失（非参加・404）が確定したら、既存の保護どおり合図・下書きの消去をする。参加者・アーカイブ・切り替えなら何もしない。
+ * 確かめられない・確かめ直しの間にまたログインし直した・想定外の失敗なら、消さずに残っている可能性を知らせる（想定外の失敗は標準の報告にも渡す）。
+ * 別の利用者に替わった・参加者に戻った（期間が進んだ）後の答えは使わない
+ */
+function recheckInCurrentLogin(
+  queryClient: QueryClient,
+  marks: LossMarks,
+  context: CaseLossEffectContext,
+): void {
+  if (marks.rechecking) return;
+  marks.rechecking = true;
+  const { userId, caseId, period } = context;
+  const release = holdAccessLossReload(userId);
+  const login = captureLoginGeneration();
+  const stillThisLoss = () =>
+    marks.period === period && sessionUserId(queryClient) === userId;
+  const settle = (verdict: CaseAccessVerdict) => {
+    if (!stillThisLoss()) return;
+    if (verdict === "unverified") {
+      noteUndecidedDrafts(marks, context);
+      return;
+    }
+    if (verdict !== "lost" && verdict !== "notFound") return;
+    afterOwnArchive(queryClient, userId, caseId, () => {
+      if (!stillThisLoss()) return;
+      if (matchLoginGeneration(login) === "same")
+        applyLossEffects(marks, context);
+      else noteUndecidedDrafts(marks, context);
+    });
+  };
+  verifyBySummaryFetch(caseId)
+    .then(settle, (error: unknown) => {
+      if (stillThisLoss()) noteUndecidedDrafts(marks, context);
+      throw error;
+    })
+    .finally(() => {
+      if (marks.period === period) marks.rechecking = false;
+      release();
+    })
+    .catch((error: unknown) => reportError(error));
+}
+
+/**
+ * 確定した喪失の、ほかのタブへの合図と、その部屋の下書きの消去（入口の後に呼ぶ。C-207・#341）。古い参加の期間の確定では何もしない。
+ * 戻せない処理の直前に、喪失の根拠を得る前に控えたログインの世代と、いまの世代を照らす（#151 レビュー5回目 重大1・質問48）：
+ * 同じなら行う／別のログインと見分けたら、いまのログインで確かめ直す／見分けられなければ、消さずに残っている可能性を知らせる。
+ * 同じ端末の保存先を共有する、新しいセッションの下書きを消さないため
+ */
+export function confirmCaseAccessLossOnce(
+  queryClient: QueryClient,
+  context: CaseLossEffectContext,
+): void {
+  const { userId, caseId, period, login } = context;
+  // 本人のアーカイブの結果を待っているときは、結果が出てから（成功なら何もしない。#151 レビュー2回目 S3）
   afterOwnArchive(queryClient, userId, caseId, () => {
     const marks = marksOf(stateOf(queryClient), markOf(userId, caseId));
-    if (roomId === null || marks.period !== period || marks.draftsHandled)
-      return;
-    if (!isSameLoginGeneration(login)) return;
-    marks.draftsHandled = true;
-    forgetCaseRoomDraftsAfterLoss(userId, roomId);
+    if (marks.period !== period) return;
+    const match = matchLoginGeneration(login);
+    if (match === "same") applyLossEffects(marks, context);
+    else if (match === "changed")
+      recheckInCurrentLogin(queryClient, marks, context);
+    else noteUndecidedDrafts(marks, context);
   });
 }
 
@@ -246,6 +322,7 @@ export function startCaseParticipationPeriod(
   marks.period += 1;
   marks.announced = false;
   marks.draftsHandled = false;
+  marks.rechecking = false;
   resetOwnArchiveForNewParticipation(queryClient, userId, caseId);
 }
 
@@ -314,7 +391,7 @@ function hideUnconfirmedContent(
 /**
  * 確定した喪失（非参加・404）。スレッドは、別の部屋の表示中のものを巻き込まないよう、この部屋のものだけ（"room"）。
  * 順序は、片付け → 入口 → 合図 → 下書きの消去。部屋の ID は、片付けの前に決めておく（片付けで返信・詳細が消えるため）。
- * 確かめの後に別のタブでログインし直していたら、合図・下書きの消去はしない（中身の片付けと読み込み直しで確かめ直す）
+ * 確かめの後に別のタブでログインし直していたら、合図・下書きの消去は、いまのログインで確かめ直してから（confirmCaseAccessLossOnce）
  */
 function confirmLoss(
   queryClient: QueryClient,
@@ -326,8 +403,13 @@ function confirmLoss(
   // 404 は、概要・案件一覧を非参加に書き換えない
   else void forgetCaseContent(queryClient, userId, caseId, roomId, "room");
   requestLostReload(queryClient, userId, caseId);
-  announceCaseAccessLossOnce(queryClient, userId, caseId, period, login);
-  forgetCaseRoomDraftsOnce(queryClient, userId, caseId, roomId, period, login);
+  confirmCaseAccessLossOnce(queryClient, {
+    userId,
+    caseId,
+    roomId,
+    period,
+    login,
+  });
 }
 
 /** 画面の外の確定（計画 3 節の表） */

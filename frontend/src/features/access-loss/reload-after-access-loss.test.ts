@@ -945,3 +945,95 @@ describe("#340 AC-5 D-5 下書きを消せなかった印と、知らせの種�
     );
   });
 });
+
+// #151 質問48（利用者の回答 A。2026-12-17）：別のログインと見分けた後、いまのログインで確かめ直す間だけ、同じ持ち主の読み込み直しを待たせる
+// holdAccessLossReload(ownerId)。解除まで待ち、解除の前に付いた印（noteDraftsRemain）は知らせに載る。待つのは一般の操作と同じ上限まで：
+// 上限で読み込み直すときは、下書きを消せていないので「残っている可能性」を知らせる。持ち主が違う・待機がない・取りやめた後は何も待たせない。
+describe("#151 質問48 確かめ直しの間の読み込み直しの待ち", () => {
+  it("#151 質問48: 解除まで読み込み直さず、解除の前に付いた印は lostDraftsRemain として知らせる", async () => {
+    const m = await freshDocument();
+    const client = clientSignedInAs(USER_A);
+    void m.entry.requestAccessLossReload(client, {
+      ownerId: USER_A,
+      reason: "lost",
+    });
+    const release = m.entry.holdAccessLossReload(USER_A);
+    await advance(LIMIT_MS - 1);
+    expect(m.location.reloadPage).not.toHaveBeenCalled();
+    expect(m.entry.getAccessLossReloadState()).toBe("waiting");
+    m.entry.noteDraftsRemain(USER_A);
+    release();
+    await advance(1);
+    expect(m.location.reloadPage).toHaveBeenCalledTimes(1);
+    expect(m.notice.takeAccessLossNotice(clientSignedInAs(USER_A))).toBe(
+      "lostDraftsRemain",
+    );
+  });
+
+  it("#151 質問48 対照: 解除の前に印が付かなければ（いまのログインで消せた・参加者だった）、これまでどおり lost を知らせる。2回目の解除は何もしない", async () => {
+    const m = await freshDocument();
+    const client = clientSignedInAs(USER_A);
+    void m.entry.requestAccessLossReload(client, {
+      ownerId: USER_A,
+      reason: "lost",
+    });
+    const release = m.entry.holdAccessLossReload(USER_A);
+    await advance(1);
+    expect(m.location.reloadPage).not.toHaveBeenCalled();
+    release();
+    release();
+    await advance(1);
+    expect(m.location.reloadPage).toHaveBeenCalledTimes(1);
+    expect(m.notice.takeAccessLossNotice(clientSignedInAs(USER_A))).toBe(
+      "lost",
+    );
+  });
+
+  it("#151 質問48: 解除されないまま上限（5秒）に達したら読み込み直し、下書きを消せていないので lostDraftsRemain を知らせる", async () => {
+    const m = await freshDocument();
+    const client = clientSignedInAs(USER_A);
+    void m.entry.requestAccessLossReload(client, {
+      ownerId: USER_A,
+      reason: "lost",
+    });
+    m.entry.holdAccessLossReload(USER_A);
+    await advance(LIMIT_MS);
+    await advance(1);
+    expect(m.location.reloadPage).toHaveBeenCalledTimes(1);
+    expect(m.notice.takeAccessLossNotice(clientSignedInAs(USER_A))).toBe(
+      "lostDraftsRemain",
+    );
+  });
+
+  it("#151 質問48: 持ち主と違う利用者・待機がないときは、何も待たせない（例外にならない）", async () => {
+    const m = await freshDocument();
+    expect(() => m.entry.holdAccessLossReload(USER_A)()).not.toThrow();
+    const client = clientSignedInAs(USER_A);
+    void m.entry.requestAccessLossReload(client, {
+      ownerId: USER_A,
+      reason: "lost",
+    });
+    m.entry.holdAccessLossReload(USER_B);
+    await advance(1);
+    expect(m.location.reloadPage).toHaveBeenCalledTimes(1);
+    expect(m.notice.takeAccessLossNotice(clientSignedInAs(USER_A))).toBe(
+      "lost",
+    );
+  });
+
+  it("#151 質問48: 別の利用者に替わって取りやめた待機の解除は、読み込み直しを始めない", async () => {
+    const m = await freshDocument();
+    const client = clientSignedInAs(USER_A);
+    void m.entry.requestAccessLossReload(client, {
+      ownerId: USER_A,
+      reason: "lost",
+    });
+    const release = m.entry.holdAccessLossReload(USER_A);
+    client.setQueryData(authKeys.session, sessionOf(USER_B));
+    expect(m.entry.getAccessLossReloadState()).toBe("idle");
+    release();
+    await advance(LIMIT_MS + 1);
+    expect(m.location.reloadPage).not.toHaveBeenCalled();
+    expect(m.entry.getAccessLossReloadState()).toBe("idle");
+  });
+});
