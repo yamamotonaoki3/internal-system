@@ -144,6 +144,8 @@ type VerificationContext = {
    * 確定し直さないため（#151 再レビュー 436c94cc ①：世代を見分けられなかった事実を、描き直しの根拠で上書きしない）
    */
   answer?: unknown;
+  /** その取り直しの番号（答えが届いた時点で、答えに結び付いた取得の番号。確定の根拠の番号に使う。#151 再レビュー 550a4bfb ③） */
+  evidenceId?: number;
 };
 
 /**
@@ -157,7 +159,7 @@ function confirmLossOnce(
   caseId: string,
   roomId: string | null,
   period: number,
-  { login, since }: LossEvidence,
+  { login, since, id }: LossEvidence,
 ): void {
   confirmCaseAccessLossOnce(queryClient, {
     userId,
@@ -166,6 +168,7 @@ function confirmLossOnce(
     period,
     login,
     since,
+    evidenceId: id,
   });
 }
 
@@ -766,7 +769,13 @@ export function useCaseAccessLoss({
     // 確かめの答えの前に画面を離れていたとき
     const settleAfterLeave = (
       verdict: Verdict,
-      { period, login, since, answer }: Omit<VerificationContext, "route">,
+      {
+        period,
+        login,
+        since,
+        answer,
+        evidenceId,
+      }: Omit<VerificationContext, "route">,
     ) => {
       // 非参加・404・確かめられないときは、元の案件の中身を取り除く（戻ったときに古い内容を出さない。AC-2）。部屋の分も、ほかの機能のキャッシュに残りうる（#323）。
       // スレッドは、移動先のものを巻き込まないよう、この部屋のものだけ（"room"）
@@ -783,7 +792,7 @@ export function useCaseAccessLoss({
       // 画面を離れた後の処理も、開き直した画面が同じ取り直しの答えを描いたときに確定し直さないよう控える（550a4bfb ①）
       markSettled(answer);
       if (verdict === "lost") markSettled(writtenSummary());
-      confirmLoss(period, { login, since });
+      confirmLoss(period, { login, since, id: evidenceId });
     };
     // アーカイブされた案件：資格を失ったのではないので、読み込み直し・下書きの消去・喪失の確定はしない。
     // 中身（詳細・TODO・添付・メッセージなど）と一覧の行だけを取り除き、開いているダイアログを閉じて知らせる（#151。AC-5）
@@ -802,7 +811,7 @@ export function useCaseAccessLoss({
     const settleLoss: typeof settle.current = (
       verdict,
       retried,
-      { period, route, login, since, answer },
+      { period, route, login, since, answer, evidenceId },
     ) => {
       // 文書ごと読み込み直すので、片付け・読み込み直しの予約・合図・下書きの消去・表示の切り替えをしない
       if (verdict === "switched") return;
@@ -819,7 +828,13 @@ export function useCaseAccessLoss({
         login,
       });
       if (!mounted.current) {
-        settleAfterLeave(verdict, { period, login, since, answer });
+        settleAfterLeave(verdict, {
+          period,
+          login,
+          since,
+          answer,
+          evidenceId,
+        });
         return;
       }
       if (verdict === "participant") {
@@ -836,7 +851,7 @@ export function useCaseAccessLoss({
         // 確定の後に自分で書いた非参加も、この確かめの答えとして控える
         markSettled(writtenSummary());
         requestReloadOnce(reloadRequested, queryClient, userId, caseId, login);
-        confirmLoss(period, { login, since });
+        confirmLoss(period, { login, since, id: evidenceId });
         return;
       }
       // 概要は書き換えない：404 は既存の概要の失敗の表示に、確かめられないときは unverified の表示に任せる
@@ -845,7 +860,7 @@ export function useCaseAccessLoss({
       requestReloadOnce(reloadRequested, queryClient, userId, caseId, login);
       if (verdict === "notFound") {
         markSettled(answer);
-        confirmLoss(period, { login, since });
+        confirmLoss(period, { login, since, id: evidenceId });
       }
     };
     settle.current = (verdict, retried, context) =>
@@ -898,6 +913,7 @@ export function useCaseAccessLoss({
               login,
               since,
               answer,
+              evidenceId: evidenceOfSummaryAnswer(answer)?.id,
             });
           })
           .finally(verification.release)
@@ -920,7 +936,11 @@ export function useCaseAccessLoss({
         queryClient,
         caseKeys.summary(userId, caseId),
       ).then(({ verdict, answer }) =>
-        settle.current(verdict, true, { ...context, answer }),
+        settle.current(verdict, true, {
+          ...context,
+          answer,
+          evidenceId: evidenceOfSummaryAnswer(answer)?.id,
+        }),
       );
     },
   };

@@ -1035,3 +1035,111 @@ describe("#151 再レビュー（550a4bfb）④ 自分で書いた非参加の�
     expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(1);
   });
 });
+
+// #151 再レビュー（550a4bfb）③：同じ世代・同じ開始ミリ秒の別の取得を、1つの根拠にまとめない。
+// 画面の外の返信の拒否からの見張りの直接の確かめ（A）と、直後に参加者のキャッシュで開いた S-17 の概要の取得（B）が、同じ世代・同じ時刻に始まる。
+// 別のタブが A の根拠より後に下書きを書き、A の非参加で見張りがいまのログインで確かめ直す（古い参加者を読む）間に、B が非参加を返す
+describe("#151 再レビュー（550a4bfb）③ 同じ世代・同じミリ秒に始めた別の取得を、1つの根拠にまとめない", () => {
+  async function run(bOffset: number) {
+    // 1回目：A（非参加）、2回目：B（非参加）、3回目：確かめ直し（古い参加者）、4回目：もう一度の確かめ直し（非参加）
+    const answers = serverAnswers([
+      "outsider",
+      "outsider",
+      "participant",
+      "outsider",
+    ]);
+    answers.gates[3]?.resolve();
+    const client = detailClient();
+    const uninstall = installCaseAccessLossMonitor(client);
+    const releaseWrite = holdWithOtherWrite(client);
+    await startOutsideVerification(client);
+    await waitFor(() => expect(answers.calls).toBe(1));
+    const screen = detailScreenOf(client);
+    await flushTicks();
+    clock.now += bOffset;
+    const bFetch = client.refetchQueries({ queryKey: [...SUMMARY] });
+    await waitFor(() => expect(answers.calls).toBe(2));
+    clock.now += 1_000;
+    saveDrafts();
+    clock.now += 1_000;
+    answers.gates[0]?.resolve();
+    await waitFor(() => expect(answers.calls).toBe(3));
+    await flushTicks();
+    answers.gates[1]?.resolve();
+    await act(async () => {
+      await bFetch;
+    });
+    await flushTicks();
+    answers.gates[2]?.resolve();
+    await flushTicks();
+    await flushTicks();
+    const calls = answers.calls;
+    const kind = await noticeAfterReload(client, releaseWrite);
+    screen.unmount();
+    uninstall();
+    return { kind, calls };
+  }
+
+  it.each([
+    ["同じミリ秒", 0],
+    ["1ミリ秒後（対照）", 1],
+  ] as const)(
+    "#151 重大（B の開始が A と%s）: 確かめ直しの古い参加者の答えで取り下げず、もう一度確かめ直して知らせ・消去・合図を行う",
+    async (_label, offset) => {
+      const { kind, calls } = await run(offset);
+      expect(calls).toBe(4);
+      expect(kind).toBe("lost");
+      expect(present(ROOM_DRAFTS)).toEqual([]);
+      expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(1);
+    },
+  );
+});
+
+// #151 再レビュー（550a4bfb）③ 後半：確かめ直しの最中に独立した根拠が合流し、確かめ直しも非参加で合図・消去を済ませたら、
+// 処理済みの根拠で、もう一度確かめ直さない（余分な取得と保留が5秒を超えると、消去済みでも「残っている」の知らせになるため）
+describe("#151 再レビュー（550a4bfb）③ 確かめ直しで合図・消去を済ませた後に、処理済みの根拠で確かめ直しを重ねない", () => {
+  it("#151 重大（独立した H の非参加が合流し、確かめ直しも非参加）: 確かめ直しは1回で、喪失を知らせ、下書きを消し、合図を1回送る", async () => {
+    const client = detailClient();
+    const uninstall = installCaseAccessLossMonitor(client);
+    const releaseWrite = holdWithOtherWrite(client);
+    const screen = detailScreenOf(client);
+    await flushTicks();
+    // 1回目：G の遅い非参加、2回目：H での確かめ直し（非参加）、3回目：H の独立した取得（非参加）、4回目以降：余分な確かめ直し
+    const state = { calls: 0, late: gate(), recheck: gate() };
+    server.use(
+      http.get("/api/cases/:caseId", async () => {
+        state.calls += 1;
+        if (state.calls === 1) await state.late.promise;
+        if (state.calls === 2) await state.recheck.promise;
+        return HttpResponse.json(
+          caseSummary(N, { isParticipant: false, channelId: null }),
+        );
+      }),
+    );
+    await denyContent(client);
+    await waitFor(() => expect(state.calls).toBe(1));
+    clock.now += 1_000;
+    window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-new");
+    saveDrafts();
+    clock.now += 1_000;
+    state.late.resolve();
+    await waitFor(() => expect(state.calls).toBe(2));
+    await flushTicks();
+    clock.now += 1_000;
+    await act(async () => {
+      await client.refetchQueries({ queryKey: [...SUMMARY] });
+    });
+    await flushTicks();
+    expect(state.calls).toBe(3);
+    state.recheck.resolve();
+    await flushTicks();
+    await flushTicks();
+    expect(state.calls).toBe(3);
+    const kind = await noticeAfterReload(client, releaseWrite);
+    expect(kind).toBe("lost");
+    expect(present(ROOM_DRAFTS)).toEqual([]);
+    expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(1);
+    screen.unmount();
+    uninstall();
+  });
+});

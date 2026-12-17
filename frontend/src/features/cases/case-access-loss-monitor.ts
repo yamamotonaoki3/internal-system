@@ -95,6 +95,8 @@ type Candidate = {
    * 世代を書き換えられなかったログイン・別の文書・別のタブ・照合と消去の間の書き込みでも、根拠より後の下書きを、その根拠で消さない）
    */
   since: number;
+  /** 根拠の番号（確かめを始めるときに振る。同じ時刻・同じ世代の別の根拠と見分ける。#151 再レビュー 550a4bfb ③） */
+  evidenceId?: number;
 };
 
 /**
@@ -142,8 +144,13 @@ const states = new WeakMap<QueryClient, MonitorState>();
  */
 export type LossEvidence = { login: string | null; since: number; id?: number };
 
-/** 概要の取得の番号の採番（取得の開始ごとに1つ進める） */
-let summaryFetchSeq = 0;
+/** 根拠の番号の採番（概要の取得の開始・見張りの直接の確かめの開始ごとに1つ進める） */
+let lossEvidenceSeq = 0;
+
+function nextLossEvidenceId(): number {
+  lossEvidenceSeq += 1;
+  return lossEvidenceSeq;
+}
 
 /**
  * 概要の取得を始めた時点のログインの世代と時刻（Query ごと。見張りの購読が、取得の開始の出来事で控える。#151 静的レビュー 重大1・再レビュー 重大2）。
@@ -315,6 +322,11 @@ export type CaseLossEffectContext = {
   period: number;
   login: string | null;
   since: number;
+  /**
+   * 根拠の番号（概要の取得・見張りの直接の確かめの開始ごと）。同じ取得に合流した確定は同じ番号、別の取得は同じ時刻・同じ世代でも
+   * 別の番号（#151 再レビュー 550a4bfb ③）。たどれない根拠は省く（時刻と世代で照らす）
+   */
+  evidenceId?: number;
 };
 
 /**
@@ -367,11 +379,23 @@ function applyLossEffects(
  */
 function noteIndependentEvidence(
   marks: LossMarks,
-  { since, login }: CaseLossEffectContext,
+  context: CaseLossEffectContext,
 ): void {
-  const started = marks.recheckEvidence;
-  if (started === null || started.since !== since || started.login !== login)
-    marks.reevaluate = true;
+  if (!isSameEvidence(marks.recheckEvidence, context)) marks.reevaluate = true;
+}
+
+/**
+ * 確かめ直しを始めた根拠と、届いた確定の根拠が同じか。どちらも番号を持てば番号で（同じ時刻・同じ世代の別の取得を1つにしない。
+ * #151 再レビュー 550a4bfb ③）、どちらかがたどれなければ時刻と世代で照らす
+ */
+function isSameEvidence(
+  started: LossEvidence | null,
+  { since, login, evidenceId }: CaseLossEffectContext,
+): boolean {
+  if (started === null) return false;
+  if (started.id !== undefined && evidenceId !== undefined)
+    return started.id === evidenceId;
+  return started.since === since && started.login === login;
 }
 
 /**
@@ -416,11 +440,20 @@ function recheckInCurrentLogin(
   }
   const recheckContext = { ...context, since: Date.now(), login };
   marks.rechecking = true;
-  marks.recheckEvidence = { login: context.login, since: context.since };
+  marks.recheckEvidence = {
+    login: context.login,
+    since: context.since,
+    id: context.evidenceId,
+  };
   marks.reevaluate = false;
   const release = holdAccessLossReload(userId);
   /** 確かめ直しの最中に別の根拠の確定が届き、参加者の答えを使わずに、もう一度確かめ直す */
   let again = false;
+  /**
+   * この確かめ直しの答えで、いまのログインの合図・消去を済ませた（合流した別の根拠も喪失なので処理済み。
+   * もう一度確かめ直して保留を作り直さない。#151 再レビュー 550a4bfb ③）
+   */
+  let applied = false;
   const stillThisLoss = () =>
     marks.period === period && sessionUserId(queryClient) === userId;
   // 答えの後の処理。いまのログインの本人の操作の結果を待つときは、その結果で処理を終えるまで解けない（#151 再レビュー 指摘3：
@@ -455,9 +488,10 @@ function recheckInCurrentLogin(
         caseId,
         () => {
           if (!stillThisLoss()) return;
-          if (matchLoginGeneration(login) === "same")
+          if (matchLoginGeneration(login) === "same") {
+            applied = true;
             applyLossEffects(queryClient, marks, recheckContext, true);
-          else noteUndecidedDrafts(marks, context);
+          } else noteUndecidedDrafts(marks, context);
         },
         login,
         (settlement) => {
@@ -493,8 +527,9 @@ function recheckInCurrentLogin(
       if (marks.period === period) {
         marks.rechecking = false;
         // もう一度確かめ直すときは、新しい保留を持ってから前の保留を解く（読み込み直しの待ちを途切れさせない）。
-        // 答えで取り下げを決めた後から、ここまでの間に届いた別の根拠（reevaluate）も見落とさない（#151 再レビュー 436c94cc ③）
-        if ((again || marks.reevaluate) && stillThisLoss())
+        // 答えで取り下げを決めた後から、ここまでの間に届いた別の根拠（reevaluate）も見落とさない（#151 再レビュー 436c94cc ③）。
+        // この答えで合図・消去を済ませたなら、合流した根拠は処理済み（550a4bfb ③）
+        if ((again || (marks.reevaluate && !applied)) && stillThisLoss())
           recheckInCurrentLogin(queryClient, marks, context);
       }
       release();
@@ -721,7 +756,7 @@ function confirmLoss(
   context: CaseAccessContext,
   verdict: "lost" | "notFound",
 ): boolean {
-  const { userId, caseId, roomId, period, login, since } = context;
+  const { userId, caseId, roomId, period, login, since, evidenceId } = context;
   resetShownThreadsBeforeOwnArchive(queryClient, context);
   if (verdict === "lost")
     void forgetCaseAfterLeave(queryClient, userId, caseId, roomId, "room");
@@ -735,6 +770,7 @@ function confirmLoss(
     period,
     login,
     since,
+    evidenceId,
   });
   return requested;
 }
@@ -974,6 +1010,7 @@ function subscribe(queryClient: QueryClient, state: MonitorState): () => void {
           period: currentLossPeriod(queryClient, userId, caseId),
           since: Date.now(),
           login: captureLoginGeneration(),
+          evidenceId: nextLossEvidenceId(),
         },
         [...state.handlers].filter(
           (h) => h.userId === userId && h.caseId === caseId,
@@ -1037,6 +1074,7 @@ function subscribe(queryClient: QueryClient, state: MonitorState): () => void {
         period: currentLossPeriod(queryClient, userId, target.caseId),
         since: Date.now(),
         login: captureLoginGeneration(),
+        evidenceId: nextLossEvidenceId(),
       },
       [],
     );
@@ -1057,7 +1095,7 @@ function subscribe(queryClient: QueryClient, state: MonitorState): () => void {
         summaryFetchEvidence.set(query, {
           since: Date.now(),
           login: captureLoginGeneration(),
-          id: (summaryFetchSeq += 1),
+          id: nextLossEvidenceId(),
         });
       else bindSummaryAnswer(query, action);
     }
