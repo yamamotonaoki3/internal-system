@@ -28,7 +28,12 @@ import {
   caseSummary,
 } from "../../../test/case-handlers";
 import { FakeBroadcastChannel } from "../../../test/fake-broadcast-channel";
-import { apiErrorResponse } from "../../../test/message-handlers";
+import {
+  apiErrorResponse,
+  message,
+  reply,
+} from "../../../test/message-handlers";
+import { fetchLatestReplies } from "../../messages/api/message-api";
 import { server } from "../../../test/server";
 import { installCaseAccessLossMonitor } from "../case-access-loss-monitor";
 import { useCaseAccessLoss } from "./useCaseAccessLoss";
@@ -586,5 +591,213 @@ describe("#151 再レビュー 指摘1 取得 a の答えの配布の前に取�
     await finish(screen, recheck, 0);
     expectErased();
     expect(requestAccessLossReload).toHaveBeenCalledTimes(1);
+  });
+});
+
+// #151 再レビュー（969cf32a）重大：画面の外の確かめの古い答え（成功の非参加）を、見張りが概要へ手で書き換えた非参加は、
+// 取得した根拠ではない。参加者として描いていた S-17 は、これを新しい喪失の根拠にせず、見張りのいまのログインの確かめ直しに任せる
+// （確かめ直しの答えの前に、合図・消去しない）。旧ログインで画面の外の確かめを始めた後に、別のタブで同じ人がログインし直して
+// 新しい下書きを書き、元のタブで S-17 を参加者のキャッシュで開き直した。
+describe("#151 再レビュー 手で書いた非参加で、確かめ直しを飛び越えない", () => {
+  type First = "outsider" | "notFound";
+  type Second = "participant" | "lost";
+
+  function gate() {
+    let resolve!: () => void;
+    const promise = new Promise<void>((done) => {
+      resolve = done;
+    });
+    return { promise, resolve };
+  }
+
+  function serverAnswers(first: First, second: Second) {
+    const state = {
+      calls: 0,
+      firstGate: gate(),
+      secondGate: gate(),
+    };
+    server.use(
+      http.get("/api/cases/:caseId", async () => {
+        state.calls += 1;
+        if (state.calls === 1) {
+          await state.firstGate.promise;
+          return first === "outsider"
+            ? HttpResponse.json(
+                caseSummary(N, { isParticipant: false, channelId: null }),
+              )
+            : apiErrorResponse(404, "NOT_FOUND", "[UNIT_TEST]5516概要の404");
+        }
+        await state.secondGate.promise;
+        return second === "participant"
+          ? HttpResponse.json(caseSummary(N))
+          : HttpResponse.json(
+              caseSummary(N, { isParticipant: false, channelId: null }),
+            );
+      }),
+    );
+    return state;
+  }
+
+  /** 画面を閉じている間に、取得済みの返信の取り直しが 404 になり、見張りが概要の確かめを始める */
+  async function startOutsideVerification(client: QueryClient) {
+    const threadKey = ["messages", "thread", PARENT];
+    const parent = message(1, { id: PARENT, roomId: ROOM, replyCount: 1 });
+    await client.fetchQuery({
+      queryKey: threadKey,
+      queryFn: () =>
+        Promise.resolve({
+          parent,
+          replies: [reply(parent, 1)],
+          replyBlockedReason: null,
+          joined: true,
+          roomWritable: true,
+          caseRoom: true,
+          caseId: CASE,
+        }),
+    });
+    server.use(
+      http.get("/api/messages/:messageId/replies", () =>
+        apiErrorResponse(404, "NOT_FOUND", "[UNIT_TEST]5516返信の404"),
+      ),
+    );
+    await client
+      .fetchQuery({
+        queryKey: threadKey,
+        queryFn: () => fetchLatestReplies(PARENT),
+        staleTime: 0,
+      })
+      .catch(() => undefined);
+  }
+
+  function screenOf(client: QueryClient) {
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    return renderHook(
+      () => {
+        const summary = useQuery<ReturnType<typeof caseSummary>>({
+          queryKey: [...SUMMARY],
+        });
+        const isParticipant = summary.isSuccess && summary.data.isParticipant;
+        return useCaseAccessLoss({
+          caseId: CASE,
+          userId: USER,
+          roomId: ROOM,
+          participantRoomId: isParticipant ? ROOM : null,
+          isParticipant,
+          outsider: summary.isSuccess && !summary.data.isParticipant,
+          summaryAnswer: summary.isError ? summary.error : summary.data,
+          onLost: () => undefined,
+        });
+      },
+      { wrapper },
+    );
+  }
+
+  async function flushTicks() {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  }
+
+  async function run(
+    first: First,
+    second: Second,
+    order: "manualFirst" | "recheckFirst",
+  ) {
+    const clock = { now: 1_700_000_000_000 };
+    vi.spyOn(Date, "now").mockImplementation(() => clock.now);
+    const answers = serverAnswers(first, second);
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    client.setQueryData(["auth", "session"], SESSION);
+    client.setQueryDefaults([...SUMMARY], {
+      queryFn: () => Promise.resolve(caseSummary(N)),
+    });
+    client.setQueryData([...SUMMARY], caseSummary(N));
+    const uninstall = installCaseAccessLossMonitor(client);
+    await startOutsideVerification(client);
+    await waitFor(() => expect(answers.calls).toBe(1));
+    clock.now += 1_000;
+    otherTabLogsIn();
+    saveDrafts();
+    clock.now += 1_000;
+    const screen = screenOf(client);
+    clock.now += 1_000;
+    if (order === "recheckFirst") {
+      // 確かめ直しの答えを、手で書いた非参加の配布より先に届ける
+      answers.secondGate.resolve();
+      const queue: (() => void)[] = [];
+      notifyManager.setScheduler((callback) => queue.push(callback));
+      try {
+        answers.firstGate.resolve();
+        await waitFor(() => expect(answers.calls).toBe(2));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      } finally {
+        notifyManager.setScheduler(defaultScheduler);
+      }
+      await act(async () => {
+        for (const callback of queue.splice(0)) callback();
+      });
+      await flushTicks();
+    } else {
+      answers.firstGate.resolve();
+      await flushTicks();
+      if (first === "outsider")
+        await waitFor(() => expect(answers.calls).toBe(2));
+      // 確かめ直しの答えの前：消さない・合図しない
+      expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
+      expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(0);
+      answers.secondGate.resolve();
+      await flushTicks();
+      await flushTicks();
+    }
+    return { answers, screen, uninstall };
+  }
+
+  it.each([
+    ["手で書いた非参加の配布が先", "manualFirst"],
+    ["確かめ直しの答えが先", "recheckFirst"],
+  ] as const)(
+    "#151 重大（%s）: いまのログインの確かめ直しが参加者なら、新しい下書きを消さず、合図も知らせもしない",
+    async (_name, order) => {
+      const { answers, screen, uninstall } = await run(
+        "outsider",
+        "participant",
+        order,
+      );
+      expect(answers.calls).toBe(2);
+      expectKept();
+      expect(noteDraftsRemain).not.toHaveBeenCalled();
+      screen.unmount();
+      uninstall();
+    },
+  );
+
+  it("#151 重大 対照: いまのログインの確かめ直しでも非参加なら、その答えの後に消して合図を1回送る（画面と重ねない）", async () => {
+    const { answers, screen, uninstall } = await run(
+      "outsider",
+      "lost",
+      "manualFirst",
+    );
+    expect(answers.calls).toBe(2);
+    expectErased();
+    screen.unmount();
+    uninstall();
+  });
+
+  it("#151 重大 対照（前の答えが 404）: 概要を手で書き換えないので、画面は参加者のまま。確かめ直しが参加者なら消さない", async () => {
+    const { answers, screen, uninstall } = await run(
+      "notFound",
+      "participant",
+      "manualFirst",
+    );
+    expect(answers.calls).toBe(2);
+    expectKept();
+    screen.unmount();
+    uninstall();
   });
 });

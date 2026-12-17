@@ -17,6 +17,7 @@ import {
 } from "./api/case-api";
 import { caseKeys } from "./api/query-keys";
 import { caseRoomEvidence, sessionUserId } from "./case-access-evidence";
+import { captureLoginGeneration } from "../auth";
 import { afterOwnArchive } from "./case-own-archive";
 import { isApiError } from "./describe-error";
 
@@ -60,19 +61,28 @@ export function installCaseAccessLossRelay(
       return;
     if (verifying.has(caseId)) return;
     verifying.add(caseId);
+    // 確かめを始める前のログインの世代。待つのは、このログインで送った本人の操作だけ（#151 再レビュー：前のログインの操作が
+    // 結果待ちのまま、ログインし直した後の確かめの 404 で、前の操作を待って入口を遅らせない）
+    const login = captureLoginGeneration();
     try {
       const verdict = await judgeHintedSummary(caseId);
       // 確かめの間に、利用者が替わった・入口が動き出したなら、捨てる
       if (verdict !== "outsider" || !mayRelay(queryClient, userId)) return;
       // このタブの本人のアーカイブの結果を待っているときは、結果が出てから（成功なら読み込み直さない。#151）
-      afterOwnArchive(queryClient, userId, caseId, () => {
-        if (!mayRelay(queryClient, userId)) return;
-        void requestAccessLossReload(queryClient, {
-          ownerId: userId,
-          reason: "lost",
-          caseId,
-        });
-      });
+      afterOwnArchive(
+        queryClient,
+        userId,
+        caseId,
+        () => {
+          if (!mayRelay(queryClient, userId)) return;
+          void requestAccessLossReload(queryClient, {
+            ownerId: userId,
+            reason: "lost",
+            caseId,
+          });
+        },
+        login,
+      );
     } finally {
       verifying.delete(caseId);
     }

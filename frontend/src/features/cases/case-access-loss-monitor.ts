@@ -155,6 +155,17 @@ export function evidenceOfSummaryAnswer(answer: unknown): LossEvidence | null {
 }
 
 function bindSummaryAnswer(query: Query, action: ListAction): void {
+  // 手で書いた答えは、取得の根拠ではない。同じ内容で前の答えのオブジェクトが使い回されても、手で書いた後は結び付けを外す
+  // （#151 再レビュー：見張りが手で書いた非参加を、S-17 が新しい喪失の根拠にしない）
+  if (
+    action.type === "success" &&
+    action.manual === true &&
+    typeof action.data === "object" &&
+    action.data !== null
+  ) {
+    summaryAnswerEvidence.delete(action.data);
+    return;
+  }
   const answer =
     action.type === "success" && action.manual !== true
       ? action.data
@@ -278,6 +289,8 @@ function applyLossEffects(
   rechecked: boolean,
 ): void {
   const { userId, caseId, roomId, since } = context;
+  // 同じ参加の期間で、いまのログインの確かめ直しが進んでいる：その答えに任せ、別の経路から合図・消去へ進まない（#151 再レビュー）
+  if (!rechecked && marks.rechecking) return;
   if (
     !rechecked &&
     roomId !== null &&
@@ -357,8 +370,10 @@ function recheckInCurrentLogin(
       return;
     }
     if (verdict !== "lost" && verdict !== "notFound") return;
-    // いまのログインで得た根拠なので、前のログインの本人の操作は待たない（#151 再レビュー 重大4。前の操作の結果をもう一度待たない）
-    return new Promise<void>((resolve) => {
+    // いまのログインで得た根拠なので、前のログインの本人の操作は待たない（#151 再レビュー 重大4。前の操作の結果をもう一度待たない）。
+    // 決着まで解けない。例外は失敗として伝える。いまのログインの本人の操作が成功していたら、その案件の喪失の知らせだけを取り下げる
+    // （本人のアーカイブは喪失ではない。ほかの案件の喪失・退出は残す。破棄・別のセッションでは取り下げない。#151 再レビュー）
+    return new Promise<void>((resolve, reject) => {
       afterOwnArchive(
         queryClient,
         userId,
@@ -370,10 +385,26 @@ function recheckInCurrentLogin(
           else noteUndecidedDrafts(marks, context);
         },
         login,
-        resolve,
+        (settlement) => {
+          // 答えの後の処理の想定外の例外：どこまで消せたか分からないので、残っている可能性を記録してから失敗として伝える
+          // （すぐ行った場合も、本人の操作の結果を待ってから行った場合も同じ。#151 再レビュー）
+          if (settlement.kind === "threw") {
+            if (context.roomId !== null) noteDraftsRemain(userId);
+            reject(settlement.error);
+            return;
+          }
+          if (
+            settlement.kind === "succeeded" &&
+            stillThisLoss() &&
+            matchLoginGeneration(login) === "same"
+          )
+            withdrawAccessLoss(userId, caseId);
+          resolve();
+        },
       );
     });
   };
+  // 確かめ直しの失敗は、消さずに残っている可能性を知らせる。答えの後の処理の例外も含め、標準の報告に渡す
   verifyBySummaryFetch(caseId)
     .then(settle, (error: unknown) => {
       if (stillThisLoss()) noteUndecidedDrafts(marks, context);

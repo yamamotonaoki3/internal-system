@@ -924,3 +924,38 @@ describe("#391 AC-5 計画 8-1 直接確認：覆いの間も、中継の概要�
     });
   });
 });
+
+// #151 再レビュー（969cf32a）中継：本人のアーカイブの結果を待つのは、確かめを始めた時点のログインで送った操作だけ。
+// 前のログインで送った操作が結果待ちのまま、別のタブで同じ人がログインし直した後に届いた合図の確かめが 404 なら、前の操作は待たない
+describe("#151 再レビュー 中継：確かめを始めた時点のログインの本人の操作だけを待つ", () => {
+  const GENERATION_KEY = "internal-system:login-generation:v1";
+
+  it.each([
+    ["ログインし直した後（前の操作は待たない）", true, 1],
+    ["同じログインのまま（対照：結果を待つ）", false, 0],
+  ] as const)(
+    "#151 中継: 前のログインの本人の操作が結果待ちで、%s、合図の確かめが 404",
+    async (_name, relogin, callsBeforeResult) => {
+      window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+      respondSummary({ kind: "status", status: 404 });
+      primeParticipantTab();
+      const ownArchive = await import("./case-own-archive");
+      const operation = ownArchive.beginOwnArchive(client, USER_A, caseId);
+      if (relogin)
+        window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-new");
+      postFromOtherTab(CHANNEL, hint());
+      await flushTasks();
+      await flushTasks();
+      expect(entryCalls()).toHaveLength(callsBeforeResult);
+      operation.failed();
+      await flushTasks();
+      expect(entryCalls()).toHaveLength(1);
+      expect(entryCalls()[0]?.[1]).toStrictEqual({
+        ownerId: USER_A,
+        reason: "lost",
+        caseId,
+      });
+      expect(reportError).not.toHaveBeenCalled();
+    },
+  );
+});

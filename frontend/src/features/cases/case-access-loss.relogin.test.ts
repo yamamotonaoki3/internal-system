@@ -43,11 +43,17 @@ import {
 import { FakeBroadcastChannel } from "../../test/fake-broadcast-channel";
 import { apiErrorResponse, message, reply } from "../../test/message-handlers";
 import { server } from "../../test/server";
-import { beginOwnArchive, type OwnArchiveOperation } from "./case-own-archive";
+import { captureLoginGeneration } from "../auth/login-generation";
+import {
+  afterOwnArchive,
+  beginOwnArchive,
+  type OwnArchiveOperation,
+} from "./case-own-archive";
 import {
   confirmCaseAccessLossOnce,
   currentLossPeriod,
   installCaseAccessLossMonitor,
+  startCaseParticipationPeriod,
 } from "./case-access-loss-monitor";
 
 // 読み込み直しの保留（holdAccessLossReload）の解除は、呼ばれた順を確かめるために記録する。入口（requestAccessLossReload）を
@@ -978,5 +984,128 @@ describe("#151 再レビュー 指摘3 確かめ直しの後に、いまのロ�
     await settleRecheck(summary);
     expect(hold.release).toHaveBeenCalledTimes(1);
     expectErasedInCurrentLogin();
+  });
+});
+
+// #151 再レビュー（969cf32a）：いまのログインで確かめ直して 404 が確定した後の、本人の操作の結果と、処理の例外。
+// 前のログイン（世代 old）で始めた確かめの 404 → 別のタブで同じ人がログインし直す → （いまのログインの本人のアーカイブ）→ 確かめ直しも 404
+describe("#151 再レビュー 確かめ直しの後の本人の操作の結果と例外", () => {
+  function fixClock() {
+    const clock = { now: 1_700_000_000_000 };
+    vi.spyOn(Date, "now").mockImplementation(() => clock.now);
+    return clock;
+  }
+
+  /** 前のログインの確かめを始め、ログインし直して下書きを書き、前の 404 を届けて、確かめ直しの 404 まで進める */
+  async function recheckedNotFound(beforeRelease?: () => void) {
+    window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+    const clock = fixClock();
+    const { summary, release } = await startOutsideVerification();
+    summary.recheck = "notFound";
+    clock.now += 1_000;
+    otherTabLogsIn();
+    beforeRelease?.();
+    saveDrafts([...ROOM_DRAFTS, ...OTHER_DRAFTS]);
+    clock.now += 1_000;
+    release();
+    await settle();
+    await settleRecheck(summary);
+    return clock;
+  }
+
+  /** その部屋の持ち主の下書きを消す操作だけが、想定外の例外を投げる */
+  function failRoomDraftRemoval(unexpected: Error) {
+    const removeItem = Storage.prototype.removeItem;
+    vi.spyOn(Storage.prototype, "removeItem").mockImplementation(function (
+      this: Storage,
+      key: string,
+    ) {
+      if (ROOM_DRAFTS.includes(key)) throw unexpected;
+      removeItem.call(this, key);
+    });
+  }
+
+  it.each([
+    ["確かめ直しの答えより後", "after"],
+    ["確かめ直しの答えより前", "before"],
+  ] as const)(
+    "#151 本人の成功（%s）: その案件の喪失の知らせだけを取り下げ、下書きを消さず合図もしない。保留は1回だけ解く",
+    async (_name, order) => {
+      let operation: OwnArchiveOperation | undefined;
+      await recheckedNotFound(() => {
+        operation = beginOwnArchive(client, USER, CASE);
+        if (order === "before") operation.succeeded();
+      });
+      if (order === "after") {
+        expect(withdrawAccessLoss).not.toHaveBeenCalled();
+        operation?.succeeded();
+      }
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(withdrawAccessLoss).toHaveBeenCalledTimes(1);
+      expect(withdrawAccessLoss).toHaveBeenCalledWith(USER, CASE);
+      expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
+      expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(0);
+      expect(noteDraftsRemain).not.toHaveBeenCalled();
+      expect(hold.release).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("#151 本人の操作の失敗（対照）: 取り下げず、消して合図を1回送る", async () => {
+    let operation: OwnArchiveOperation | undefined;
+    await recheckedNotFound(() => {
+      operation = beginOwnArchive(client, USER, CASE);
+    });
+    operation?.failed();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(withdrawAccessLoss).not.toHaveBeenCalled();
+    expect(present(ROOM_DRAFTS)).toEqual([]);
+    expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(1);
+    expect(hold.release).toHaveBeenCalledTimes(1);
+  });
+
+  it("#151 待ちの破棄（対照。参加し直して期間が進んだ）: 成功とは扱わず取り下げない。消さず、保留は1回だけ解く", async () => {
+    await recheckedNotFound(() => {
+      beginOwnArchive(client, USER, CASE);
+    });
+    startCaseParticipationPeriod(client, USER, CASE);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(withdrawAccessLoss).not.toHaveBeenCalled();
+    expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
+    expect(hold.release).toHaveBeenCalledTimes(1);
+  });
+
+  it("#151 例外（本人の操作の記録なし・すぐ行う）: 下書きの消去の想定外の例外を標準の報告に渡し、残っている可能性を知らせ、保留を1回だけ解く", async () => {
+    const reported = vi
+      .spyOn(globalThis, "reportError")
+      .mockImplementation(() => undefined);
+    const unexpected = new TypeError("[UNIT_TEST]5515消去の想定外");
+    failRoomDraftRemoval(unexpected);
+    await recheckedNotFound();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(reported).toHaveBeenCalledWith(unexpected);
+    expect(reported).toHaveBeenCalledTimes(1);
+    expect(noteDraftsRemain).toHaveBeenCalledWith(USER);
+    expect(hold.release).toHaveBeenCalledTimes(1);
+  });
+
+  it("#151 例外（本人の操作の失敗の後に行う）: ほかの待ち手を止めず、例外を標準の報告に1回渡し、残っている可能性を知らせ、保留を1回だけ解く", async () => {
+    const reported = vi
+      .spyOn(globalThis, "reportError")
+      .mockImplementation(() => undefined);
+    let operation: OwnArchiveOperation | undefined;
+    await recheckedNotFound(() => {
+      operation = beginOwnArchive(client, USER, CASE);
+    });
+    const otherWaiter = vi.fn();
+    afterOwnArchive(client, USER, CASE, otherWaiter, captureLoginGeneration());
+    const unexpected = new TypeError("[UNIT_TEST]5515消去の想定外");
+    failRoomDraftRemoval(unexpected);
+    expect(() => operation?.failed()).not.toThrow();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(otherWaiter).toHaveBeenCalledTimes(1);
+    expect(reported).toHaveBeenCalledWith(unexpected);
+    expect(reported).toHaveBeenCalledTimes(1);
+    expect(noteDraftsRemain).toHaveBeenCalledWith(USER);
+    expect(hold.release).toHaveBeenCalledTimes(1);
   });
 });

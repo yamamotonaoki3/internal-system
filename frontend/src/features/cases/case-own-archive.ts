@@ -64,7 +64,14 @@ function entriesOf(queryClient: QueryClient): Map<string, Entry> {
 function release(entry: Entry, outcome: Settled | "dropped"): void {
   const waiters = [...entry.waiters];
   entry.waiters.clear();
-  for (const waiter of waiters) waiter(outcome);
+  // 1つの待ち手の想定外の例外で、ほかの待ち手を止めない（#151 再レビュー。例外は標準の報告に渡す）
+  for (const waiter of waiters) {
+    try {
+      waiter(outcome);
+    } catch (error) {
+      reportError(error);
+    }
+  }
 }
 
 /** いまのセッションの記録。終わったセッションの記録は、待ちごと捨てる */
@@ -159,10 +166,21 @@ function waitFor(
 }
 
 /**
+ * afterOwnArchive の決着：run を行った（ran）・例外を投げた（threw）・本人の操作の成功で行わない（succeeded）・
+ * 待ちが捨てられた／別のセッションになった（dropped）。成功と破棄を分ける（#151 再レビュー：成功なら、その案件の喪失だけを取り下げる）
+ */
+export type OwnArchiveSettlement =
+  | { kind: "ran" }
+  | { kind: "threw"; error: unknown }
+  | { kind: "succeeded" }
+  | { kind: "dropped" };
+
+/**
  * 資格の喪失として戻せない処理（run）を行う。本人のアーカイブの結果を待っているときは、結果が出てから：
  * 成功なら行わない。失敗・時間切れなら行う。待つ間にセッションが終わった・参加し直したなら行わない。記録がなければ、すぐ行う。
- * settled は、run を行った・行わないと決まった後に、どの場合も1回だけ呼ぶ（run が例外を投げても呼ぶ。#151 再レビュー 指摘3：
- * 結果を待つ間、呼び出し側が読み込み直しの保留を持ち続けるため）
+ * settled を渡したら、決着をどの場合も1回だけ渡し、run の例外も投げずに threw として渡す（#151 再レビュー 指摘3・例外：
+ * 結果を待つ間、呼び出し側が読み込み直しの保留を持ち続け、例外を失敗として報告し、残っている可能性を記録するため）。
+ * 渡さなければ、run の例外はそのまま投げる
  */
 export function afterOwnArchive(
   queryClient: QueryClient,
@@ -171,7 +189,7 @@ export function afterOwnArchive(
   run: () => void,
   /** 喪失の根拠を得た時点のログインの世代（分からなければ null） */
   evidenceLogin: string | null = null,
-  settled: () => void = () => undefined,
+  settled?: (settlement: OwnArchiveSettlement) => void,
 ): void {
   const entry = entryFor(queryClient, entryKey(userId, caseId), evidenceLogin);
   if (entry === undefined) {
@@ -179,7 +197,7 @@ export function afterOwnArchive(
     return;
   }
   if (entry.outcome === "succeeded") {
-    settled();
+    settled?.({ kind: "succeeded" });
     return;
   }
   // 既に時間切れの操作は、もう待たない（重大4）
@@ -191,16 +209,25 @@ export function afterOwnArchive(
   addWaiter(entry, (outcome) => {
     if (outcome === "failed" && isSameSession(queryClient, entry.session))
       runThenSettle(run, settled);
-    else settled();
+    else settled?.({ kind: outcome === "succeeded" ? "succeeded" : "dropped" });
   });
 }
 
-function runThenSettle(run: () => void, settled: () => void): void {
+function runThenSettle(
+  run: () => void,
+  settled: ((settlement: OwnArchiveSettlement) => void) | undefined,
+): void {
+  if (settled === undefined) {
+    run();
+    return;
+  }
   try {
     run();
-  } finally {
-    settled();
+  } catch (error) {
+    settled({ kind: "threw", error });
+    return;
   }
+  settled({ kind: "ran" });
 }
 
 /** 本人のアーカイブの記録がある（結果待ち・成功済み）。この後に読み込み直しを行わないことがある */

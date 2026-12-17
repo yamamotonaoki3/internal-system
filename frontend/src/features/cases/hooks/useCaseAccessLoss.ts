@@ -366,6 +366,51 @@ function confirmFirstOutsider(
   );
 }
 
+/** 参加者だったと見た後に、概要が参加者でないと確かめられた状態になった：読み込み直しを求め、合図・下書きの処理へ進む */
+function settleLostHere(
+  queryClient: QueryClient,
+  {
+    userId,
+    caseId,
+    roomId,
+  }: { userId: string; caseId: string; roomId: string | null },
+  reloadRequested: { current: boolean },
+  participantEvidence: LossEvidence | undefined,
+  summaryAnswer: unknown,
+): void {
+  const evidence = lossEvidence(
+    queryClient,
+    userId,
+    caseId,
+    participantEvidence,
+    summaryAnswer,
+  );
+  requestReloadOnce(
+    reloadRequested,
+    queryClient,
+    userId,
+    caseId,
+    evidence.login,
+  );
+  // 参加者だったと見た後の喪失に限る（見ていない非参加は、古い概要かもしれず、消すと戻らない。実績がある初回は confirmFirstOutsider）。
+  // 描いた答えが取得の答えに結び付かない（手で書いた非参加）なら、合図・消去へ進まない（#151 再レビュー）：
+  // 取得の根拠ではなく、書いた側（見張りの確定・退出・復元の守り）が、それぞれの根拠で合図・消去・確かめ直しを行う。
+  // 想定外の例外は境界まで伝える
+  if (
+    summaryAnswer !== undefined &&
+    evidenceOfSummaryAnswer(summaryAnswer) === null
+  )
+    return;
+  confirmLossOnce(
+    queryClient,
+    userId,
+    caseId,
+    roomId,
+    currentLossPeriod(queryClient, userId, caseId),
+    evidence,
+  );
+}
+
 /** 参加者として見始めたとき（初めて・喪失の後にまた参加者になったとき）のログインの世代を控える（#151 レビュー5回目 重大1） */
 function rememberParticipantLogin(
   login: { current: LossEvidence | undefined },
@@ -497,32 +542,14 @@ export function useCaseAccessLoss({
     }
     previousOutsider.current = outsider;
     previousParticipant.current = isParticipant;
-    if (lostHere) {
-      const evidence = lossEvidence(
+    if (lostHere)
+      settleLostHere(
         queryClient,
-        userId,
-        caseId,
+        { userId, caseId, roomId: knownRoomId.current },
+        reloadRequested,
         participantLogin.current,
         summaryAnswer,
       );
-      requestReloadOnce(
-        reloadRequested,
-        queryClient,
-        userId,
-        caseId,
-        evidence.login,
-      );
-      // 参加者だったと見た後の喪失に限る（見ていない非参加は、古い概要かもしれず、消すと戻らない。実績がある初回は confirmFirstOutsider）。
-      // 想定外の例外は境界まで伝える
-      confirmLossOnce(
-        queryClient,
-        userId,
-        caseId,
-        knownRoomId.current,
-        currentLossPeriod(queryClient, userId, caseId),
-        evidence,
-      );
-    }
   }, [
     isParticipant,
     outsider,
