@@ -111,6 +111,14 @@ export function readDraft(
   return readDraftContent(storage, userId, scope, now)?.body ?? null;
 }
 
+/** 下書きを書く前の確かめ（起動時に main.tsx が、ログインの世代の書き換え直しを登録する。#151 静的レビュー 重大2） */
+let beforeWrite: (() => void) | null = null;
+
+/** 下書きを書く前に呼ぶ確かめを登録する（null で外す）。ほかの機能に依存しないよう、中身は登録する側が決める */
+export function setBeforeDraftWrite(check: (() => void) | null): void {
+  beforeWrite = check;
+}
+
 export function writeDraft(
   storage: Storage,
   userId: string,
@@ -125,6 +133,7 @@ export function writeDraft(
       storage.removeItem(key);
       return;
     }
+    beforeWrite?.();
     const stored: StoredDraft = {
       body,
       updatedAt: now,

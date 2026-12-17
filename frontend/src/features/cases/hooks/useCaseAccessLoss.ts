@@ -24,6 +24,7 @@ import {
   currentLossPeriod,
   confirmCaseAccessLossOnce,
   installCaseAccessLossMonitor,
+  loginAtSummaryFetch,
   registerCaseAccessLossHandler,
   startCaseParticipationPeriod,
 } from "../case-access-loss-monitor";
@@ -68,6 +69,7 @@ function requestReloadOnce(
     void requestAccessLossReload(queryClient, {
       ownerId: userId,
       reason: "lost",
+      caseId,
     });
   });
 }
@@ -185,20 +187,28 @@ function verdictOfSummaryState(
  * （初回の確定に使ってよいのは、取得して届いた答えだけ。開いた時点でキャッシュにあっただけの状態・手で書いたデータは使わない。計画 3 節の補足）
  */
 type FreshSummary = {
-  /** 最後に届いた答え（手での書き換え・Query の削除・購読の解除で捨てる） */
-  answer: Verdict | null;
+  /**
+   * 最後に届いた答えと、その取得を始めた時点のログインの世代（手での書き換え・Query の削除・購読の解除で捨てる）。
+   * 世代は、応答の後ではなく取得の開始で控えたもの（#151 静的レビュー 重大1。見張りの loginAtSummaryFetch）
+   */
+  answer: FreshAnswer | null;
   /**
    * 答えを待っている初回の確定（届いたら1回だけ呼んで外す）。効果の解除・再登録（StrictMode など）をまたいで残し、
    * 再登録した購読が受ける。概要の Query が捨てられたら無効にする（作り直された Query に、古い実績・部屋の ID の文脈を引き継がない）
    */
-  pending: { summaryHash: string; onAnswer: (verdict: Verdict) => void } | null;
+  pending: {
+    summaryHash: string;
+    onAnswer: (answer: FreshAnswer) => void;
+  } | null;
 };
+
+type FreshAnswer = { verdict: Verdict; login: string | null };
 
 /** 届いた答えを受け取る。届いていなければ、届いたときに受け取る（待ち） */
 function whenFreshSummary(
   fresh: FreshSummary,
   summaryKey: ReturnType<typeof caseKeys.summary>,
-  onAnswer: (verdict: Verdict) => void,
+  onAnswer: (answer: FreshAnswer) => void,
 ): void {
   if (fresh.answer !== null) {
     onAnswer(fresh.answer);
@@ -239,12 +249,16 @@ function watchFreshSummary(
     }
     // 捨てられた Query に遅れて届いた応答は、使わない
     if (cache.get(summaryHash) !== event.query) return;
-    const answer = answerOfAction(event);
-    if (answer === undefined) return;
+    const verdict = answerOfAction(event);
+    if (verdict === undefined) return;
+    if (verdict === null) {
+      fresh.answer = null;
+      return;
+    }
+    const answer = { verdict, login: loginAtSummaryFetch(event.query) };
     fresh.answer = answer;
-    if (answer === null) return;
     // 取得で参加者と分かった（復元された）：本人のアーカイブの成功の記録は、もう使わない（#151）
-    if (answer === "participant")
+    if (verdict === "participant")
       forgetSucceededOwnArchive(
         queryClient,
         summaryKey[CASE_KEY_USER_ID_INDEX],
@@ -274,19 +288,23 @@ function confirmFirstOutsider(
   fresh: FreshSummary,
 ): void {
   const period = currentLossPeriod(queryClient, userId, caseId);
-  const login = captureLoginGeneration();
-  whenFreshSummary(fresh, caseKeys.summary(userId, caseId), (verdict) => {
-    if (verdict !== "lost" && verdict !== "notFound") return;
-    // 待つ間に、別の利用者に替わった・参加者に戻った：古い答えで確定しない
-    if (
-      sessionUserId(queryClient) !== userId ||
-      currentLossPeriod(queryClient, userId, caseId) !== period
-    )
-      return;
-    forgetConfirmedOutsider(queryClient, userId, caseId, roomOfCase, verdict);
-    requestReloadOnce(reloadRequested, queryClient, userId, caseId);
-    confirmLossOnce(queryClient, userId, caseId, roomOfCase, period, login);
-  });
+  // 世代は、答えの取得を始めた時点のもの（答えの後に控えると、待つ間のログインし直しを見落とす。#151 静的レビュー 重大1）
+  whenFreshSummary(
+    fresh,
+    caseKeys.summary(userId, caseId),
+    ({ verdict, login }) => {
+      if (verdict !== "lost" && verdict !== "notFound") return;
+      // 待つ間に、別の利用者に替わった・参加者に戻った：古い答えで確定しない
+      if (
+        sessionUserId(queryClient) !== userId ||
+        currentLossPeriod(queryClient, userId, caseId) !== period
+      )
+        return;
+      forgetConfirmedOutsider(queryClient, userId, caseId, roomOfCase, verdict);
+      requestReloadOnce(reloadRequested, queryClient, userId, caseId);
+      confirmLossOnce(queryClient, userId, caseId, roomOfCase, period, login);
+    },
+  );
 }
 
 /** 参加者として見始めたとき（初めて・喪失の後にまた参加者になったとき）のログインの世代を控える（#151 レビュー5回目 重大1） */

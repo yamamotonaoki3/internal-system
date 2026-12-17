@@ -1037,3 +1037,98 @@ describe("#151 質問48 確かめ直しの間の読み込み直しの待ち", ()
     expect(m.entry.getAccessLossReloadState()).toBe("idle");
   });
 });
+
+// #151 質問50（オーナーの回答 A。2026-12-17）：別のログインと見分けた後、いまのログインで確かめ直して参加者と分かったら、
+// その案件の喪失の知らせは出さない（読み込み直しはする）。ほかに確定した喪失（別の案件・案件を示さない要求）・本人の退出・下書きが残る知らせは残す。
+// 取り下げ withdrawAccessLoss(ownerId, caseId) は、同じ持ち主の待機の、その案件の lost の要求だけを外す。
+describe("#151 質問50 確かめ直しで参加者と分かった案件の知らせを取り下げる", () => {
+  const CASE_X = "01JTESTCASE151000000000Q5X";
+  const CASE_Y = "01JTESTCASE151000000000Q5Y";
+
+  it("#151 質問50: その案件だけの lost を取り下げたら、読み込み直すが、知らせは書かない", async () => {
+    const m = await freshDocument();
+    const client = clientSignedInAs(USER_A);
+    void m.entry.requestAccessLossReload(client, {
+      ownerId: USER_A,
+      reason: "lost",
+      caseId: CASE_X,
+    });
+    const release = m.entry.holdAccessLossReload(USER_A);
+    m.entry.withdrawAccessLoss(USER_A, CASE_X);
+    release();
+    await advance(1);
+    expect(m.location.reloadPage).toHaveBeenCalledTimes(1);
+    expect(window.sessionStorage.length).toBe(0);
+    expect(m.notice.takeAccessLossNotice(clientSignedInAs(USER_A))).toBeNull();
+  });
+
+  it("#151 質問50 対照: 取り下げなければ、これまでどおり lost を知らせる", async () => {
+    const m = await freshDocument();
+    void m.entry.requestAccessLossReload(clientSignedInAs(USER_A), {
+      ownerId: USER_A,
+      reason: "lost",
+      caseId: CASE_X,
+    });
+    await advance(1);
+    expect(m.notice.takeAccessLossNotice(clientSignedInAs(USER_A))).toBe(
+      "lost",
+    );
+  });
+
+  it.each([
+    ["別の案件の確定した喪失", { reason: "lost", caseId: CASE_Y }, "lost"],
+    ["案件を示さない喪失の要求", { reason: "lost" }, "lost"],
+    ["本人の退出", { reason: "left", leftCasePath: CASE_PATH }, "left"],
+  ] as const)(
+    "#151 質問50: 同じ待機に%sがあれば、その知らせは残す",
+    async (_name, other, expected) => {
+      const m = await freshDocument();
+      const client = clientSignedInAs(USER_A);
+      void m.entry.requestAccessLossReload(client, {
+        ownerId: USER_A,
+        reason: "lost",
+        caseId: CASE_X,
+      });
+      void m.entry.requestAccessLossReload(client, {
+        ownerId: USER_A,
+        ...other,
+      });
+      m.entry.withdrawAccessLoss(USER_A, CASE_X);
+      await advance(1);
+      expect(m.notice.takeAccessLossNotice(clientSignedInAs(USER_A))).toBe(
+        expected,
+      );
+    },
+  );
+
+  it("#151 質問50: 下書きが残る印が付いていれば、取り下げても lostDraftsRemain を知らせる", async () => {
+    const m = await freshDocument();
+    const client = clientSignedInAs(USER_A);
+    void m.entry.requestAccessLossReload(client, {
+      ownerId: USER_A,
+      reason: "lost",
+      caseId: CASE_X,
+    });
+    m.entry.noteDraftsRemain(USER_A);
+    m.entry.withdrawAccessLoss(USER_A, CASE_X);
+    await advance(1);
+    expect(m.notice.takeAccessLossNotice(clientSignedInAs(USER_A))).toBe(
+      "lostDraftsRemain",
+    );
+  });
+
+  it("#151 質問50: 持ち主と違う利用者・待機がないときの取り下げは、何もしない", async () => {
+    const m = await freshDocument();
+    expect(() => m.entry.withdrawAccessLoss(USER_A, CASE_X)).not.toThrow();
+    void m.entry.requestAccessLossReload(clientSignedInAs(USER_A), {
+      ownerId: USER_A,
+      reason: "lost",
+      caseId: CASE_X,
+    });
+    m.entry.withdrawAccessLoss(USER_B, CASE_X);
+    await advance(1);
+    expect(m.notice.takeAccessLossNotice(clientSignedInAs(USER_A))).toBe(
+      "lost",
+    );
+  });
+});

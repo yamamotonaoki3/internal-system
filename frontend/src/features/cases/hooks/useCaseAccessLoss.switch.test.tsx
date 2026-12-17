@@ -172,7 +172,11 @@ function expectUntouched(t: Started, mounted: boolean) {
 async function expectUnverified(t: Started, mounted: boolean) {
   await waitFor(() => expect(reloadCalls()).toHaveLength(1));
   await waitFor(() => expect(remaining(t.client)).toEqual([]));
-  expect(reloadCalls()[0]?.[1]).toEqual({ ownerId: USER, reason: "lost" });
+  expect(reloadCalls()[0]?.[1]).toEqual({
+    ownerId: USER,
+    reason: "lost",
+    caseId: CASE,
+  });
   expect(announced()).toEqual([]);
   expect(draftKept()).toBe(true);
   if (mounted) {

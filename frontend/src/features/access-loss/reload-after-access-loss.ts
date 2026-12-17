@@ -28,6 +28,8 @@ export type AccessLossReloadRequest = {
   reason: AccessLossReason;
   /** 退出した案件の S-17 の場所（`/cases/<caseId>`）。reason が left のときだけ */
   leftCasePath?: string;
+  /** 喪失（lost）の案件。確かめ直しで参加者と分かったら、その案件の知らせだけを取り下げる（withdrawAccessLoss。#151 質問50） */
+  caseId?: string;
 };
 
 /** 持ち主のログアウト以外の、進行中の操作を待つ上限 */
@@ -42,6 +44,9 @@ type Waiting = {
   draftsRemain: boolean;
   /** 下書きの扱いを、いまのログインで確かめ直している数（holdAccessLossReload。#151 質問48） */
   holds: number;
+  /** 喪失の知らせの元：案件ごとの lost の要求と、案件を示さない lost の要求があったか（#151 質問50） */
+  lostCases: Set<string>;
+  untaggedLost: boolean;
   /** 待つべきものが減ったときに、確かめ直す */
   wake: () => void;
   cancel: () => void;
@@ -114,6 +119,23 @@ function destinationIsCaseList(entry: Waiting): boolean {
   return path === CASE_LIST_PATH || path === entry.leftCasePath;
 }
 
+/** 喪失の要求を、知らせの元として控える（案件を示す要求は案件ごと、示さない要求は取り下げられない元として） */
+function recordLost(entry: Waiting, request: AccessLossReloadRequest): void {
+  if (request.reason !== "lost") return;
+  if (request.caseId === undefined) entry.untaggedLost = true;
+  else entry.lostCases.add(request.caseId);
+}
+
+/**
+ * 読み込み直した後の知らせの種類。退出・下書きが残る印・確定した喪失があれば、これまでどおり。
+ * 喪失の要求が、確かめ直しで参加者と分かった案件のものだけだったら（すべて取り下げた）、知らせを書かない（#151 質問50）
+ */
+function noticeKindOf(entry: Waiting): AccessLossNoticeKind | null {
+  if (entry.draftsRemain) return `${entry.reason}DraftsRemain`;
+  if (entry.reason === "left") return "left";
+  return entry.untaggedLost || entry.lostCases.size > 0 ? "lost" : null;
+}
+
 function startWaiting(
   queryClient: QueryClient,
   request: AccessLossReloadRequest,
@@ -137,6 +159,8 @@ function startWaiting(
     leftCasePath: request.leftCasePath,
     draftsRemain: false,
     holds: 0,
+    lostCases: new Set(),
+    untaggedLost: false,
     wake: () => undefined,
     done,
     cancel: () => {
@@ -178,10 +202,9 @@ function startWaiting(
     // 確かめ直しの答えを待たずに上限で読み込み直す：下書きを消せていないので、残っている可能性を知らせる
     if (entry.holds > 0) entry.draftsRemain = true;
     // セッションが無い（ログアウト・401 の後）なら、誰に出す知らせか分からないので書かない
-    if (readUserId(queryClient) !== undefined)
-      writeAccessLossNotice(
-        entry.draftsRemain ? `${entry.reason}DraftsRemain` : entry.reason,
-      );
+    const kind = noticeKindOf(entry);
+    if (readUserId(queryClient) !== undefined && kind !== null)
+      writeAccessLossNotice(kind);
     setState("reloading");
     if (destinationIsCaseList(entry)) replacePage(CASE_LIST_PATH);
     else reloadPage();
@@ -200,6 +223,7 @@ function startWaiting(
   }, WAIT_LIMIT_MS);
 
   entry.wake = check;
+  recordLost(entry, request);
   waiting = entry;
   suppressBeforeUnload();
   setState("waiting");
@@ -228,6 +252,7 @@ export function requestAccessLossReload(
   if (state === "reloading") return Promise.resolve();
   if (waiting !== null) {
     if (waiting.ownerId === request.ownerId) {
+      recordLost(waiting, request);
       if (request.reason === "left") {
         waiting.reason = "left";
         waiting.leftCasePath = request.leftCasePath;
@@ -265,6 +290,16 @@ export function holdAccessLossReload(ownerId: string): () => void {
     // 取りやめた・引き継いだ・読み込み直しを始めた待機は、もう動かさない
     if (waiting === entry) entry.wake();
   };
+}
+
+/**
+ * いまのログインで確かめ直して参加者と分かった案件の、喪失の知らせを取り下げる（#151 質問50。読み込み直しはそのまま行う）。
+ * 同じ持ち主の待機の、その案件の lost の要求だけを外す。ほかの案件・案件を示さない喪失・退出・下書きが残る知らせは残す。
+ * 待機がない・持ち主が違う・読み込み直しが始まった後は、何もしない
+ */
+export function withdrawAccessLoss(ownerId: string, caseId: string): void {
+  if (waiting === null || waiting.ownerId !== ownerId) return;
+  waiting.lostCases.delete(caseId);
 }
 
 function startUserSwitchWaiting(queryClient: QueryClient): void {

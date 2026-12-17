@@ -15,6 +15,7 @@ export {
   matchLoginGeneration,
   readLoginGeneration,
   renewLoginGeneration,
+  renewLoginGenerationIfPending,
 } from "./login-generation";
 export { useSession } from "./hooks/useSession";
 export { useReauth } from "./hooks/useReauth";

@@ -2,10 +2,14 @@
 const mentionCandidatesOfRoom = (roomId: string) =>
   ["message-mention-candidates", roomId] as const;
 
+const allThreads = () => ["messages", "thread"] as const;
+
 export const messageKeys = {
   room: (roomId: string) => ["messages", "room", roomId] as const,
   thread: (parentMessageId: string) =>
-    ["messages", "thread", parentMessageId] as const,
+    [...allThreads(), parentMessageId] as const,
+  /** すべてのスレッドの返信（前方一致で使う） */
+  allThreads,
   /** メンションの候補（部屋の参加者の名前）。入力の文字ごとのキー */
   mentionCandidates: (roomId: string, query: string) =>
     [...mentionCandidatesOfRoom(roomId), query] as const,

@@ -17,6 +17,7 @@ import {
   isUserSwitchReloadRequested,
   noteDraftsRemain,
   requestAccessLossReload,
+  withdrawAccessLoss,
 } from "../access-loss";
 import { captureLoginGeneration, matchLoginGeneration } from "../auth";
 import { threadKeys } from "../threads";
@@ -33,6 +34,7 @@ import {
 } from "./case-access-verification";
 import {
   afterOwnArchive,
+  hasOwnArchive,
   ownArchiveVerdict,
   resetOwnArchiveForNewParticipation,
 } from "./case-own-archive";
@@ -43,6 +45,7 @@ import {
   forgetArchivedCase,
   forgetCaseRoomDraftsAfterLoss,
   forgetCaseSummary,
+  resetShownRoomThreads,
 } from "./hooks/useCaseWrites";
 
 const ACCESS_LOSS_STATUSES: readonly number[] = [403, 404];
@@ -115,6 +118,17 @@ type MonitorState = {
 type ListAction = Extract<QueryCacheNotifyEvent, { type: "updated" }>["action"];
 
 const states = new WeakMap<QueryClient, MonitorState>();
+
+/**
+ * 概要の取得を始めた時点のログインの世代（Query ごと。見張りの購読が、取得の開始の出来事で控える。#151 静的レビュー 重大1）。
+ * 応答の後に控えた世代は、その応答のログインの証拠にならない（応答を待つ間に、別のタブでログインし直しうるため）
+ */
+const summaryFetchLogins = new WeakMap<Query, string | null>();
+
+/** その概要の Query の、最後の取得を始めた時点のログインの世代。見張りが開始を見ていなければ null（見分けられない） */
+export function loginAtSummaryFetch(query: Query): string | null {
+  return summaryFetchLogins.get(query) ?? null;
+}
 
 function stateOf(queryClient: QueryClient): MonitorState {
   let state = states.get(queryClient);
@@ -247,7 +261,8 @@ function noteUndecidedDrafts(
 /**
  * 別のログインと見分けた（確かめを始めた後に、別のタブで同じ利用者がログインし直した）とき：いまのログインで概要を直接確かめ直す（質問48）。
  * 答えまで、同じ持ち主の読み込み直しを待たせる（読み込み直すと、確かめ直しが途切れる）。
- * いまのログインのまま喪失（非参加・404）が確定したら、既存の保護どおり合図・下書きの消去をする。参加者・アーカイブ・切り替えなら何もしない。
+ * いまのログインのまま喪失（非参加・404）が確定したら、既存の保護どおり合図・下書きの消去をする。参加者なら、この案件の喪失の知らせを取り下げる
+ * （ほかの確定した喪失・退出の知らせは残す。質問50 A）。アーカイブ・切り替えなら何もしない。
  * 確かめられない・確かめ直しの間にまたログインし直した・想定外の失敗なら、消さずに残っている可能性を知らせる（想定外の失敗は標準の報告にも渡す）。
  * 別の利用者に替わった・参加者に戻った（期間が進んだ）後の答えは使わない
  */
@@ -267,6 +282,14 @@ function recheckInCurrentLogin(
     if (!stillThisLoss()) return;
     if (verdict === "unverified") {
       noteUndecidedDrafts(marks, context);
+      return;
+    }
+    // いまのログインのまま参加者と分かった：この案件の喪失の知らせを取り下げる（読み込み直しは行う。質問50 A）。
+    // 確かめ直しの間にまたログインし直したなら、誰の答えか見分けられないので、取り下げずに残っている可能性を知らせる
+    if (verdict === "participant") {
+      if (matchLoginGeneration(login) === "same")
+        withdrawAccessLoss(userId, caseId);
+      else noteUndecidedDrafts(marks, context);
       return;
     }
     if (verdict !== "lost" && verdict !== "notFound") return;
@@ -375,8 +398,23 @@ function requestLostReload(
     void requestAccessLossReload(queryClient, {
       ownerId: userId,
       reason: "lost",
+      caseId,
     });
   });
+}
+
+/**
+ * 本人のアーカイブの記録がある案件では、片付けで取り除く前に、表示中のこの部屋の返信を初期の状態に戻す（#151 静的レビュー K3）。
+ * 本人の成功で読み込み直しを行わないとき、取り除いた返信の前の本文が、表示中の画面に残らないように。記録がなければ従来どおり（読み込み直しで消える）
+ */
+function resetShownThreadsBeforeOwnArchive(
+  queryClient: QueryClient,
+  userId: string,
+  caseId: string,
+  roomId: string | null,
+): void {
+  if (roomId !== null && hasOwnArchive(queryClient, userId, caseId))
+    void resetShownRoomThreads(queryClient, roomId);
 }
 
 /** 確かめられないまま、拒否を受けた中身を隠して読み込み直す。参加者のままかもしれないので、合図・下書きの消去はしない */
@@ -384,6 +422,7 @@ function hideUnconfirmedContent(
   queryClient: QueryClient,
   { userId, caseId, roomId }: CaseAccessContext,
 ): void {
+  resetShownThreadsBeforeOwnArchive(queryClient, userId, caseId, roomId);
   void forgetCaseContent(queryClient, userId, caseId, roomId, "room");
   requestLostReload(queryClient, userId, caseId);
 }
@@ -398,6 +437,7 @@ function confirmLoss(
   { userId, caseId, roomId, period, login }: CaseAccessContext,
   verdict: "lost" | "notFound",
 ): void {
+  resetShownThreadsBeforeOwnArchive(queryClient, userId, caseId, roomId);
   if (verdict === "lost")
     void forgetCaseAfterLeave(queryClient, userId, caseId, roomId, "room");
   // 404 は、概要・案件一覧を非参加に書き換えない
@@ -717,6 +757,12 @@ function subscribe(queryClient: QueryClient, state: MonitorState): () => void {
     }
     if (event.type !== "updated") return;
     const { query, action } = event;
+    if (
+      action.type === "fetch" &&
+      query.queryKey[0] === "cases" &&
+      query.queryKey[1] === "summary"
+    )
+      summaryFetchLogins.set(query, captureLoginGeneration());
     // 捨てられた Query に遅れて届いた応答は、使わない
     if (cache.get(query.queryHash) !== query) return;
     const isList =

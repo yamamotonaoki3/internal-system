@@ -5,15 +5,16 @@
 // 成功なら行わない（案件はアーカイブされただけ）。失敗・結果が分からない（時間切れ）なら、通常の喪失の扱いで行う。
 // 中身を隠す処理（取り除き）は戻せるので、照合を待たない。
 // 記録は、送った時のセッションのものだけが有効（再ログインしても QueryClient は使い回されるので、記録の側でセッションを照らす）。
-// セッションは、Query 本体・利用者 ID に加えて、ログインの世代でも照らす（別のタブで同じ利用者がログインし直しても、
-// このタブの Query・利用者 ID は変わらないため。#151 レビュー4回目 R3。login-generation.ts）。
+// セッションは、Query 本体・利用者 ID で照らす。別のタブで同じ利用者がログインし直した（このタブの Query・利用者 ID は変わらない）ことは、
+// 待っていた戻せない処理の中でログインの世代を照らして見分け、いまのログインで確かめ直す（#151 レビュー4回目 R3・静的レビュー 重大3）。
+// 成功の記録は、別のログインと見分けたら捨てる。
 // 参加者に戻った（参加の期間が進んだ）ときは、待っている処理と成功の記録を捨てる（その後の喪失は、通常の扱い）。
 import type { QueryClient } from "@tanstack/react-query";
 import {
   captureLoginGeneration,
   captureSession,
   isSameSession,
-  readLoginGeneration,
+  matchLoginGeneration,
   type SessionSnapshot,
 } from "../auth";
 
@@ -31,11 +32,17 @@ type Entry = {
   waiters: Set<Waiter>;
 };
 
-/** 送った時のセッションのままか（Query 本体・利用者 ID・ログインの世代のすべてが同じ） */
+/**
+ * 記録がまだ有効か。送った時のセッション（Query 本体・利用者 ID）が替わったら無効（ログアウト・別の利用者・このタブのログインし直し）。
+ * 結果待ちの記録は、ログインの世代では捨てない（#151 静的レビュー 重大3）：世代の読み出しが一時的に拒まれただけで捨てると、
+ * 記録なしとして戻せない処理が先に走る。別のタブでのログインし直しの後の失敗・時間切れは、待っていた処理の中で世代を照らし、
+ * いまのログインで確かめ直す（confirmCaseAccessLossOnce）。成功の記録は、別のログインと見分けたときだけ捨てる（その後の喪失は通常の扱い）
+ */
 function isEntrySession(queryClient: QueryClient, entry: Entry): boolean {
+  if (!isSameSession(queryClient, entry.session)) return false;
   return (
-    isSameSession(queryClient, entry.session) &&
-    readLoginGeneration() === entry.loginGeneration
+    entry.outcome !== "succeeded" ||
+    matchLoginGeneration(entry.loginGeneration) !== "changed"
   );
 }
 
@@ -118,7 +125,8 @@ function waitFor(
       clearTimeout(timer);
       entry.waiters.delete(waiter);
       // 行う直前にも、同じセッションのままかを確かめる
-      resolve(isEntrySession(queryClient, entry) ? outcome : "dropped");
+      // 結果が出た時点の扱いは、セッションだけで照らす（別のタブでのログインし直しの後の成功も、アーカイブされた事実として使う）
+      resolve(isSameSession(queryClient, entry.session) ? outcome : "dropped");
     };
     const timer = setTimeout(
       () => waiter("failed"),
@@ -148,13 +156,23 @@ export function afterOwnArchive(
   const waiter: Waiter = (outcome) => {
     clearTimeout(timer);
     entry.waiters.delete(waiter);
-    if (outcome === "failed" && isEntrySession(queryClient, entry)) run();
+    if (outcome === "failed" && isSameSession(queryClient, entry.session))
+      run();
   };
   const timer = setTimeout(
     () => waiter("failed"),
     OWN_ARCHIVE_VERDICT_TIMEOUT_MS,
   );
   entry.waiters.add(waiter);
+}
+
+/** 本人のアーカイブの記録がある（結果待ち・成功済み）。この後に読み込み直しを行わないことがある */
+export function hasOwnArchive(
+  queryClient: QueryClient,
+  userId: string,
+  caseId: string,
+): boolean {
+  return currentEntry(queryClient, entryKey(userId, caseId)) !== undefined;
 }
 
 /**

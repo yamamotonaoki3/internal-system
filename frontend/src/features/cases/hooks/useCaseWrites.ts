@@ -4,6 +4,7 @@ import {
   useMutation,
   useQueryClient,
   type InfiniteData,
+  type Query,
   type QueryClient,
   type QueryFilters,
 } from "@tanstack/react-query";
@@ -162,11 +163,7 @@ export function forgetCaseContent(
             ? { queryKey: ["messages", "thread"] }
             : {
                 queryKey: ["messages", "thread"],
-                predicate: (query) =>
-                  (
-                    query.state.data as
-                      { parent?: { roomId?: unknown } } | undefined
-                  )?.parent?.roomId === roomId,
+                predicate: (query) => isRoomThread(query, roomId),
               },
           // 入力の文字ごとのキーなので、部屋までの前方一致
           { queryKey: messageKeys.roomMentionCandidates(roomId) },
@@ -192,6 +189,32 @@ export function forgetCaseContent(
     .then(() => stripThreadRows(queryClient, roomId));
   stripThreadRows(queryClient, roomId);
   return Promise.all([...cancelled, threadsCancelled]).then(() => undefined);
+}
+
+function isRoomThread(query: Query, roomId: string): boolean {
+  return (
+    (query.state.data as { parent?: { roomId?: unknown } } | undefined)?.parent
+      ?.roomId === roomId
+  );
+}
+
+/**
+ * 表示中の、この部屋のスレッドの返信を、進行中の取得ごと取り消して初期の状態に戻す（表示中の購読先に知らせ、前の本文を描かせない。表示中のものは取り直す）。
+ * 本人のアーカイブの記録がある案件で、見張りの片付け（forgetCaseContent。取り除く）より先に呼ぶ：取り除いた後では、成功の後片付け
+ * （resetArchivedRoomThreads）が対象を見つけられず、読み込み直しも行わないので、前の本文が画面に残るため（#151 静的レビュー K3）。取り消しの完了だけを待つ
+ */
+export function resetShownRoomThreads(
+  queryClient: QueryClient,
+  roomId: string,
+): Promise<void> {
+  const filters: QueryFilters = {
+    queryKey: messageKeys.allThreads(),
+    predicate: (query) =>
+      query.getObserversCount() > 0 && isRoomThread(query, roomId),
+  };
+  const cancelling = queryClient.cancelQueries(filters);
+  void queryClient.resetQueries(filters);
+  return cancelling;
 }
 
 /** キャッシュにある、この案件の部屋の ID（詳細、なければ概要から）。退出の後片付けで詳細が先に消えるので、その前に求めておく */
@@ -353,7 +376,7 @@ function resetArchivedRoomThreads(
   const targets = new Set(
     queryClient
       .getQueryCache()
-      .findAll({ queryKey: ["messages", "thread"] })
+      .findAll({ queryKey: messageKeys.allThreads() })
       .filter((query) => {
         const data = query.state.data as
           { parent?: { roomId?: unknown } } | undefined;
@@ -364,7 +387,7 @@ function resetArchivedRoomThreads(
   );
   if (targets.size === 0) return Promise.resolve();
   const filters: QueryFilters = {
-    queryKey: ["messages", "thread"],
+    queryKey: messageKeys.allThreads(),
     predicate: (query) => targets.has(query),
   };
   const cancelling = queryClient.cancelQueries(filters);

@@ -10,6 +10,7 @@ export { AccessLossNotice } from "./components/AccessLossNotice";
 export {
   getAccessLossReloadState,
   holdAccessLossReload,
+  withdrawAccessLoss,
   isUserSwitchReloadRequested,
   noteDraftsRemain,
   requestAccessLossReload,

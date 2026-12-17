@@ -70,6 +70,7 @@ export function installCaseAccessLossRelay(
         void requestAccessLossReload(queryClient, {
           ownerId: userId,
           reason: "lost",
+          caseId,
         });
       });
     } finally {

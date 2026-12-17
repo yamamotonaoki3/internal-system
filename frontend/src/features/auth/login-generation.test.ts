@@ -11,12 +11,18 @@ import {
   TEST_USER,
 } from "../../test/auth-handlers";
 import { server } from "../../test/server";
+import {
+  openDraftStorage,
+  setBeforeDraftWrite,
+  writeDraft,
+} from "../drafts/draft-storage";
 import { useLogin } from "./hooks/useLogin";
 import {
   captureLoginGeneration,
   matchLoginGeneration,
   readLoginGeneration,
   renewLoginGeneration,
+  renewLoginGenerationIfPending,
 } from "./login-generation";
 
 const SESSION = {
@@ -184,11 +190,24 @@ describe("#151 レビュー5回目 重大1 世代の控えと照合", () => {
     expect(matchLoginGeneration(captured)).toBe("unknown");
   });
 
-  it("#151 重大1: 保存先の参照を拒まれる端末では、控えた値といまの値が同じになり、同じログインと見なす（タブが共有する下書きも無い）", () => {
+  it("#151 静的レビュー 重大2: 控えた時もいまも保存先の参照を拒まれても、同じログインと見なさない（見分けられない）。読めないことは同じログインの証拠にならない", () => {
     refuseStorageRead();
     const captured = captureLoginGeneration();
     expect(captured).not.toBeNull();
-    expect(matchLoginGeneration(captured)).toBe("same");
+    expect(matchLoginGeneration(captured)).toBe("unknown");
+  });
+
+  it("#151 静的レビュー 重大2: 控えた時と照合の時の両方で、世代の読み出しだけが一時的に拒まれ、その後に回復しても、拒まれた照合は見分けられない", () => {
+    localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+    const first = refuseStorageRead();
+    const captured = captureLoginGeneration();
+    first.mockRestore();
+    // 別のタブで再ログインした
+    localStorage.setItem(GENERATION_KEY, "unit-test-generation-new");
+    const second = refuseStorageRead();
+    expect(matchLoginGeneration(captured)).toBe("unknown");
+    second.mockRestore();
+    expect(matchLoginGeneration(captured)).toBe("unknown");
   });
 
   it.each([
@@ -214,5 +233,55 @@ describe("#151 レビュー5回目 重大1 世代の控えと照合", () => {
     refused.mockRestore();
     localStorage.setItem(GENERATION_KEY, "unit-test-generation-new");
     expect(matchLoginGeneration(captured)).toBe("unknown");
+  });
+});
+
+// #151 静的レビュー 重大2（後半）：再ログインで、前の世代を消す操作（removeItem）だけが一時的に拒まれると、前の世代が残り、
+// 前のセッションで始めた確かめが同じログインに見える。そのログインのタブは、下書きを書く前に世代を書き換え直す
+// （新しいセッションの下書きは、新しい世代の後にしか書かれない、を保つ）。下書きの書き込みの前の確かめは、起動時に main.tsx が登録する。
+describe("#151 静的レビュー 重大2 前の世代を消せなかったログイン", () => {
+  function refuseNextRemove() {
+    const removeItem = Storage.prototype.removeItem;
+    let refused = false;
+    return vi
+      .spyOn(Storage.prototype, "removeItem")
+      .mockImplementation(function (this: Storage, key: string) {
+        if (key === GENERATION_KEY && !refused) {
+          refused = true;
+          throw new DOMException("[UNIT_TEST]拒否", "SecurityError");
+        }
+        removeItem.call(this, key);
+      });
+  }
+
+  it("#151 重大2: 消せなかった後、下書きを書く前の確かめで世代を書き換え直し、前のセッションの控えは別のログインと見分ける", () => {
+    vi.spyOn(globalThis, "reportError").mockImplementation(() => undefined);
+    localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+    const captured = captureLoginGeneration();
+    refuseNextRemove();
+    renewLoginGeneration();
+    // 前の世代が残っている（ここまでは見分けられない）
+    expect(matchLoginGeneration(captured)).toBe("same");
+    setBeforeDraftWrite(renewLoginGenerationIfPending);
+    const storage = openDraftStorage();
+    expect(storage).not.toBeNull();
+    if (storage === null) return;
+    writeDraft(
+      storage,
+      TEST_USER.id,
+      "room:01JTESTROOM151000000000LG1",
+      "[UNIT_TEST]新しいセッションの下書き",
+      Date.now(),
+    );
+    expect(matchLoginGeneration(captured)).toBe("changed");
+    setBeforeDraftWrite(null);
+  });
+
+  it("#151 重大2 対照: 前の世代を消せたログインでは、下書きを書く前の確かめは世代を変えない", () => {
+    localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+    renewLoginGeneration();
+    const renewed = readLoginGeneration();
+    renewLoginGenerationIfPending();
+    expect(readLoginGeneration()).toBe(renewed);
   });
 });

@@ -5,7 +5,7 @@
 // 入口はこのファイルで vi.fn に差し替え、呼ばれた引数と、呼ばれた時点のキャッシュ・場所を記録する（待ち方・持ち主の判定は単体の U-*）。
 // 偽の時計でポーリングを進める。API は MSW、保留は手で解く Promise。データはすべて架空（testuser_・[UNIT_TEST]）。
 // 前提にした口（実装の担当へ）：features/access-loss/reload-after-access-loss.ts の
-//   requestAccessLossReload(queryClient, { ownerId, reason: "lost" | "left", leftCasePath? })。
+//   requestAccessLossReload(queryClient, { ownerId, reason: "lost" | "left", leftCasePath?, caseId? })。
 //   (c) の leftCasePath は `/cases/<caseId>`。ownerId は、(a)(b) は確定を始めた時点の画面の userId、(c) は押した時点の actorId。
 import {
   QueryClient,
@@ -363,6 +363,7 @@ describe("#338 AC-1 (a) 中身の拒否の後の確かめで、喪失が確定�
     expect(calls()[0]?.request).toEqual({
       ownerId: TEST_USER.id,
       reason: "lost",
+      caseId: caseId(N),
     });
     expect(calls()[0]?.detailCached).toBe(false);
     expect(calls()[0]?.todosCached).toBe(false);
@@ -462,7 +463,11 @@ describe("#338 AC-1 (a) 中身の拒否の後の確かめで、喪失が確定�
     expect(reloads()).toBe(1);
     expect(calls().length).toBeGreaterThan(0);
     for (const entry of calls())
-      expect(entry.request).toEqual({ ownerId: TEST_USER.id, reason: "lost" });
+      expect(entry.request).toEqual({
+        ownerId: TEST_USER.id,
+        reason: "lost",
+        caseId: caseId(N),
+      });
   });
 
   it("#338 AC-1 P-10c: 確かめの途中に離れて同じ S-17 に戻り、表示中に確かめが 500（確かめられない）で届く：計画 5-2 (a) の unverified の枝として、読み込み直しは文書の単位で1回", async () => {
@@ -479,7 +484,11 @@ describe("#338 AC-1 (a) 中身の拒否の後の確かめで、喪失が確定�
     await advance(POLL_MS * 3);
     expect(reloads()).toBe(1);
     for (const entry of calls())
-      expect(entry.request).toEqual({ ownerId: TEST_USER.id, reason: "lost" });
+      expect(entry.request).toEqual({
+        ownerId: TEST_USER.id,
+        reason: "lost",
+        caseId: caseId(N),
+      });
   });
 
   // コードレビュー1回目 重大1：戻った画面に、新しい拒否が1回も届かない場合。概要の取得が失敗すると、参加者向けの取得は止まる
@@ -548,6 +557,7 @@ describe("#338 AC-1・AC-4 (b) この画面で参加者だったことを見た�
     expect(calls()[0]?.request).toEqual({
       ownerId: TEST_USER.id,
       reason: "lost",
+      caseId: caseId(N),
     });
     // 片付け（効果の中の forgetCaseContent）の後に呼ぶ
     expect(calls()[0]?.detailCached).toBe(false);

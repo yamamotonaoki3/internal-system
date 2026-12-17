@@ -275,7 +275,7 @@ describe("#342 AC-5 U8 lost・notFound は共通の確定へ、forbidden は中�
       );
       expect(observeCleanup()).toEqual({ cleanup, otherRoomThreadKept: true });
       expect(entryCalls()).toEqual([
-        [client, { ownerId: USER, reason: "lost" }],
+        [client, { ownerId: USER, reason: "lost", caseId: CASE }],
       ]);
       expect(atEntry).toEqual([
         { detailCached: false, announced: 0, drafts: true },
@@ -296,7 +296,9 @@ describe("#342 AC-5 U8 lost・notFound は共通の確定へ、forbidden は中�
       cleanup: "content",
       otherRoomThreadKept: true,
     });
-    expect(entryCalls()).toEqual([[client, { ownerId: USER, reason: "lost" }]]);
+    expect(entryCalls()).toEqual([
+      [client, { ownerId: USER, reason: "lost", caseId: CASE }],
+    ]);
     expect(atEntry[0]?.detailCached).toBe(false);
     expect(announced()).toEqual([]);
     expect(caseDraftsPresent()).toBe(true);
@@ -440,7 +442,11 @@ describe("#391 AC-5 計画 8-1 見張り：覆いの間に始まった画面の�
     if (!refetch.rejected || refetch.error !== denied)
       throw new Error("[UNIT_TEST]391 準備の誤り：返信の 403 になっていません");
     await vi.waitFor(() => expect(entryCalls()).toHaveLength(1));
-    expect(entryCalls()[0]?.[1]).toEqual({ ownerId: USER, reason: "lost" });
+    expect(entryCalls()[0]?.[1]).toEqual({
+      ownerId: USER,
+      reason: "lost",
+      caseId: CASE,
+    });
     expect(summaryCalls).toBe(1);
     expect(announced()).toEqual([]);
     expect(caseDraftsPresent()).toBe(true);

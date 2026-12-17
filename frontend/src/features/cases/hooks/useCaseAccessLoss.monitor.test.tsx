@@ -20,7 +20,10 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { requestAccessLossReload } from "../../access-loss/reload-after-access-loss";
+import {
+  noteDraftsRemain,
+  requestAccessLossReload,
+} from "../../access-loss/reload-after-access-loss";
 import {
   FakeBroadcastChannel,
   flushTasks,
@@ -211,6 +214,7 @@ beforeEach(() => {
   vi.stubGlobal("BroadcastChannel", FakeBroadcastChannel);
   vi.stubGlobal("reportError", vi.fn());
   FakeBroadcastChannel.clearSent();
+  vi.mocked(noteDraftsRemain).mockClear();
   answer = "lost";
   gate = null;
   summaryGate = null;
@@ -320,7 +324,11 @@ describe("#339 AC-1 S-17 の表示中は、見張りがフックへ任せる", (
       expect(hookChecks).toBe(1);
       expect(directChecks).toBe(0);
       expect(entryCalls()).toHaveLength(1);
-      expect(entryCalls()[0]?.[1]).toEqual({ ownerId: USER, reason: "lost" });
+      expect(entryCalls()[0]?.[1]).toEqual({
+        ownerId: USER,
+        reason: "lost",
+        caseId: CASE,
+      });
       expect(announced()).toEqual([{ v: 1, userId: USER, caseId: CASE }]);
       expect(onLost).toHaveBeenCalled();
       // 表示中の確定は、既存の表示中の片付け（スレッドは "all"）
@@ -394,7 +402,7 @@ describe("#339 AC-1 確かめの途中の離脱・同じ案件の再表示", () 
     expect(verifications()).toBe(1);
     expect(announced()).toHaveLength(1);
     for (const [, request] of entryCalls())
-      expect(request).toEqual({ ownerId: USER, reason: "lost" });
+      expect(request).toEqual({ ownerId: USER, reason: "lost", caseId: CASE });
   });
 });
 
@@ -487,7 +495,11 @@ describe("#339 AC-2 初回の概要と、見張りの確かめの重なり（N-2
       expect(directChecks).toBe(1);
       expect(entryCalls().length).toBeGreaterThan(0);
       for (const [, request] of entryCalls())
-        expect(request).toEqual({ ownerId: USER, reason: "lost" });
+        expect(request).toEqual({
+          ownerId: USER,
+          reason: "lost",
+          caseId: CASE,
+        });
     },
   );
 
@@ -528,7 +540,8 @@ describe("#339 AC-2 初回の概要と、見張りの確かめの重なり（N-2
   );
 
   it.each([false, true])(
-    "#339 AC-2: 初回概要と確認結果が重なっても確定の副作用は1回：S-17 を描いてから見張りを登録する順序（StrictMode=%s）でも、初回の非参加の確定は1回",
+    "#339 AC-2: 初回概要と確認結果が重なっても確定の副作用は1回：S-17 を描いてから見張りを登録する順序（StrictMode=%s）でも、初回の非参加の確定は1回。" +
+      "見張りの登録より前に始まった初回の概要の取得は、取得の時点のログインをたどれないので、同じログインの証拠にせず、下書きを消さずに残っている可能性を知らせる（#151 静的レビュー 重大1・質問48 A）",
     async (strict) => {
       await fetched(threadKey(PARENT), repliesData(PARENT, ROOM, CASE));
       const fresh = startFreshSummary();
@@ -536,12 +549,14 @@ describe("#339 AC-2 初回の概要と、見張りの確かめの重なり（N-2
       uninstall = installCaseAccessLossMonitor(client);
       await expectNotConfirmedYet();
       await fresh.deliver();
-      await waitFor(() => expect(announced()).toHaveLength(1));
+      await waitFor(() => expect(noteDraftsRemain).toHaveBeenCalledTimes(1));
       await flushTasks(10);
-      expect(announced()).toHaveLength(1);
+      expect(noteDraftsRemain).toHaveBeenCalledTimes(1);
+      expect(noteDraftsRemain).toHaveBeenCalledWith(USER);
+      expect(announced()).toHaveLength(0);
       expect(entryCalls()).toHaveLength(1);
       expect(directChecks).toBe(0);
-      expect(draftsPresent()).toBe(0);
+      expect(draftsPresent()).toBe(DRAFTS.length);
     },
   );
 });

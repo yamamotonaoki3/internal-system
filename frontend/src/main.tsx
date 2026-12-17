@@ -20,6 +20,7 @@ import {
   installSessionTrust,
   installUserSwitchGuard,
   isSessionUserConfirmationRequest,
+  renewLoginGenerationIfPending,
   reportOtherUser,
   verifyDocumentSession,
 } from "./features/auth";
@@ -37,6 +38,7 @@ import { authLoginState } from "./features/auth/login-transition";
 import {
   openDraftStorage,
   purgeExpiredDraftsOnStartup,
+  setBeforeDraftWrite,
 } from "./features/drafts";
 import { LeaveGuardProvider } from "./features/leave-guard";
 import {
@@ -63,6 +65,8 @@ const router = createBrowserRouter([
 
 // 期限切れの下書きを、アプリを開いたときに端末から消す
 purgeExpiredDraftsOnStartup(openDraftStorage(), Date.now());
+// 下書きを書く前に、前の世代を消せなかったログインの世代を書き換え直す（#151 静的レビュー 重大2。login-generation.ts）
+setBeforeDraftWrite(renewLoginGenerationIfPending);
 
 // 401 の共通の処理は、ここで1回だけ登録する
 setUnauthenticatedHandler(

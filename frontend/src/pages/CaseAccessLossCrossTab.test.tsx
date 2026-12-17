@@ -244,6 +244,7 @@ describe("#341 AC-1 T-S1 表示中の S-17 が合図を受ける", () => {
     expect(entryCallsFor(client)[0]?.[1]).toStrictEqual({
       ownerId: TEST_USER.id,
       reason: "lost",
+      caseId: caseId(N),
     });
     await advance(POLL_MS * 2);
     expect(entryCallsFor(client)).toHaveLength(1);
@@ -332,6 +333,7 @@ describe("#341 AC-1 T-S4 画面の部品が参加者を見ていない（作り�
     expect(entryCallsFor(client)[0]?.[1]).toStrictEqual({
       ownerId: TEST_USER.id,
       reason: "lost",
+      caseId: caseId(N),
     });
   });
 });
@@ -411,6 +413,7 @@ describe("#341 AC-7 T-W6 本人の退出の合図（1〜2回）を受けたタ�
     expect(entryCallsFor(tab2)[0]?.[1]).toStrictEqual({
       ownerId: TEST_USER.id,
       reason: "lost",
+      caseId: caseId(N),
     });
     expect(w.calls.summary - before).toBe(1);
   });

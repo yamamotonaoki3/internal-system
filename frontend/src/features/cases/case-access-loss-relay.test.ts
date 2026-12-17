@@ -208,6 +208,7 @@ describe("#341 AC-1 T-R4 非参加・404：入口だけを呼ぶ（Q2・Q3・Q4�
       expect(entryCalls()[0]?.[1]).toStrictEqual({
         ownerId: USER_A,
         reason: "lost",
+        caseId: caseId,
       });
       await flushTasks();
       expect(entryCalls()).toHaveLength(1);
@@ -457,6 +458,7 @@ describe("#341 AC-7 T-R6 重ね", () => {
     expect(entryCalls()[0]?.[1]).toStrictEqual({
       ownerId: USER_A,
       reason: "lost",
+      caseId: caseId,
     });
   });
 
@@ -633,6 +635,7 @@ describe("#339 AC-1 決定3：概要がなく、部屋・スレッドの取得�
       expect(entryCalls()[0]?.[1]).toStrictEqual({
         ownerId: USER_A,
         reason: "lost",
+        caseId: caseId,
       });
       // 片付けない（キャッシュは残る。概要のキャッシュは作らない）
       if (evidence === "replies")
@@ -826,6 +829,7 @@ describe("#339 AC-1 チャンネルの詳細で分かる対応（コードレビ
       expect(entryCalls()[0]?.[1]).toStrictEqual({
         ownerId: USER_A,
         reason: "lost",
+        caseId: caseId,
       });
       expect(client.getQueryData(["messages", "room", ROOM_339])).toEqual([]);
       expect(window.localStorage.getItem(ROOM_DRAFT())).not.toBeNull();
@@ -915,6 +919,7 @@ describe("#391 AC-5 計画 8-1 直接確認：覆いの間も、中継の概要�
     expect(entryCalls()[0]?.[1]).toStrictEqual({
       ownerId: USER_A,
       reason: "lost",
+      caseId: caseId,
     });
   });
 });

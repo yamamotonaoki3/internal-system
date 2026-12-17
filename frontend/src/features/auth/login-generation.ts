@@ -3,8 +3,7 @@
 // そこで、ログインが成功するたびに、同じ端末のタブが共有する保存先（localStorage）へ新しい世代を書き、
 // 操作を始めたときの世代と、戻せない処理（下書きの消去など）の直前の世代を比べる。
 // 世代は乱数で、セッションのトークン・ID とは関係がない（読まれても認証には使えない。画面に出してよい値）。
-// 保存先を読めない端末では、世代は常に UNREADABLE になり、見分けはこれまでどおり（セッションの Query と利用者 ID）に戻る：
-// その端末には、タブが共有する下書き（同じ保存先）も無いため、別のタブの新しい下書きを消すことは起きない。
+// 保存先を読めないときの世代は UNREADABLE で、照合では見分けられない（unknown）として扱う（下書きを消さずに知らせる。質問48・#151 静的レビュー 重大2）。
 const LOGIN_GENERATION_KEY = "internal-system:login-generation:v1";
 const UNREADABLE = "unreadable";
 
@@ -55,27 +54,46 @@ export type LoginGenerationMatch = "same" | "changed" | "unknown";
 /**
  * 控えた世代のときと同じログインか。控えが無い（null）・控えた時かいまの片方だけ保存先を読めないときは、見分けられない：
  * 記録や合図が無いことだけで、同じログインと見なさない。照合の時だけ読めずにすぐ回復した場合も、ここでは見分けられない。
- * 控えた時もいまも保存先の参照を拒まれるときは、これまでどおり同じと見なす（その端末には、タブが共有する下書きも無い）
+ * 控えた時もいまも参照を拒まれるときも見分けられない（拒まれ続ける保証はなく、消す時に回復していれば消せてしまう。#151 静的レビュー 重大2）
  */
 export function matchLoginGeneration(
   captured: string | null,
 ): LoginGenerationMatch {
-  if (captured === null) return "unknown";
+  if (captured === null || captured === UNREADABLE) return "unknown";
   const current = readLoginGeneration();
-  if (current === captured) return "same";
-  if (current === UNREADABLE || captured === UNREADABLE) return "unknown";
-  return "changed";
+  if (current === UNREADABLE) return "unknown";
+  return current === captured ? "same" : "changed";
 }
+
+/** このタブのログインで、前の世代を消せなかった（下書きを書く前に、もう一度新しくする。#151 静的レビュー 重大2） */
+let renewPending = false;
 
 /**
  * ログインが成功したときに呼ぶ：新しい世代を書く。書けなくても、ログインは進める（主の処理を止めない）。
- * 先に消してから書く：書けない場合も、前の世代とは違う値（記録なし）になり、前のセッションの操作を見分けられる。失敗は標準の報告に渡す
+ * 先に消してから書く：書けない場合も、前の世代とは違う値（記録なし）になり、前のセッションの操作を見分けられる。失敗は標準の報告に渡す。
+ * 前の世代を消すこと自体が拒まれたら、前の世代が残り、ほかのタブの前のセッションの操作を見分けられないので、
+ * このタブが下書きを書く前に、もう一度新しくする（renewLoginGenerationIfPending）
  */
 export function renewLoginGeneration(): void {
   try {
     window.localStorage.removeItem(LOGIN_GENERATION_KEY);
+  } catch (error) {
+    renewPending = true;
+    reportError(error);
+    return;
+  }
+  renewPending = false;
+  try {
     window.localStorage.setItem(LOGIN_GENERATION_KEY, newGeneration());
   } catch (error) {
     reportError(error);
   }
+}
+
+/**
+ * 下書きを書く前に呼ぶ（main.tsx が、下書きの書き込みの前の確かめとして登録する）。このタブのログインで前の世代を消せなかったなら、
+ * もう一度新しくする：新しいセッションの下書きは、新しい世代の後にしか書かれない、を保つため。まだ消せなければ、失敗を報告して書き込みは進める
+ */
+export function renewLoginGenerationIfPending(): void {
+  if (renewPending) renewLoginGeneration();
 }

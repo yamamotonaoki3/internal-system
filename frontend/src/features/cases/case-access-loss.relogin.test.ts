@@ -9,10 +9,19 @@
 // 別のタブは、同じ端末の保存先（localStorage）の書き換えで表す。データは架空（testuser_・[UNIT_TEST]）。
 import { QueryClient } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   noteDraftsRemain,
   requestAccessLossReload,
+  withdrawAccessLoss,
 } from "../access-loss/reload-after-access-loss";
 import { fetchLatestReplies } from "../messages/api/message-api";
 import { TEST_USER } from "../../test/auth-handlers";
@@ -21,6 +30,15 @@ import {
   caseRoomId,
   caseSummary,
 } from "../../test/case-handlers";
+import {
+  renewLoginGeneration,
+  renewLoginGenerationIfPending,
+} from "../auth/login-generation";
+import {
+  openDraftStorage,
+  setBeforeDraftWrite,
+  writeDraft,
+} from "../drafts/draft-storage";
 import { FakeBroadcastChannel } from "../../test/fake-broadcast-channel";
 import { apiErrorResponse, message, reply } from "../../test/message-handlers";
 import { server } from "../../test/server";
@@ -35,6 +53,7 @@ vi.mock("../access-loss/reload-after-access-loss", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   requestAccessLossReload: vi.fn(() => Promise.resolve()),
   noteDraftsRemain: vi.fn(),
+  withdrawAccessLoss: vi.fn(),
 }));
 
 const N = 5515;
@@ -159,6 +178,7 @@ let uninstall: () => void;
 beforeEach(() => {
   vi.mocked(requestAccessLossReload).mockClear();
   vi.mocked(noteDraftsRemain).mockClear();
+  vi.mocked(withdrawAccessLoss).mockClear();
   client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   });
@@ -284,7 +304,7 @@ describe("#151 レビュー5回目 重大1 経路A：確かめの応答が、別
     expectNewSessionKept();
   });
 
-  it("#151 重大1 A（遅い成功）: ログインし直しの後に本人の POST が成功しても、下書きを消さず、合図も送らない（確かめ直しは参加者）", async () => {
+  it("#151 重大1 A（遅い成功）: ログインし直しの後に本人の POST が成功しても、下書きを消さず、合図も送らない（同じセッションの成功なので、確かめ直しもしない。静的レビュー 重大3）", async () => {
     window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
     const operation = beginOwnArchive(client, USER, CASE);
     const { summary, release } = await startOutsideVerification();
@@ -295,7 +315,8 @@ describe("#151 レビュー5回目 重大1 経路A：確かめの応答が、別
     await settle();
     operation.succeeded();
     await new Promise((resolve) => setTimeout(resolve, 0));
-    await settleRecheck(summary);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(summary.calls).toBe(1);
     expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
     expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(0);
   });
@@ -389,6 +410,61 @@ describe("#151 質問48 別のログインと見分けたら、いまのログ�
     expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(0);
     expect(noteDraftsRemain).not.toHaveBeenCalled();
   });
+});
+
+describe("#151 質問50 確かめ直しで参加者と分かった案件の、喪失の知らせを取り下げる（読み込み直しは行う）", () => {
+  it("#151 質問50 A: いまのログインのまま参加者と分かったら、この案件の喪失の知らせだけを取り下げる。読み込み直しの要求は、案件を示して1回", async () => {
+    window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+    const summary = await runPathA(
+      "POST の失敗が 404 より後",
+      otherTabLogsIn,
+      () => beginOwnArchive(client, USER, CASE),
+    );
+    await settleRecheck(summary);
+    expectNewSessionKept();
+    expect(requestAccessLossReload).toHaveBeenCalledWith(client, {
+      ownerId: USER,
+      reason: "lost",
+      caseId: CASE,
+    });
+    expect(withdrawAccessLoss).toHaveBeenCalledTimes(1);
+    expect(withdrawAccessLoss).toHaveBeenCalledWith(USER, CASE);
+    expect(noteDraftsRemain).not.toHaveBeenCalled();
+  });
+
+  it("#151 質問50 A: 確かめ直しの間にさらにログインし直したら、参加者の答えでも誰の答えか見分けられないので、取り下げず、残っている可能性を知らせる", async () => {
+    window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+    const { summary, release } = await startOutsideVerification();
+    summary.recheck = "participant";
+    summary.beforeRecheck = otherTabLogsIn;
+    otherTabLogsIn();
+    saveDrafts([...ROOM_DRAFTS, ...OTHER_DRAFTS]);
+    release();
+    await settle();
+    await settleRecheck(summary);
+    expectNewSessionKept();
+    expect(withdrawAccessLoss).not.toHaveBeenCalled();
+    expect(noteDraftsRemain).toHaveBeenCalledWith(USER);
+  });
+
+  it.each([
+    ["404", "notFound"],
+    ["非参加", "lost"],
+    ["確かめられない", 500],
+  ] as const)(
+    "#151 質問50 対照（%s）: 参加者と分からなければ、知らせを取り下げない",
+    async (_name, recheck) => {
+      window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+      const summary = await runPathA(
+        "POST の失敗が 404 より後",
+        otherTabLogsIn,
+        () => beginOwnArchive(client, USER, CASE),
+        recheck,
+      );
+      await settleRecheck(summary);
+      expect(withdrawAccessLoss).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe("#151 レビュー5回目 重大1 経路B：ログインの世代が無い（記録なし）まま始めた", () => {
@@ -549,4 +625,104 @@ describe("#151 質問48 同じ参加の期間で既に消した後の、見分�
     expect(noteDraftsRemain).toHaveBeenCalledWith(USER);
     expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(0);
   });
+});
+
+describe("#151 静的レビュー 重大2 保存先の一時的な失敗を、同じログインの証拠にしない", () => {
+  /** 世代を読む次の n 回だけ、保存先の参照を拒む（その後は回復する） */
+  function refuseGenerationReads(times: number) {
+    const getItem = Storage.prototype.getItem;
+    let left = times;
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (
+      this: Storage,
+      key: string,
+    ) {
+      if (key === GENERATION_KEY && left > 0) {
+        left -= 1;
+        throw new DOMException("[UNIT_TEST]5515拒否", "SecurityError");
+      }
+      return getItem.call(this, key);
+    });
+  }
+
+  it("#151 重大2: 確かめの開始と照合の両方で世代の読み出しだけが拒まれ、消す時には回復していても、投稿・返信の下書きを消さず、合図も送らず、残っている可能性を持ち主に知らせる", async () => {
+    window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+    await client.fetchQuery({
+      queryKey: threadKey(PARENT),
+      queryFn: () => Promise.resolve(repliesData()),
+    });
+    const summary = respondSummaryNotFound();
+    const gate = deferred();
+    summary.gate = gate.promise;
+    server.use(
+      http.get("/api/messages/:messageId/replies", () =>
+        apiErrorResponse(404, "NOT_FOUND", "[UNIT_TEST]5515返信の404"),
+      ),
+    );
+    // 確かめの開始で控える世代の読み出しが拒まれる
+    refuseGenerationReads(1);
+    await client
+      .fetchQuery({
+        queryKey: threadKey(PARENT),
+        queryFn: () => fetchLatestReplies(PARENT),
+        staleTime: 0,
+      })
+      .catch(() => undefined);
+    await vi.waitFor(() => expect(summary.calls).toBe(1));
+    vi.restoreAllMocks();
+    saveDrafts([...ROOM_DRAFTS, ...OTHER_DRAFTS]);
+    // 照合の読み出しも拒まれ、その直後に回復する
+    refuseGenerationReads(1);
+    gate.release();
+    await settle();
+    expectNewSessionKept();
+    expect(noteDraftsRemain).toHaveBeenCalledWith(USER);
+    expect(summary.calls).toBe(1);
+  });
+
+  it.each([
+    ["いまのログインでも 404", "notFound", true],
+    ["いまのログインでは参加者", "participant", false],
+  ] as const)(
+    "#151 重大2: 別のタブの再ログインで前の世代を消せず、回復後にそのタブが下書きを書いた：前の世代のままの確かめは別のログインと見分け、確かめ直す（%s）",
+    async (_name, recheck, erased) => {
+      vi.spyOn(globalThis, "reportError").mockImplementation(() => undefined);
+      setBeforeDraftWrite(renewLoginGenerationIfPending);
+      onTestFinished(() => setBeforeDraftWrite(null));
+      window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+      const { summary, release } = await startOutsideVerification();
+      summary.recheck = recheck;
+      // 別のタブのログイン：前の世代を消す操作だけが拒まれる
+      const removeItem = Storage.prototype.removeItem;
+      const refused = vi
+        .spyOn(Storage.prototype, "removeItem")
+        .mockImplementationOnce(() => {
+          throw new DOMException("[UNIT_TEST]5515拒否", "SecurityError");
+        });
+      renewLoginGeneration();
+      refused.mockImplementation(function (this: Storage, key: string) {
+        removeItem.call(this, key);
+      });
+      expect(window.localStorage.getItem(GENERATION_KEY)).toBe(
+        "unit-test-generation-old",
+      );
+      // 回復の後、そのタブが新しいセッションの下書きを書く
+      const storage = openDraftStorage();
+      if (storage === null) throw new Error("[UNIT_TEST]保存先を開けない");
+      for (const key of ROOM_DRAFTS)
+        writeDraft(
+          storage,
+          USER,
+          key.slice(`internal-system:draft:v1:${USER}:`.length),
+          NEW_BODY,
+          Date.now(),
+        );
+      saveDrafts(OTHER_DRAFTS);
+      release();
+      await settle();
+      await settleRecheck(summary);
+      expect(present(ROOM_DRAFTS)).toEqual(erased ? [] : ROOM_DRAFTS);
+      expect(present(OTHER_DRAFTS)).toEqual(OTHER_DRAFTS);
+      expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(erased ? 1 : 0);
+    },
+  );
 });

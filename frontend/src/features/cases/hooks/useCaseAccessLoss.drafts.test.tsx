@@ -279,6 +279,7 @@ describe("#340 AC-1 (b) この画面で参加者として見た後に、概要�
     expect(vi.mocked(requestAccessLossReload).mock.calls[0]?.[1]).toEqual({
       ownerId: USER,
       reason: "lost",
+      caseId: CASE,
     });
   });
 });

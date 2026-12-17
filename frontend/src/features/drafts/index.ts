@@ -11,5 +11,6 @@ export {
   purgeExpiredDraftsOnStartup,
   removeRoomDrafts,
   removeUserDrafts,
+  setBeforeDraftWrite,
 } from "./draft-storage";
 export { useDraft } from "./hooks/useDraft";

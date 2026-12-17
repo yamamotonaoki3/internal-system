@@ -4,8 +4,12 @@
 // (c) 別の部屋のスレッドの本文は残し、取り直しもしない。実際の画面部品（ThreadPane）で確かめる。データは架空（[UNIT_TEST]）。
 import { act, screen, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
+import { installCaseAccessLossMonitor } from "../features/cases/case-access-loss-monitor";
+import { beginOwnArchive } from "../features/cases/case-own-archive";
 import { forgetArchivedCase } from "../features/cases/hooks/useCaseWrites";
+import { threadKeys } from "../features/threads";
+import { threadItem } from "../test/thread-handlers";
 import { apiErrorResponse, message, reply } from "../test/message-handlers";
 import { server } from "../test/server";
 import { SELF, renderPane, respondSelf } from "../test/thread-harness";
@@ -133,4 +137,94 @@ describe("#151 レビュー5回目 重大2 K3 S-07 を表示中に案件のア�
     expect(screen.getByText(OTHER_BODY)).toBeTruthy();
     expect(replies.calls).toBe(calls);
   });
+});
+
+/** スレッド一覧に、この案件の部屋の行を載せて取得する。行を消した取り直しで、見張りが概要の確かめを始める */
+async function loadThreadList(
+  client: import("@tanstack/react-query").QueryClient,
+  parentId: string,
+  items: () => unknown[],
+) {
+  const fetchList = () =>
+    client.fetchInfiniteQuery({
+      queryKey: threadKeys.list,
+      queryFn: () => Promise.resolve({ items: items(), nextCursor: null }),
+      initialPageParam: null as string | null,
+      staleTime: 0,
+    });
+  await act(async () => {
+    await fetchList();
+  });
+  return fetchList;
+}
+
+describe("#151 静的レビュー K3 見張りが先に返信を外す順（S-35・実際の見張りを含む）", () => {
+  it.each([
+    ["概要の 404 が本人の成功より前", "before"],
+    ["概要の 404 が本人の成功より後（遅い応答）", "after"],
+  ] as const)(
+    "#151 K3 順番（%s）: 返信を表示中に一覧の行が消え、見張りが返信を外した後に本人のアーカイブが成功しても、前の本文を描かない",
+    async (_name, order) => {
+      respondSelf();
+      const { parent, response } = repliesOf(ROOM, OLD_BODY);
+      const refetch = deferred();
+      respondReplies(parent.id, [
+        () => HttpResponse.json(response),
+        async () => {
+          await refetch.promise;
+          return archivedReplies();
+        },
+      ]);
+      const summaryGate = deferred();
+      const summary = { calls: 0 };
+      server.use(
+        http.get(`/api/cases/${CASE}`, async () => {
+          summary.calls += 1;
+          await summaryGate.promise;
+          return apiErrorResponse(404, "NOT_FOUND", "[UNIT_TEST]5515概要の404");
+        }),
+      );
+      const { client } = renderPane(parent.id);
+      onTestFinished(installCaseAccessLossMonitor(client));
+      onTestFinished(() => {
+        summaryGate.release();
+        refetch.release();
+      });
+      await screen.findByText(OLD_BODY);
+      const row = threadItem(1, {
+        parent,
+        room: { kind: "channel", id: ROOM, name: "[UNIT_TEST]5515案件の部屋" },
+        caseId: CASE,
+      });
+      let rows: unknown[] = [row];
+      const refetchList = await loadThreadList(client, parent.id, () => rows);
+      const operation = beginOwnArchive(client, SELF.id, CASE);
+      // サーバーでアーカイブが確定し、一覧から行が消える（本人の POST の応答より先）
+      rows = [];
+      await act(async () => {
+        await refetchList();
+      });
+      await waitFor(() => expect(summary.calls).toBe(1));
+      const ownSuccess = async () => {
+        operation.succeeded();
+        await forgetArchivedCase(client, SELF.id, CASE, ROOM);
+      };
+      if (order === "after") await act(ownSuccess);
+      summaryGate.release();
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+      if (order === "before") await act(ownSuccess);
+      // 取り直しの応答（404）はまだ届いていない
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+      expect(screen.queryByText(OLD_BODY)).toBeNull();
+      refetch.release();
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+      expect(screen.queryByText(OLD_BODY)).toBeNull();
+    },
+  );
 });

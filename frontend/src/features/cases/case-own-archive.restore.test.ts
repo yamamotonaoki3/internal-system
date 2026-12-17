@@ -454,7 +454,14 @@ describe("#151 AC-13 R3 別のタブで同じ利用者がログインし直し�
   });
   const NEW_DRAFT = "[UNIT_TEST]151新しいセッションの下書き";
 
-  it("#151 AC-13 R3: セッションの Query は同じままでも、前の操作の失敗で、新しいセッションの下書きを消さず、読み込み直しも求めない", async () => {
+  it("#151 AC-13 R3・静的レビュー 重大3: セッションの Query は同じままでも、前の操作の失敗では新しいセッションの下書きを消さず、いまのログインで確かめ直す（参加者なら残す。読み込み直しは求めて handedOff）", async () => {
+    const recheck = { count: 0 };
+    server.use(
+      http.get("/api/cases/:caseId", () => {
+        recheck.count += 1;
+        return HttpResponse.json(caseSummary(N));
+      }),
+    );
     const sessionQuery = client
       .getQueryCache()
       .find({ queryKey: authKeys.session, exact: true });
@@ -469,12 +476,15 @@ describe("#151 AC-13 R3 別のタブで同じ利用者がログインし直し�
     // 元のタブに 401 が届く前に、前の操作が失敗で返る
     operation.failed();
     expect(localStorage.getItem(DRAFT)).toContain(NEW_DRAFT);
-    expect(requestAccessLossReload).not.toHaveBeenCalled();
     expect(
       client.getQueryCache().find({ queryKey: authKeys.session, exact: true }),
     ).toBe(sessionQuery);
-    // 読み込み直しは始まっていないので、復元の守りには「照合で採用できなかった」を返す（R1 と同じ）
-    expect(await settled).toBe("unverified");
+    // 読み込み直しを求めたので、復元の守りには引き渡しを返す（静的レビュー 重大3：入口へ渡せたときだけ handedOff）
+    expect(await settled).toBe("handedOff");
+    expect(requestAccessLossReload).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(recheck.count).toBe(1));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(localStorage.getItem(DRAFT)).toContain(NEW_DRAFT);
   });
 
   it("#151 AC-13 R3（対照）: ログインし直していなければ、前の操作の失敗で喪失が確定し、その部屋の下書きを消して読み込み直しを求める", async () => {
@@ -530,11 +540,21 @@ describe("#151 レビュー5回目 重大1 別のタブでのログインし直�
     );
 
   it("#151 重大1 A: ログインし直しより前に控えた文脈で、後から 404 が届いても、新しいセッションの下書きを消さない", async () => {
+    // いまのログインでの確かめ直しは参加者（静的レビュー 重大3。通信を次の試験に持ち越さないよう、終わるまで待つ）
+    const recheck = { count: 0 };
+    server.use(
+      http.get("/api/cases/:caseId", () => {
+        recheck.count += 1;
+        return HttpResponse.json(caseSummary(N));
+      }),
+    );
     localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
     const old = context();
     localStorage.setItem(GENERATION_KEY, "unit-test-generation-new");
     saveNewDraft();
     await settleVerifiedCaseAccess(client, old, "notFound");
+    await vi.waitFor(() => expect(recheck.count).toBe(1));
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(localStorage.getItem(DRAFT)).toContain(NEW_DRAFT);
   });
 
@@ -542,9 +562,16 @@ describe("#151 レビュー5回目 重大1 別のタブでのログインし直�
     ["世代あり", true],
     ["世代なし（記録なしから始めた）", false],
   ] as const)(
-    "#151 重大1 時間切れ（%s）: 本人の結果待ちの間に、別のタブでログインし直し（世代の書き込みは失敗）、30秒が過ぎても、新しいセッションの下書きを消さない",
+    "#151 重大1 時間切れ（%s）・静的レビュー 重大3: 本人の結果待ちの間に、別のタブでログインし直し（世代の書き込みは失敗）、30秒が過ぎても、新しいセッションの下書きを消さず、いまのログインで確かめ直す（参加者なら残す）",
     async (_name, hasGeneration) => {
-      vi.useFakeTimers();
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const recheck = { count: 0 };
+      server.use(
+        http.get("/api/cases/:caseId", () => {
+          recheck.count += 1;
+          return HttpResponse.json(caseSummary(N));
+        }),
+      );
       if (hasGeneration)
         localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
       beginOwnArchive(client, USER, CASE);
@@ -552,9 +579,11 @@ describe("#151 レビュー5回目 重大1 別のタブでのログインし直�
       localStorage.removeItem(GENERATION_KEY);
       saveNewDraft();
       await vi.advanceTimersByTimeAsync(OWN_ARCHIVE_VERDICT_TIMEOUT_MS);
-      expect(await settled).toBe("unverified");
+      expect(await settled).toBe("handedOff");
+      expect(requestAccessLossReload).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => expect(recheck.count).toBe(1));
+      await vi.advanceTimersByTimeAsync(0);
       expect(localStorage.getItem(DRAFT)).toContain(NEW_DRAFT);
-      expect(requestAccessLossReload).not.toHaveBeenCalled();
     },
   );
 
@@ -566,5 +595,123 @@ describe("#151 レビュー5回目 重大1 別のタブでのログインし直�
     expect(await settled).toBe("handedOff");
     expect(localStorage.getItem(DRAFT)).toBeNull();
     expect(requestAccessLossReload).toHaveBeenCalledTimes(1);
+  });
+});
+
+// #151 静的レビュー（78363700）重大3：本人の POST の結果待ちと、ログインの世代の判定。
+// (a) 世代を読む箇所の1つだけで読み出しが一時的に拒まれても、本人の結果待ちの記録を捨てない（捨てると、記録なしとして消去が先に走る）。
+// (b) 結果待ちの間に別のタブで同じ利用者がログインし直し、前の POST が失敗・時間切れになったら、何もせずに終わらず、
+//     いまのログインで確かめ直す（喪失なら従来どおり消す。参加者なら新しいセッションの下書きを残す）。読み込み直しを求めたときだけ handedOff。
+describe("#151 静的レビュー 重大3 本人の結果待ちと、ログインの世代", () => {
+  const GENERATION_KEY = "internal-system:login-generation:v1";
+  const NEW_DRAFT = "[UNIT_TEST]151新しいセッションの下書き";
+  const context = () => ({
+    userId: USER,
+    caseId: CASE,
+    roomId: ROOM,
+    generation: currentUserGeneration(client),
+    period: currentLossPeriod(client, USER, CASE),
+    login: captureLoginGeneration(),
+  });
+  const saveNewDraft = () =>
+    localStorage.setItem(
+      DRAFT,
+      JSON.stringify({ body: NEW_DRAFT, updatedAt: Date.now() }),
+    );
+  /** いまのログインでの確かめ直し（概要の直接の取得）の答え */
+  function respondRecheck(answer: "participant" | "notFound") {
+    const calls = { count: 0 };
+    server.use(
+      http.get("/api/cases/:caseId", () => {
+        calls.count += 1;
+        return answer === "participant"
+          ? HttpResponse.json(caseSummary(N))
+          : apiErrorResponse(404, "NOT_FOUND", "[UNIT_TEST]151概要の404");
+      }),
+    );
+    return calls;
+  }
+  /** 世代を読む n 回目だけ、保存先の参照を拒む */
+  function refuseGenerationReadAt(nth: number) {
+    const getItem = Storage.prototype.getItem;
+    let reads = 0;
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (
+      this: Storage,
+      key: string,
+    ) {
+      if (key === GENERATION_KEY) {
+        reads += 1;
+        if (reads === nth)
+          throw new DOMException("[UNIT_TEST]151拒否", "SecurityError");
+      }
+      return getItem.call(this, key);
+    });
+  }
+
+  it.each([1, 2, 3])(
+    "#151 重大3 (a): 確定の途中で世代の読み出しが1回（%i回目）だけ拒まれても、本人の記録を捨てず、POST が成功したら下書きを残し、読み込み直さない",
+    async (nth) => {
+      localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+      const operation = beginOwnArchive(client, USER, CASE);
+      const ctx = context();
+      refuseGenerationReadAt(nth);
+      const settled = settleVerifiedCaseAccess(client, ctx, "notFound");
+      vi.restoreAllMocks();
+      expect(localStorage.getItem(DRAFT)).not.toBeNull();
+      operation.succeeded();
+      expect(await settled).toBe("confirmed");
+      expect(localStorage.getItem(DRAFT)).not.toBeNull();
+      expect(requestAccessLossReload).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["失敗", "failed"],
+    ["時間切れ", "timeout"],
+  ] as const)(
+    "#151 重大3 (b)（%s）: 結果待ちの間にログインし直し、いまのログインで参加者なら、新しいセッションの下書きを残す。読み込み直しは求め、handedOff",
+    async (_name, ending) => {
+      if (ending === "timeout") vi.useFakeTimers({ shouldAdvanceTime: true });
+      localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+      const recheck = respondRecheck("participant");
+      const operation = beginOwnArchive(client, USER, CASE);
+      const settled = settleVerifiedCaseAccess(client, context(), "notFound");
+      localStorage.setItem(GENERATION_KEY, "unit-test-generation-new");
+      saveNewDraft();
+      if (ending === "failed") operation.failed();
+      else await vi.advanceTimersByTimeAsync(OWN_ARCHIVE_VERDICT_TIMEOUT_MS);
+      expect(await settled).toBe("handedOff");
+      await vi.waitFor(() => expect(recheck.count).toBe(1));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(localStorage.getItem(DRAFT)).toContain(NEW_DRAFT);
+      expect(requestAccessLossReload).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("#151 重大3 (b): 結果待ちの間にログインし直し、前の POST が失敗した後、いまのログインでも 404 なら、従来どおりその部屋の下書きを消す", async () => {
+    localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+    const recheck = respondRecheck("notFound");
+    const operation = beginOwnArchive(client, USER, CASE);
+    const settled = settleVerifiedCaseAccess(client, context(), "notFound");
+    localStorage.setItem(GENERATION_KEY, "unit-test-generation-new");
+    saveNewDraft();
+    operation.failed();
+    expect(await settled).toBe("handedOff");
+    await vi.waitFor(() => expect(recheck.count).toBe(1));
+    await vi.waitFor(() => expect(localStorage.getItem(DRAFT)).toBeNull());
+  });
+
+  it("#151 重大3 (b) 対照: 結果待ちの間にログインし直しても、前の POST が成功したら、下書きを残し、読み込み直さない", async () => {
+    localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+    const recheck = respondRecheck("notFound");
+    const operation = beginOwnArchive(client, USER, CASE);
+    const settled = settleVerifiedCaseAccess(client, context(), "notFound");
+    localStorage.setItem(GENERATION_KEY, "unit-test-generation-new");
+    saveNewDraft();
+    operation.succeeded();
+    expect(await settled).toBe("confirmed");
+    expect(localStorage.getItem(DRAFT)).toContain(NEW_DRAFT);
+    expect(requestAccessLossReload).not.toHaveBeenCalled();
+    expect(recheck.count).toBe(0);
   });
 });
