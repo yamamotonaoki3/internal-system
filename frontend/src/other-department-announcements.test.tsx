@@ -1,7 +1,13 @@
 // #483 AC-1・AC-2（7-2 AC-5①②）: サイドバーの「他部署」の欄。表示の状態・参加中の欄との重複・異動・資格の喪失を確かめる。
 // データは架空のもの（[E2E_TEST]、testuser_）。
 import { QueryClient } from "@tanstack/react-query";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
@@ -10,8 +16,10 @@ import {
   publishSession,
 } from "./features/auth";
 import { createUnauthenticatedHandler } from "./features/auth/unauthenticated-handler";
+import { SidebarNav } from "./features/app-shell/SidebarNav";
 import { ChannelSidebarSections } from "./features/channel-folders";
-import { channelKeys } from "./features/channels";
+import { channelKeys, useJoinChannel } from "./features/channels";
+import { useDepartmentMutations } from "./features/departments/useDepartmentMutations";
 import { profileKeys } from "./features/profile";
 import { unreadKeys } from "./features/unread";
 import { setUnauthenticatedHandler } from "./services/api-client";
@@ -38,6 +46,13 @@ import { channelItem, type ChannelItem } from "./test/channel-handlers";
 import { createRenderWatch } from "./test/render-watch";
 import { respondUnread } from "./test/unread-handlers";
 import { server } from "./test/server";
+
+// 部署の無効化は再認証を挟む。この試験では再認証の画面を出さずに送る
+vi.mock("./features/auth/hooks/useReauth", () => ({
+  useReauth: () => ({
+    withReauth: <T,>(_title: string, send: () => Promise<T>) => send(),
+  }),
+}));
 
 const DEPT_B = { id: "test_department_b", name: "[E2E_TEST]開発部" };
 const DEPT_C = { id: "test_department_c", name: "[E2E_TEST]総務部" };
@@ -86,24 +101,32 @@ const failure = (status: number, code = "INTERNAL_ERROR") =>
     { status },
   );
 
-function respondSidebar(
-  joined: ChannelItem[] | ((url: URL) => ChannelItem[]),
-  others: Others,
-) {
+type JoinedPage = { items: ChannelItem[]; nextCursor: string | null };
+type Joined =
+  | ChannelItem[]
+  | ((
+      url: URL,
+    ) => ChannelItem[] | JoinedPage | Promise<ChannelItem[] | JoinedPage>);
+
+function respondSidebar(joined: Joined, others: Others) {
   const calls: URL[] = [];
   server.use(
     http.get("/api/channels", async ({ request }) => {
       const url = new URL(request.url);
-      if (url.searchParams.get("section") === null)
+      if (url.searchParams.get("section") === null) {
+        const result =
+          typeof joined === "function" ? await joined(url) : joined;
+        const joinedPage = Array.isArray(result)
+          ? { items: result, nextCursor: null }
+          : result;
         return HttpResponse.json({
-          items: (typeof joined === "function" ? joined(url) : joined).map(
-            ({ ...item }) => {
-              delete (item as Partial<OtherItem>).departmentIsActive;
-              return item;
-            },
-          ),
-          nextCursor: null,
+          items: joinedPage.items.map(({ ...item }) => {
+            delete (item as Partial<OtherItem>).departmentIsActive;
+            return item;
+          }),
+          nextCursor: joinedPage.nextCursor,
         });
+      }
       calls.push(url);
       const result = await others(url.searchParams.get("cursor"), calls.length);
       return result instanceof Response ? result : HttpResponse.json(result);
@@ -448,23 +471,23 @@ it("#483 AC-1: FE-06 部署の作成・改名・無効化の後の取り直し�
   expect(screen.getByRole("link", { name: C_LINK })).toBeTruthy();
 });
 
-it("#483 AC-2: FE-07 並びは自部署 → 参加中 → 他部署で、リンクを押すと onNavigate を呼ぶ", async () => {
+it("#483 AC-2: FE-07 実際のサイドバー（SidebarNav）の並びは自部署 → 参加中 → 他部署 → DM → 案件で、リンクを押すと onNavigate を呼ぶ", async () => {
   respondSidebar([COMPANY], () => page([OF_B]));
   const onNavigate = vi.fn();
-  const { user } = renderSidebar(displayClient(), onNavigate);
+  const { user } = renderFolderDisplay(<SidebarNav onNavigate={onNavigate} />);
   const link = await screen.findByRole("link", { name: OF_B.name });
   await screen.findByRole("link", { name: COMPANY.name });
-  const own = screen.getByText(
+  const headings = [
     `自部署のチャンネル（${FOLDER_DEPARTMENT.name}）`,
-  );
-  const joined = screen.getByText("参加中のチャンネル");
-  const other = screen.getByText("他部署", { exact: true });
-  expect(own.compareDocumentPosition(joined)).toBe(
-    Node.DOCUMENT_POSITION_FOLLOWING,
-  );
-  expect(joined.compareDocumentPosition(other)).toBe(
-    Node.DOCUMENT_POSITION_FOLLOWING,
-  );
+    "参加中のチャンネル",
+    "他部署",
+    "ダイレクトメッセージ",
+    "案件",
+  ].map((text) => screen.getByText(text, { exact: true, selector: "p" }));
+  for (const [index, heading] of headings.slice(1).entries())
+    expect(headings[index]?.compareDocumentPosition(heading)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
   await user.click(link);
   expect(onNavigate).toHaveBeenCalledTimes(1);
 });
@@ -825,4 +848,335 @@ it("#483 AC-2: FE-04e 本人と所属が分かった状態で表示し直して�
   await screen.findByRole("link", { name: COMPANY.name });
   await waitFor(() => expect(client.isFetching()).toBe(0));
   expect(joinedCalls).toHaveLength(1);
+});
+
+const LATER = announcement("005", DEPT_C, {
+  name: "[E2E_TEST]後のページのお知らせ",
+});
+const REFRESHED = `${OF_B.name}（無効） 未読 3件`;
+
+/** 先頭のページは、取り直しを始める時点の内容を返す。holding の間は、gate を開けるまで返さない */
+function respondHeldFirstPage(next: () => Page | Response) {
+  const state = {
+    first: page([{ ...OF_B, joined: false }], "test_next"),
+    holding: false,
+    gate: deferredFolderResponse(),
+  };
+  const calls = respondSidebar([], async (cursor) => {
+    if (cursor !== null) return next();
+    const result = state.first;
+    if (state.holding) await state.gate.promise;
+    return result;
+  });
+  return { state, calls };
+}
+
+/** 取り直しの結果の行、続きの行の順に出ている（未読のバッジの数字が表示の文字に入るため、読み上げ名で確かめる） */
+function expectRefreshedThenLater() {
+  const links = within(section()).getAllByRole("link");
+  expect(links).toHaveLength(2);
+  expect(links[0]).toBe(
+    within(section()).getByRole("link", { name: REFRESHED }),
+  );
+  expect(links[1]).toBe(
+    within(section()).getByRole("link", { name: LATER.name }),
+  );
+}
+
+/** 参加・部署の無効化の成功の後と同じ取り直しを始め、ボタンが止まる描画を待たずに押す */
+function refetchAndClickBeforeRender(client: QueryClient, button: HTMLElement) {
+  let enabledAtClick = false;
+  act(() => {
+    void client.invalidateQueries({ queryKey: channelKeys.all });
+    enabledAtClick = !(button as HTMLButtonElement).disabled;
+    fireEvent.click(button);
+  });
+  return enabledAtClick;
+}
+
+it("#483 AC-1: FE-08b 取り直しを始めた直後、ボタンが止まる描画より前に「さらに表示」を押しても、取り直しを取り消さず、その結果を出す", async () => {
+  respondUnread({ counts: { [OF_B.roomId]: 3 } });
+  const { state, calls } = respondHeldFirstPage(() => page([LATER]));
+  const { client, user } = renderSidebar();
+  await screen.findByRole("link", { name: OF_B.name });
+  state.first = page(
+    [{ ...OF_B, joined: true, departmentIsActive: false }],
+    "test_next",
+  );
+  state.holding = true;
+  expect(refetchAndClickBeforeRender(client, more())).toBe(true);
+  await waitFor(() => expect(calls).toHaveLength(2));
+  state.gate.release();
+  await within(section()).findByRole("link", { name: REFRESHED });
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(calls.map((url) => url.searchParams.get("cursor"))).toEqual([
+    null,
+    null,
+  ]);
+  // 取り直しが終われば、続きは読める
+  await user.click(more());
+  await within(section()).findByRole("link", { name: LATER.name });
+  expectRefreshedThenLater();
+});
+
+it("#483 AC-1: FE-08c 続きの失敗の後、取り直しを始めた直後に描画より前に「もう一度読み込む」を押しても、取り直しを取り消さず、その結果を出す", async () => {
+  respondUnread({ counts: { [OF_B.roomId]: 3 } });
+  let nextFails = true;
+  const { state, calls } = respondHeldFirstPage(() =>
+    nextFails ? failure(500) : page([LATER]),
+  );
+  const { client, user } = renderSidebar();
+  await screen.findByRole("link", { name: OF_B.name });
+  await user.click(more());
+  await within(section()).findByRole("button", { name: "もう一度読み込む" });
+  state.first = page(
+    [{ ...OF_B, joined: true, departmentIsActive: false }],
+    "test_next",
+  );
+  state.holding = true;
+  expect(refetchAndClickBeforeRender(client, reload())).toBe(true);
+  await waitFor(() => expect(calls).toHaveLength(3));
+  state.gate.release();
+  await within(section()).findByRole("link", { name: REFRESHED });
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(calls.map((url) => url.searchParams.get("cursor"))).toEqual([
+    null,
+    "test_next",
+    null,
+  ]);
+  nextFails = false;
+  await user.click(more());
+  await within(section()).findByRole("link", { name: LATER.name });
+  expectRefreshedThenLater();
+});
+
+function JoinProbe() {
+  const join = useJoinChannel();
+  return (
+    <>
+      <button type="button" onClick={() => join.mutate(OF_B.id)}>
+        [E2E_TEST]操作する
+      </button>
+      <output data-testid="operation-status">{join.status}</output>
+    </>
+  );
+}
+
+function DeactivateProbe() {
+  const { deactivate } = useDepartmentMutations();
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() =>
+          deactivate.mutate({
+            id: DEPT_C.id,
+            version: 1,
+            signal: new AbortController().signal,
+          })
+        }
+      >
+        [E2E_TEST]操作する
+      </button>
+      <output data-testid="operation-status">{deactivate.status}</output>
+    </>
+  );
+}
+
+const operations = [
+  {
+    label: "参加",
+    Probe: JoinProbe,
+    before: { ...OF_B, joined: false },
+    after: { ...OF_B, joined: true },
+    expected: `${OF_B.name} 未読 5件`,
+    respond: () =>
+      server.use(
+        http.post(`/api/channels/${OF_B.id}/join`, () =>
+          HttpResponse.json({
+            channelId: OF_B.id,
+            roomId: OF_B.roomId,
+            joinedAt: "2026-12-17T00:00:00.000Z",
+          }),
+        ),
+      ),
+  },
+  {
+    label: "部署の無効化",
+    Probe: DeactivateProbe,
+    before: { ...OF_C, departmentIsActive: true },
+    after: OF_C,
+    expected: C_LINK,
+    respond: () =>
+      server.use(
+        http.post(`/api/admin/departments/${DEPT_C.id}/deactivate`, () =>
+          HttpResponse.json({
+            id: DEPT_C.id,
+            isActive: false,
+            version: 2,
+            updatedAt: "2026-12-17T00:00:00.000Z",
+          }),
+        ),
+      ),
+  },
+];
+
+it.each(operations)(
+  "#483 AC-1: FE-10 最初の取得の途中に$labelが成功し、操作の前の応答が最後に届いても、操作の後の内容（未読・（無効））を出す",
+  async ({ Probe, before, after, expected, respond }) => {
+    respondUnread({ counts: { [OF_B.roomId]: 5 } });
+    respond();
+    const gate = deferredFolderResponse();
+    let done = false;
+    const calls = respondSidebar(
+      () => (done ? [after].filter((item) => item.joined) : []),
+      async (_cursor, call) => {
+        const result = page([done ? after : before]);
+        if (call === 1) await gate.promise;
+        return result;
+      },
+    );
+    const client = displayClient();
+    const invalidate = vi.spyOn(client, "invalidateQueries");
+    const { user } = renderFolderDisplay(
+      <>
+        <ChannelSidebarSections linkClassName={displayLinkClassName} />
+        <Probe />
+      </>,
+      client,
+    );
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(within(section()).getByText("読み込み中です")).toBeTruthy();
+    done = true;
+    await user.click(
+      screen.getByRole("button", { name: "[E2E_TEST]操作する" }),
+    );
+    // 操作の後の取り直しを始めてから、操作の前に送った応答を最後に届ける
+    await waitFor(() =>
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: channelKeys.all }),
+    );
+    gate.release();
+    await waitFor(() =>
+      expect(screen.getByTestId("operation-status").textContent).toBe(
+        "success",
+      ),
+    );
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    await within(section()).findByRole("link", { name: expected });
+    expect(screen.getAllByRole("link", { name: expected })).toHaveLength(1);
+  },
+);
+
+const JOINED_MORE = channelItem("006", {
+  name: "[E2E_TEST]参加中の続き",
+  joined: true,
+});
+
+/** 異動（A→B）の前後の、他部署の欄と自部署の欄の応答。A のお知らせは、異動の後は他部署の欄の2ページ目にある */
+function respondTransferLists() {
+  respondFolderLists({
+    normal: (url) =>
+      folderPage(
+        [],
+        [
+          url.pathname.includes(DEPT_B.id)
+            ? folderChannel(2, {
+                id: OF_B.id,
+                name: OF_B.name,
+                purpose: "announcement",
+              })
+            : folderChannel(1, {
+                id: OF_A.id,
+                name: OF_A.name,
+                purpose: "announcement",
+              }),
+        ],
+        { canManage: false },
+      ),
+    manage: () => folderPage(),
+  });
+}
+
+async function transferToB(client: QueryClient, state: { department: string }) {
+  state.department = "b";
+  respondFolderProfile(DEPT_B);
+  await act(() => client.refetchQueries({ queryKey: profileKeys.me }));
+}
+
+it("#483 AC-2: FE-04f 参加中の最初の取得の途中に異動し、前の所属の応答が最後に届いても、参加中に前の部署の行を残さない", async () => {
+  const ownA = { ...OF_A, joined: true };
+  const state = { department: "a" };
+  respondTransferLists();
+  const gate = deferredFolderResponse();
+  const joinedCalls: string[] = [];
+  respondSidebar(
+    async () => {
+      const department = state.department;
+      joinedCalls.push(department);
+      if (department === "b") return [OF_B, COMPANY];
+      await gate.promise;
+      return [ownA, COMPANY];
+    },
+    (cursor) => {
+      if (state.department === "a") return page([OF_C]);
+      return cursor === null ? page([OF_C], "test_next") : page([OF_A]);
+    },
+  );
+  const { client } = renderSidebar();
+  await screen.findByText(`自部署のチャンネル（${FOLDER_DEPARTMENT.name}）`);
+  await screen.findByRole("link", { name: C_LINK });
+  expect(joinedCalls).toEqual(["a"]);
+  await transferToB(client, state);
+  await screen.findByRole("link", { name: OF_B.name });
+  await waitFor(() => expect(joinedCalls).toEqual(["a", "b"]));
+  // 異動の前に送った参加中の応答が、最後に届く
+  gate.release();
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  await within(joinedSection()).findByRole("link", { name: COMPANY.name });
+  expect(linkNames(joinedSection())).toEqual([COMPANY.name]);
+  expect(linkNames(section())).toEqual([C_LINK]);
+  expect(screen.queryByRole("link", { name: OF_A.name })).toBeNull();
+});
+
+it("#483 AC-2: FE-04g 異動の後の参加中の取り直しの途中に、参加中の「さらに表示」を押しても、取り直しを取り消さず、前の部署の行を残さない", async () => {
+  const ownA = { ...OF_A, joined: true };
+  const state = { department: "a" };
+  respondTransferLists();
+  const gate = deferredFolderResponse();
+  const joinedCalls: (string | null)[] = [];
+  respondSidebar(
+    async (url) => {
+      const cursor = url.searchParams.get("cursor");
+      const department = state.department;
+      joinedCalls.push(cursor === null ? department : cursor);
+      if (cursor !== null) return [JOINED_MORE];
+      if (department === "a")
+        return { items: [ownA, COMPANY], nextCursor: "test_joined_next" };
+      await gate.promise;
+      return { items: [OF_B, COMPANY], nextCursor: "test_joined_next" };
+    },
+    (cursor) => {
+      if (state.department === "a") return page([OF_C]);
+      return cursor === null ? page([OF_C], "test_next") : page([OF_A]);
+    },
+  );
+  const { client, user } = renderSidebar();
+  await within(joinedSection()).findByRole("link", { name: COMPANY.name });
+  await screen.findByRole("link", { name: C_LINK });
+  const joinedMore = () =>
+    within(joinedSection()).getByRole("button", { name: "さらに表示" });
+  await transferToB(client, state);
+  await waitFor(() => expect(joinedCalls).toEqual(["a", "b"]));
+  await user.click(joinedMore());
+  gate.release();
+  await screen.findByRole("link", { name: OF_B.name });
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(joinedCalls).toEqual(["a", "b"]);
+  expect(linkNames(joinedSection())).toEqual([COMPANY.name]);
+  expect(screen.queryByRole("link", { name: OF_A.name })).toBeNull();
+  // 取り直しが終われば、続きは読める
+  await user.click(joinedMore());
+  await within(joinedSection()).findByRole("link", { name: JOINED_MORE.name });
+  expect(linkNames(joinedSection())).toEqual([COMPANY.name, JOINED_MORE.name]);
+  expect(screen.queryByRole("link", { name: OF_A.name })).toBeNull();
 });
