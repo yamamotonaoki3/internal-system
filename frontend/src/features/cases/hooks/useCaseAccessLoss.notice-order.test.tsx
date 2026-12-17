@@ -1143,3 +1143,214 @@ describe("#151 再レビュー（550a4bfb）③ 確かめ直しで合図・消�
     uninstall();
   });
 });
+
+// #151 再レビュー（4878420a）④：再参加の取得が、喪失の根拠より後に始めたかを、時計ではなく取得の開始の番号で比べる。
+// 比べられない（世代を読めない取得の参加者・競合より前に始めた取得）ときは、参加の期間を進めず、未処理の根拠を捨てずに、
+// 競合の後に始めたいまのログインの確かめ直しで決着させる。G で S-17 が確かめを始め、別のタブで同じ人が H にログインし直した後に、
+// G の遅い非参加 A が届く。S-17 は非参加を書き、見張りが H で確かめ直す（R1）。その間に H の取得が答える
+describe("#151 再レビュー（4878420a）④ 再参加の取得の開始順で暫定の喪失を決着させ、比べられなければ確かめ直しで決める", () => {
+  type Planned = { answer: Answer; held?: boolean };
+
+  /** 呼ばれた順の答え（見張りの直接の確かめも、画面の取得も、同じ GET を呼ぶ）。held の答えは門で遅らせる */
+  function scriptedServer(plan: Planned[]) {
+    const state = {
+      calls: 0,
+      gates: plan.map(() => gate()),
+    };
+    plan.forEach((step, index) => {
+      if (step.held !== true) state.gates[index]?.resolve();
+    });
+    server.use(
+      http.get("/api/cases/:caseId", async () => {
+        const index = Math.min(state.calls, plan.length - 1);
+        state.calls += 1;
+        await state.gates[index]?.promise;
+        const answer = plan[index]?.answer;
+        if (answer === "participant") return HttpResponse.json(caseSummary(N));
+        if (answer === "outsider")
+          return HttpResponse.json(
+            caseSummary(N, { isParticipant: false, channelId: null }),
+          );
+        return apiErrorResponse(404, "NOT_FOUND", "[UNIT_TEST]5517概要の404");
+      }),
+    );
+    return state;
+  }
+
+  /** 次の取得の開始で、世代の読み取りだけが1回 SecurityError になる（世代を読めない取得） */
+  function unreadableAtNextRead() {
+    const getItem = Storage.prototype.getItem;
+    const state = { armed: true, thrown: false };
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (
+      this: Storage,
+      key: string,
+    ) {
+      if (key === GENERATION_KEY && state.armed) {
+        state.armed = false;
+        state.thrown = true;
+        throw new DOMException("[UNIT_TEST]5517保存先の拒否", "SecurityError");
+      }
+      return getItem.call(this, key);
+    });
+    return state;
+  }
+
+  type Start = "later" | "same" | "earlier";
+
+  async function screenFetch(client: QueryClient) {
+    await act(async () => {
+      await client.refetchQueries({ queryKey: [...SUMMARY] });
+    });
+    await flushTicks();
+  }
+
+  /**
+   * A（G の遅い非参加）→ R1（H の確かめ直し。門で止める）→ [merge なら C（H の独立した非参加）] → B（H の参加者。開始の時刻は start）→ R1 の答え → 残りの確かめ直し。
+   * unreadable なら B の取得の開始で世代を読めない
+   */
+  async function run({
+    start,
+    merge = false,
+    unreadable = false,
+    plan,
+  }: {
+    start: Start;
+    merge?: boolean;
+    unreadable?: boolean;
+    plan: Planned[];
+  }) {
+    const client = detailClient();
+    const uninstall = installCaseAccessLossMonitor(client);
+    const releaseWrite = holdWithOtherWrite(client);
+    const screen = detailScreenOf(client);
+    await flushTicks();
+    const script = scriptedServer(plan);
+    const startedA = clock.now;
+    await denyContent(client);
+    await waitFor(() => expect(script.calls).toBe(1));
+    clock.now += 1_000;
+    window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-new");
+    saveDrafts();
+    clock.now += 1_000;
+    script.gates[0]?.resolve();
+    await waitFor(() => expect(script.calls).toBe(2));
+    await flushTicks();
+    if (merge) {
+      clock.now += 1_000;
+      await screenFetch(client);
+      expect(script.calls).toBe(3);
+    }
+    // B の開始の時刻（同値・時計の後退は、A の開始と比べる。確かめ直しの開始ではない）
+    if (start === "same") clock.now = startedA;
+    else if (start === "earlier") clock.now = startedA - 5_000;
+    else clock.now += 1_000;
+    const unread = unreadable ? unreadableAtNextRead() : null;
+    await screenFetch(client);
+    if (unread !== null) {
+      expect(unread.thrown).toBe(true);
+      vi.mocked(Storage.prototype.getItem).mockRestore();
+    }
+    clock.now += 1_000;
+    script.gates[1]?.resolve();
+    await flushTicks();
+    await flushTicks();
+    await flushTicks();
+    const kind = await noticeAfterReload(client, releaseWrite);
+    const calls = script.calls;
+    screen.unmount();
+    uninstall();
+    return { kind, calls };
+  }
+
+  const STARTS = [
+    ["A と同じミリ秒", "same"],
+    ["時計の後退（A より前の時刻）", "earlier"],
+    ["A より後の時刻（対照）", "later"],
+  ] as const;
+
+  it.each(STARTS)(
+    "#151 重大（B の開始が%s）: 後に始めた H の参加者の取得で、その案件の暫定の喪失だけを取り下げ、知らせず、下書きを消さず、合図も送らない",
+    async (_label, start) => {
+      const { kind, calls } = await run({
+        start,
+        plan: [
+          { answer: "outsider", held: true },
+          { answer: "participant", held: true },
+          { answer: "participant" },
+        ],
+      });
+      expect(calls).toBe(3);
+      expect(kind).toBeNull();
+      expect(withdrawAccessLoss).toHaveBeenCalledWith(USER, CASE);
+      expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
+      expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(0);
+    },
+  );
+
+  it.each(STARTS)(
+    "#151 重大（合流：独立した H の非参加 C の後に、B の開始が%s）: C より後に始めた参加者の取得で取り下げ、知らせず、下書きを消さず、合図も送らない",
+    async (_label, start) => {
+      const { kind, calls } = await run({
+        start,
+        merge: true,
+        plan: [
+          { answer: "outsider", held: true },
+          { answer: "participant", held: true },
+          { answer: "outsider" },
+          { answer: "participant" },
+        ],
+      });
+      expect(calls).toBe(4);
+      expect(kind).toBeNull();
+      expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
+      expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(0);
+    },
+  );
+
+  it.each([
+    ["参加者", "participant", null, 0],
+    ["非参加（対照）", "outsider", "lost", 1],
+  ] as const)(
+    "#151 重大（世代を読めない B の参加者は証明にしない。R1 が%s）: 期間を進めずに R1 の答えで決着させる",
+    async (_label, recheck, expected, sent) => {
+      const { kind, calls } = await run({
+        start: "later",
+        unreadable: true,
+        plan: [
+          { answer: "outsider", held: true },
+          { answer: recheck, held: true },
+          { answer: "participant" },
+        ],
+      });
+      expect(calls).toBe(3);
+      expect(kind).toBe(expected);
+      expect(present(ROOM_DRAFTS)).toEqual(sent === 0 ? ROOM_DRAFTS : []);
+      expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(sent);
+    },
+  );
+
+  it.each([
+    ["参加者", "participant", null, 0],
+    ["非参加（対照）", "outsider", "lost", 1],
+  ] as const)(
+    "#151 重大（合流の後の、世代を読めない B の参加者。競合の後の確かめ直し R2 が%s）: R1 の古い答えで決めず、R2 で決着させる",
+    async (_label, recheck, expected, sent) => {
+      const { kind, calls } = await run({
+        start: "later",
+        merge: true,
+        unreadable: true,
+        plan: [
+          { answer: "outsider", held: true },
+          { answer: "participant", held: true },
+          { answer: "outsider" },
+          { answer: "participant" },
+          { answer: recheck },
+        ],
+      });
+      expect(calls).toBe(5);
+      expect(kind).toBe(expected);
+      expect(present(ROOM_DRAFTS)).toEqual(sent === 0 ? ROOM_DRAFTS : []);
+      expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(sent);
+    },
+  );
+});

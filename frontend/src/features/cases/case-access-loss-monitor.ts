@@ -113,6 +113,21 @@ type LossMarks = {
   /** 確かめ直しの最中に、別の根拠の確定が届いた（参加者の答えで取り下げず、もう一度確かめ直す） */
   reevaluate: boolean;
   /**
+   * 確かめ直しの最中に合流した、別の根拠（#151 再レビュー 4878420a ④）。再参加の取得がこれらすべてより後に始めたものなら、
+   * その取得で暫定の喪失を取り下げられる。参加の期間を進めるまで持つ
+   */
+  conflicts: LossEvidence[];
+  /**
+   * 参加者に戻ったと分かったが、暫定の喪失を決着させられず、参加の期間の更新を待たせている（#151 再レビュー 4878420a ④）。
+   * 進行中の確かめ直し（必要なら競合の後に始め直したもの）の答えで決着させてから、期間を進める
+   */
+  deferredRejoin: boolean;
+  /**
+   * サーバーの答えを待っている確かめ直しの印（答えが届いたら外す）。答えの後の本人の操作の結果待ちの間は、再参加を待たせない
+   * （従来どおり期間を進めて待ちを破棄する）
+   */
+  awaitingRecheck: object | null;
+  /**
    * この参加の期間で、確かめが処理した概要の取得の番号（LossEvidence の id。#151 再レビュー 550a4bfb ①）。画面ではなく見張りが持つ：
    * 開き直した画面が同じ取得の答えに合流して描いても、別の根拠として確定し直さない（見分けられなかった事実を上書きしない）
    */
@@ -292,6 +307,9 @@ function marksOf(state: MonitorState, mark: string): LossMarks {
       rechecking: false,
       recheckEvidence: null,
       reevaluate: false,
+      conflicts: [],
+      deferredRejoin: false,
+      awaitingRecheck: null,
       settledFetches: new Set(),
       settledAnswers: new WeakSet(),
     };
@@ -381,7 +399,13 @@ function noteIndependentEvidence(
   marks: LossMarks,
   context: CaseLossEffectContext,
 ): void {
-  if (!isSameEvidence(marks.recheckEvidence, context)) marks.reevaluate = true;
+  if (isSameEvidence(marks.recheckEvidence, context)) return;
+  marks.reevaluate = true;
+  marks.conflicts.push({
+    login: context.login,
+    since: context.since,
+    id: context.evidenceId,
+  });
 }
 
 /**
@@ -517,12 +541,24 @@ function recheckInCurrentLogin(
       );
     });
   };
+  const awaiting = {};
+  marks.awaitingRecheck = awaiting;
+  const answered = () => {
+    if (marks.awaitingRecheck === awaiting) marks.awaitingRecheck = null;
+  };
   // 確かめ直しの失敗は、消さずに残っている可能性を知らせる。答えの後の処理の例外も含め、標準の報告に渡す
   verifyBySummaryFetch(caseId)
-    .then(settle, (error: unknown) => {
-      if (stillThisLoss()) noteUndecidedDrafts(marks, context);
-      throw error;
-    })
+    .then(
+      (verdict) => {
+        answered();
+        return settle(verdict);
+      },
+      (error: unknown) => {
+        answered();
+        if (stillThisLoss()) noteUndecidedDrafts(marks, context);
+        throw error;
+      },
+    )
     .finally(() => {
       if (marks.period === period) {
         marks.rechecking = false;
@@ -531,6 +567,12 @@ function recheckInCurrentLogin(
         // この答えで合図・消去を済ませたなら、合流した根拠は処理済み（550a4bfb ③）
         if ((again || (marks.reevaluate && !applied)) && stillThisLoss())
           recheckInCurrentLogin(queryClient, marks, context);
+        // 待たせていた再参加（#151 再レビュー 4878420a ④）：確かめ直しを続けないなら、ここで決着済み。いまのログインの喪失として
+        // 合図・消去を済ませたときは、古い参加者の答えで期間を進めない（読み込み直しで終わる）。それ以外は、待たせていた期間の更新を行う
+        if (!marks.rechecking && marks.deferredRejoin) {
+          marks.deferredRejoin = false;
+          if (!applied) advanceParticipationPeriod(queryClient, marks, context);
+        }
       }
       release();
     })
@@ -568,10 +610,23 @@ export function confirmCaseAccessLossOnce(
 }
 
 /**
+ * 参加者の取得が、喪失の根拠より後に始めたものか（#151 再レビュー 4878420a ④）。どちらも取得の番号を持てば番号（同じ文書の1つの採番の
+ * 開始の順。時計の同値・後退に左右されない）で比べる。根拠の番号をたどれないときだけ、時刻が厳密に後かで比べる。
+ * 番号は取得を始めた順で、サーバーが読んだ順の証明ではない。答えが届いた順では比べない
+ */
+function startedAfter(participant: LossEvidence, loss: LossEvidence): boolean {
+  if (participant.id !== undefined && loss.id !== undefined)
+    return participant.id > loss.id;
+  return participant.since > loss.since;
+}
+
+/**
  * 参加の期間を進める前に、前の期間の暫定の喪失（いまのログインで確かめ直している最中で、まだ合図していない）を決着させる
- * （#151 再レビュー 550a4bfb ④）。期間を進めると確かめ直しの答えは捨てられるので、決着を期間の更新と分ける：
- * 参加者の答えが、いまのログインで、確かめ直しを始めた根拠より後に始めた取得のものなら、確かめ直しの参加者の答えと同じく、
- * その案件の喪失の知らせだけを取り下げる（質問50 A）。確かめ直しの最中に別の根拠が届いていた・同じ時刻・見分けられないときは取り下げない。
+ * （#151 再レビュー 550a4bfb ④・4878420a ④）。期間を進めると確かめ直しの答えは捨てられるので、決着を期間の更新と分ける。
+ * none：暫定の喪失はない（期間を進める）／withdrawn：参加者の答えが、いまのログインで、確かめ直しを始めた根拠と、合流したすべての根拠より
+ * 後に始めた実際の取得のもの。その案件の喪失の知らせだけを取り下げた（質問50 A）／deferred：そう言えない（取得をたどれない・手で書いた・
+ * 世代を読めない・別のログイン・競合より前に始めた取得）。確かめ直しがサーバーの答えを待っていれば、期間を進めず、その答えで決着させる
+ * （答えの後の本人の操作の結果待ちなら none：従来どおり期間を進めて待ちを破棄する）。
  * 合図した確定した喪失（#308）は取り下げない
  */
 function settleProvisionalLossOnRejoin(
@@ -579,47 +634,77 @@ function settleProvisionalLossOnRejoin(
   userId: string,
   caseId: string,
   participant: LossEvidence | null,
-): void {
+): "none" | "withdrawn" | "deferred" {
   const started = marks.recheckEvidence;
+  if (!marks.rechecking || marks.announced || started === null) return "none";
   if (
-    participant === null ||
-    started === null ||
-    !marks.rechecking ||
-    marks.reevaluate ||
-    marks.announced ||
-    participant.since <= started.since
+    participant?.id === undefined ||
+    !startedAfter(participant, started) ||
+    !marks.conflicts.every((conflict) => startedAfter(participant, conflict))
   )
-    return;
+    return undecided(marks);
   let match: ReturnType<typeof matchLoginGeneration>;
   try {
     match = matchLoginGeneration(participant.login);
   } catch (error) {
-    // 世代を読めない：取り下げない（知らせを残す側に倒す）。期間の更新は続ける
+    // 世代を読めない：取り下げず、確かめ直しの答えで決着させる
     reportError(error);
-    return;
+    return undecided(marks);
   }
-  if (match === "same") withdrawAccessLoss(userId, caseId);
+  if (match !== "same") return undecided(marks);
+  withdrawAccessLoss(userId, caseId);
+  return "withdrawn";
 }
 
-/** 参加者に戻ったと分かったとき：参加の期間を進め、次の喪失で、また知らせ・下書きを消せるようにする */
-export function startCaseParticipationPeriod(
+/** 参加者の答えで取り下げられないとき：確かめ直しがサーバーの答えを待っていれば、その答えで決着させる。答えの後（本人の操作の結果待ち）なら待たせない */
+function undecided(marks: LossMarks): "none" | "deferred" {
+  return marks.awaitingRecheck === null ? "none" : "deferred";
+}
+
+/** 参加の期間を進め、次の喪失で、また知らせ・下書きを消せるようにする */
+function advanceParticipationPeriod(
   queryClient: QueryClient,
-  userId: string,
-  caseId: string,
-  /** 参加者と分かった取得の、開始の組（画面が描いた参加者の答えのもの。分からなければ省く） */
-  participantEvidence: LossEvidence | null = null,
+  marks: LossMarks,
+  { userId, caseId }: Pick<CaseLossEffectContext, "userId" | "caseId">,
 ): void {
-  const marks = marksOf(stateOf(queryClient), markOf(userId, caseId));
-  settleProvisionalLossOnRejoin(marks, userId, caseId, participantEvidence);
   marks.period += 1;
   marks.announced = false;
   marks.draftsHandled = false;
   marks.rechecking = false;
   marks.recheckEvidence = null;
   marks.reevaluate = false;
+  marks.conflicts = [];
+  marks.deferredRejoin = false;
+  marks.awaitingRecheck = null;
   marks.settledFetches = new Set();
   marks.settledAnswers = new WeakSet();
   resetOwnArchiveForNewParticipation(queryClient, userId, caseId);
+}
+
+/**
+ * 参加者に戻ったと分かったとき：参加の期間を進める。暫定の喪失を決着させられないときは、期間の更新を待たせ、確かめ直しの答えの後に進める
+ * （未処理の根拠を、期間の更新で捨てない。#151 再レビュー 4878420a ④）
+ */
+export function startCaseParticipationPeriod(
+  queryClient: QueryClient,
+  userId: string,
+  caseId: string,
+  /** 参加者と分かった取得の、開始の組（画面が描いた参加者の答え・見張りの直接の確かめのもの。分からなければ省く） */
+  participantEvidence: LossEvidence | null = null,
+): void {
+  const marks = marksOf(stateOf(queryClient), markOf(userId, caseId));
+  if (
+    settleProvisionalLossOnRejoin(
+      marks,
+      userId,
+      caseId,
+      participantEvidence,
+    ) === "deferred"
+  ) {
+    marks.deferredRejoin = true;
+    return;
+  }
+  advanceParticipationPeriod(queryClient, marks, { userId, caseId });
 }
 
 /**
@@ -794,10 +879,16 @@ function settleOutside(
     return;
   }
   if (verdict === "participant") {
+    // 直接の確かめの開始の組（番号・世代・時刻）で、暫定の喪失を取り下げられるかを決める（#151 再レビュー 4878420a ④）
     startCaseParticipationPeriod(
       queryClient,
       candidate.userId,
       candidate.caseId,
+      {
+        login: candidate.login,
+        since: candidate.since,
+        id: candidate.evidenceId,
+      },
     );
     return;
   }
