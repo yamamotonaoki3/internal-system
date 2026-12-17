@@ -48,12 +48,13 @@ function mayRelay(queryClient: QueryClient, userId: string): boolean {
 }
 
 /**
- * 確かめの間に、最後に確かめたのと別のログインで届いて預かった合図。login はその合図を受けた時点のいまのログインの世代（見分けられた値だけ）。
+ * 確かめの間に、最後に確かめたのと別のログインで届いて預かった合図。login はその合図を受けた時点のいまのログインの世代（見分けられた値か、
+ * 既知の世代が消えて記録なしになった null。#151 再レビュー 1f93afbd ②）。
  * unconfirmed：そのログインの確かめが引き受けたが、例外で終わって確かめ終えていない（#151 再レビュー 4878420a ②）
  */
 type HeldHint = {
   hint: CaseAccessLossHint;
-  login: string;
+  login: string | null;
   unconfirmed?: boolean;
 };
 
@@ -188,10 +189,13 @@ export function installCaseAccessLossRelay(
       // 確かめの間の合図は重ねない。ただし、最後に確かめを始めたのと別のログインの合図は、終わった後に1回確かめる
       // （本人の操作を待つ間に、別のログインで届いた独立した合図を捨てない。#151 再レビュー 436c94cc ②）。
       // 受けた時点のログインを控え、そのログインの確かめが引き受けたら重ねない（4878420a ②）
+      // 既知の世代で確かめている間に鍵が消えた（別のタブのログインで、前の世代の削除だけが成功し、新しい世代の保存に失敗した）ときも、
+      // 別のログインの合図として預かる（#151 再レビュー 1f93afbd ②）。最初から双方に記録が無い・保存先を読めない（質問71）ときは預からない
       const current = readLoginGeneration();
+      const checked = checkedLogin.get(caseId) ?? null;
       if (
-        current !== null &&
-        isOtherLogin(checkedLogin.get(caseId) ?? null, current)
+        isOtherLogin(checked, current) ||
+        (current === null && matchLoginGeneration(checked) === "changed")
       )
         hintedDuring.set(caseId, { hint: { userId, caseId }, login: current });
       return;

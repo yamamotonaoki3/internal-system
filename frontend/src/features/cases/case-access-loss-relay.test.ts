@@ -1412,3 +1412,108 @@ describe("#151 再レビュー（4878420a）中継：確認済みの合図を重
     },
   );
 });
+
+// #151 再レビュー（1f93afbd）②：既知の世代 G で確かめている間に、別のタブの同じ人のログインで、旧い世代の削除だけが成功し、
+// 新しい世代の保存に失敗した（鍵が消えた）。そこへ届いた別の合図を捨てず、未確認の別の合図として預かり、終わった後に、
+// いまの本人・入口・実績を照らして1回だけ確かめる。保存先の参照の拒否（質問71）・最初から双方に世代が無い場合とは分ける
+describe("#151 再レビュー（1f93afbd）中継：世代の鍵が消えた後に届いた合図を取りこぼさない", () => {
+  const GENERATION_KEY = "internal-system:login-generation:v1";
+
+  type Current = "vanished" | "renewed" | "unreadable";
+
+  async function run(current: Current, hints = 1) {
+    window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+    const gate = deferred();
+    const summary = { calls: 0 };
+    server.use(
+      http.get("/api/cases/:caseId", async () => {
+        summary.calls += 1;
+        if (summary.calls === 1) {
+          await gate.promise;
+          return HttpResponse.json(caseSummary(N));
+        }
+        return apiErrorResponse(404, "NOT_FOUND", "[UNIT_TEST]551概要の404");
+      }),
+    );
+    primeParticipantTab();
+    postFromOtherTab(CHANNEL, hint());
+    await flushTasks();
+    expect(summary.calls).toBe(1);
+    let restore: (() => void) | undefined;
+    if (current === "vanished") window.localStorage.removeItem(GENERATION_KEY);
+    if (current === "renewed")
+      window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-new");
+    if (current === "unreadable") {
+      const getItem = Storage.prototype.getItem;
+      const spy = vi
+        .spyOn(Storage.prototype, "getItem")
+        .mockImplementation(function (this: Storage, key: string) {
+          if (key === GENERATION_KEY)
+            throw new DOMException(
+              "[UNIT_TEST]551保存先の拒否",
+              "SecurityError",
+            );
+          return getItem.call(this, key);
+        });
+      restore = () => spy.mockRestore();
+    }
+    for (let index = 0; index < hints; index += 1) {
+      postFromOtherTab(CHANNEL, hint());
+      await flushTasks();
+    }
+    expect(summary.calls).toBe(1);
+    restore?.();
+    gate.release();
+    await flushTasks();
+    await flushTasks();
+    await flushTasks();
+    return summary;
+  }
+
+  it.each([
+    ["鍵が消えた（合図1件）", "vanished", 1, 2, 1],
+    ["鍵が消えた（合図2件を1回にまとめる）", "vanished", 2, 2, 1],
+    ["新しい世代を保存できた（対照）", "renewed", 1, 2, 1],
+    [
+      "保存先の参照を拒まれた（対照：質問71 の範囲。預からない）",
+      "unreadable",
+      1,
+      1,
+      0,
+    ],
+  ] as const)(
+    "#151 中（G の確かめが参加者を返す前に%s）: 確かめは決まった回数だけで、入口・報告も決まった回数",
+    async (_name, current, hints, calls, entries) => {
+      const summary = await run(current, hints);
+      expect(summary.calls).toBe(calls);
+      expect(entryCalls()).toHaveLength(entries);
+      expect(reportError).not.toHaveBeenCalled();
+      expect(relaySent()).toHaveLength(0);
+    },
+  );
+
+  it("#151 中（鍵が消えた後の合図の確かめの直前に、別の利用者に替わった）: 預かった合図を確かめない", async () => {
+    window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+    const gate = deferred();
+    const summary = { calls: 0 };
+    server.use(
+      http.get("/api/cases/:caseId", async () => {
+        summary.calls += 1;
+        await gate.promise;
+        return HttpResponse.json(caseSummary(N));
+      }),
+    );
+    primeParticipantTab();
+    postFromOtherTab(CHANNEL, hint());
+    await flushTasks();
+    window.localStorage.removeItem(GENERATION_KEY);
+    postFromOtherTab(CHANNEL, hint());
+    await flushTasks();
+    client.setQueryData(["auth", "session"], sessionOf(USER_B));
+    gate.release();
+    await flushTasks();
+    await flushTasks();
+    expect(summary.calls).toBe(1);
+    expect(entryCalls()).toHaveLength(0);
+  });
+});
