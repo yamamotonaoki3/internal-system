@@ -17,7 +17,12 @@ import {
 } from "./api/case-api";
 import { caseKeys } from "./api/query-keys";
 import { caseRoomEvidence, sessionUserId } from "./case-access-evidence";
-import { captureLoginGeneration, matchLoginGeneration } from "../auth";
+import {
+  captureLoginGeneration,
+  isOtherLogin,
+  matchLoginGeneration,
+  readLoginGeneration,
+} from "../auth";
 import { afterOwnArchive } from "./case-own-archive";
 import { isApiError } from "./describe-error";
 
@@ -43,6 +48,16 @@ function mayRelay(queryClient: QueryClient, userId: string): boolean {
 }
 
 /**
+ * 確かめの間に、最後に確かめたのと別のログインで届いて預かった合図。login はその合図を受けた時点のいまのログインの世代（見分けられた値だけ）。
+ * unconfirmed：そのログインの確かめが引き受けたが、例外で終わって確かめ終えていない（#151 再レビュー 4878420a ②）
+ */
+type HeldHint = {
+  hint: CaseAccessLossHint;
+  login: string;
+  unconfirmed?: boolean;
+};
+
+/**
  * 預かった合図を、終わった後に確かめ直すか：最後に確かめたログインのままと分かるときだけ重ねない（#151 再レビュー 550a4bfb ②）。
  * 見分けられない・世代を読めないときは確かめ直す（確かめてから入口を呼ぶので、安全な側）。読み取りの例外は標準の報告に渡す
  */
@@ -64,7 +79,33 @@ export function installCaseAccessLossRelay(
   // 案件ごとに、最後に確かめを始めたログインの世代（確かめの間に別のログインで届いた合図を、待った後に1回だけ確かめるため）
   const checkedLogin = new Map<string, string | null>();
   // 確かめの間に、最後に確かめたのと別のログインで届いた合図（捨てずに、終わった後に1回確かめる）
-  const hintedDuring = new Map<string, CaseAccessLossHint>();
+  const hintedDuring = new Map<string, HeldHint>();
+
+  /** 合図を受けて確かめてよい状態か（本人・入口の状態に加え、その案件の参加者の概要か、部屋・スレッドの取得の実績を持つ） */
+  const mayCheck = (userId: string, caseId: string): boolean => {
+    if (!mayRelay(queryClient, userId)) return false;
+    const cached = queryClient.getQueryData<CaseSummary>(
+      caseKeys.summary(userId, caseId),
+    );
+    return (
+      cached?.isParticipant === true ||
+      caseRoomEvidence(queryClient, userId, caseId) !== undefined
+    );
+  };
+
+  /**
+   * 確かめを始めるとき、同じログインで預かった合図を、この確かめで引き受ける（確かめ終えたら、片付けで重ねて取らない。
+   * #151 再レビュー 4878420a ②：片付けの時に世代を読めないだけで、確認済みの合図をもう一度取らない）。後から届いた合図は別に残る
+   */
+  const takeOverHint = (
+    caseId: string,
+    login: string | null,
+  ): HeldHint | undefined => {
+    const held = hintedDuring.get(caseId);
+    if (held === undefined || held.login !== login) return undefined;
+    hintedDuring.delete(caseId);
+    return held;
+  };
 
   /**
    * いまのログインで確かめ、非参加・404 なら入口を呼ぶ。確かめの間・本人の操作の結果を待つ間に、別のタブで同じ人がログインし直していたら、
@@ -80,13 +121,31 @@ export function installCaseAccessLossRelay(
     // 結果待ちのまま、ログインし直した後の確かめの 404 で、前の操作を待って入口を遅らせない）
     const login = captureLoginGeneration();
     checkedLogin.set(caseId, login);
+    const covered = takeOverHint(caseId, login);
+    try {
+      await judgeAndRelay(userId, caseId, rechecked, login);
+    } catch (error) {
+      // 引き受けた合図を確かめ終えずに例外で終わった：未確認として残す（後から別の合図が届いていれば、そちらを残す）
+      if (covered !== undefined && !hintedDuring.has(caseId))
+        hintedDuring.set(caseId, { ...covered, unconfirmed: true });
+      throw error;
+    }
+  };
+
+  const judgeAndRelay = async (
+    userId: string,
+    caseId: string,
+    rechecked: boolean,
+    login: string | null,
+  ): Promise<void> => {
     const verdict = await judgeHintedSummary(caseId);
     if (
       verdict === "outsider" &&
       !rechecked &&
       matchLoginGeneration(login) === "changed"
     ) {
-      await confirmOutsider(userId, caseId, true);
+      // 追加の取得の直前にも、本人・入口・実績を照らす（別人・入口の開始・実績の消失なら取らない。#151 再レビュー 4878420a ②）
+      if (mayCheck(userId, caseId)) await confirmOutsider(userId, caseId, true);
       return;
     }
     // 確かめの間に、利用者が替わった・入口が動き出したなら、捨てる
@@ -103,7 +162,8 @@ export function installCaseAccessLossRelay(
           if (!mayRelay(queryClient, userId)) return;
           // 待つ間にログインし直していたら、待つ前の答えを使い回さない
           if (!rechecked && matchLoginGeneration(login) === "changed") {
-            recheck = confirmOutsider(userId, caseId, true);
+            if (mayCheck(userId, caseId))
+              recheck = confirmOutsider(userId, caseId, true);
             return;
           }
           void requestAccessLossReload(queryClient, {
@@ -123,20 +183,17 @@ export function installCaseAccessLossRelay(
   };
 
   const relay = async ({ userId, caseId }: CaseAccessLossHint) => {
-    if (!mayRelay(queryClient, userId)) return;
-    const cached = queryClient.getQueryData<CaseSummary>(
-      caseKeys.summary(userId, caseId),
-    );
-    if (
-      cached?.isParticipant !== true &&
-      caseRoomEvidence(queryClient, userId, caseId) === undefined
-    )
-      return;
+    if (!mayCheck(userId, caseId)) return;
     if (verifying.has(caseId)) {
       // 確かめの間の合図は重ねない。ただし、最後に確かめを始めたのと別のログインの合図は、終わった後に1回確かめる
-      // （本人の操作を待つ間に、別のログインで届いた独立した合図を捨てない。#151 再レビュー 436c94cc ②）
-      if (matchLoginGeneration(checkedLogin.get(caseId) ?? null) === "changed")
-        hintedDuring.set(caseId, { userId, caseId });
+      // （本人の操作を待つ間に、別のログインで届いた独立した合図を捨てない。#151 再レビュー 436c94cc ②）。
+      // 受けた時点のログインを控え、そのログインの確かめが引き受けたら重ねない（4878420a ②）
+      const current = readLoginGeneration();
+      if (
+        current !== null &&
+        isOtherLogin(checkedLogin.get(caseId) ?? null, current)
+      )
+        hintedDuring.set(caseId, { hint: { userId, caseId }, login: current });
       return;
     }
     verifying.add(caseId);
@@ -155,13 +212,16 @@ export function installCaseAccessLossRelay(
     // 確かめに使った世代の控えは、この確かめの単位で片付ける
     const checked = checkedLogin.get(caseId) ?? null;
     checkedLogin.delete(caseId);
-    if (later === undefined || !needsAnotherCheck(checked)) {
+    if (
+      later === undefined ||
+      (later.unconfirmed !== true && !needsAnotherCheck(checked))
+    ) {
       if (failure !== null) throw failure.error;
       return;
     }
     // 例外は標準の報告に1回渡し、預かった合図を、いまの本人・入口・ログインで1回確かめる（relay の始めで照らす）
     if (failure !== null) reportError(failure.error);
-    await relay(later);
+    await relay(later.hint);
   };
 
   return subscribeCaseAccessLoss((hint) => {

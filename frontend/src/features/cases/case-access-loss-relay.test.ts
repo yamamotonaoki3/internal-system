@@ -1291,3 +1291,124 @@ describe("#151 再レビュー（550a4bfb）中継：待った後の例外でも
     },
   );
 });
+
+// #151 再レビュー（4878420a）②：預かった合図を、それと同じログインで確かめ終えた後の片付けで、世代を読めないだけを理由に重ねて取らない
+// （確認済みの余分な3回目を防ぐ）。確かめ直しが例外で終わったときは、預かった合図を未確認として残し、1回確かめる。
+// 追加の取得の直前にも、本人・入口・実績を照らし、別人・入口の開始・実績の消失なら取得しない
+describe("#151 再レビュー（4878420a）中継：確認済みの合図を重ねて取らず、未確認の合図は1回確かめ、追加の取得の前に照らす", () => {
+  const GENERATION_KEY = "internal-system:login-generation:v1";
+
+  /** 次の世代の読み取りから、保存先の参照を拒まれる（見分けられない） */
+  function unreadableFromNow() {
+    const leftover = Storage.prototype.getItem;
+    if (vi.isMockFunction(leftover)) leftover.mockRestore();
+    const getItem = Storage.prototype.getItem;
+    const state = { armed: false, reads: 0 };
+    const spy = vi
+      .spyOn(Storage.prototype, "getItem")
+      .mockImplementation(function (this: Storage, key: string) {
+        if (state.armed && key === GENERATION_KEY) {
+          state.reads += 1;
+          throw new DOMException("[UNIT_TEST]551保存先の拒否", "SecurityError");
+        }
+        return getItem.call(this, key);
+      });
+    onTestFinished(() => spy.mockRestore());
+    return state;
+  }
+
+  /** G の 404 で本人の操作を待つ間に、H にログインし直して届いた合図を預け、操作の失敗の後に H で確かめ直す */
+  async function heldDuringWait(
+    second: "participant" | "malformed",
+    afterSecond: () => void,
+  ) {
+    window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+    const state = { calls: 0 };
+    server.use(
+      http.get("/api/cases/:caseId", () => {
+        state.calls += 1;
+        if (state.calls === 1)
+          return apiErrorResponse(404, "NOT_FOUND", "[UNIT_TEST]551概要の404");
+        if (state.calls === 2) {
+          afterSecond();
+          return second === "malformed"
+            ? HttpResponse.json({ id: 341, isParticipant: "no" })
+            : HttpResponse.json(caseSummary(N));
+        }
+        return apiErrorResponse(404, "NOT_FOUND", "[UNIT_TEST]551概要の404");
+      }),
+    );
+    primeParticipantTab();
+    const ownArchive = await import("./case-own-archive");
+    const operation = ownArchive.beginOwnArchive(client, USER_A, caseId);
+    postFromOtherTab(CHANNEL, hint());
+    await flushTasks();
+    await flushTasks();
+    expect(state.calls).toBe(1);
+    window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-new");
+    postFromOtherTab(CHANNEL, hint());
+    await flushTasks();
+    expect(state.calls).toBe(1);
+    operation.failed();
+    await flushTasks();
+    await flushTasks();
+    await flushTasks();
+    await flushTasks();
+    return state;
+  }
+
+  it("#151 中（預かった H の合図を H で確かめて参加者だった後、片付けで世代を読めない）: 同じ合図で3回目を取らず、入口も呼ばない", async () => {
+    const unreadable = unreadableFromNow();
+    const state = await heldDuringWait("participant", () => {
+      unreadable.armed = true;
+    });
+    expect(state.calls).toBe(2);
+    expect(entryCalls()).toHaveLength(0);
+    expect(reportError).not.toHaveBeenCalled();
+  });
+
+  it("#151 中（対照：H での確かめ直しが想定外の例外）: 預かった合図は未確認として残し、例外を1回報告して1回だけ確かめる", async () => {
+    const state = await heldDuringWait("malformed", () => undefined);
+    expect(state.calls).toBe(3);
+    expect(entryCalls()).toHaveLength(1);
+    expect(reportError).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["別の利用者に替わった", "switched"],
+    ["入口が動き出した", "entry"],
+    ["実績が消えた", "evidence"],
+    ["変化なし（対照）", "none"],
+  ] as const)(
+    "#151 中（確かめの途中で別のログインになり、前のログインの 404 の後、追加の取得の前に%s）: 追加の取得は照らした後だけ",
+    async (_name, change) => {
+      window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+      const gate = deferred();
+      const summary = { calls: 0 };
+      server.use(
+        http.get("/api/cases/:caseId", async () => {
+          summary.calls += 1;
+          if (summary.calls === 1) await gate.promise;
+          return apiErrorResponse(404, "NOT_FOUND", "[UNIT_TEST]551概要の404");
+        }),
+      );
+      primeParticipantTab();
+      postFromOtherTab(CHANNEL, hint());
+      await flushTasks();
+      expect(summary.calls).toBe(1);
+      window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-new");
+      if (change === "switched")
+        client.setQueryData(["auth", "session"], sessionOf(USER_B));
+      if (change === "entry")
+        vi.mocked(entry.getAccessLossReloadState).mockReturnValue("waiting");
+      if (change === "evidence") client.removeQueries({ queryKey: ["cases"] });
+      gate.release();
+      await flushTasks();
+      await flushTasks();
+      await flushTasks();
+      expect(summary.calls).toBe(change === "none" ? 2 : 1);
+      expect(entryCalls()).toHaveLength(change === "none" ? 1 : 0);
+      expect(reportError).not.toHaveBeenCalled();
+    },
+  );
+});
