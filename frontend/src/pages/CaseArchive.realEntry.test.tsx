@@ -25,9 +25,11 @@ import {
 } from "../features/access-loss/access-loss-notice";
 import { reloadPage } from "../features/access-loss/browser-location";
 import {
+  getAccessLossReloadState,
   holdAccessLossReload,
   noteDraftsRemain,
   requestAccessLossReload,
+  subscribeAccessLossReloadState,
   withdrawAccessLoss,
 } from "../features/access-loss/reload-after-access-loss";
 import { authKeys } from "../features/auth";
@@ -61,6 +63,8 @@ vi.mock(
     noteDraftsRemain: vi.fn(),
     holdAccessLossReload: vi.fn(() => () => undefined),
     withdrawAccessLoss: vi.fn(),
+    getAccessLossReloadState: vi.fn(() => "idle"),
+    subscribeAccessLossReloadState: vi.fn(() => () => undefined),
   }),
 );
 vi.mock("../features/access-loss/browser-location", () => ({
@@ -93,6 +97,13 @@ async function useRealEntry() {
   );
   vi.mocked(withdrawAccessLoss).mockImplementation((ownerId, id) =>
     actual.withdrawAccessLoss(ownerId, id),
+  );
+  // 入口の状態の読み取り・購読も、同じ本物の入口へ渡す（見張り・中継・覆いが、別に読み込んだ入口の状態を見ないように。1f93afbd の指摘）
+  vi.mocked(getAccessLossReloadState).mockImplementation(() =>
+    actual.getAccessLossReloadState(),
+  );
+  vi.mocked(subscribeAccessLossReloadState).mockImplementation((listener) =>
+    actual.subscribeAccessLossReloadState(listener),
   );
   return actual;
 }
@@ -317,49 +328,109 @@ describe("#151 再レビュー（550a4bfb）実POST：実際の S-17 からの�
   });
 });
 
-// #151 再レビュー（4878420a）実POST の残件：
+// #151 再レビュー（4878420a・1f93afbd）実POST の残件：
 // (1) 入口の上限の5秒は、最初の入口への要求から数える（アーカイブの POST の開始・本人の操作の30秒とは別）。POST の失敗の後に、別のタブで
-//     ログインし直していたので、いまのログインの確かめ直し（保留）が答えを待つ。上限のタイマーは setTimeout の差し替えで捕まえ、手で発火させる
-//     （固定時間の待ちに頼らない）：4999ms（発火させない）／5000ms で確かめ直しの決着の直後・終了の処理の前／決着の前（遅い答え）／
-//     もう1つの保留を足しても延びない、を比べ、読み込み直し・知らせ・保留の解放・合図・下書きの最終の値を数える。
+//     ログインし直していたので、いまのログインの確かめ直し（保留）が答えを待つ。2秒以上のタイマー（入口の5秒・本人の操作の30秒）は
+//     仮想の時計に載せ、時計を進めた分だけ、期限の来たものを順に発火させる（取り消したものは発火させない。Testing Library の待ちの
+//     1秒・0ms のタスクなどは本物のまま）。上限のタイマーの作成からの経過で、次を分ける（1f93afbd の指摘：前回は時計を進めずに手で呼んでいた）：
+//       4999ms（発火しない。答えで1回だけ読み込み直す）／5000ms で発火した後、終了の処理（0ms 後のタスク）の前に保留を解放する／
+//       保留の解放の後、終了の処理の前に 5000ms になる／答えの前に 5000ms で終了の処理まで走り、遅い答えの解放は終了の後／
+//       もう1つの保留を足しても延びない。それぞれ、終了の後に 30 秒まで進めても何も起きないことを確かめる。
+//     遅い答えの後に下書きが消えるのは、読み込み直しを差し替えて文書が残るこの試験の条件による（実機で、読み込み直しの後の処理の完了は保証しない）。
+//     そこで、読み込み直しの時点で下書きが残っていたかを、別に控えて比べる。
 // (2) 本人の操作の結果を待つ待ち手が複数あり、先頭だけが想定外の例外を投げても、後続（見張りの確定・別のタブの合図からの中継）は決着する
-describe("#151 再レビュー（4878420a）実POST：入口の上限の5秒の前後と、複数の待ち手の先頭の例外", () => {
+describe("#151 再レビュー（4878420a・1f93afbd）実POST：入口の上限の5秒の前後と、複数の待ち手の先頭の例外", () => {
   const LIMIT_MS = 5_000;
+  /** この長さ以上のタイマーを仮想の時計に載せる（Testing Library の待ちの上限 1000ms は本物のまま） */
+  const VIRTUAL_FROM_MS = 2_000;
 
-  /** 入口の上限のタイマーを捕まえる（ほかのタイマーはそのまま） */
-  function captureLimitTimers() {
-    const limits: (() => void)[] = [];
-    const original = globalThis.setTimeout;
-    const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
-      handler: () => void,
+  type VirtualTimer = {
+    /** 返す手がかり（Node のタイマーと同じく unref・ref を持つ。取り消しは同じものかで照らす） */
+    handle: { unref: () => unknown; ref: () => unknown; hasRef: () => boolean };
+    id: number;
+    at: number;
+    delay: number;
+    run: () => void;
+    state: "pending" | "fired" | "cleared";
+  };
+
+  /** 2秒以上のタイマーを仮想の時計に載せる。advance で進めた分だけ、期限の来たものを期限の順に発火させる */
+  function installVirtualClock() {
+    const timers: VirtualTimer[] = [];
+    let now = 0;
+    let nextId = 1;
+    const originalSet = globalThis.setTimeout;
+    const originalClear = globalThis.clearTimeout;
+    const setSpy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+      handler: (...args: unknown[]) => void,
       timeout?: number,
       ...rest: unknown[]
     ) => {
-      if (timeout === LIMIT_MS) {
-        limits.push(handler);
-        return 0 as unknown as ReturnType<typeof setTimeout>;
+      if (typeof timeout === "number" && timeout >= VIRTUAL_FROM_MS) {
+        const handle = {
+          unref: () => handle,
+          ref: () => handle,
+          hasRef: () => false,
+        };
+        const timer: VirtualTimer = {
+          handle,
+          id: nextId++,
+          at: now + timeout,
+          delay: timeout,
+          run: () => handler(...rest),
+          state: "pending",
+        };
+        timers.push(timer);
+        return handle as unknown as ReturnType<typeof setTimeout>;
       }
-      return original(handler, timeout, ...rest);
+      return originalSet(handler, timeout, ...rest);
     }) as typeof setTimeout);
-    return { limits, restore: () => spy.mockRestore() };
+    const clearSpy = vi.spyOn(globalThis, "clearTimeout").mockImplementation(((
+      id?: ReturnType<typeof setTimeout>,
+    ) => {
+      const timer = timers.find((t) => (t.handle as unknown) === id);
+      if (timer === undefined) {
+        originalClear(id);
+        return;
+      }
+      if (timer.state === "pending") timer.state = "cleared";
+    }) as typeof clearTimeout);
+    const advance = (ms: number) => {
+      const until = now + ms;
+      for (;;) {
+        const due = timers
+          .filter((t) => t.state === "pending" && t.at <= until)
+          .sort((a, b) => a.at - b.at || a.id - b.id)[0];
+        if (due === undefined) break;
+        now = due.at;
+        due.state = "fired";
+        due.run();
+      }
+      now = until;
+    };
+    return {
+      advance,
+      limits: () => timers.filter((t) => t.delay === LIMIT_MS),
+      restore: () => {
+        setSpy.mockRestore();
+        clearSpy.mockRestore();
+      },
+    };
   }
 
-  /** 保留の数え上げ。解放の直前・直後に差し込む処理を持てる */
+  /** 保留の数え上げ。解放の関数を呼んだ回数（重複も数える）と、解放の直前・直後に差し込む処理を持てる */
   function countHolds() {
     const holds = {
       taken: 0,
-      released: 0,
+      releaseCalls: 0,
       beforeRelease: undefined as (() => void) | undefined,
       afterRelease: undefined as (() => void) | undefined,
     };
     vi.mocked(holdAccessLossReload).mockImplementation((ownerId) => {
       const release = realEntry.holdAccessLossReload(ownerId);
       holds.taken += 1;
-      let done = false;
       return () => {
-        if (done) return;
-        done = true;
-        holds.released += 1;
+        holds.releaseCalls += 1;
         holds.beforeRelease?.();
         release();
         holds.afterRelease?.();
@@ -368,103 +439,204 @@ describe("#151 再レビュー（4878420a）実POST：入口の上限の5秒の�
     return holds;
   }
 
-  type Limit = "notYet" | "afterSettle" | "beforeAnswer" | "extraHold";
+  /** 下書きの消去の回数と、読み込み直しの時点で下書きが残っていたか */
+  function watchDraft() {
+    const draft = { removals: 0, presentAtReload: [] as boolean[] };
+    const removeItem = Storage.prototype.removeItem;
+    const spy = vi
+      .spyOn(Storage.prototype, "removeItem")
+      .mockImplementation(function (this: Storage, key: string) {
+        if (key === DRAFT_KEY && this.getItem(key) !== null)
+          draft.removals += 1;
+        removeItem.call(this, key);
+      });
+    vi.mocked(reloadPage).mockImplementation(() => {
+      draft.presentAtReload.push(localStorage.getItem(DRAFT_KEY) !== null);
+    });
+    onTestFinished(() => {
+      spy.mockRestore();
+      vi.mocked(reloadPage).mockImplementation(() => undefined);
+    });
+    return draft;
+  }
+
+  function silenceReports() {
+    const reported = vi
+      .spyOn(globalThis, "reportError")
+      .mockImplementation(() => undefined);
+    onTestFinished(() => reported.mockRestore());
+    return reported;
+  }
+
+  type Limit =
+    | "notYet"
+    | "fireThenRelease"
+    | "releaseThenFire"
+    | "beforeAnswer"
+    | "extraHold";
 
   it.each([
-    ["4999ms（上限の前）", "notYet", "lost"],
-    ["5000ms（確かめ直しの決着の直後・終了の処理の前）", "afterSettle", "lost"],
+    ["4999ms（発火しない。答えで読み込み直す）", "notYet", "lost", false],
     [
-      "5000ms（決着の前。遅い答えは後から届く）",
+      "5000ms で発火し、終了の処理の前に保留を解放",
+      "fireThenRelease",
+      "lost",
+      false,
+    ],
+    [
+      "保留の解放の後、終了の処理の前に 5000ms",
+      "releaseThenFire",
+      "lost",
+      false,
+    ],
+    [
+      "5000ms で終了まで走り、遅い答えの解放は終了の後",
       "beforeAnswer",
       "lostDraftsRemain",
+      true,
     ],
-    [
-      "5000ms（上限の前にもう1つの保留を足した）",
-      "extraHold",
-      "lostDraftsRemain",
-    ],
+    ["上限の前にもう1つの保留を足した", "extraHold", "lostDraftsRemain", true],
   ] as const)(
-    "#151 実POST（上限 %s）: 読み込み直しは1回、知らせの種類は上限で決まり、保留の解放・合図は1回で、遅い答えで重ねない",
-    async (_name, limit: Limit, expected) => {
+    "#151 実POST（上限 %s）: 読み込み直しは1回、知らせの種類は上限で決まり、取得・保留の解放・合図・消去は決まった回数",
+    async (_name, limit: Limit, expected, draftAtReload) => {
       const holds = countHolds();
-      const timers = captureLimitTimers();
-      try {
-        const { client, state } = await archiveThenGone("failure");
-        await settle();
-        localStorage.setItem(GENERATION_KEY, "unit-test-generation-new");
-        const recheck = gateOf();
-        state.summaryGate = recheck.promise;
-        const reads = state.summaryReads;
-        // POST の失敗が、最初の入口への要求（ここから上限を数える）
-        expect(timers.limits).toHaveLength(0);
-        state.response.release();
-        await waitFor(() => expect(state.summaryReads).toBe(reads + 1));
-        await waitFor(() => expect(holds.taken).toBe(1));
-        expect(timers.limits).toHaveLength(1);
-        expect(reloadPage).not.toHaveBeenCalled();
-        let extraRelease: (() => void) | undefined;
-        if (limit === "extraHold") {
-          extraRelease = realEntry.holdAccessLossReload(USER);
-          // 保留を足しても、上限のタイマーは作り直さない（延びない）
-          expect(timers.limits).toHaveLength(1);
-        }
-        if (limit === "afterSettle")
-          holds.afterRelease = () => timers.limits[0]?.();
-        if (limit === "beforeAnswer" || limit === "extraHold") {
-          timers.limits[0]?.();
-          await waitFor(() => expect(reloadPage).toHaveBeenCalledTimes(1));
-        }
-        recheck.release();
-        await waitFor(() => expect(holds.released).toBe(1));
-        await waitFor(() => expect(reloadPage).toHaveBeenCalledTimes(1));
-        extraRelease?.();
-        await settle();
-        expect(reloadPage).toHaveBeenCalledTimes(1);
-        expect(timers.limits).toHaveLength(1);
-        expect(holds.taken).toBe(1);
-        expect(holds.released).toBe(1);
-        expect(noticeAfterReload(client)).toBe(expected);
-        expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(1);
-        expect(localStorage.getItem(DRAFT_KEY)).toBeNull();
-      } finally {
-        timers.restore();
+      const draft = watchDraft();
+      const reported = silenceReports();
+      const clock = installVirtualClock();
+      onTestFinished(clock.restore);
+      const { client, state } = await archiveThenGone("failure");
+      await settle();
+      localStorage.setItem(GENERATION_KEY, "unit-test-generation-new");
+      const recheck = gateOf();
+      state.summaryGate = recheck.promise;
+      const reads = state.summaryReads;
+      const sentBefore = FakeBroadcastChannel.sent(CHANNEL).length;
+      // POST の失敗が、最初の入口への要求（ここから上限を数える）
+      expect(clock.limits()).toHaveLength(0);
+      state.response.release();
+      await waitFor(() => expect(state.summaryReads).toBe(reads + 1));
+      await waitFor(() => expect(holds.taken).toBe(1));
+      expect(clock.limits()).toHaveLength(1);
+      const limitTimer = clock.limits()[0]!;
+      expect(realEntry.getAccessLossReloadState()).toBe("waiting");
+      let extraRelease: (() => void) | undefined;
+      if (limit === "extraHold") {
+        extraRelease = realEntry.holdAccessLossReload(USER);
+        // 保留を足しても、上限のタイマーは作り直さない（延びない）
+        expect(clock.limits()).toHaveLength(1);
       }
+      clock.advance(LIMIT_MS - 1);
+      await settle();
+      expect(limitTimer.state).toBe("pending");
+      expect(reloadPage).not.toHaveBeenCalled();
+      const order: string[] = [];
+      if (limit === "fireThenRelease")
+        holds.beforeRelease = () => {
+          clock.advance(1);
+          order.push(`fired:${limitTimer.state}`);
+          order.push(
+            `reloadedBeforeRelease:${vi.mocked(reloadPage).mock.calls.length}`,
+          );
+        };
+      if (limit === "releaseThenFire")
+        holds.afterRelease = () => {
+          clock.advance(1);
+          order.push(`fired:${limitTimer.state}`);
+          order.push(
+            `reloadedBeforeFinish:${vi.mocked(reloadPage).mock.calls.length}`,
+          );
+        };
+      if (limit === "beforeAnswer" || limit === "extraHold") {
+        clock.advance(1);
+        expect(limitTimer.state).toBe("fired");
+        await waitFor(() => expect(reloadPage).toHaveBeenCalledTimes(1));
+        // 終了の処理は済み、保留はまだ解放していない（解放は終了の後）
+        expect(holds.releaseCalls).toBe(0);
+        expect(realEntry.getAccessLossReloadState()).toBe("reloading");
+      }
+      recheck.release();
+      await waitFor(() => expect(holds.releaseCalls).toBe(1));
+      await waitFor(() => expect(reloadPage).toHaveBeenCalledTimes(1));
+      extraRelease?.();
+      await settle();
+      if (limit === "fireThenRelease" || limit === "releaseThenFire")
+        expect(order).toEqual(["fired:fired", expect.stringMatching(/:0$/)]);
+      // 終了の後：30秒（本人の操作の上限）まで進めても、何も重ねない
+      clock.advance(30_000);
+      await settle();
+      expect(limitTimer.state).toBe(limit === "notYet" ? "cleared" : "fired");
+      expect(clock.limits()).toHaveLength(1);
+      expect(reloadPage).toHaveBeenCalledTimes(1);
+      expect(realEntry.getAccessLossReloadState()).toBe("reloading");
+      expect(noticeAfterReload(client)).toBe(expected);
+      expect(draft.presentAtReload).toEqual([draftAtReload]);
+      // 確かめ直しの取得は1回、保留は1つ取って1回だけ解放、報告なし、合図・消去は1回ずつ
+      expect(state.summaryReads).toBe(reads + 1);
+      expect(holds.taken).toBe(1);
+      expect(holds.releaseCalls).toBe(1);
+      expect(reported).not.toHaveBeenCalled();
+      expect(FakeBroadcastChannel.sent(CHANNEL).length - sentBefore).toBe(1);
+      expect(draft.removals).toBe(1);
+      expect(localStorage.getItem(DRAFT_KEY)).toBeNull();
     },
   );
 
   it("#151 実POST（本人の操作の待ち手が3つ。先頭だけが想定外の例外）: 例外は1回だけ報告し、後続の確定・中継は決着して、読み込み直し・合図・消去は1回ずつ", async () => {
-    const reported = vi
-      .spyOn(globalThis, "reportError")
-      .mockImplementation(() => undefined);
+    const reported = silenceReports();
     const holds = countHolds();
+    const draft = watchDraft();
     const { client, state } = await archiveThenGone("failure");
     const uninstallRelay = installCaseAccessLossRelay(client);
-    try {
-      await settle();
-      // 3つ目の待ち手：別のタブの合図からの中継（概要の直接の取得は 404 で、本人の操作の結果を待つ）
-      const reads = state.summaryReads;
-      postFromOtherTab(CHANNEL, { v: 1, userId: USER, caseId: caseId(N) });
-      await flushTasks();
-      await waitFor(() => expect(state.summaryReads).toBe(reads + 1));
-      await settle();
-      // 先頭の待ち手（S-17 の入口への要求）だけが投げる
-      const unexpected = new TypeError("[UNIT_TEST]5518先頭の待ち手の想定外");
-      vi.mocked(requestAccessLossReload).mockImplementationOnce(() => {
-        throw unexpected;
-      });
-      state.response.release();
-      await waitFor(() => expect(reloadPage).toHaveBeenCalledTimes(1));
-      await settle();
-      expect(reported).toHaveBeenCalledTimes(1);
-      expect(reported).toHaveBeenCalledWith(unexpected);
-      expect(reloadPage).toHaveBeenCalledTimes(1);
-      expect(noticeAfterReload(client)).toBe("lost");
-      expect(localStorage.getItem(DRAFT_KEY)).toBeNull();
-      expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(1);
-      expect(holds.taken).toBe(holds.released);
-    } finally {
-      uninstallRelay();
-    }
+    onTestFinished(uninstallRelay);
+    await settle();
+    // 3つ目の待ち手：別のタブの合図からの中継（概要の直接の取得は 404 で、本人の操作の結果を待つ）
+    const reads = state.summaryReads;
+    const sentBefore = FakeBroadcastChannel.sent(CHANNEL).length;
+    const requestsBefore = vi.mocked(requestAccessLossReload).mock.calls.length;
+    postFromOtherTab(CHANNEL, { v: 1, userId: USER, caseId: caseId(N) });
+    await flushTasks();
+    await waitFor(() => expect(state.summaryReads).toBe(reads + 1));
+    await settle();
+    // 結果が出るまで、どの待ち手も入口を呼ばない
+    expect(vi.mocked(requestAccessLossReload).mock.calls).toHaveLength(
+      requestsBefore,
+    );
+    // 先頭の待ち手（S-17 の入口への要求）だけが投げる
+    const unexpected = new TypeError("[UNIT_TEST]5518先頭の待ち手の想定外");
+    vi.mocked(requestAccessLossReload).mockImplementationOnce(() => {
+      throw unexpected;
+    });
+    state.response.release();
+    await waitFor(() => expect(reloadPage).toHaveBeenCalledTimes(1));
+    await settle();
+    // 待ち手ごとの決着（登録の順）：①画面の見張りの入口への要求（投げる）／②見張りの確定（入口は呼ばず、下書きの消去と合図を1回）／
+    // ③中継（入口がまだ待機していないので、同じ案件の喪失として入口を呼ぶ）。入口への要求は①③の2回で、①だけが投げる
+    const calls = vi.mocked(requestAccessLossReload).mock;
+    const requests = calls.calls
+      .slice(requestsBefore)
+      .map(([, request]) => request);
+    expect(requests).toEqual([
+      { ownerId: USER, reason: "lost", caseId: caseId(N) },
+      { ownerId: USER, reason: "lost", caseId: caseId(N) },
+    ]);
+    expect(calls.results.slice(requestsBefore).map((r) => r.type)).toEqual([
+      "throw",
+      "return",
+    ]);
+    expect(calls.results[requestsBefore]?.value).toBe(unexpected);
+    expect(reported).toHaveBeenCalledTimes(1);
+    expect(reported).toHaveBeenCalledWith(unexpected);
+    expect(reloadPage).toHaveBeenCalledTimes(1);
+    expect(noticeAfterReload(client)).toBe("lost");
+    // 中継の取得は1回だけ（追加の確かめ直しなし）、合図・消去は1回ずつ
+    expect(state.summaryReads).toBe(reads + 1);
+    expect(draft.removals).toBe(1);
+    expect(draft.presentAtReload).toEqual([false]);
+    expect(localStorage.getItem(DRAFT_KEY)).toBeNull();
+    expect(FakeBroadcastChannel.sent(CHANNEL).length - sentBefore).toBe(1);
+    // ログインし直していないので、確かめ直しの保留は取らない（0 で一致するだけの比べ方にしない）
+    expect(holds.taken).toBe(0);
+    expect(holds.releaseCalls).toBe(0);
   });
 });
 
