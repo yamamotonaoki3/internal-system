@@ -10,7 +10,15 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse, delay } from "msw";
 import { MemoryRouter, Route, Routes } from "react-router";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   dismissAccessLossNotice,
   takeAccessLossNotice,
@@ -458,4 +466,101 @@ describe("#151 再レビュー（4878420a）実POST：入口の上限の5秒の�
       uninstallRelay();
     }
   });
+});
+
+// #151 再レビュー（1f93afbd）①：本人のアーカイブの応答を待つ間に、TODO の拒否 → 概要の 500 で「確かめられない」表示と再試行が出る
+// （本人の結果待ちで読み込み直しは始まらず、覆いも出ない）。応答の前に再試行を2回押し、片方の確かめの文脈だけ世代を読めない。
+// 二つの確かめが同じ取り直しの 404 を別々の根拠で扱い、見分けられない判定をすり替えて消すことがないようにする（二度押しは重ねない）
+describe("#151 再レビュー（1f93afbd）実POST：本人の操作の結果待ちの間の、再試行の二度押し", () => {
+  it.each([
+    ["1回目の確かめの文脈で世代を読めない", 1, "lostDraftsRemain", 1, 1],
+    ["2回目の押下の文脈で世代を読めない", 2, "lost", 0, 0],
+  ] as const)(
+    "#151 重大（%s）: 2回目の押下は進行中の確かめに重ねず、取り直しは1回で、見分けられない判定をすり替えない",
+    async (_label, unreadableAt, expected, reports, keptDrafts) => {
+      const reported = vi
+        .spyOn(globalThis, "reportError")
+        .mockImplementation(() => undefined);
+      // 前の試験の報告の記録を持ち越さない
+      reported.mockClear();
+      onTestFinished(() => reported.mockRestore());
+      const { state, todos } = world("failure");
+      localStorage.setItem(
+        DRAFT_KEY,
+        JSON.stringify({
+          body: "[UNIT_TEST]5518の下書き",
+          updatedAt: Date.now(),
+        }),
+      );
+      const rendered = renderScreen();
+      await screen.findByText(SECRET);
+      await chooseCaseMenuItem(rendered.user, "アーカイブ");
+      const dialog = await screen.findByRole("dialog", { name: DIALOG });
+      await rendered.user.click(
+        within(dialog).getByRole("button", { name: "アーカイブ" }),
+      );
+      // 概要：最初の確かめは 500、再試行の取り直しは門で止めて 404
+      const retried = gateOf();
+      const summary = { reads: 0 };
+      server.use(
+        http.get("/api/cases/:caseId", async () => {
+          summary.reads += 1;
+          if (summary.reads === 1)
+            return apiErrorResponse(500, "INTERNAL_ERROR", "[UNIT_TEST]5518");
+          await retried.promise;
+          return apiErrorResponse(404, "NOT_FOUND", CASE_TEXTS.notFound);
+        }),
+      );
+      todos.failWith = {
+        status: 403,
+        code: "FORBIDDEN",
+        message: "[UNIT_TEST]5518中身の403",
+      };
+      await rendered.client.invalidateQueries({
+        queryKey: caseKeys.todos(USER, caseId(N)),
+      });
+      const retry = await screen.findByRole("button", { name: "再試行" });
+      expect(summary.reads).toBe(1);
+      const unexpected = new TypeError("[UNIT_TEST]5518世代の取得の想定外");
+      const getItem = Storage.prototype.getItem;
+      const generation = { armed: false, thrown: false };
+      const spy = vi
+        .spyOn(Storage.prototype, "getItem")
+        .mockImplementation(function (this: Storage, key: string) {
+          if (key === GENERATION_KEY && generation.armed) {
+            generation.armed = false;
+            generation.thrown = true;
+            throw unexpected;
+          }
+          return getItem.call(this, key);
+        });
+      try {
+        generation.armed = unreadableAt === 1;
+        await rendered.user.click(retry);
+        await waitFor(() => expect(summary.reads).toBe(2));
+        generation.armed = unreadableAt === 2;
+        await rendered.user.click(retry);
+        await settle();
+        // 2回目の押下は、進行中の確かめに重ねない（文脈の世代も読まない）
+        expect(summary.reads).toBe(2);
+        expect(generation.thrown).toBe(unreadableAt === 1);
+        generation.armed = false;
+      } finally {
+        spy.mockRestore();
+      }
+      retried.release();
+      await settle();
+      expect(reloadPage).not.toHaveBeenCalled();
+      state.response.release();
+      await waitFor(() => expect(reloadPage).toHaveBeenCalledTimes(1));
+      await settle();
+      expect(summary.reads).toBe(2);
+      expect(reported).toHaveBeenCalledTimes(reports);
+      expect(noticeAfterReload(rendered.client)).toBe(expected);
+      expect(localStorage.getItem(DRAFT_KEY) !== null).toBe(keptDrafts === 1);
+      expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(
+        keptDrafts === 1 ? 0 : 1,
+      );
+    },
+  );
 });
