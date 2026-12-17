@@ -319,13 +319,7 @@ function applyLossEffects(
   // 合流するのは、確かめ直しを始めた根拠と同じ根拠の確定だけ。別の根拠（独立した取得の非参加・404）なら、確かめ直しの答えが
   // 参加者でも取り下げず、もう一度確かめ直す（#151 再レビュー ab13afc3：古い参加者の答えで、後から外された本当の喪失を消さない）
   if (!rechecked && marks.rechecking) {
-    const started = marks.recheckEvidence;
-    if (
-      started === null ||
-      started.since !== since ||
-      started.login !== context.login
-    )
-      marks.reevaluate = true;
+    noteIndependentEvidence(marks, context);
     return;
   }
   if (
@@ -353,6 +347,19 @@ function applyLossEffects(
 }
 
 /**
+ * 確かめ直しの最中に届いた確定が、確かめ直しを始めた根拠と別の根拠なら、もう一度確かめ直す印を付ける（同じ根拠は合流するだけ）。
+ * 別のログインの根拠（changed の経路）も同じ（#151 再レビュー 9baf8eb8 重大2）
+ */
+function noteIndependentEvidence(
+  marks: LossMarks,
+  { since, login }: CaseLossEffectContext,
+): void {
+  const started = marks.recheckEvidence;
+  if (started === null || started.since !== since || started.login !== login)
+    marks.reevaluate = true;
+}
+
+/**
  * 再ログインの前後を見分けられないとき（質問48 の利用者の回答 A）：下書きを消さず、合図も送らず、読み込み直した後の知らせで、
  * 残っている可能性を持ち主にだけ伝える（#340 Q3 の仕組み。知らせは種類だけで、本文を持たない）。中身の片付けと読み込み直しは呼ぶ側が済ませている。
  * 同じ参加の期間で既に消した後なら知らせない（その後に書いた下書きは、C-207 で消さない新しいもの）
@@ -377,7 +384,10 @@ function recheckInCurrentLogin(
   marks: LossMarks,
   context: CaseLossEffectContext,
 ): void {
-  if (marks.rechecking) return;
+  if (marks.rechecking) {
+    noteIndependentEvidence(marks, context);
+    return;
+  }
   const { userId, caseId, period } = context;
   // いまのログインで得る根拠の時刻と世代（消すのは、この時刻までに書かれた下書きだけ。#151 再レビュー 重大2）。
   // 保留・印を持つ前に控える：世代の取得の想定外の例外は標準の報告に渡し、保留も印も残さない（次の確定で確かめ直せる。
@@ -444,8 +454,12 @@ function recheckInCurrentLogin(
               reject(settlement.error);
               return;
             }
-            if (settlement.kind === "succeeded" && stillThisLoss())
-              withdrawAccessLoss(userId, caseId);
+            // 本人の成功で取り下げるのは、その操作で説明できる暫定の喪失だけ。待つ間に独立した喪失の根拠が届いていたら、
+            // 取り下げず、いまのログインで確かめ直す（#151 再レビュー 9baf8eb8 重大2）
+            if (settlement.kind === "succeeded" && stillThisLoss()) {
+              if (marks.reevaluate) again = true;
+              else withdrawAccessLoss(userId, caseId);
+            }
             resolve();
           } catch (error) {
             reject(error);

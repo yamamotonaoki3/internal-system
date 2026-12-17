@@ -1253,3 +1253,93 @@ describe("#151 再レビュー（ab13afc3）確かめ直しの保留の後始末
     },
   );
 });
+
+// #151 再レビュー（9baf8eb8）重大2：いまのログインの確かめ直しが 404 で、本人の操作の結果を待つ間に、独立した喪失の根拠が届いた
+// （別のタブで I にログインし直した後の非参加、または前のログインの根拠）。本人の成功で取り下げるのは、その操作で説明できる暫定分だけ：
+// 独立した根拠があれば取り下げず、いまのログインで確かめ直す
+describe("#151 再レビュー（9baf8eb8）本人の成功は、独立した喪失の根拠を消さない", () => {
+  it.each([
+    ["別のタブでログインし直した後（I）の根拠", "current"],
+    ["最初のログイン（G）の別の根拠（世代が別）", "first"],
+  ] as const)(
+    "#151 重大2（%s）: 本人の成功で取り下げず、いまのログインで確かめ直し、非参加なら消して合図する",
+    async (_name, evidence) => {
+      window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+      const clock = { now: 1_700_000_000_000 };
+      vi.spyOn(Date, "now").mockImplementation(() => clock.now);
+      const { summary, release } = await startOutsideVerification();
+      summary.recheck = "notFound";
+      clock.now += 1_000;
+      otherTabLogsIn();
+      const operation = beginOwnArchive(client, USER, CASE);
+      saveDrafts([...ROOM_DRAFTS, ...OTHER_DRAFTS]);
+      clock.now += 1_000;
+      release();
+      await settle();
+      await settleRecheck(summary);
+      // 本人の操作の結果を待っている（確かめ直しは 404）。別のタブで I にログインし直し、独立した根拠が届く
+      otherTabLogsIn();
+      clock.now += 1_000;
+      summary.recheck = "lost";
+      confirmCaseAccessLossOnce(client, {
+        userId: USER,
+        caseId: CASE,
+        roomId: ROOM,
+        period: currentLossPeriod(client, USER, CASE),
+        login:
+          evidence === "current"
+            ? window.localStorage.getItem(GENERATION_KEY)
+            : "unit-test-generation-old",
+        since: clock.now,
+      });
+      clock.now += 1_000;
+      operation.succeeded();
+      await vi.waitFor(() => expect(summary.calls).toBe(3));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(withdrawAccessLoss).not.toHaveBeenCalled();
+      expect(present(ROOM_DRAFTS)).toEqual([]);
+      expect(present(OTHER_DRAFTS)).toEqual(OTHER_DRAFTS);
+      expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(1);
+      expect(hold.release).toHaveBeenCalledTimes(
+        vi.mocked(holdAccessLossReload).mock.calls.length,
+      );
+    },
+  );
+});
+
+describe("#151 再レビュー（9baf8eb8）本人の成功の取り下げ（対照）", () => {
+  it("#151 対照: 待つ間に届いたのが本人の操作と同じログイン（H）の根拠なら、本人の操作で説明できるので、成功で取り下げる", async () => {
+    window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+    const clock = { now: 1_700_000_000_000 };
+    vi.spyOn(Date, "now").mockImplementation(() => clock.now);
+    const { summary, release } = await startOutsideVerification();
+    summary.recheck = "notFound";
+    clock.now += 1_000;
+    otherTabLogsIn();
+    const operation = beginOwnArchive(client, USER, CASE);
+    saveDrafts([...ROOM_DRAFTS, ...OTHER_DRAFTS]);
+    clock.now += 1_000;
+    release();
+    await settle();
+    await settleRecheck(summary);
+    clock.now += 1_000;
+    confirmCaseAccessLossOnce(client, {
+      userId: USER,
+      caseId: CASE,
+      roomId: ROOM,
+      period: currentLossPeriod(client, USER, CASE),
+      login: window.localStorage.getItem(GENERATION_KEY),
+      since: clock.now,
+    });
+    operation.succeeded();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(withdrawAccessLoss).toHaveBeenCalledTimes(1);
+    expect(withdrawAccessLoss).toHaveBeenCalledWith(USER, CASE);
+    expect(summary.calls).toBe(2);
+    expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
+    expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(0);
+    expect(hold.release).toHaveBeenCalledTimes(1);
+  });
+});
