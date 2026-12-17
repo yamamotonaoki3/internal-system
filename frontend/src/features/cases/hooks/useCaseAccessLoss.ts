@@ -410,11 +410,8 @@ function settleLostHere(
   participantEvidence: LossEvidence | undefined,
   summaryAnswer: unknown,
 ): void {
-  // 描いた答えが手で書いた非参加なら、入口への登録・合図・消去をしない（#151 再レビュー ab13afc3）：書いた側（見張りの確定・退出・
-  // S-17 の片付け）が、それぞれの根拠で入口・合図・消去・確かめ直しを受け持つ。画面がこの答えで入口に登録すると、確かめ直しで
-  // 取り下げた喪失を登録し直してしまう。表示は、書いた側の入口の待機（覆い）と、概要の非参加の表示に任せる。
+  // 手で書いた非参加は、ここに来ない（呼び出し側で除く。#151 再レビュー ab13afc3・9baf8eb8 ④）。
   // 取得の開始を見ていない答え（見張りの登録の前に始まった取得）は取得の根拠なので、参加者として見始めた時点を根拠に進む
-  if (isManualSummaryAnswer(summaryAnswer)) return;
   const evidence = lossEvidence(
     queryClient,
     userId,
@@ -442,6 +439,44 @@ function settleLostHere(
 }
 
 /**
+ * 参加者として見ていた画面が、手で書いた非参加を描いた（#151 再レビュー 9baf8eb8 ④）：表示は守るが、喪失の根拠にはしない。
+ * 画面が次に自分で取得した答えを待ち、非参加・404 ならその取得の根拠で入口・合図・消去へ進む。同じ値の答えは構造の共有で同じオブジェクトに
+ * なり描き直しが起きないため、描画ではなく概要の Query の出来事で受ける。参加者・確かめられない答えでは何もしない（参加の期間を進めない）
+ */
+function awaitFetchAfterManualOutsider(
+  queryClient: QueryClient,
+  {
+    userId,
+    caseId,
+    roomId,
+  }: { userId: string; caseId: string; roomId: string | null },
+  reloadRequested: { current: boolean },
+  fresh: FreshSummary,
+): void {
+  const period = currentLossPeriod(queryClient, userId, caseId);
+  // 手で書いた時点で、前の取得の答えは捨てられている。前の答えに頼らず、次に届く取得の答えだけを待つ
+  fresh.pending = {
+    summaryHash: hashKey(caseKeys.summary(userId, caseId)),
+    onAnswer: ({ verdict, evidence }) => {
+      if (verdict !== "lost" && verdict !== "notFound") return;
+      if (
+        sessionUserId(queryClient) !== userId ||
+        currentLossPeriod(queryClient, userId, caseId) !== period
+      )
+        return;
+      requestReloadOnce(
+        reloadRequested,
+        queryClient,
+        userId,
+        caseId,
+        evidence.login,
+      );
+      confirmLossOnce(queryClient, userId, caseId, roomId, period, evidence);
+    },
+  };
+}
+
+/**
  * 確かめの答えで中身を取り除く前に、本人のアーカイブの記録があれば、表示中のこの部屋の返信を初期の状態に戻す
  * （本人の成功では読み込み直さないため。#151 再レビュー ab13afc3 K3）。参加者のままなら取り除かないので何もしない
  */
@@ -452,6 +487,46 @@ function resetShownThreadsBeforeForget(
 ): void {
   if (verdict !== "participant")
     resetShownThreadsBeforeOwnArchive(queryClient, context);
+}
+
+/**
+ * 参加者だったと見た後に、参加者でないと確かめられた状態を描いたときの扱い。
+ * 手で書いた非参加は、入口への登録・合図・消去の根拠にしない（#151 再レビュー ab13afc3）：書いた側（見張りの確定・退出・S-17 の片付け）が
+ * それぞれの根拠で受け持つ。画面がこの答えで登録すると、確かめ直しで取り下げた喪失を登録し直してしまう。
+ * この画面の確かめの答えでない手書き（見張りの暫定の非参加など）は表示の保護だけ（displayOnly）にし、参加者として見ていた記録を使い切らない
+ * （#151 再レビュー 9baf8eb8 ④：後の実際の取得の答えで決める。使い切ると、後の非参加・404 を見落とし、参加者の答えで期間を進めてしまう）。
+ * この画面の確かめが非参加と答えた後の自分の手書き（ownManual）は、使い切るが登録はしない（確かめの側で登録済み）
+ */
+function lossHere(
+  lostHere: boolean,
+  summaryAnswer: unknown,
+  lostAnsweredHere: boolean,
+): "none" | "fetched" | "ownManual" | "displayOnly" {
+  if (!lostHere) return "none";
+  if (!isManualSummaryAnswer(summaryAnswer)) return "fetched";
+  return lostAnsweredHere ? "ownManual" : "displayOnly";
+}
+
+/** 描いた喪失の扱い（lossHere）ごとに、実際の取得の答えを待つか、入口・合図・消去へ進む（自分の手書き・喪失なしでは何もしない） */
+function settleLossHere(
+  loss: ReturnType<typeof lossHere>,
+  queryClient: QueryClient,
+  target: { userId: string; caseId: string; roomId: string | null },
+  reloadRequested: { current: boolean },
+  fresh: FreshSummary,
+  participantEvidence: LossEvidence | undefined,
+  summaryAnswer: unknown,
+): void {
+  if (loss === "displayOnly")
+    awaitFetchAfterManualOutsider(queryClient, target, reloadRequested, fresh);
+  else if (loss === "fetched")
+    settleLostHere(
+      queryClient,
+      target,
+      reloadRequested,
+      participantEvidence,
+      summaryAnswer,
+    );
 }
 
 /** 参加者として見始めたとき（初めて・喪失の後にまた参加者になったとき）のログインの世代を控える（#151 レビュー5回目 重大1） */
@@ -516,6 +591,9 @@ export function useCaseAccessLoss({
   const previousOutsider = useRef(false);
   // 同じ参加の期間の中で、読み込み直しを1回だけ求める印（(a) の確かめと (b) の効果の両方が喪失を見るため。#338）
   const reloadRequested = useRef(false);
+  // この参加の期間で、この画面の確かめ（S-17）が非参加と答え、自分で概要を非参加に書いた（#151 再レビュー 9baf8eb8 ④）。
+  // その手で書いた非参加は、取得の答えを根拠にした自分の後片付けなので、表示の保護だけに留めず、参加者として見ていた記録を使い切る
+  const lostAnsweredHere = useRef(false);
   // 確定した喪失をほかのタブへ知らせた印（#341）と、下書きの処理の印は、見張りが利用者・案件ごとに持つ
   // （画面の外の確定・作り直した画面と1回にまとめるため。#339）。この部品では、参加者に戻ったときだけ、参加の期間を進めて外す
   // 最後に分かった、この案件の部屋の ID（#340）。喪失の片付けで詳細が消え、非参加の概要には部屋の ID がないため、消す前に覚えておく
@@ -548,6 +626,7 @@ export function useCaseAccessLoss({
       reloadRequested.current = false;
       startCaseParticipationPeriod(queryClient, userId, caseId);
       freshSummary.current.pending = null;
+      lostAnsweredHere.current = false;
     }
     rememberParticipantLogin(
       participantLogin,
@@ -556,9 +635,13 @@ export function useCaseAccessLoss({
     );
     if (isParticipant) participantSeen.current = true;
     const wasParticipant = participantSeen.current;
-    const lostHere = outsider && wasParticipant;
-    if (lostHere) {
-      participantSeen.current = false;
+    const loss = lossHere(
+      outsider && wasParticipant,
+      summaryAnswer,
+      lostAnsweredHere.current,
+    );
+    if (loss !== "none") {
+      if (loss !== "displayOnly") participantSeen.current = false;
       onLost();
     }
     const becameOutsider = outsider && !previousOutsider.current;
@@ -584,15 +667,17 @@ export function useCaseAccessLoss({
       );
     }
     previousOutsider.current = outsider;
-    previousParticipant.current = isParticipant;
-    if (lostHere)
-      settleLostHere(
-        queryClient,
-        { userId, caseId, roomId: knownRoomId.current },
-        reloadRequested,
-        participantLogin.current,
-        summaryAnswer,
-      );
+    // 表示の保護だけの非参加の後に参加者の答えが届いても、参加の期間を進めない（進めると、取り下げを待つ確かめ直しの答えが捨てられる）
+    if (loss !== "displayOnly") previousParticipant.current = isParticipant;
+    settleLossHere(
+      loss,
+      queryClient,
+      { userId, caseId, roomId: knownRoomId.current },
+      reloadRequested,
+      freshSummary.current,
+      participantLogin.current,
+      summaryAnswer,
+    );
   }, [
     isParticipant,
     outsider,
@@ -719,6 +804,7 @@ export function useCaseAccessLoss({
       onLost();
       if (verdict === "lost") {
         setUnverified(false);
+        lostAnsweredHere.current = true;
         void forgetCaseAfterLeave(queryClient, userId, caseId, roomId);
         requestReloadOnce(reloadRequested, queryClient, userId, caseId, login);
         confirmLoss(period, { login, since });

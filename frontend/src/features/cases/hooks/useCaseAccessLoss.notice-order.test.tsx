@@ -43,6 +43,8 @@ import {
 import { fetchLatestReplies } from "../../messages/api/message-api";
 import { server } from "../../../test/server";
 import { installCaseAccessLossMonitor } from "../case-access-loss-monitor";
+import { fetchCaseSummary } from "../api/case-api";
+import { isCaseNotFound } from "../case-access-verification";
 import { isApiError } from "../describe-error";
 import { useCaseAccessLoss } from "./useCaseAccessLoss";
 
@@ -419,5 +421,217 @@ describe("#151 再レビュー（ab13afc3）(2) 確かめ直しの最中に届�
     expect(kind).toBe("lost");
     expect(present(ROOM_DRAFTS)).toEqual([]);
     expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(1);
+  });
+});
+
+// #151 再レビュー（9baf8eb8）④：見張りが手で書いた非参加を描いた後に、画面（CaseDetailView と同じ判定：成功して非参加、または 404）が
+// 自分で取得した答えを、手で書いた答えと取り違えない。手で書いた非参加は表示の保護（中身を描かない）だけにし、参加者として見ていた記録を
+// 使い切らない。その後の実際の取得の答えで、同じ値（構造の共有で同じオブジェクトが返る）・違う値・404 なら喪失として知らせ・消去・合図を
+// 1回だけ行い、取り消しでは何もせず、参加者なら取り下げたまま（参加の期間を進めない）にする。
+describe("#151 再レビュー（9baf8eb8）④ 手で書いた非参加の表示と、画面の実際の取得の答えを取り違えない", () => {
+  type Reply = "differ" | "same" | "notFound" | "participant" | "cancel";
+
+  function detailScreenOf(client: QueryClient) {
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    return renderHook(
+      () => {
+        const summary = useQuery<ReturnType<typeof caseSummary>>({
+          queryKey: [...SUMMARY],
+        });
+        const isParticipant = summary.isSuccess && summary.data.isParticipant;
+        return useCaseAccessLoss({
+          caseId: CASE,
+          userId: USER,
+          roomId: ROOM,
+          participantRoomId: isParticipant ? ROOM : null,
+          isParticipant,
+          outsider:
+            (summary.isSuccess && !summary.data.isParticipant) ||
+            (summary.isError && isCaseNotFound(summary.error)),
+          summaryAnswer: summary.isError ? summary.error : summary.data,
+          onLost: () => undefined,
+        });
+      },
+      { wrapper },
+    );
+  }
+
+  function detailClient() {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    client.setQueryData(["auth", "session"], SESSION);
+    client.setQueryDefaults([...SUMMARY], {
+      queryFn: () => fetchCaseSummary(CASE),
+    });
+    client.setQueryData([...SUMMARY], caseSummary(N));
+    return client;
+  }
+
+  /** 画面の取得（GET /api/cases/:caseId）の答え。見張りの確かめがすべて届いた後に差し替える */
+  function screenReplies(client: QueryClient) {
+    const state = { reply: "differ" as Reply, calls: 0, hang: gate() };
+    server.use(
+      http.get("/api/cases/:caseId", async () => {
+        state.calls += 1;
+        if (state.reply === "cancel") {
+          await state.hang.promise;
+          return HttpResponse.json(caseSummary(N));
+        }
+        if (state.reply === "participant")
+          return HttpResponse.json(caseSummary(N));
+        if (state.reply === "notFound")
+          return apiErrorResponse(404, "NOT_FOUND", "[UNIT_TEST]5517画面の404");
+        if (state.reply === "same")
+          return HttpResponse.json(client.getQueryData([...SUMMARY]));
+        return HttpResponse.json(
+          caseSummary(N, { isParticipant: false, channelId: null }),
+        );
+      }),
+    );
+    return state;
+  }
+
+  async function screenFetch(
+    client: QueryClient,
+    replies: ReturnType<typeof screenReplies>,
+    reply: Reply,
+  ) {
+    clock.now += 1_000;
+    replies.reply = reply;
+    const before = client.getQueryData([...SUMMARY]);
+    if (reply === "cancel") {
+      const calls = replies.calls;
+      const fetching = client.refetchQueries({ queryKey: [...SUMMARY] });
+      await waitFor(() => expect(replies.calls).toBe(calls + 1));
+      await act(async () => {
+        await client.cancelQueries({ queryKey: [...SUMMARY] });
+        await fetching;
+      });
+      await flushTicks();
+      return;
+    }
+    await act(async () => {
+      await client.refetchQueries({ queryKey: [...SUMMARY] });
+    });
+    await flushTicks();
+    // 同じ値は、構造の共有で手で書いたオブジェクトがそのまま使われる（画面の描き直しは起きない）
+    if (reply === "same")
+      expect(client.getQueryData([...SUMMARY])).toBe(before);
+  }
+
+  async function run(
+    order: "recheckFirst" | "manualFirst",
+    steps: Reply[],
+    timing: "afterWithdraw" | "beforeRecheckAnswer" = "afterWithdraw",
+  ) {
+    const answers = serverAnswers(["outsider", "participant"]);
+    const client = detailClient();
+    const uninstall = installCaseAccessLossMonitor(client);
+    const releaseWrite = holdWithOtherWrite(client);
+    await startOutsideVerification(client);
+    await waitFor(() => expect(answers.calls).toBe(1));
+    clock.now += 1_000;
+    window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-new");
+    saveDrafts();
+    clock.now += 1_000;
+    const screen = detailScreenOf(client);
+    clock.now += 1_000;
+    let replies: ReturnType<typeof screenReplies> | undefined;
+    const runSteps = async () => {
+      replies ??= screenReplies(client);
+      for (const step of steps) await screenFetch(client, replies, step);
+    };
+    if (order === "recheckFirst") {
+      answers.gates[1]?.resolve();
+      const queue: (() => void)[] = [];
+      notifyManager.setScheduler((callback) => queue.push(callback));
+      try {
+        answers.gates[0]?.resolve();
+        await waitFor(() => expect(answers.calls).toBe(2));
+        await waitFor(() =>
+          expect(withdrawAccessLoss).toHaveBeenCalledWith(USER, CASE),
+        );
+      } finally {
+        notifyManager.setScheduler(defaultScheduler);
+      }
+      await act(async () => {
+        for (const callback of queue.splice(0)) callback();
+      });
+      await flushTicks();
+      await runSteps();
+    } else {
+      answers.gates[0]?.resolve();
+      await flushTicks();
+      await waitFor(() => expect(answers.calls).toBe(2));
+      expect(screen.result.current).toBeDefined();
+      if (timing === "beforeRecheckAnswer") await runSteps();
+      answers.gates[1]?.resolve();
+      if (timing === "afterWithdraw") {
+        await waitFor(() =>
+          expect(withdrawAccessLoss).toHaveBeenCalledWith(USER, CASE),
+        );
+        await flushTicks();
+        await runSteps();
+      }
+      await flushTicks();
+      await flushTicks();
+    }
+    const kind = await noticeAfterReload(client, releaseWrite);
+    replies?.hang.resolve();
+    screen.unmount();
+    uninstall();
+    return kind;
+  }
+
+  const ORDERS = [
+    ["確かめ直しの答えが先", "recheckFirst"],
+    ["手で書いた非参加の配布が先（逆順）", "manualFirst"],
+  ] as const;
+
+  describe.each(ORDERS)("%s", (_name, order) => {
+    it.each([
+      ["違う値の非参加", ["differ"]],
+      ["同じ値の非参加（同じオブジェクト）", ["same"]],
+      ["404", ["notFound"]],
+      ["取り消しの後の非参加", ["cancel", "differ"]],
+      ["参加者に戻った後の非参加", ["participant", "differ"]],
+    ] as const)(
+      "#151 ④（%s）: 実際の取得の答えで喪失として知らせ、根拠より前の下書きを消し、合図を1回送る",
+      async (_label, steps) => {
+        expect(await run(order, [...steps])).toBe("lost");
+        expect(present(ROOM_DRAFTS)).toEqual([]);
+        expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(1);
+      },
+    );
+
+    it("#151 ④（同じ取得の答えが重なった）: 知らせ・合図は1回だけ", async () => {
+      expect(await run(order, ["differ", "same", "differ"])).toBe("lost");
+      expect(present(ROOM_DRAFTS)).toEqual([]);
+      expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(1);
+    });
+
+    it.each([
+      ["取り消しだけ", ["cancel"]],
+      ["参加者に戻った", ["participant"]],
+    ] as const)(
+      "#151 ④ 対照（%s）: 手で書いた非参加だけでは、取り下げた喪失を知らせず、下書きを消さず、合図も送らない",
+      async (_label, steps) => {
+        expect(await run(order, [...steps])).toBeNull();
+        expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
+        expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(0);
+      },
+    );
+  });
+
+  it("#151 ④（確かめ直しの答えの前に、画面の取得で参加者に戻った）: 参加の期間を進めず、確かめ直しの参加者の答えで取り下げる", async () => {
+    expect(
+      await run("manualFirst", ["participant"], "beforeRecheckAnswer"),
+    ).toBeNull();
+    expect(withdrawAccessLoss).toHaveBeenCalledWith(USER, CASE);
+    expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
+    expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(0);
   });
 });
