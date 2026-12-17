@@ -1,5 +1,6 @@
 // #483 AC-1・AC-2（7-2 AC-5①②）: サイドバーの「他部署」の欄。表示の状態・参加中の欄との重複・異動・資格の喪失を確かめる。
 // データは架空のもの（[E2E_TEST]、testuser_）。
+import { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -21,6 +22,7 @@ import {
   deferredFolderResponse,
   folderChannel,
   folderPage,
+  folderSession,
   respondFolderLists,
   respondFolderProfile,
   respondFolderSession,
@@ -85,7 +87,7 @@ const failure = (status: number, code = "INTERNAL_ERROR") =>
   );
 
 function respondSidebar(
-  joined: ChannelItem[] | (() => ChannelItem[]),
+  joined: ChannelItem[] | ((url: URL) => ChannelItem[]),
   others: Others,
 ) {
   const calls: URL[] = [];
@@ -94,7 +96,7 @@ function respondSidebar(
       const url = new URL(request.url);
       if (url.searchParams.get("section") === null)
         return HttpResponse.json({
-          items: (typeof joined === "function" ? joined() : joined).map(
+          items: (typeof joined === "function" ? joined(url) : joined).map(
             ({ ...item }) => {
               delete (item as Partial<OtherItem>).departmentIsActive;
               return item;
@@ -704,4 +706,123 @@ it("#483 AC-1: FE-05e この欄の取得が 401 になり別の利用者が入�
   expect(linkNames(section())).toEqual([OF_B.name]);
   expect(watch.commits()).toBeGreaterThan(0);
   expect(watch.hits).toEqual([]);
+});
+
+it("#483 AC-2: FE-04c 参加中の一覧は joined=true で要求し、参加していない公開チャンネルを参加中に出さない", async () => {
+  const unjoined = channelItem("006", {
+    name: "[E2E_TEST]未参加の公開",
+    joined: false,
+  });
+  const joinedCalls: URL[] = [];
+  // サーバーと同じく、joined の指定で返す行を変える（指定なし：全部、false：未参加だけ）
+  respondSidebar(
+    (url) => {
+      joinedCalls.push(url);
+      const joined = url.searchParams.get("joined");
+      if (joined === "true") return [COMPANY];
+      return joined === "false" ? [unjoined] : [COMPANY, unjoined];
+    },
+    () => page([]),
+  );
+  const { client } = renderSidebar();
+  await screen.findByRole("link", { name: COMPANY.name });
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(linkNames(joinedSection())).toEqual([COMPANY.name]);
+  expect(screen.queryByRole("link", { name: unjoined.name })).toBeNull();
+  expect(joinedCalls.length).toBeGreaterThan(0);
+  expect(joinedCalls.map((url) => url.searchParams.get("joined"))).toEqual(
+    joinedCalls.map(() => "true"),
+  );
+});
+
+it("#483 AC-2: FE-04d 参加中の一覧は、最初の表示・表示し直し・同じ所属の取り直し・所属が分からなくなったときには余計に取り直さず、異動（A→B）でちょうど1回取り直す。ほかの要求は増やさない", async () => {
+  let department = "a";
+  const joinedCalls: URL[] = [];
+  respondSidebar(
+    (url) => {
+      joinedCalls.push(url);
+      return department === "a"
+        ? [{ ...OF_A, joined: true }, COMPANY]
+        : [COMPANY];
+    },
+    () => page([]),
+  );
+  // 件数を数える要求。未読は 403 にして定期の取得を止め、回数を時間に左右されないようにする
+  const counts = { session: 0, unread: 0 };
+  server.use(
+    http.get("/api/auth/session", () => {
+      counts.session += 1;
+      return HttpResponse.json(folderSession());
+    }),
+    http.get("/api/me/unread", () => {
+      counts.unread += 1;
+      return failure(403, "FORBIDDEN");
+    }),
+  );
+  const client = displayClient();
+  const settle = () => waitFor(() => expect(client.isFetching()).toBe(0));
+  const first = renderSidebar(client);
+  await screen.findByRole("link", { name: COMPANY.name });
+  await settle();
+  // 最初の表示：1回だけ
+  expect(joinedCalls).toHaveLength(1);
+  // 表示し直し（キャッシュに本人と所属がある状態で描き直す）：表示のときの取得の1回だけ
+  first.unmount();
+  renderSidebar(client);
+  await screen.findByRole("link", { name: COMPANY.name });
+  await settle();
+  expect(joinedCalls).toHaveLength(2);
+  // 同じ所属の取り直しでは取り直さない
+  await act(() => client.refetchQueries({ queryKey: profileKeys.me }));
+  await settle();
+  expect(joinedCalls).toHaveLength(2);
+  // 異動（A→B）：参加中の一覧はちょうど1回。セッション・未読の要求は増やさない
+  const before = { ...counts };
+  department = "b";
+  respondFolderProfile(DEPT_B);
+  await act(() => client.refetchQueries({ queryKey: profileKeys.me }));
+  await waitFor(() => expect(joinedCalls).toHaveLength(3));
+  await settle();
+  expect(joinedCalls).toHaveLength(3);
+  expect(counts).toEqual(before);
+  expect(linkNames(joinedSection())).toEqual([COMPANY.name]);
+  // 所属が分からなくなったとき（所属なし）には取り直さない
+  respondFolderProfile(null);
+  await act(() => client.refetchQueries({ queryKey: profileKeys.me }));
+  // 所属なしが描画に反映されたこと（欄が消える）を待ち、その描画の後の処理まで流してから数える
+  await waitFor(() => expect(heading()).toBeNull());
+  await act(async () => {});
+  await settle();
+  expect(joinedCalls).toHaveLength(3);
+});
+
+it("#483 AC-2: FE-04e 本人と所属が分かった状態で表示し直しても、この欄は参加中の一覧を自分から取り直さない（キャッシュが新しい間は要求しない）", async () => {
+  const joinedCalls: URL[] = [];
+  respondSidebar(
+    (url) => {
+      joinedCalls.push(url);
+      return [COMPANY];
+    },
+    () => page([]),
+  );
+  // 取り直しの時期を TanStack Query の既定（古くなったら表示のときに取り直す）から切り離し、
+  // 欄の側が取り直しを起こすかだけを見る
+  const client = new QueryClient({
+    defaultOptions: {
+      queries: {
+        retry: false,
+        refetchOnWindowFocus: false,
+        staleTime: Infinity,
+      },
+    },
+  });
+  const first = renderSidebar(client);
+  await screen.findByRole("link", { name: COMPANY.name });
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(joinedCalls).toHaveLength(1);
+  first.unmount();
+  renderSidebar(client);
+  await screen.findByRole("link", { name: COMPANY.name });
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(joinedCalls).toHaveLength(1);
 });
