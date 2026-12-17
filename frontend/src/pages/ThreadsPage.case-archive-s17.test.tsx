@@ -121,3 +121,121 @@ describe("#151 再レビュー（ab13afc3）K3 S-17 の確かめの遅い 404 �
     await waitFor(() => expect(screen.queryByText(OLD_BODY)).toBeNull());
   });
 });
+
+// #151 再レビュー（9baf8eb8）K3 の補強：上の試験は、取り直しの 404 が即答のため、最後の待ちが「404 の応答で消えた」場合でも通る。
+// ここでは、返信の取り直しを門で止めたまま（応答が届かない間に）、本人の成功の後の描画を見る。別の部屋の返信は、取り除かない（対照）。
+describe("#151 再レビュー（9baf8eb8）K3 の補強：取り直しの応答を待たずに、前の本文を描かない", () => {
+  const OTHER_ROOM = "01JTESTROOM5518000000000K3O";
+
+  async function run(paneRoom: "same" | "other") {
+    respondSelf();
+    const roomOfPane = paneRoom === "same" ? ROOM : OTHER_ROOM;
+    const parent = message(1, { roomId: roomOfPane, replyCount: 1 });
+    let replyCalls = 0;
+    let releaseRefetch: () => void = () => undefined;
+    const refetchGate = new Promise<void>((resolve) => {
+      releaseRefetch = resolve;
+    });
+    let refetchAnswered = false;
+    server.use(
+      http.get(`/api/messages/${parent.id}/replies`, async () => {
+        replyCalls += 1;
+        if (replyCalls === 1)
+          return HttpResponse.json({
+            parent,
+            items: [reply(parent, 1, { body: OLD_BODY })],
+            nextCursor: null,
+            joined: true,
+            roomWritable: true,
+            replyBlockedReason: null,
+            caseRoom: paneRoom === "same",
+            caseId: paneRoom === "same" ? CASE : null,
+          });
+        await refetchGate;
+        refetchAnswered = true;
+        return apiErrorResponse(
+          404,
+          "NOT_FOUND",
+          "[UNIT_TEST]5518見つかりません",
+        );
+      }),
+      http.put(
+        "/api/messages/:messageId/thread-read-position",
+        () => new HttpResponse(null, { status: 204 }),
+      ),
+    );
+    const client = newClient();
+    let answer: (error: unknown) => void = () => undefined;
+    client.setQueryDefaults([...SUMMARY], {
+      queryFn: () =>
+        new Promise((_resolve, reject) => {
+          answer = reject;
+        }),
+      staleTime: Infinity,
+    });
+    client.setQueryData([...SUMMARY], summary(true));
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    const s17 = renderHook(
+      () =>
+        useCaseAccessLoss({
+          caseId: CASE,
+          userId: SELF.id,
+          roomId: ROOM,
+          isParticipant: true,
+          onLost: () => undefined,
+        }),
+      { wrapper },
+    );
+    const operation = beginOwnArchive(client, SELF.id, CASE);
+    await client
+      .fetchQuery({
+        queryKey: [...TODOS],
+        queryFn: () => Promise.reject(forbidden),
+        staleTime: 0,
+      })
+      .catch((error: unknown) => {
+        if (error !== forbidden) throw error;
+      });
+    await waitFor(() =>
+      expect(client.isFetching({ queryKey: [...SUMMARY] })).toBe(1),
+    );
+    s17.unmount();
+    const pane = renderPane(parent.id, { client });
+    await screen.findByText(OLD_BODY);
+    await act(async () => {
+      answer({ status: 404, code: "NOT_FOUND", message: "not found" });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    await act(async () => {
+      operation.succeeded();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    return {
+      shown: () => screen.queryByText(OLD_BODY) !== null,
+      refetchAnswered: () => refetchAnswered,
+      finish: () => {
+        releaseRefetch();
+        pane.unmount();
+      },
+    };
+  }
+
+  it("#151 K3: 同じ部屋の返信は、取り直しの応答が届く前に、前の本文を描かなくなる", async () => {
+    const result = await run("same");
+    await waitFor(() => expect(result.shown()).toBe(false));
+    expect(result.refetchAnswered()).toBe(false);
+    result.finish();
+  });
+
+  it("#151 K3 対照（別の部屋の返信）: その案件の部屋でない返信は取り除かず、前の本文を描いたまま", async () => {
+    const result = await run("other");
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(result.shown()).toBe(true);
+    expect(result.refetchAnswered()).toBe(false);
+    result.finish();
+  });
+});

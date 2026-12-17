@@ -275,9 +275,32 @@ afterEach(() => {
 });
 
 describe("#151 再レビュー（ab13afc3）(1) 取り下げた喪失を、手で書いた非参加の遅い描画で登録し直さない", () => {
-  type Extra = "none" | "otherCase" | "left";
+  type Extra = "none" | "otherCase" | "left" | "untagged" | "otherDrafts";
 
-  async function run(order: "recheckFirst" | "manualFirst", extra: Extra) {
+  /** 取り下げと関係のない、ほかの知らせの元（別の案件の喪失・本人の退出・案件を示さない喪失・残っている印） */
+  function registerExtra(client: QueryClient, extra: Extra) {
+    if (extra === "otherCase" || extra === "otherDrafts")
+      void requestAccessLossReload(client, {
+        ownerId: USER,
+        reason: "lost",
+        caseId: OTHER_CASE,
+      });
+    if (extra === "otherDrafts") noteDraftsRemain(USER);
+    if (extra === "untagged")
+      void requestAccessLossReload(client, { ownerId: USER, reason: "lost" });
+    if (extra === "left")
+      void requestAccessLossReload(client, {
+        ownerId: USER,
+        reason: "left",
+        leftCasePath: `/cases/${CASE}`,
+      });
+  }
+
+  async function run(
+    order: "recheckFirst" | "manualFirst",
+    extra: Extra,
+    extraTiming: "afterWithdraw" | "beforeWithdraw" = "afterWithdraw",
+  ) {
     const answers = serverAnswers(["outsider", "participant"]);
     const client = newClient({ participant: true });
     const uninstall = installCaseAccessLossMonitor(client);
@@ -290,6 +313,8 @@ describe("#151 再レビュー（ab13afc3）(1) 取り下げた喪失を、手�
     clock.now += 1_000;
     const screen = screenOf(client);
     clock.now += 1_000;
+    // 取り下げより前に、ほかの知らせの元を登録する（取り下げが、その案件の分だけを外すことを確かめる。#151 再レビュー 9baf8eb8）
+    if (extraTiming === "beforeWithdraw") registerExtra(client, extra);
     if (order === "recheckFirst") {
       // 確かめ直しの答え（参加者）と取り下げを、手で書いた非参加の画面への配布より先に済ませる
       answers.gates[1]?.resolve();
@@ -318,18 +343,7 @@ describe("#151 再レビュー（ab13afc3）(1) 取り下げた喪失を、手�
       );
       await flushTicks();
     }
-    if (extra === "otherCase")
-      void requestAccessLossReload(client, {
-        ownerId: USER,
-        reason: "lost",
-        caseId: OTHER_CASE,
-      });
-    if (extra === "left")
-      void requestAccessLossReload(client, {
-        ownerId: USER,
-        reason: "left",
-        leftCasePath: `/cases/${CASE}`,
-      });
+    if (extraTiming === "afterWithdraw") registerExtra(client, extra);
     const kind = await noticeAfterReload(client, releaseWrite);
     screen.unmount();
     uninstall();
@@ -358,6 +372,29 @@ describe("#151 再レビュー（ab13afc3）(1) 取り下げた喪失を、手�
       expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
     },
   );
+
+  describe.each([
+    ["確かめ直しの答えが先", "recheckFirst"],
+    ["手で書いた非参加の配布が先", "manualFirst"],
+  ] as const)("取り下げより前に登録した知らせ（%s）", (_order, order) => {
+    it.each([
+      ["別の案件の確定した喪失", "otherCase", "lost"],
+      ["本人の退出", "left", "left"],
+      ["案件を示さない喪失", "untagged", "lost"],
+      [
+        "別の案件の喪失と、下書きが残っている印",
+        "otherDrafts",
+        "lostDraftsRemain",
+      ],
+    ] as const)(
+      "#151 対照（%s）: 取り下げは、その案件の分だけ。先に登録したほかの知らせを、読み込み直した後の表示まで残す",
+      async (_name, extra, expected) => {
+        expect(await run(order, extra, "beforeWithdraw")).toBe(expected);
+        expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
+        expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(0);
+      },
+    );
+  });
 });
 
 describe("#151 再レビュー（ab13afc3）(2) 確かめ直しの最中に届いた独立した喪失の根拠を捨てない", () => {
