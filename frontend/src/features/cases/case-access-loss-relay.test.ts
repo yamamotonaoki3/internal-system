@@ -1223,3 +1223,71 @@ describe("#151 再レビュー（436c94cc）中継：本人の操作の結果を
     expect(entryCalls()).toHaveLength(2);
   });
 });
+
+// #151 再レビュー（550a4bfb）②：本人の操作を待つ間に別のログインで届いて預かった合図を、待った後の処理の例外でも失わない。
+// 追加の合図なしで、例外の後に預かった合図を回収し、いまの本人・入口・ログインを確かめて1回だけ確かめ直す
+describe("#151 再レビュー（550a4bfb）中継：待った後の例外でも、預かった合図を回収して1回確かめる", () => {
+  const GENERATION_KEY = "internal-system:login-generation:v1";
+
+  /** 待った後の世代の照らし合わせを1回だけ投げさせる（armed にしてから最初の読み取り） */
+  function throwOnceOnGeneration(unexpected: Error) {
+    // 前の試験の差し替えが残っていれば戻してから差し替える（差し替え済みの関数を元として呼ぶと、自分自身を呼び続ける）
+    if (vi.isMockFunction(Storage.prototype.getItem))
+      Storage.prototype.getItem.mockRestore();
+    const getItem = Storage.prototype.getItem;
+    const state = { armed: false, thrown: false };
+    const spy = vi
+      .spyOn(Storage.prototype, "getItem")
+      .mockImplementation(function (this: Storage, key: string) {
+        if (state.armed && !state.thrown && key === GENERATION_KEY) {
+          state.thrown = true;
+          throw unexpected;
+        }
+        return getItem.call(this, key);
+      });
+    onTestFinished(() => spy.mockRestore());
+    return state;
+  }
+
+  it.each([
+    ["別のログインの合図を預かっていた", true, 2, 1],
+    ["預かった合図なし（対照：確かめ直さない）", false, 1, 0],
+  ] as const)(
+    "#151 中（%s）: 待った後の世代の照らし合わせが1回投げても、報告は1回で、追加の合図なしで預かった合図をいまのログインで確かめる",
+    async (_name, hinted, expectedCalls, expectedEntries) => {
+      window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+      let calls = 0;
+      server.use(
+        http.get("/api/cases/:caseId", () => {
+          calls += 1;
+          return apiErrorResponse(404, "NOT_FOUND", "[UNIT_TEST]551概要の404");
+        }),
+      );
+      primeParticipantTab();
+      const unexpected = new TypeError("[UNIT_TEST]551待った後の世代の想定外");
+      const generation = throwOnceOnGeneration(unexpected);
+      const ownArchive = await import("./case-own-archive");
+      const operation = ownArchive.beginOwnArchive(client, USER_A, caseId);
+      postFromOtherTab(CHANNEL, hint());
+      await flushTasks();
+      await flushTasks();
+      expect(calls).toBe(1);
+      window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-new");
+      if (hinted) {
+        postFromOtherTab(CHANNEL, hint());
+        await flushTasks();
+        expect(calls).toBe(1);
+      }
+      generation.armed = true;
+      operation.failed();
+      await flushTasks();
+      await flushTasks();
+      await flushTasks();
+      expect(generation.thrown).toBe(true);
+      expect(reportError).toHaveBeenCalledTimes(1);
+      expect(reportError).toHaveBeenCalledWith(unexpected);
+      expect(calls).toBe(expectedCalls);
+      expect(entryCalls()).toHaveLength(expectedEntries);
+    },
+  );
+});

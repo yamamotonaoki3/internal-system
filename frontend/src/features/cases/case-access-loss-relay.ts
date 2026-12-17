@@ -42,6 +42,19 @@ function mayRelay(queryClient: QueryClient, userId: string): boolean {
   );
 }
 
+/**
+ * 預かった合図を、終わった後に確かめ直すか：最後に確かめたログインのままと分かるときだけ重ねない（#151 再レビュー 550a4bfb ②）。
+ * 見分けられない・世代を読めないときは確かめ直す（確かめてから入口を呼ぶので、安全な側）。読み取りの例外は標準の報告に渡す
+ */
+function needsAnotherCheck(checked: string | null): boolean {
+  try {
+    return matchLoginGeneration(checked) !== "same";
+  } catch (error) {
+    reportError(error);
+    return true;
+  }
+}
+
 /** 合図の受信を登録する。返り値は解除の関数。アプリでは main.tsx で1回だけ呼ぶ */
 export function installCaseAccessLossRelay(
   queryClient: QueryClient,
@@ -127,20 +140,28 @@ export function installCaseAccessLossRelay(
       return;
     }
     verifying.add(caseId);
-    // 取得・待った後の想定外の例外でも印を外す（finally。次の合図で確かめ直せる。#151 再レビュー ab13afc3）
+    // 取得・待った後の想定外の例外でも印を外す（次の合図で確かめ直せる。#151 再レビュー ab13afc3）。例外でも、預かった合図は回収する
+    // （#151 再レビュー 550a4bfb ②：追加の合図が来なくても、預かった別のログインの合図を確かめる）
+    let failure: { error: unknown } | null = null;
     try {
       await confirmOutsider(userId, caseId, false);
+    } catch (error) {
+      failure = { error };
     } finally {
       verifying.delete(caseId);
     }
     const later = hintedDuring.get(caseId);
     hintedDuring.delete(caseId);
-    // 終わるまでに、そのログインで確かめ直していれば、重ねない
-    if (
-      later !== undefined &&
-      matchLoginGeneration(checkedLogin.get(caseId) ?? null) === "changed"
-    )
-      await relay(later);
+    // 確かめに使った世代の控えは、この確かめの単位で片付ける
+    const checked = checkedLogin.get(caseId) ?? null;
+    checkedLogin.delete(caseId);
+    if (later === undefined || !needsAnotherCheck(checked)) {
+      if (failure !== null) throw failure.error;
+      return;
+    }
+    // 例外は標準の報告に1回渡し、預かった合図を、いまの本人・入口・ログインで1回確かめる（relay の始めで照らす）
+    if (failure !== null) reportError(failure.error);
+    await relay(later);
   };
 
   return subscribeCaseAccessLoss((hint) => {
