@@ -426,3 +426,77 @@ describe("#151 AC-13 S3 応答より先に 404 が届いても、本人の操作
     expect(requestAccessLossReload).toHaveBeenCalled();
   });
 });
+
+// #151（レビュー5回目 ②）：本人のアーカイブの POST の応答を待つ間に、ログインし直した後で、遅れて成功が届いたとき。
+// アーカイブはサーバーで確定しているので、その案件の中身を捨てるのは正しい。確かめるのは、新しいセッションの下書きを消さないこと、
+// 新しいセッションで開いている画面を一覧へ移さないこと、前の件名・本文を描き直さないこと。
+// 別のタブのログインし直しは、保存先の世代の書き換えで表す。同じタブのログアウトは、キャッシュを空にしてセッションを書き直すことで表す。
+describe("#151 レビュー5回目 ② ログインし直した後に届いた、本人のアーカイブの遅い成功", () => {
+  const GENERATION_KEY = "internal-system:login-generation:v1";
+  const NEW_DRAFT = "[UNIT_TEST]151新しいセッションの下書き";
+  const saveNewDraft = () =>
+    localStorage.setItem(
+      DRAFT_KEY,
+      JSON.stringify({ body: NEW_DRAFT, updatedAt: Date.now() }),
+    );
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
+
+  it("#151 ②: 別のタブで同じ利用者がログインし直し、新しい下書きを書いた後に成功が届いても、下書きを消さず、別の画面を移さず、前の件名・本文を描かない", async () => {
+    world();
+    const { gate, release } = gateOf();
+    state.gate = gate;
+    localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+    const { user } = renderScreen();
+    await archiveFromScreen(user);
+    await user.click(screen.getByRole("link", { name: "ほかの画面へ" }));
+    await screen.findByText("ほかの画面");
+    localStorage.setItem(GENERATION_KEY, "unit-test-generation-new");
+    saveNewDraft();
+    release();
+    await settle();
+    expect(localStorage.getItem(DRAFT_KEY)).toContain(NEW_DRAFT);
+    expect(screen.getByText("ほかの画面")).toBeTruthy();
+    expect(screen.queryByText("案件の一覧の画面")).toBeNull();
+    expect(screen.queryByText(SECRET)).toBeNull();
+    expect(requestAccessLossReload).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["ほかの画面にいる", "ほかの画面へ"],
+    ["同じ案件を開き直している", "同じ案件を開く"],
+  ] as const)(
+    "#151 ②: 同じタブでログアウトして同じ利用者でログインし直し、%sときに成功が届いても、その画面を一覧へ移さず、新しい下書きを消さず、前の件名・本文を描かない",
+    async (_where, link) => {
+      world();
+      const { gate, release } = gateOf();
+      state.gate = gate;
+      const { client, user } = renderScreen();
+      await archiveFromScreen(user);
+      await user.click(screen.getByRole("link", { name: "ほかの画面へ" }));
+      await screen.findByText("ほかの画面");
+      // ログアウト（キャッシュを空にする）→ 同じ利用者でログインし直す（世代を新しくし、セッションを書く）
+      client.clear();
+      localStorage.setItem(GENERATION_KEY, "unit-test-generation-relogin");
+      client.setQueryData(authKeys.session, {
+        user: TEST_USER,
+        mustChangePassword: false,
+        reauthenticatedAt: null,
+        permissions: [],
+      });
+      saveNewDraft();
+      if (link === "同じ案件を開く") {
+        await user.click(screen.getByRole("link", { name: link }));
+        // 開き直した画面は、確定済みのサーバーから 404 を受ける
+        await waitFor(() => expect(state.summaryReads).toBeGreaterThan(1));
+      }
+      release();
+      await settle();
+      expect(localStorage.getItem(DRAFT_KEY)).toContain(NEW_DRAFT);
+      expect(screen.queryByText("案件の一覧の画面")).toBeNull();
+      if (link === "ほかの画面へ")
+        expect(screen.getByText("ほかの画面")).toBeTruthy();
+      expect(screen.queryByText(SECRET)).toBeNull();
+      expect(screen.queryByText(TITLE)).toBeNull();
+    },
+  );
+});
