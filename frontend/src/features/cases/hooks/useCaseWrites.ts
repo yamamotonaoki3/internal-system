@@ -338,6 +338,39 @@ export function forgetCaseInLists(
 }
 
 /**
+ * アーカイブされた部屋のスレッドの返信を、確定の前の本文ごと戻さない（#151 レビュー5回目 重大2・表K3）：
+ * データの部屋がこの部屋のもの（取得済み）と、まだデータが無く部屋が分からない取得の途中のものを、進行中の取得ごと取り消して初期の状態に戻す。
+ * 取り消した取得の応答（確定の前の本文）は書き戻されない。resetQueries は表示中の購読先にも知らせ、表示中のものは取り直す
+ * （removeQueries では、表示中の画面に前の本文が残る）。別の部屋の取得済みのスレッドには触れない。取り消しの完了だけを待つ
+ */
+function resetArchivedRoomThreads(
+  queryClient: QueryClient,
+  roomId: string | null,
+): Promise<void> {
+  if (roomId === null) return Promise.resolve();
+  const targets = new Set(
+    queryClient
+      .getQueryCache()
+      .findAll({ queryKey: ["messages", "thread"] })
+      .filter((query) => {
+        const data = query.state.data as
+          { parent?: { roomId?: unknown } } | undefined;
+        return data === undefined
+          ? query.state.fetchStatus === "fetching"
+          : data.parent?.roomId === roomId;
+      }),
+  );
+  if (targets.size === 0) return Promise.resolve();
+  const filters: QueryFilters = {
+    queryKey: ["messages", "thread"],
+    predicate: (query) => targets.has(query),
+  };
+  const cancelling = queryClient.cancelQueries(filters);
+  void queryClient.resetQueries(filters);
+  return cancelling;
+}
+
+/**
  * アーカイブされた案件（#151）の片付け：中身（forgetCaseContent。スレッドはこの部屋の分だけ）と、一覧の行（参加中・すべての案件の全ページから、件名・番号ごと同期で外す）。
  * 資格を失ったのではないので、読み込み直し・下書きの消去はしない。概要は案内のために残す。呼び出し側は、部屋の ID を
  * 詳細 → 概要の部屋 → 最後に分かった部屋の順で決めて渡す（分からなければ null）
@@ -348,7 +381,10 @@ export function forgetArchivedCase(
   caseId: string,
   roomId: string | null,
 ): Promise<void> {
+  // スレッドは、中身の片付けより先に扱う（中身の片付けは、部屋が分かるデータのあるスレッドを、購読先に知らせずに外すため）
+  const threadsReset = resetArchivedRoomThreads(queryClient, roomId);
   return Promise.all([
+    threadsReset,
     forgetCaseContent(queryClient, userId, caseId, roomId, "room"),
     forgetCaseInLists(queryClient, userId, caseId, "remove"),
   ]).then(() => undefined);
