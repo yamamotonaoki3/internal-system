@@ -46,8 +46,12 @@ function mayRelay(queryClient: QueryClient, userId: string): boolean {
 export function installCaseAccessLossRelay(
   queryClient: QueryClient,
 ): () => void {
-  // 同じ案件の確かめを重ねない印（終わったら外す）
+  // 同じ案件の確かめを重ねない印。本人の操作の結果を待つ間と、待った後の確かめ直しが終わるまで持つ（#151 再レビュー 436c94cc ②。C-208(10)）
   const verifying = new Set<string>();
+  // 案件ごとに、最後に確かめを始めたログインの世代（確かめの間に別のログインで届いた合図を、待った後に1回だけ確かめるため）
+  const checkedLogin = new Map<string, string | null>();
+  // 確かめの間に、最後に確かめたのと別のログインで届いた合図（捨てずに、終わった後に1回確かめる）
+  const hintedDuring = new Map<string, CaseAccessLossHint>();
 
   /**
    * いまのログインで確かめ、非参加・404 なら入口を呼ぶ。確かめの間・本人の操作の結果を待つ間に、別のタブで同じ人がログインし直していたら、
@@ -62,6 +66,7 @@ export function installCaseAccessLossRelay(
     // 確かめを始める前のログインの世代。待つのは、このログインで送った本人の操作だけ（#151 再レビュー：前のログインの操作が
     // 結果待ちのまま、ログインし直した後の確かめの 404 で、前の操作を待って入口を遅らせない）
     const login = captureLoginGeneration();
+    checkedLogin.set(caseId, login);
     const verdict = await judgeHintedSummary(caseId);
     if (
       verdict === "outsider" &&
@@ -73,28 +78,35 @@ export function installCaseAccessLossRelay(
     }
     // 確かめの間に、利用者が替わった・入口が動き出したなら、捨てる
     if (verdict !== "outsider" || !mayRelay(queryClient, userId)) return;
-    // このタブの本人のアーカイブの結果を待っているときは、結果が出てから（成功なら読み込み直さない。#151）
-    afterOwnArchive(
-      queryClient,
-      userId,
-      caseId,
-      () => {
-        if (!mayRelay(queryClient, userId)) return;
-        // 待つ間にログインし直していたら、待つ前の答えを使い回さない
-        if (!rechecked && matchLoginGeneration(login) === "changed") {
-          confirmOutsider(userId, caseId, true).catch((error: unknown) =>
-            reportError(error),
-          );
-          return;
-        }
-        void requestAccessLossReload(queryClient, {
-          ownerId: userId,
-          reason: "lost",
-          caseId,
-        });
-      },
-      login,
-    );
+    // このタブの本人のアーカイブの結果を待っているときは、結果が出てから（成功なら読み込み直さない。#151）。
+    // 待つ間も確かめ中の印を持つため、決着（行った・投げた・成功・破棄）まで、この関数を終えない
+    let recheck: Promise<void> | undefined;
+    await new Promise<void>((resolve, reject) => {
+      afterOwnArchive(
+        queryClient,
+        userId,
+        caseId,
+        () => {
+          if (!mayRelay(queryClient, userId)) return;
+          // 待つ間にログインし直していたら、待つ前の答えを使い回さない
+          if (!rechecked && matchLoginGeneration(login) === "changed") {
+            recheck = confirmOutsider(userId, caseId, true);
+            return;
+          }
+          void requestAccessLossReload(queryClient, {
+            ownerId: userId,
+            reason: "lost",
+            caseId,
+          });
+        },
+        login,
+        (settlement) => {
+          if (settlement.kind === "threw") reject(settlement.error);
+          else resolve();
+        },
+      );
+    });
+    await recheck;
   };
 
   const relay = async ({ userId, caseId }: CaseAccessLossHint) => {
@@ -107,14 +119,28 @@ export function installCaseAccessLossRelay(
       caseRoomEvidence(queryClient, userId, caseId) === undefined
     )
       return;
-    if (verifying.has(caseId)) return;
+    if (verifying.has(caseId)) {
+      // 確かめの間の合図は重ねない。ただし、最後に確かめを始めたのと別のログインの合図は、終わった後に1回確かめる
+      // （本人の操作を待つ間に、別のログインで届いた独立した合図を捨てない。#151 再レビュー 436c94cc ②）
+      if (matchLoginGeneration(checkedLogin.get(caseId) ?? null) === "changed")
+        hintedDuring.set(caseId, { userId, caseId });
+      return;
+    }
     verifying.add(caseId);
-    // 取得の想定外の例外でも印を外す（finally。次の合図で確かめ直せる。#151 再レビュー ab13afc3）
+    // 取得・待った後の想定外の例外でも印を外す（finally。次の合図で確かめ直せる。#151 再レビュー ab13afc3）
     try {
       await confirmOutsider(userId, caseId, false);
     } finally {
       verifying.delete(caseId);
     }
+    const later = hintedDuring.get(caseId);
+    hintedDuring.delete(caseId);
+    // 終わるまでに、そのログインで確かめ直していれば、重ねない
+    if (
+      later !== undefined &&
+      matchLoginGeneration(checkedLogin.get(caseId) ?? null) === "changed"
+    )
+      await relay(later);
   };
 
   return subscribeCaseAccessLoss((hint) => {

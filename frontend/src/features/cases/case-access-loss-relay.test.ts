@@ -1069,3 +1069,157 @@ describe("#151 再レビュー（9baf8eb8）中継：本人の操作の結果を
     },
   );
 });
+
+// #151 再レビュー（436c94cc）②：中継は、本人の操作の結果を待つ間と、待った後のいまのログインでの確かめ直しの間も、同じ案件の確かめ中の印を持つ
+// （C-208(10)：同じ案件の確かめを重ねない）。成功・破棄・時間切れ・例外のどれでも1回だけ外す。待つ間に別のログインで届いた独立した合図は捨てず、
+// 待った後に、そのログインでまだ確かめていなければ1回確かめる。時間切れは、操作の 30 秒のタイマーの処理を直接呼んで起こす（時間の推測をしない）
+describe("#151 再レビュー（436c94cc）中継：本人の操作の結果を待つ間と、その後の確かめ直しの間は、同じ案件の確かめを重ねない", () => {
+  const GENERATION_KEY = "internal-system:login-generation:v1";
+
+  /** 1回目（前のログインの確かめ）は 404。2回目以降は second（2回目は門で止められる） */
+  function respond(second: "participant" | "notFound") {
+    const state = { calls: 0, gate: deferred() };
+    server.use(
+      http.get("/api/cases/:caseId", async () => {
+        state.calls += 1;
+        if (state.calls === 2) await state.gate.promise;
+        return state.calls > 1 && second === "participant"
+          ? HttpResponse.json(caseSummary(N))
+          : apiErrorResponse(404, "NOT_FOUND", "[UNIT_TEST]551概要の404");
+      }),
+    );
+    return state;
+  }
+
+  // 差し替えたタイマーは、試験ごとに必ず戻す（戻さないと、次の差し替えが差し替え済みの関数を元として呼び続ける）
+  let timerSpy: { mockRestore: () => void } | undefined;
+  afterEach(() => {
+    timerSpy?.mockRestore();
+    timerSpy = undefined;
+  });
+
+  /** 本人の操作の 30 秒の時間切れのタイマー（操作を始めた後に登録された待ちのもの） */
+  async function captureVerdictTimers() {
+    const { OWN_ARCHIVE_VERDICT_TIMEOUT_MS } =
+      await import("./case-own-archive");
+    const timers: (() => void)[] = [];
+    const original = globalThis.setTimeout;
+    timerSpy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+      handler: () => void,
+      delay?: number,
+      ...rest: unknown[]
+    ) => {
+      if (delay === OWN_ARCHIVE_VERDICT_TIMEOUT_MS) {
+        timers.push(handler);
+        return 0 as unknown as ReturnType<typeof setTimeout>;
+      }
+      return original(handler, delay, ...rest);
+    }) as typeof setTimeout);
+    return timers;
+  }
+
+  it.each([
+    ["失敗", "failed"],
+    ["時間切れ", "timedOut"],
+  ] as const)(
+    "#151 中（%s）: 待つ間に再ログイン → いまのログインの確かめ直しの最中に合図が重なっても GET は2回・入口は1回。終われば印を外し、次の合図で確かめる",
+    async (_name, end) => {
+      window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+      const summary = respond("notFound");
+      const timers = await captureVerdictTimers();
+      primeParticipantTab();
+      const ownArchive = await import("./case-own-archive");
+      const operation = ownArchive.beginOwnArchive(client, USER_A, caseId);
+      postFromOtherTab(CHANNEL, hint());
+      await flushTasks();
+      await flushTasks();
+      expect(summary.calls).toBe(1);
+      // 待つ間に、同じログインの合図が重なる：確かめを重ねない
+      postFromOtherTab(CHANNEL, hint());
+      await flushTasks();
+      expect(summary.calls).toBe(1);
+      window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-new");
+      if (end === "failed") operation.failed();
+      else {
+        expect(timers).toHaveLength(1);
+        timers[0]?.();
+      }
+      await flushTasks();
+      await flushTasks();
+      expect(summary.calls).toBe(2);
+      // いまのログインの確かめ直しの最中に、同じログインの合図が重なる：確かめを重ねない
+      postFromOtherTab(CHANNEL, hint());
+      await flushTasks();
+      expect(summary.calls).toBe(2);
+      summary.gate.release();
+      await flushTasks();
+      await flushTasks();
+      await flushTasks();
+      expect(summary.calls).toBe(2);
+      expect(entryCalls()).toHaveLength(1);
+      expect(reportError).not.toHaveBeenCalled();
+      // 印は外れている：次の合図で確かめる
+      postFromOtherTab(CHANNEL, hint());
+      await flushTasks();
+      await flushTasks();
+      expect(summary.calls).toBe(3);
+    },
+  );
+
+  it.each([
+    ["別のログインの合図（捨てずに、いまのログインで1回確かめる）", true, 2, 1],
+    ["同じログインの合図（対照：重ねない）", false, 1, 0],
+  ] as const)(
+    "#151 中: 本人の操作を待つ間に%s。操作は成功",
+    async (_name, relogin, expectedCalls, expectedEntries) => {
+      window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+      const summary = respond("notFound");
+      summary.gate.release();
+      primeParticipantTab();
+      const ownArchive = await import("./case-own-archive");
+      const operation = ownArchive.beginOwnArchive(client, USER_A, caseId);
+      postFromOtherTab(CHANNEL, hint());
+      await flushTasks();
+      await flushTasks();
+      expect(summary.calls).toBe(1);
+      if (relogin)
+        window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-new");
+      postFromOtherTab(CHANNEL, hint());
+      await flushTasks();
+      expect(summary.calls).toBe(1);
+      operation.succeeded();
+      await flushTasks();
+      await flushTasks();
+      await flushTasks();
+      expect(summary.calls).toBe(expectedCalls);
+      expect(entryCalls()).toHaveLength(expectedEntries);
+      expect(reportError).not.toHaveBeenCalled();
+    },
+  );
+
+  it("#151 中: 待った後の処理の想定外の例外は標準の報告に1回渡し、印を外して、次の合図で確かめ直す", async () => {
+    window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+    const summary = respond("notFound");
+    summary.gate.release();
+    primeParticipantTab();
+    const unexpected = new TypeError("[UNIT_TEST]551待った後の想定外");
+    vi.mocked(entry.requestAccessLossReload).mockImplementationOnce(() => {
+      throw unexpected;
+    });
+    const ownArchive = await import("./case-own-archive");
+    const operation = ownArchive.beginOwnArchive(client, USER_A, caseId);
+    postFromOtherTab(CHANNEL, hint());
+    await flushTasks();
+    await flushTasks();
+    operation.failed();
+    await flushTasks();
+    await flushTasks();
+    expect(reportError).toHaveBeenCalledTimes(1);
+    expect(reportError).toHaveBeenCalledWith(unexpected);
+    postFromOtherTab(CHANNEL, hint());
+    await flushTasks();
+    await flushTasks();
+    expect(summary.calls).toBe(2);
+    expect(entryCalls()).toHaveLength(2);
+  });
+});
