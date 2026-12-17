@@ -477,8 +477,9 @@ function recheckInCurrentLogin(
     .finally(() => {
       if (marks.period === period) {
         marks.rechecking = false;
-        // もう一度確かめ直すときは、新しい保留を持ってから前の保留を解く（読み込み直しの待ちを途切れさせない）
-        if (again && stillThisLoss())
+        // もう一度確かめ直すときは、新しい保留を持ってから前の保留を解く（読み込み直しの待ちを途切れさせない）。
+        // 答えで取り下げを決めた後から、ここまでの間に届いた別の根拠（reevaluate）も見落とさない（#151 再レビュー 436c94cc ③）
+        if ((again || marks.reevaluate) && stillThisLoss())
           recheckInCurrentLogin(queryClient, marks, context);
       }
       release();
