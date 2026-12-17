@@ -24,7 +24,7 @@ import {
 } from "../features/access-loss/reload-after-access-loss";
 import { authKeys } from "../features/auth";
 import { ReauthProvider } from "../features/auth/ReauthProvider";
-import { caseKeys } from "../features/cases";
+import { caseKeys, installCaseAccessLossRelay } from "../features/cases";
 import { TEST_USER } from "../test/auth-handlers";
 import {
   CASE_TEXTS,
@@ -36,7 +36,11 @@ import {
 } from "../test/case-handlers";
 import { chooseCaseMenuItem } from "../test/case-manage-menu";
 import { respondTodos, todoItem } from "../test/case-todo-handlers";
-import { FakeBroadcastChannel } from "../test/fake-broadcast-channel";
+import {
+  FakeBroadcastChannel,
+  flushTasks,
+  postFromOtherTab,
+} from "../test/fake-broadcast-channel";
 import { apiErrorResponse, message } from "../test/message-handlers";
 import { server } from "../test/server";
 import { CaseDetailPage } from "./CaseDetailPage";
@@ -64,7 +68,7 @@ const CHANNEL = "internal-system:access-loss:v1";
 const GENERATION_KEY = "internal-system:login-generation:v1";
 const DRAFT_KEY = `internal-system:draft:v1:${USER}:room:${caseRoomId(N)}`;
 
-/** 新しい文書の本物の入口へ渡す（呼び出しの記録は vi.fn に残る） */
+/** 新しい文書の本物の入口へ渡す（呼び出しの記録は vi.fn に残る）。返り値は本物の入口 */
 async function useRealEntry() {
   vi.resetModules();
   const actual = await vi.importActual<
@@ -82,7 +86,10 @@ async function useRealEntry() {
   vi.mocked(withdrawAccessLoss).mockImplementation((ownerId, id) =>
     actual.withdrawAccessLoss(ownerId, id),
   );
+  return actual;
 }
+
+let realEntry: Awaited<ReturnType<typeof useRealEntry>>;
 
 function gateOf() {
   let release: () => void = () => undefined;
@@ -235,7 +242,7 @@ function noticeAfterReload(client: QueryClient) {
 beforeEach(async () => {
   localStorage.clear();
   localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
-  await useRealEntry();
+  realEntry = await useRealEntry();
 });
 afterEach(() => {
   vi.mocked(reloadPage).mockClear();
@@ -299,5 +306,156 @@ describe("#151 再レビュー（550a4bfb）実POST：実際の S-17 からの�
     expect(noticeAfterReload(client)).toBeNull();
     expect(localStorage.getItem(DRAFT_KEY)).toContain("5518の下書き");
     expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(0);
+  });
+});
+
+// #151 再レビュー（4878420a）実POST の残件：
+// (1) 入口の上限の5秒は、最初の入口への要求から数える（アーカイブの POST の開始・本人の操作の30秒とは別）。POST の失敗の後に、別のタブで
+//     ログインし直していたので、いまのログインの確かめ直し（保留）が答えを待つ。上限のタイマーは setTimeout の差し替えで捕まえ、手で発火させる
+//     （固定時間の待ちに頼らない）：4999ms（発火させない）／5000ms で確かめ直しの決着の直後・終了の処理の前／決着の前（遅い答え）／
+//     もう1つの保留を足しても延びない、を比べ、読み込み直し・知らせ・保留の解放・合図・下書きの最終の値を数える。
+// (2) 本人の操作の結果を待つ待ち手が複数あり、先頭だけが想定外の例外を投げても、後続（見張りの確定・別のタブの合図からの中継）は決着する
+describe("#151 再レビュー（4878420a）実POST：入口の上限の5秒の前後と、複数の待ち手の先頭の例外", () => {
+  const LIMIT_MS = 5_000;
+
+  /** 入口の上限のタイマーを捕まえる（ほかのタイマーはそのまま） */
+  function captureLimitTimers() {
+    const limits: (() => void)[] = [];
+    const original = globalThis.setTimeout;
+    const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((
+      handler: () => void,
+      timeout?: number,
+      ...rest: unknown[]
+    ) => {
+      if (timeout === LIMIT_MS) {
+        limits.push(handler);
+        return 0 as unknown as ReturnType<typeof setTimeout>;
+      }
+      return original(handler, timeout, ...rest);
+    }) as typeof setTimeout);
+    return { limits, restore: () => spy.mockRestore() };
+  }
+
+  /** 保留の数え上げ。解放の直前・直後に差し込む処理を持てる */
+  function countHolds() {
+    const holds = {
+      taken: 0,
+      released: 0,
+      beforeRelease: undefined as (() => void) | undefined,
+      afterRelease: undefined as (() => void) | undefined,
+    };
+    vi.mocked(holdAccessLossReload).mockImplementation((ownerId) => {
+      const release = realEntry.holdAccessLossReload(ownerId);
+      holds.taken += 1;
+      let done = false;
+      return () => {
+        if (done) return;
+        done = true;
+        holds.released += 1;
+        holds.beforeRelease?.();
+        release();
+        holds.afterRelease?.();
+      };
+    });
+    return holds;
+  }
+
+  type Limit = "notYet" | "afterSettle" | "beforeAnswer" | "extraHold";
+
+  it.each([
+    ["4999ms（上限の前）", "notYet", "lost"],
+    ["5000ms（確かめ直しの決着の直後・終了の処理の前）", "afterSettle", "lost"],
+    [
+      "5000ms（決着の前。遅い答えは後から届く）",
+      "beforeAnswer",
+      "lostDraftsRemain",
+    ],
+    [
+      "5000ms（上限の前にもう1つの保留を足した）",
+      "extraHold",
+      "lostDraftsRemain",
+    ],
+  ] as const)(
+    "#151 実POST（上限 %s）: 読み込み直しは1回、知らせの種類は上限で決まり、保留の解放・合図は1回で、遅い答えで重ねない",
+    async (_name, limit: Limit, expected) => {
+      const holds = countHolds();
+      const timers = captureLimitTimers();
+      try {
+        const { client, state } = await archiveThenGone("failure");
+        await settle();
+        localStorage.setItem(GENERATION_KEY, "unit-test-generation-new");
+        const recheck = gateOf();
+        state.summaryGate = recheck.promise;
+        const reads = state.summaryReads;
+        // POST の失敗が、最初の入口への要求（ここから上限を数える）
+        expect(timers.limits).toHaveLength(0);
+        state.response.release();
+        await waitFor(() => expect(state.summaryReads).toBe(reads + 1));
+        await waitFor(() => expect(holds.taken).toBe(1));
+        expect(timers.limits).toHaveLength(1);
+        expect(reloadPage).not.toHaveBeenCalled();
+        let extraRelease: (() => void) | undefined;
+        if (limit === "extraHold") {
+          extraRelease = realEntry.holdAccessLossReload(USER);
+          // 保留を足しても、上限のタイマーは作り直さない（延びない）
+          expect(timers.limits).toHaveLength(1);
+        }
+        if (limit === "afterSettle")
+          holds.afterRelease = () => timers.limits[0]?.();
+        if (limit === "beforeAnswer" || limit === "extraHold") {
+          timers.limits[0]?.();
+          await waitFor(() => expect(reloadPage).toHaveBeenCalledTimes(1));
+        }
+        recheck.release();
+        await waitFor(() => expect(holds.released).toBe(1));
+        await waitFor(() => expect(reloadPage).toHaveBeenCalledTimes(1));
+        extraRelease?.();
+        await settle();
+        expect(reloadPage).toHaveBeenCalledTimes(1);
+        expect(timers.limits).toHaveLength(1);
+        expect(holds.taken).toBe(1);
+        expect(holds.released).toBe(1);
+        expect(noticeAfterReload(client)).toBe(expected);
+        expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(1);
+        expect(localStorage.getItem(DRAFT_KEY)).toBeNull();
+      } finally {
+        timers.restore();
+      }
+    },
+  );
+
+  it("#151 実POST（本人の操作の待ち手が3つ。先頭だけが想定外の例外）: 例外は1回だけ報告し、後続の確定・中継は決着して、読み込み直し・合図・消去は1回ずつ", async () => {
+    const reported = vi
+      .spyOn(globalThis, "reportError")
+      .mockImplementation(() => undefined);
+    const holds = countHolds();
+    const { client, state } = await archiveThenGone("failure");
+    const uninstallRelay = installCaseAccessLossRelay(client);
+    try {
+      await settle();
+      // 3つ目の待ち手：別のタブの合図からの中継（概要の直接の取得は 404 で、本人の操作の結果を待つ）
+      const reads = state.summaryReads;
+      postFromOtherTab(CHANNEL, { v: 1, userId: USER, caseId: caseId(N) });
+      await flushTasks();
+      await waitFor(() => expect(state.summaryReads).toBe(reads + 1));
+      await settle();
+      // 先頭の待ち手（S-17 の入口への要求）だけが投げる
+      const unexpected = new TypeError("[UNIT_TEST]5518先頭の待ち手の想定外");
+      vi.mocked(requestAccessLossReload).mockImplementationOnce(() => {
+        throw unexpected;
+      });
+      state.response.release();
+      await waitFor(() => expect(reloadPage).toHaveBeenCalledTimes(1));
+      await settle();
+      expect(reported).toHaveBeenCalledTimes(1);
+      expect(reported).toHaveBeenCalledWith(unexpected);
+      expect(reloadPage).toHaveBeenCalledTimes(1);
+      expect(noticeAfterReload(client)).toBe("lost");
+      expect(localStorage.getItem(DRAFT_KEY)).toBeNull();
+      expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(1);
+      expect(holds.taken).toBe(holds.released);
+    } finally {
+      uninstallRelay();
+    }
   });
 });
