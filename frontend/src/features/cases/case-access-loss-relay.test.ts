@@ -1232,8 +1232,8 @@ describe("#151 再レビュー（550a4bfb）中継：待った後の例外でも
   /** 待った後の世代の照らし合わせを1回だけ投げさせる（armed にしてから最初の読み取り） */
   function throwOnceOnGeneration(unexpected: Error) {
     // 前の試験の差し替えが残っていれば戻してから差し替える（差し替え済みの関数を元として呼ぶと、自分自身を呼び続ける）
-    if (vi.isMockFunction(Storage.prototype.getItem))
-      Storage.prototype.getItem.mockRestore();
+    const leftover = Storage.prototype.getItem;
+    if (vi.isMockFunction(leftover)) leftover.mockRestore();
     const getItem = Storage.prototype.getItem;
     const state = { armed: false, thrown: false };
     const spy = vi
