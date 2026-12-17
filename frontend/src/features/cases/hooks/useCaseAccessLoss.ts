@@ -19,6 +19,7 @@ import { requestAccessLossReload } from "../../access-loss";
 import { captureLoginGeneration } from "../../auth";
 import { caseRoomEvidence, sessionUserId } from "../case-access-evidence";
 import {
+  acceptedLossPeriod,
   claimCaseVerification,
   type CaseAccessLossRoute,
   currentLossPeriod,
@@ -30,6 +31,8 @@ import {
   isSummaryAnswerSettled,
   type LossEvidence,
   markSummaryAnswerSettled,
+  noteParticipantAnswer,
+  noteUnresolvedDenial,
   registerCaseAccessLossHandler,
   resetShownThreadsBeforeOwnArchive,
   startCaseParticipationPeriod,
@@ -406,13 +409,23 @@ function watchFreshSummary(
       evidence: evidenceAtSummaryFetch(event.query) ?? UNTRACED,
     };
     fresh.answer = answer;
-    // 取得で参加者と分かった（復元された）：本人のアーカイブの成功の記録は、もう使わない（#151）
-    if (verdict === "participant")
-      forgetSucceededOwnArchive(
-        queryClient,
-        summaryKey[CASE_KEY_USER_ID_INDEX],
-        summaryKey[CASE_KEY_USER_ID_INDEX + 1],
-      );
+    // 取得で参加者と分かった（復元された）：本人のアーカイブの成功の記録は、もう使わない（#151）。
+    // 見張りへも取得ごとに渡す（参加の変化・描き直しが無くても、待たせている暫定の喪失の決着を見直す。#151 再レビュー 1f93afbd ④-1）
+    if (verdict === "participant") {
+      const ownerId = summaryKey[CASE_KEY_USER_ID_INDEX];
+      const ownerCaseId = summaryKey[CASE_KEY_USER_ID_INDEX + 1];
+      forgetSucceededOwnArchive(queryClient, ownerId, ownerCaseId);
+      try {
+        noteParticipantAnswer(
+          queryClient,
+          ownerId,
+          ownerCaseId,
+          answer.evidence,
+        );
+      } catch (error) {
+        reportError(error);
+      }
+    }
     const pending = fresh.pending;
     if (pending?.summaryHash !== summaryHash) return;
     fresh.pending = null;
@@ -828,6 +841,32 @@ export function useCaseAccessLoss({
       markSummaryAnswerSettled(queryClient, userId, caseId, answer);
     const writtenSummary = () =>
       queryClient.getQueryData(caseKeys.summary(userId, caseId));
+    // いまの期間の喪失として扱える答えにだけ、処理済みの印を付ける（期間の更新で捨てる古い答えに、新しい期間の印を先に付けない。
+    // 期間の更新の前に始めた新しい拒否は、見張りが新しい期間へ引き継ぐ。#151 再レビュー 1f93afbd ④-2）
+    const markSettledIfAccepted = (
+      period: number,
+      evidenceId: number | undefined,
+      answer: unknown,
+      verdict: "lost" | "notFound",
+    ) => {
+      if (
+        acceptedLossPeriod(queryClient, userId, caseId, period, evidenceId) ===
+        null
+      )
+        return;
+      markSettled(answer);
+      if (verdict === "lost") markSettled(writtenSummary());
+    };
+    const noteUnresolved = (period: number, evidence: LossEvidence) =>
+      noteUnresolvedDenial(queryClient, {
+        userId,
+        caseId,
+        roomId: knownRoomId.current,
+        period,
+        login: evidence.login,
+        since: evidence.since,
+        evidenceId: evidence.id,
+      });
     // 確かめの答えの前に画面を離れていたとき
     const settleAfterLeave = (
       verdict: Verdict,
@@ -849,11 +888,13 @@ export function useCaseAccessLoss({
       // （その画面に新しい拒否が届くとは限らない）。重なった要求は、入口が同じ持ち主の待機に合流する（#338）
       if (verdict !== "participant")
         requestReloadOnce(reloadRequested, queryClient, userId, caseId, login);
-      // 確かめられない（unverified）ときは、参加者のままかもしれないので消さない（利用者の決定 2026-11-22 の Q2）
+      // 確かめられない（unverified）ときは、参加者のままかもしれないので消さない（利用者の決定 2026-11-22 の Q2）。
+      // 確かめ直しの最中なら、未解決の競合として合流させる（1f93afbd ④-2）
+      if (verdict === "unverified")
+        noteUnresolved(period, { login, since, id: evidenceId });
       if (verdict !== "lost" && verdict !== "notFound") return;
       // 画面を離れた後の処理も、開き直した画面が同じ取り直しの答えを描いたときに確定し直さないよう控える（550a4bfb ①）
-      markSettled(answer);
-      if (verdict === "lost") markSettled(writtenSummary());
+      markSettledIfAccepted(period, evidenceId, answer, verdict);
       confirmLoss(period, { login, since, id: evidenceId });
     };
     // アーカイブされた案件：資格を失ったのではないので、読み込み直し・下書きの消去・喪失の確定はしない。
@@ -908,10 +949,9 @@ export function useCaseAccessLoss({
       onLost();
       if (verdict === "lost") {
         setUnverified(false);
-        markSettled(answer);
         void forgetCaseAfterLeave(queryClient, userId, caseId, roomId);
         // 確定の後に自分で書いた非参加も、この確かめの答えとして控える
-        markSettled(writtenSummary());
+        markSettledIfAccepted(period, evidenceId, answer, "lost");
         requestReloadOnce(reloadRequested, queryClient, userId, caseId, login);
         confirmLoss(period, { login, since, id: evidenceId });
         return;
@@ -921,9 +961,9 @@ export function useCaseAccessLoss({
       void forgetCaseContent(queryClient, userId, caseId, roomId);
       requestReloadOnce(reloadRequested, queryClient, userId, caseId, login);
       if (verdict === "notFound") {
-        markSettled(answer);
+        markSettledIfAccepted(period, evidenceId, answer, "notFound");
         confirmLoss(period, { login, since, id: evidenceId });
-      }
+      } else noteUnresolved(period, { login, since, id: evidenceId });
     };
     settle.current = (verdict, retried, context) =>
       verdict === "archived"
@@ -979,11 +1019,21 @@ export function useCaseAccessLoss({
     archived: archived || archivedSummary,
     // 手動の再試行も、自動の確かめと同じ扱い（#151 再レビュー 4878420a）：始めるときの世代の取得の想定外の例外は1回だけ報告して
     // 見分けられない根拠として続け、答えの後の処理の例外も標準の報告に渡す（次の再試行を押せる状態を保つ）
+    // 同じ利用者・案件の確かめが進行中なら重ねない（再試行の二度押しで、同じ取り直しの答えを二つの確かめが別々の根拠で扱わない。
+    // #151 再レビュー 1f93afbd ①）
     retry() {
+      const verification = claimCaseVerification(
+        queryClient,
+        userId,
+        caseId,
+        "content",
+      );
+      if (verification === null) return;
       startVerificationRefetch(queryClient, userId, caseId, "content")
         .then(({ verdict, context }) => {
           settle.current(verdict, true, context);
         })
+        .finally(verification.release)
         .catch((error: unknown) => reportError(error));
     },
   };

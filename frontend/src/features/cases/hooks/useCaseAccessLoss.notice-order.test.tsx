@@ -1307,9 +1307,11 @@ describe("#151 再レビュー（4878420a）④ 再参加の取得の開始順�
     },
   );
 
+  // R1 が非参加でも、R1 より後に始めた B（世代を読めない参加者）がある：後の参加を古い答えで覆さず、消さず合図もしない
+  // （#151 再レビュー 1f93afbd ④。4878420a の対応では R1 の非参加で消していた）
   it.each([
     ["参加者", "participant", null, 0],
-    ["非参加（対照）", "outsider", "lost", 1],
+    ["非参加", "outsider", "lostDraftsRemain", 0],
   ] as const)(
     "#151 重大（世代を読めない B の参加者は証明にしない。R1 が%s）: 期間を進めずに R1 の答えで決着させる",
     async (_label, recheck, expected, sent) => {
@@ -1324,10 +1326,29 @@ describe("#151 再レビュー（4878420a）④ 再参加の取得の開始順�
       });
       expect(calls).toBe(3);
       expect(kind).toBe(expected);
-      expect(present(ROOM_DRAFTS)).toEqual(sent === 0 ? ROOM_DRAFTS : []);
+      expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
       expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(sent);
     },
   );
+
+  it("#151 重大（合流の後の、世代を読めない B の参加者。R1 も非参加）: R1 より後に始めた B の参加を古い答えで覆さず、競合の後の確かめ直し R2 で1回だけ決める（参加者なら取り下げ）", async () => {
+    const { kind, calls } = await run({
+      start: "later",
+      merge: true,
+      unreadable: true,
+      plan: [
+        { answer: "outsider", held: true },
+        { answer: "outsider", held: true },
+        { answer: "outsider" },
+        { answer: "participant" },
+        { answer: "participant" },
+      ],
+    });
+    expect(calls).toBe(5);
+    expect(kind).toBeNull();
+    expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
+    expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(0);
+  });
 
   it.each([
     ["参加者", "participant", null, 0],
@@ -1686,45 +1707,237 @@ describe("#151 再レビュー（4878420a）独立した取得の答えを待つ
 // 取得済みの返信の拒否から見張りが画面の外で直接確かめる（C。H）。開き直した S-17 が B に合流して B の非参加を描き、H で確かめ直す（R）間に、
 // B より後に始めた C が参加者を返す。C の開始の組（番号・世代）で、その案件の暫定の喪失だけを取り下げる（回答50A）
 describe("#151 再レビュー（4878420a）④ 画面の外の直接の確かめで参加者に戻ったときも、開始の組で暫定の喪失を決着させる", () => {
-  it("#151 重大（B の非参加から確かめ直しが始まった後に、B より後に始めた C が参加者を返す）: 取り下げ、知らせず、下書きを消さず、合図も送らない", async () => {
-    // 1回目：B（非参加）、2回目：C（参加者）、3回目：R（参加者）。どれも門で止める
-    const answers = serverAnswers(["outsider", "participant", "participant"]);
+  // C は R より前に始めた（開始の番号だけでは R の答えを覆せない。#151 再レビュー 1f93afbd ④-3）。C が先に届いても、R の答えで決める
+  it.each([
+    ["参加者", "participant", null, 0],
+    ["非参加（本当に外された）", "outsider", "lost", 1],
+  ] as const)(
+    "#151 重大（B の非参加から確かめ直し R が始まった後に、R より前に始めた C が参加者を返し、R が%s）: R の答えで決める",
+    async (_label, recheck, expected, sent) => {
+      // 1回目：B（非参加）、2回目：C（参加者）、3回目：R。どれも門で止める
+      const answers = serverAnswers(["outsider", "participant", recheck]);
+      const client = detailClient();
+      const uninstall = installCaseAccessLossMonitor(client);
+      const releaseWrite = holdWithOtherWrite(client);
+      const first = detailScreenOf(client);
+      await flushTicks();
+      const bFetch = client.refetchQueries({ queryKey: [...SUMMARY] });
+      await waitFor(() => expect(answers.calls).toBe(1));
+      first.unmount();
+      clock.now += 1_000;
+      window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-new");
+      saveDrafts();
+      clock.now += 1_000;
+      await startOutsideVerification(client);
+      await waitFor(() => expect(answers.calls).toBe(2));
+      const second = detailScreenOf(client);
+      await flushTicks();
+      answers.gates[0]?.resolve();
+      await act(async () => {
+        await bFetch;
+      });
+      await waitFor(() => expect(answers.calls).toBe(3));
+      await flushTicks();
+      answers.gates[1]?.resolve();
+      await flushTicks();
+      await flushTicks();
+      answers.gates[2]?.resolve();
+      await flushTicks();
+      await flushTicks();
+      expect(answers.calls).toBe(3);
+      const kind = await noticeAfterReload(client, releaseWrite);
+      expect(kind).toBe(expected);
+      expect(present(ROOM_DRAFTS)).toEqual(sent === 0 ? ROOM_DRAFTS : []);
+      expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(sent);
+      second.unmount();
+      uninstall();
+    },
+  );
+});
+
+// #151 再レビュー（1f93afbd）④：期間の更新を待たせている間の、後の取得と新しい拒否。
+// G の遅い非参加 A → H の確かめ直し R1（門で止める）→ 世代を読めない参加者の取得 B（期間の更新を待たせる）の後に、
+// (1) 世代の読める H の参加者の取得 B2 が届いてから R1 が非参加を返す：R1 より後に始めた B2 で決着し、R1 の古い非参加で下書きを消さない
+// (2) 新しい拒否から S-17 が確かめ C を始め、R1 と C の答えが両順で届く：C の 404 を、期間の更新・処理済みの印で捨てない
+describe("#151 再レビュー（1f93afbd）④ 期間の更新を待たせている間の後の参加者の取得と、新しい拒否を古い答えで覆さない", () => {
+  type Reply =
+    "outsider" | "participant" | "participantOther" | "notFound" | "error500";
+  type Planned = { reply: Reply; held?: boolean };
+
+  function scripted(plan: Planned[]) {
+    const state = { calls: 0, gates: plan.map(() => gate()) };
+    plan.forEach((step, index) => {
+      if (step.held !== true) state.gates[index]?.resolve();
+    });
+    server.use(
+      http.get("/api/cases/:caseId", async () => {
+        const index = Math.min(state.calls, plan.length - 1);
+        state.calls += 1;
+        await state.gates[index]?.promise;
+        const reply = plan[index]?.reply;
+        if (reply === "participant") return HttpResponse.json(caseSummary(N));
+        if (reply === "participantOther")
+          return HttpResponse.json(caseSummary(N, { participantCount: 3 }));
+        if (reply === "outsider")
+          return HttpResponse.json(
+            caseSummary(N, { isParticipant: false, channelId: null }),
+          );
+        if (reply === "error500")
+          return apiErrorResponse(500, "INTERNAL", "[UNIT_TEST]5517概要の500");
+        return apiErrorResponse(404, "NOT_FOUND", "[UNIT_TEST]5517概要の404");
+      }),
+    );
+    return state;
+  }
+
+  /** 次の世代の読み取りだけ SecurityError（その取得の開始の世代を読めない） */
+  function unreadableOnce() {
+    const getItem = Storage.prototype.getItem;
+    const state = { thrown: false };
+    const spy = vi
+      .spyOn(Storage.prototype, "getItem")
+      .mockImplementation(function (this: Storage, key: string) {
+        if (key === GENERATION_KEY && !state.thrown) {
+          state.thrown = true;
+          throw new DOMException(
+            "[UNIT_TEST]5517保存先の拒否",
+            "SecurityError",
+          );
+        }
+        return getItem.call(this, key);
+      });
+    return { state, restore: () => spy.mockRestore() };
+  }
+
+  async function screenFetch(client: QueryClient) {
+    await act(async () => {
+      await client.refetchQueries({ queryKey: [...SUMMARY] });
+    });
+    await flushTicks();
+  }
+
+  /** A・R1・B（世代を読めない参加者）まで進める。R1 は門で止めたまま */
+  async function untilDeferred(
+    plan: Planned[],
+    { unreadableB = true }: { unreadableB?: boolean } = {},
+  ) {
     const client = detailClient();
     const uninstall = installCaseAccessLossMonitor(client);
     const releaseWrite = holdWithOtherWrite(client);
-    const first = detailScreenOf(client);
+    const screen = detailScreenOf(client);
     await flushTicks();
-    const bFetch = client.refetchQueries({ queryKey: [...SUMMARY] });
-    await waitFor(() => expect(answers.calls).toBe(1));
-    first.unmount();
+    const script = scripted(plan);
+    await denyContent(client);
+    await waitFor(() => expect(script.calls).toBe(1));
     clock.now += 1_000;
     window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-new");
     saveDrafts();
     clock.now += 1_000;
-    await startOutsideVerification(client);
-    await waitFor(() => expect(answers.calls).toBe(2));
-    const second = detailScreenOf(client);
+    script.gates[0]?.resolve();
+    await waitFor(() => expect(script.calls).toBe(2));
     await flushTicks();
-    answers.gates[0]?.resolve();
-    await act(async () => {
-      await bFetch;
-    });
-    await waitFor(() => expect(answers.calls).toBe(3));
-    await flushTicks();
-    answers.gates[1]?.resolve();
-    await waitFor(() =>
-      expect(withdrawAccessLoss).toHaveBeenCalledWith(USER, CASE),
+    clock.now += 1_000;
+    const unread = unreadableB ? unreadableOnce() : null;
+    await screenFetch(client);
+    expect(script.calls).toBe(3);
+    if (unread !== null) {
+      expect(unread.state.thrown).toBe(true);
+      unread.restore();
+    }
+    const finish = async () => {
+      const kind = await noticeAfterReload(client, releaseWrite);
+      screen.unmount();
+      uninstall();
+      return kind;
+    };
+    return { client, script, screen, finish };
+  }
+
+  it.each([
+    ["同じ値（描き直しなし）", "participant"],
+    ["別の値（描き直しあり）", "participantOther"],
+  ] as const)(
+    "#151 重大（B2 が%s で、その後に R1 が非参加）: R1 より後に始めた現ログインの B2 で取り下げ、R1 の古い非参加で下書きを消さず、合図もしない",
+    async (_label, b2) => {
+      const { client, script, finish } = await untilDeferred([
+        { reply: "outsider", held: true },
+        { reply: "outsider", held: true },
+        { reply: "participant" },
+        { reply: b2 },
+      ]);
+      clock.now += 1_000;
+      await screenFetch(client);
+      expect(script.calls).toBe(4);
+      script.gates[1]?.resolve();
+      await flushTicks();
+      await flushTicks();
+      expect(script.calls).toBe(4);
+      expect(withdrawAccessLoss).toHaveBeenCalledWith(USER, CASE);
+      expect(await finish()).toBeNull();
+      expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
+      expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(0);
+    },
+  );
+
+  it("#151 対照（B の世代を読めた。R1 は非参加）: B で取り下げて期間を進め、R1 の答えは使わない", async () => {
+    const { script, finish } = await untilDeferred(
+      [
+        { reply: "outsider", held: true },
+        { reply: "outsider", held: true },
+        { reply: "participant" },
+      ],
+      { unreadableB: false },
     );
+    script.gates[1]?.resolve();
     await flushTicks();
-    answers.gates[2]?.resolve();
     await flushTicks();
-    await flushTicks();
-    expect(answers.calls).toBe(3);
-    const kind = await noticeAfterReload(client, releaseWrite);
-    expect(kind).toBeNull();
+    expect(await finish()).toBeNull();
     expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
     expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(0);
-    second.unmount();
-    uninstall();
   });
+
+  it.each([
+    ["R1 の参加者が先、C の 404 が後", "recheckFirst", "notFound", "lost", 4],
+    ["C の 404 が先、R1 の参加者が後（対照）", "cFirst", "notFound", "lost", 5],
+    [
+      "R1 の参加者が先、C は 5xx（対照）",
+      "recheckFirst",
+      "error500",
+      "lost",
+      4,
+    ],
+    ["C の 5xx が先、R1 の参加者が後", "cFirst", "error500", "lost", 5],
+  ] as const)(
+    "#151 重大（R1 の参加者の答えの前に、再び外されて S-17 が確かめ C を始めた。%s）: 古い参加者の答えで C を捨てない",
+    async (_label, order, cReply, expected, calls) => {
+      const { client, script, finish } = await untilDeferred([
+        { reply: "outsider", held: true },
+        { reply: "participant", held: true },
+        { reply: "participant" },
+        { reply: cReply, held: true },
+        { reply: "outsider" },
+      ]);
+      clock.now += 1_000;
+      await denyContent(client);
+      await waitFor(() => expect(script.calls).toBe(4));
+      clock.now += 1_000;
+      const first = order === "recheckFirst" ? 1 : 3;
+      const second = order === "recheckFirst" ? 3 : 1;
+      script.gates[first]?.resolve();
+      await flushTicks();
+      await flushTicks();
+      script.gates[second]?.resolve();
+      await flushTicks();
+      await flushTicks();
+      await flushTicks();
+      expect(script.calls).toBe(calls);
+      expect(await finish()).toBe(expected);
+      // 5xx だけで R1 の参加者が先なら、確かめられないまま隠すだけ（消さない・合図しない）
+      const confirmed = !(cReply === "error500" && order === "recheckFirst");
+      expect(present(ROOM_DRAFTS)).toEqual(confirmed ? [] : ROOM_DRAFTS);
+      expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(
+        confirmed ? 1 : 0,
+      );
+    },
+  );
 });

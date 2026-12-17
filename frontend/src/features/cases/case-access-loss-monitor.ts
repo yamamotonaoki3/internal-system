@@ -127,6 +127,18 @@ type LossMarks = {
    * （従来どおり期間を進めて待ちを破棄する）
    */
   awaitingRecheck: object | null;
+  /** 最後に始めた確かめ直しの番号（根拠の番号と同じ採番。参加者の取得がそれより後に始めたかを比べる。#151 再レビュー 1f93afbd ④） */
+  recheckStartId: number | undefined;
+  /**
+   * 確かめ直しの最中に取得で届いた参加者の答えのうち、最後に始めた取得の開始の組（世代を読めないものも含む）。
+   * これより前に始めた確かめ直しの喪失の答えでは、合図・消去をしない（後の参加を古い答えで覆さない。#151 再レビュー 1f93afbd ④）
+   */
+  latestParticipant: LossEvidence | null;
+  /**
+   * いまの参加の期間へ進めるときに、参加の証明に使った取得（確かめ直しを含む）の番号。前の期間で始めたが、これより後に始めた喪失の根拠は、
+   * いまの期間へ引き継ぐ（期間の更新で捨てない。#151 再レビュー 1f93afbd ④）。分からなければ引き継がない
+   */
+  proofId: number | undefined;
   /**
    * この参加の期間で、確かめが処理した概要の取得の番号（LossEvidence の id。#151 再レビュー 550a4bfb ①）。画面ではなく見張りが持つ：
    * 開き直した画面が同じ取得の答えに合流して描いても、別の根拠として確定し直さない（見分けられなかった事実を上書きしない）
@@ -310,6 +322,9 @@ function marksOf(state: MonitorState, mark: string): LossMarks {
       conflicts: [],
       deferredRejoin: false,
       awaitingRecheck: null,
+      recheckStartId: undefined,
+      latestParticipant: null,
+      proofId: undefined,
       settledFetches: new Set(),
       settledAnswers: new WeakSet(),
     };
@@ -462,7 +477,14 @@ function recheckInCurrentLogin(
     reportError(error);
     return;
   }
-  const recheckContext = { ...context, since: Date.now(), login };
+  const recheckId = nextLossEvidenceId();
+  const recheckContext = {
+    ...context,
+    since: Date.now(),
+    login,
+    evidenceId: recheckId,
+  };
+  marks.recheckStartId = recheckId;
   marks.rechecking = true;
   marks.recheckEvidence = {
     login: context.login,
@@ -478,6 +500,11 @@ function recheckInCurrentLogin(
    * もう一度確かめ直して保留を作り直さない。#151 再レビュー 550a4bfb ③）
    */
   let applied = false;
+  /**
+   * 喪失の答えだったが、この確かめ直しより後に始めた取得の参加者の答えがあるので採らなかった。競合の後に確かめ直すなら、その答えに任せ、
+   * 確かめ直さないときだけ、見分けられないものとして消さずに知らせる（#151 再レビュー 1f93afbd ④）
+   */
+  let overtaken = false;
   const stillThisLoss = () =>
     marks.period === period && sessionUserId(queryClient) === userId;
   // 答えの後の処理。いまのログインの本人の操作の結果を待つときは、その結果で処理を終えるまで解けない（#151 再レビュー 指摘3：
@@ -512,6 +539,12 @@ function recheckInCurrentLogin(
         caseId,
         () => {
           if (!stillThisLoss()) return;
+          // この確かめ直しより後に始めた取得が参加者を返していた（いまのログインと見分けられず取り下げられなかったもの）：
+          // 後の参加を古い喪失の答えで覆さない。下書きを消さず、合図もしない（#151 再レビュー 1f93afbd ④）
+          if (laterParticipant(marks, recheckId)) {
+            overtaken = true;
+            return;
+          }
           if (matchLoginGeneration(login) === "same") {
             applied = true;
             applyLossEffects(queryClient, marks, recheckContext, true);
@@ -569,9 +602,11 @@ function recheckInCurrentLogin(
           recheckInCurrentLogin(queryClient, marks, context);
         // 待たせていた再参加（#151 再レビュー 4878420a ④）：確かめ直しを続けないなら、ここで決着済み。いまのログインの喪失として
         // 合図・消去を済ませたときは、古い参加者の答えで期間を進めない（読み込み直しで終わる）。それ以外は、待たせていた期間の更新を行う
+        if (!marks.rechecking && overtaken) noteUndecidedDrafts(marks, context);
         if (!marks.rechecking && marks.deferredRejoin) {
           marks.deferredRejoin = false;
-          if (!applied) advanceParticipationPeriod(queryClient, marks, context);
+          if (!applied)
+            advanceParticipationPeriod(queryClient, marks, context, recheckId);
         }
       }
       release();
@@ -597,16 +632,61 @@ export function confirmCaseAccessLossOnce(
     caseId,
     () => {
       const marks = marksOf(stateOf(queryClient), markOf(userId, caseId));
-      if (marks.period !== period) return;
+      const accepted = acceptedPeriod(marks, period, context.evidenceId);
+      if (accepted === null) return;
+      const current =
+        accepted === period ? context : { ...context, period: accepted };
       const match = matchLoginGeneration(login);
       if (match === "same")
-        applyLossEffects(queryClient, marks, context, false);
+        applyLossEffects(queryClient, marks, current, false);
       else if (match === "changed")
-        recheckInCurrentLogin(queryClient, marks, context);
-      else noteUndecidedDrafts(marks, context);
+        recheckInCurrentLogin(queryClient, marks, current);
+      else noteUndecidedDrafts(marks, current);
     },
     login,
   );
+}
+
+/**
+ * 喪失の根拠を始めた時点の参加の期間を、いまの期間で使えるか（#151 再レビュー 1f93afbd ④）。同じ期間ならそのまま。
+ * 1つ前の期間で始めたが、いまの期間へ進めた参加の証明（取得・確かめ直し）より後に始めた根拠なら、いまの期間へ引き継ぐ
+ * （期間の更新の前に始まった新しい拒否を捨てない）。それ以外（証明より前・たどれない・2つ以上前）は使わない（null）
+ */
+function acceptedPeriod(
+  marks: LossMarks,
+  period: number,
+  evidenceId: number | undefined,
+): number | null {
+  if (period === marks.period) return period;
+  if (
+    period === marks.period - 1 &&
+    evidenceId !== undefined &&
+    marks.proofId !== undefined &&
+    evidenceId > marks.proofId
+  )
+    return marks.period;
+  return null;
+}
+
+/** 画面の確かめの答えを、いまの期間の喪失として扱えるか（扱えない古い答えには、いまの期間の処理済みの印を付けない） */
+export function acceptedLossPeriod(
+  queryClient: QueryClient,
+  userId: string,
+  caseId: string,
+  period: number,
+  evidenceId: number | undefined,
+): number | null {
+  return acceptedPeriod(
+    marksOf(stateOf(queryClient), markOf(userId, caseId)),
+    period,
+    evidenceId,
+  );
+}
+
+/** その確かめ直しより後に始めた取得の、参加者の答えを受けている */
+function laterParticipant(marks: LossMarks, recheckId: number): boolean {
+  const id = marks.latestParticipant?.id;
+  return id !== undefined && id > recheckId;
 }
 
 /**
@@ -637,10 +717,13 @@ function settleProvisionalLossOnRejoin(
 ): "none" | "withdrawn" | "deferred" {
   const started = marks.recheckEvidence;
   if (!marks.rechecking || marks.announced || started === null) return "none";
+  // 確かめ直しより前に始めた参加者の取得は、確かめ直しの答えを覆せない（開始の番号だけでサーバーの状態を決めない。1f93afbd ④-3）
   if (
     participant?.id === undefined ||
     !startedAfter(participant, started) ||
-    !marks.conflicts.every((conflict) => startedAfter(participant, conflict))
+    !marks.conflicts.every((conflict) => startedAfter(participant, conflict)) ||
+    (marks.recheckStartId !== undefined &&
+      participant.id <= marks.recheckStartId)
   )
     return undecided(marks);
   let match: ReturnType<typeof matchLoginGeneration>;
@@ -666,8 +749,13 @@ function advanceParticipationPeriod(
   queryClient: QueryClient,
   marks: LossMarks,
   { userId, caseId }: Pick<CaseLossEffectContext, "userId" | "caseId">,
+  /** 参加の証明に使った取得・確かめ直しの番号（それより後に始めた前の期間の喪失を引き継ぐ） */
+  proofId: number | undefined,
 ): void {
   marks.period += 1;
+  marks.proofId = proofId;
+  marks.recheckStartId = undefined;
+  marks.latestParticipant = null;
   marks.announced = false;
   marks.draftsHandled = false;
   marks.rechecking = false;
@@ -704,7 +792,57 @@ export function startCaseParticipationPeriod(
     marks.deferredRejoin = true;
     return;
   }
-  advanceParticipationPeriod(queryClient, marks, { userId, caseId });
+  advanceParticipationPeriod(
+    queryClient,
+    marks,
+    { userId, caseId },
+    participantEvidence?.id,
+  );
+}
+
+/**
+ * 取得で届いた参加者の答え（画面の概要の Query の出来事。描き直しの有無・参加の変化に関わらず、取得ごと）。確かめ直しの最中なら控え、
+ * 期間の更新を待たせているなら、この取得で暫定の喪失を決着させられるかを見直す（#151 再レビュー 1f93afbd ④-1：世代を読めない参加者の後の、
+ * 読める参加者の取得 B2 で決着させる）
+ */
+export function noteParticipantAnswer(
+  queryClient: QueryClient,
+  userId: string,
+  caseId: string,
+  evidence: LossEvidence | null,
+): void {
+  const marks = marksOf(stateOf(queryClient), markOf(userId, caseId));
+  if (!marks.rechecking || evidence?.id === undefined) return;
+  const latest = marks.latestParticipant?.id;
+  if (latest === undefined || evidence.id > latest)
+    marks.latestParticipant = evidence;
+  if (!marks.deferredRejoin) return;
+  if (
+    settleProvisionalLossOnRejoin(marks, userId, caseId, evidence) ===
+    "withdrawn"
+  )
+    advanceParticipationPeriod(
+      queryClient,
+      marks,
+      { userId, caseId },
+      evidence.id,
+    );
+}
+
+/**
+ * 確かめられない拒否（概要の取り直しが 5xx 等）：喪失の確定ではないが、確かめ直しの最中なら未解決の競合として合流させる
+ * （古い参加者の答えで取り下げず、競合の後にいまのログインで確かめ直す。#151 再レビュー 1f93afbd ④-2）
+ */
+export function noteUnresolvedDenial(
+  queryClient: QueryClient,
+  context: CaseLossEffectContext,
+): void {
+  const marks = marksOf(
+    stateOf(queryClient),
+    markOf(context.userId, context.caseId),
+  );
+  if (marks.period !== context.period || !marks.rechecking) return;
+  noteIndependentEvidence(marks, context);
 }
 
 /**
