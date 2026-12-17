@@ -1681,3 +1681,50 @@ describe("#151 再レビュー（4878420a）独立した取得の答えを待つ
     uninstall();
   });
 });
+
+// #151 再レビュー（4878420a）④ 画面の外：S-17 の通常の概要の取得 B（G）の途中で S-17 を離れ、別のタブで H にログインし直した後に、
+// 取得済みの返信の拒否から見張りが画面の外で直接確かめる（C。H）。開き直した S-17 が B に合流して B の非参加を描き、H で確かめ直す（R）間に、
+// B より後に始めた C が参加者を返す。C の開始の組（番号・世代）で、その案件の暫定の喪失だけを取り下げる（回答50A）
+describe("#151 再レビュー（4878420a）④ 画面の外の直接の確かめで参加者に戻ったときも、開始の組で暫定の喪失を決着させる", () => {
+  it("#151 重大（B の非参加から確かめ直しが始まった後に、B より後に始めた C が参加者を返す）: 取り下げ、知らせず、下書きを消さず、合図も送らない", async () => {
+    // 1回目：B（非参加）、2回目：C（参加者）、3回目：R（参加者）。どれも門で止める
+    const answers = serverAnswers(["outsider", "participant", "participant"]);
+    const client = detailClient();
+    const uninstall = installCaseAccessLossMonitor(client);
+    const releaseWrite = holdWithOtherWrite(client);
+    const first = detailScreenOf(client);
+    await flushTicks();
+    const bFetch = client.refetchQueries({ queryKey: [...SUMMARY] });
+    await waitFor(() => expect(answers.calls).toBe(1));
+    first.unmount();
+    clock.now += 1_000;
+    window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-new");
+    saveDrafts();
+    clock.now += 1_000;
+    await startOutsideVerification(client);
+    await waitFor(() => expect(answers.calls).toBe(2));
+    const second = detailScreenOf(client);
+    await flushTicks();
+    answers.gates[0]?.resolve();
+    await act(async () => {
+      await bFetch;
+    });
+    await waitFor(() => expect(answers.calls).toBe(3));
+    await flushTicks();
+    answers.gates[1]?.resolve();
+    await waitFor(() =>
+      expect(withdrawAccessLoss).toHaveBeenCalledWith(USER, CASE),
+    );
+    await flushTicks();
+    answers.gates[2]?.resolve();
+    await flushTicks();
+    await flushTicks();
+    expect(answers.calls).toBe(3);
+    const kind = await noticeAfterReload(client, releaseWrite);
+    expect(kind).toBeNull();
+    expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
+    expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(0);
+    second.unmount();
+    uninstall();
+  });
+});
