@@ -1028,3 +1028,44 @@ describe("#151 再レビュー（ab13afc3）中継：世代の例外と、確か
     },
   );
 });
+
+// #151 再レビュー（9baf8eb8）重大2：同じログインのまま 404 を得て本人の操作の結果を待つ間に、別のタブで同じ人がログインし直した。
+// 操作が失敗・時間切れになっても、待つ前の答えを使い回さず、いまのログインで確かめ直す（参加者なら入口を呼ばない）
+describe("#151 再レビュー（9baf8eb8）中継：本人の操作の結果を待った後のログインのし直し", () => {
+  const GENERATION_KEY = "internal-system:login-generation:v1";
+
+  it.each([
+    ["いまのログインでは参加者", "participant", 0],
+    ["いまのログインでも 404（対照）", "notFound", 1],
+  ] as const)(
+    "#151 中継: 待つ間に再ログインし、操作が失敗したら、いまのログインで確かめ直す（%s）",
+    async (_name, second, expectedCalls) => {
+      window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+      const summary = { calls: 0 };
+      server.use(
+        http.get("/api/cases/:caseId", () => {
+          summary.calls += 1;
+          return summary.calls > 1 && second === "participant"
+            ? HttpResponse.json(caseSummary(N))
+            : apiErrorResponse(404, "NOT_FOUND", "[UNIT_TEST]551概要の404");
+        }),
+      );
+      primeParticipantTab();
+      const ownArchive = await import("./case-own-archive");
+      const operation = ownArchive.beginOwnArchive(client, USER_A, caseId);
+      postFromOtherTab(CHANNEL, hint());
+      await flushTasks();
+      await flushTasks();
+      expect(summary.calls).toBe(1);
+      expect(entryCalls()).toHaveLength(0);
+      window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-new");
+      operation.failed();
+      await flushTasks();
+      await flushTasks();
+      await flushTasks();
+      expect(summary.calls).toBe(2);
+      expect(entryCalls()).toHaveLength(expectedCalls);
+      expect(reportError).not.toHaveBeenCalled();
+    },
+  );
+});

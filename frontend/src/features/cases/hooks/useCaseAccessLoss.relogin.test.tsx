@@ -35,7 +35,10 @@ import {
 } from "../../../test/message-handlers";
 import { fetchLatestReplies } from "../../messages/api/message-api";
 import { server } from "../../../test/server";
-import { installCaseAccessLossMonitor } from "../case-access-loss-monitor";
+import {
+  claimCaseVerification,
+  installCaseAccessLossMonitor,
+} from "../case-access-loss-monitor";
 import { isApiError } from "../describe-error";
 import { useCaseAccessLoss } from "./useCaseAccessLoss";
 
@@ -803,5 +806,68 @@ describe("#151 再レビュー 手で書いた非参加で、確かめ直しを�
     expectKept();
     screen.unmount();
     uninstall();
+  });
+});
+
+// #151 再レビュー（9baf8eb8）重大3：S-17 で中身の拒否を受けて確かめの担当を得た後、確かめの文脈の世代の取得が想定外の例外を投げても、
+// 例外を標準の報告に1回渡し、見分けられない根拠として確かめを続け（消さない）、確かめ中の印を残さない（次の確かめを担当できる）
+describe("#151 再レビュー（9baf8eb8）S-17 の確かめを始めるときの世代の取得の例外", () => {
+  it("#151 重大3: 標準の報告に1回渡し、確かめを続けて消さず、終わったら確かめ中の印を残さない", async () => {
+    const reported = vi
+      .spyOn(globalThis, "reportError")
+      .mockImplementation(() => undefined);
+    const { client, screen } = setup();
+    screen.answer = "lost";
+    const updatesBefore = client.getQueryState([...SUMMARY])?.dataUpdateCount;
+    const summary = {
+      get fetches() {
+        return (
+          (client.getQueryState([...SUMMARY])?.dataUpdateCount ?? 0) -
+          (updatesBefore ?? 0)
+        );
+      },
+    };
+    saveDrafts();
+    const unexpected = new TypeError("[UNIT_TEST]5516世代の取得の想定外");
+    const getItem = Storage.prototype.getItem;
+    let thrown = false;
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (
+      this: Storage,
+      key: string,
+    ) {
+      if (key === GENERATION_KEY && !thrown) {
+        thrown = true;
+        throw unexpected;
+      }
+      return getItem.call(this, key);
+    });
+    await act(async () => {
+      await client
+        .fetchQuery({
+          queryKey: [...TODOS],
+          queryFn: () =>
+            Promise.reject({ status: 403, code: "FORBIDDEN", message: "x" }),
+          staleTime: 0,
+        })
+        .catch((error: unknown) => {
+          if ((error as { status?: number }).status !== 403) throw error;
+        });
+    });
+    // 確かめ（概要の取り直し）が行われた（非参加の答えと、その後の片付けの書き換えで、更新の数は1以上）
+    await waitFor(() => expect(summary.fetches).toBeGreaterThan(0));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(thrown).toBe(true);
+    expect(reported).toHaveBeenCalledTimes(1);
+    expect(reported).toHaveBeenCalledWith(unexpected);
+    // 見分けられない根拠：消さず、合図もしない
+    expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
+    expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(0);
+    // 確かめ中の印は外れている（次の確かめを担当できる）
+    const next = claimCaseVerification(client, USER, CASE, "content");
+    expect(next).not.toBeNull();
+    next?.release();
   });
 });

@@ -167,6 +167,30 @@ function verificationContext(
 }
 
 /**
+ * 確かめの担当を得た後の文脈。世代の取得が想定外の例外を投げたら、標準の報告に渡し、見分けられない根拠（login: null）として
+ * 確かめを続ける（下書きを消さずに中身を隠す。質問48 A の見分けられないときと同じ）。担当を得たまま例外を外へ投げると、
+ * 確かめ中の印が残り、同じ利用者・案件の次の確かめを担当できなくなる（#151 再レビュー 9baf8eb8 重大3）
+ */
+function claimedVerificationContext(
+  queryClient: QueryClient,
+  userId: string,
+  caseId: string,
+  route: CaseAccessLossRoute,
+): VerificationContext {
+  try {
+    return verificationContext(queryClient, userId, caseId, route);
+  } catch (error) {
+    reportError(error);
+    return {
+      period: currentLossPeriod(queryClient, userId, caseId),
+      route,
+      since: Date.now(),
+      login: null,
+    };
+  }
+}
+
+/**
  * 初回の非参加・404 を確定してよいか：いまのセッションの利用者がこの画面の利用者で、その案件の部屋・スレッドの取得の実績がある。
  * 確定してよければ、実績から分かる部屋の ID（分からなければ null）、だめなら undefined
  */
@@ -742,13 +766,14 @@ export function useCaseAccessLoss({
         if (verification === null) return;
         // 中身の拒否の確かめの間と、参加者のままと分かった後は、拒否で確かめを重ねない（行の消失は印を立てない）
         if (route === "content") handling.current = true;
-        const { period, login, since } = verificationContext(
+        const { period, login, since } = claimedVerificationContext(
           queryClient,
           userId,
           caseId,
           route,
         );
-        void verifyBySummaryRefetch(queryClient, summaryKey)
+        // 答えの後の処理の想定外の例外も、印を外したうえで標準の報告に渡す（未処理の拒否にしない）
+        verifyBySummaryRefetch(queryClient, summaryKey)
           .then((verdict) => {
             if (verification.route === "content") handling.current = true;
             settle.current(verdict, false, {
@@ -758,7 +783,8 @@ export function useCaseAccessLoss({
               since,
             });
           })
-          .finally(verification.release);
+          .finally(verification.release)
+          .catch((error: unknown) => reportError(error));
       },
     });
   }, [queryClient, userId, caseId, roomId, participantRoomId]);
