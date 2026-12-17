@@ -35,6 +35,10 @@ describe("#151 AC-13 R3 ログインの世代", () => {
     expect(first).toMatch(/^[0-9a-f]{32}$/);
     expect(second).toMatch(/^[0-9a-f]{32}$/);
     expect(second).not.toBe(first);
+    // 別のタブ・再読み込みの後も同じ保存先を読む（名前を変えると、前の版で始めた操作と見分けられなくなる）
+    expect(localStorage.getItem("internal-system:login-generation:v1")).toBe(
+      second,
+    );
   });
 
   it("#151 AC-13 R3: ログインが成功すると、セッションを書き込む前に世代を新しくする", async () => {
@@ -90,12 +94,29 @@ describe("#151 AC-13 R3 ログインの世代", () => {
     expect(readLoginGeneration()).toBe(first);
   });
 
-  it("#151 AC-13 R3: 保存先のそのほかの失敗は、もみ消さずに投げる", () => {
-    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
-      throw new TypeError("[UNIT_TEST]想定外");
-    });
-    expect(() => readLoginGeneration()).toThrow(TypeError);
-  });
+  it.each([
+    ["型の誤り", () => new TypeError("[UNIT_TEST]想定外")],
+    [
+      "参照の拒否ではない DOMException",
+      () => new DOMException("[UNIT_TEST]状態", "InvalidStateError"),
+    ],
+    [
+      "名前だけが同じ、DOMException ではない失敗",
+      () =>
+        Object.assign(new Error("[UNIT_TEST]名前だけ"), {
+          name: "SecurityError",
+        }),
+    ],
+  ])(
+    "#151 AC-13 R3: 保存先のそのほかの失敗（%s）は、もみ消さずに投げる",
+    (_label, makeError) => {
+      const error = makeError();
+      vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+        throw error;
+      });
+      expect(() => readLoginGeneration()).toThrow(error);
+    },
+  );
 
   it("#151 AC-13 R3: 書けなくても、前の世代は消して（見分けられる状態にして）、失敗を報告する", () => {
     renewLoginGeneration();

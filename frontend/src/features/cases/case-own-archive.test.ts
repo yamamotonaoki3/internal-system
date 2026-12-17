@@ -7,6 +7,7 @@ import {
   OWN_ARCHIVE_VERDICT_TIMEOUT_MS,
   afterOwnArchive,
   beginOwnArchive,
+  ownArchiveVerdict,
 } from "./case-own-archive";
 import { startCaseParticipationPeriod } from "./case-access-loss-monitor";
 
@@ -160,6 +161,20 @@ describe("#151 AC-13 T2 終わったセッション・参加の期間の記録�
       if (how === "失敗") operation.failed();
       else vi.advanceTimersByTime(OWN_ARCHIVE_VERDICT_TIMEOUT_MS);
       expect(run).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([["成功"], ["失敗"], ["時間切れ"]])(
+    "#151 AC-13 T2: ログインし直した後に前の操作が%sしても、復元の守りの結果待ちは「破棄」で解ける",
+    async (how) => {
+      const client = newClient();
+      const operation = beginOwnArchive(client, USER, CASE);
+      const verdict = ownArchiveVerdict(client, USER, CASE);
+      loginAgain(client);
+      if (how === "成功") operation.succeeded();
+      else if (how === "失敗") operation.failed();
+      else vi.advanceTimersByTime(OWN_ARCHIVE_VERDICT_TIMEOUT_MS);
+      await expect(verdict).resolves.toBe("dropped");
     },
   );
 

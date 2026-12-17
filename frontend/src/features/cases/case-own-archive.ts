@@ -116,11 +116,7 @@ function waitFor(
       clearTimeout(timer);
       entry.waiters.delete(waiter);
       // 行う直前にも、同じセッションのままかを確かめる
-      resolve(
-        outcome !== "dropped" && isEntrySession(queryClient, entry)
-          ? outcome
-          : "dropped",
-      );
+      resolve(isEntrySession(queryClient, entry) ? outcome : "dropped");
     };
     const timer = setTimeout(
       () => waiter("failed"),
