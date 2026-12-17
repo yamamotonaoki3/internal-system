@@ -85,24 +85,45 @@ export async function verifyBySummaryRefetch(
   queryClient: QueryClient,
   summaryKey: ReturnType<typeof caseKeys.summary>,
 ): Promise<CaseAccessVerdict> {
+  return (await verifyBySummaryRefetchWithAnswer(queryClient, summaryKey))
+    .verdict;
+}
+
+/**
+ * S-17 の確かめと同じ。判定に加え、この取り直しの答え（Query に届いたデータ・エラーのオブジェクト。答えが無ければ undefined）を返す。
+ * 画面が同じ答えを描いたときに、同じ取り直しを別の根拠として確定し直さないため（#151 再レビュー 436c94cc ①④）
+ */
+export async function verifyBySummaryRefetchWithAnswer(
+  queryClient: QueryClient,
+  summaryKey: ReturnType<typeof caseKeys.summary>,
+): Promise<{ verdict: CaseAccessVerdict; answer: unknown }> {
   const query = queryClient
     .getQueryCache()
     .find<CaseSummary>({ queryKey: summaryKey, exact: true });
-  if (query === undefined) return switchedOrUnverified();
+  if (query === undefined)
+    return { verdict: switchedOrUnverified(), answer: undefined };
   const answer = await refetchAnswerOf<CaseSummary>(queryClient, query, () =>
     queryClient.refetchQueries({ queryKey: summaryKey, exact: true }),
   );
   if (answer.kind === "data") {
-    if (answer.data?.archived === true) return "archived";
-    return answer.data?.isParticipant === true ? "participant" : "lost";
+    const verdict =
+      answer.data?.archived === true
+        ? "archived"
+        : answer.data?.isParticipant === true
+          ? "participant"
+          : "lost";
+    return { verdict, answer: answer.data };
   }
   if (answer.kind === "error") {
-    if (isCaseNotFound(answer.error)) return "notFound";
-    if (isSessionUserMismatchError(answer.error)) return verdictAfterMismatch();
-    return "unverified";
+    const verdict = isCaseNotFound(answer.error)
+      ? "notFound"
+      : isSessionUserMismatchError(answer.error)
+        ? await verdictAfterMismatch()
+        : "unverified";
+    return { verdict, answer: answer.error };
   }
   // 答えが無い（取り消し・手での書き換えとの重なり等）。どれがこの取り直しの答えか見分けられない
-  return switchedOrUnverified();
+  return { verdict: switchedOrUnverified(), answer: undefined };
 }
 
 async function fetchAnswer(caseId: string): Promise<RawFetchAnswer> {

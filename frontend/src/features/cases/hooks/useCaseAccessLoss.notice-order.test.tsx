@@ -42,7 +42,10 @@ import {
 } from "../../../test/message-handlers";
 import { fetchLatestReplies } from "../../messages/api/message-api";
 import { server } from "../../../test/server";
-import { installCaseAccessLossMonitor } from "../case-access-loss-monitor";
+import {
+  claimCaseVerification,
+  installCaseAccessLossMonitor,
+} from "../case-access-loss-monitor";
 import { fetchCaseSummary } from "../api/case-api";
 import { isCaseNotFound } from "../case-access-verification";
 import { isApiError } from "../describe-error";
@@ -461,76 +464,77 @@ describe("#151 再レビュー（ab13afc3）(2) 確かめ直しの最中に届�
   });
 });
 
+// 実際の画面（CaseDetailView と同じ判定）と、画面の取得の答えの差し替え（④・①などで共有する）
+type Reply = "differ" | "same" | "notFound" | "participant" | "cancel";
+
+function detailScreenOf(client: QueryClient) {
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  return renderHook(
+    () => {
+      const summary = useQuery<ReturnType<typeof caseSummary>>({
+        queryKey: [...SUMMARY],
+      });
+      const isParticipant = summary.isSuccess && summary.data.isParticipant;
+      return useCaseAccessLoss({
+        caseId: CASE,
+        userId: USER,
+        roomId: ROOM,
+        participantRoomId: isParticipant ? ROOM : null,
+        isParticipant,
+        outsider:
+          (summary.isSuccess && !summary.data.isParticipant) ||
+          (summary.isError && isCaseNotFound(summary.error)),
+        summaryAnswer: summary.isError ? summary.error : summary.data,
+        onLost: () => undefined,
+      });
+    },
+    { wrapper },
+  );
+}
+
+function detailClient() {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  });
+  client.setQueryData(["auth", "session"], SESSION);
+  client.setQueryDefaults([...SUMMARY], {
+    queryFn: () => fetchCaseSummary(CASE),
+  });
+  client.setQueryData([...SUMMARY], caseSummary(N));
+  return client;
+}
+
+/** 画面の取得（GET /api/cases/:caseId）の答え。見張りの確かめがすべて届いた後に差し替える */
+function screenReplies(client: QueryClient) {
+  const state = { reply: "differ" as Reply, calls: 0, hang: gate() };
+  server.use(
+    http.get("/api/cases/:caseId", async () => {
+      state.calls += 1;
+      if (state.reply === "cancel") {
+        await state.hang.promise;
+        return HttpResponse.json(caseSummary(N));
+      }
+      if (state.reply === "participant")
+        return HttpResponse.json(caseSummary(N));
+      if (state.reply === "notFound")
+        return apiErrorResponse(404, "NOT_FOUND", "[UNIT_TEST]5517画面の404");
+      if (state.reply === "same")
+        return HttpResponse.json(client.getQueryData([...SUMMARY]));
+      return HttpResponse.json(
+        caseSummary(N, { isParticipant: false, channelId: null }),
+      );
+    }),
+  );
+  return state;
+}
+
 // #151 再レビュー（9baf8eb8）④：見張りが手で書いた非参加を描いた後に、画面（CaseDetailView と同じ判定：成功して非参加、または 404）が
 // 自分で取得した答えを、手で書いた答えと取り違えない。手で書いた非参加は表示の保護（中身を描かない）だけにし、参加者として見ていた記録を
 // 使い切らない。その後の実際の取得の答えで、同じ値（構造の共有で同じオブジェクトが返る）・違う値・404 なら喪失として知らせ・消去・合図を
 // 1回だけ行い、取り消しでは何もせず、参加者なら取り下げたまま（参加の期間を進めない）にする。
 describe("#151 再レビュー（9baf8eb8）④ 手で書いた非参加の表示と、画面の実際の取得の答えを取り違えない", () => {
-  type Reply = "differ" | "same" | "notFound" | "participant" | "cancel";
-
-  function detailScreenOf(client: QueryClient) {
-    const wrapper = ({ children }: { children: ReactNode }) => (
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
-    );
-    return renderHook(
-      () => {
-        const summary = useQuery<ReturnType<typeof caseSummary>>({
-          queryKey: [...SUMMARY],
-        });
-        const isParticipant = summary.isSuccess && summary.data.isParticipant;
-        return useCaseAccessLoss({
-          caseId: CASE,
-          userId: USER,
-          roomId: ROOM,
-          participantRoomId: isParticipant ? ROOM : null,
-          isParticipant,
-          outsider:
-            (summary.isSuccess && !summary.data.isParticipant) ||
-            (summary.isError && isCaseNotFound(summary.error)),
-          summaryAnswer: summary.isError ? summary.error : summary.data,
-          onLost: () => undefined,
-        });
-      },
-      { wrapper },
-    );
-  }
-
-  function detailClient() {
-    const client = new QueryClient({
-      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
-    });
-    client.setQueryData(["auth", "session"], SESSION);
-    client.setQueryDefaults([...SUMMARY], {
-      queryFn: () => fetchCaseSummary(CASE),
-    });
-    client.setQueryData([...SUMMARY], caseSummary(N));
-    return client;
-  }
-
-  /** 画面の取得（GET /api/cases/:caseId）の答え。見張りの確かめがすべて届いた後に差し替える */
-  function screenReplies(client: QueryClient) {
-    const state = { reply: "differ" as Reply, calls: 0, hang: gate() };
-    server.use(
-      http.get("/api/cases/:caseId", async () => {
-        state.calls += 1;
-        if (state.reply === "cancel") {
-          await state.hang.promise;
-          return HttpResponse.json(caseSummary(N));
-        }
-        if (state.reply === "participant")
-          return HttpResponse.json(caseSummary(N));
-        if (state.reply === "notFound")
-          return apiErrorResponse(404, "NOT_FOUND", "[UNIT_TEST]5517画面の404");
-        if (state.reply === "same")
-          return HttpResponse.json(client.getQueryData([...SUMMARY]));
-        return HttpResponse.json(
-          caseSummary(N, { isParticipant: false, channelId: null }),
-        );
-      }),
-    );
-    return state;
-  }
-
   async function screenFetch(
     client: QueryClient,
     replies: ReturnType<typeof screenReplies>,
@@ -668,6 +672,165 @@ describe("#151 再レビュー（9baf8eb8）④ 手で書いた非参加の表�
       await run("manualFirst", ["participant"], "beforeRecheckAnswer"),
     ).toBeNull();
     expect(withdrawAccessLoss).toHaveBeenCalledWith(USER, CASE);
+    expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
+    expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(0);
+  });
+});
+
+// #151 再レビュー（436c94cc）：同じ取り直しには1つの根拠だけを対応させる。S-17 の確かめの答え（その取り直しのデータ・エラーのオブジェクト）を、
+// 画面が描き直したときに、別の根拠として確定し直さない（①）。S-17 自身が確定して書いた非参加の後でも、独立した実際の取得の答えは一度受ける（④）。
+const TODOS = ["cases", "todos", USER, CASE] as const;
+
+/** S-17 の中身の拒否（TODO の取り直しの 403）。見張りが S-17 の担当へ渡し、概要の取り直しの確かめが始まる */
+async function denyContent(client: QueryClient) {
+  await act(async () => {
+    await client
+      .fetchQuery({
+        queryKey: [...TODOS],
+        queryFn: () =>
+          Promise.reject({
+            status: 403,
+            code: "FORBIDDEN",
+            message: "[UNIT_TEST]5517中身の403",
+          }),
+        staleTime: 0,
+      })
+      .catch((error: unknown) => {
+        // 狙った 403 だけを受け止める（ほかの失敗は試験の失敗として伝える）
+        if ((error as { status?: number }).status !== 403) throw error;
+      });
+  });
+}
+
+describe("#151 再レビュー（436c94cc）① 世代の取得の例外の後に、同じ取り直しの答えを画面が描いても、見分けられない事実を失わない", () => {
+  it.each([
+    ["404", "notFound"],
+    ["非参加", "differ"],
+  ] as const)(
+    "#151 重大（%s）: 例外は1回だけ報告し、画面の描き直しで別の根拠として消去・合図へ進まず、担当を外す",
+    async (_label, reply) => {
+      const reported = vi
+        .spyOn(globalThis, "reportError")
+        .mockImplementation(() => undefined);
+      const client = detailClient();
+      const uninstall = installCaseAccessLossMonitor(client);
+      const releaseWrite = holdWithOtherWrite(client);
+      const screen = detailScreenOf(client);
+      await flushTicks();
+      saveDrafts();
+      clock.now += 1_000;
+      const replies = screenReplies(client);
+      replies.reply = reply;
+      // 確かめを始めるときの世代の取得だけが1回投げる（取り直しの開始の時点では読める）
+      const unexpected = new TypeError("[UNIT_TEST]5517世代の取得の想定外");
+      const getItem = Storage.prototype.getItem;
+      let thrown = false;
+      vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (
+        this: Storage,
+        key: string,
+      ) {
+        if (key === GENERATION_KEY && !thrown) {
+          thrown = true;
+          throw unexpected;
+        }
+        return getItem.call(this, key);
+      });
+      await denyContent(client);
+      await waitFor(() => expect(replies.calls).toBe(1));
+      await flushTicks();
+      await flushTicks();
+      expect(thrown).toBe(true);
+      expect(reported).toHaveBeenCalledTimes(1);
+      expect(reported).toHaveBeenCalledWith(unexpected);
+      const kind = await noticeAfterReload(client, releaseWrite);
+      expect(kind).toBe("lostDraftsRemain");
+      expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
+      expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(0);
+      const next = claimCaseVerification(client, USER, CASE, "content");
+      expect(next).not.toBeNull();
+      next?.release();
+      screen.unmount();
+      uninstall();
+    },
+  );
+});
+
+describe("#151 再レビュー（436c94cc）④ S-17 自身が確定して書いた非参加の後でも、独立した実際の取得の答えを一度受ける", () => {
+  /**
+   * G で S-17 が確かめを始め、別のタブで同じ人が H にログインし直した後に、G の遅い非参加が届く。S-17 は非参加を書き、見張りが H で確かめ直して
+   * 参加者と分かり、取り下げる。その後に本当に外され、画面の H での独立した取得が答える
+   */
+  async function run(reply: Reply) {
+    const client = detailClient();
+    const uninstall = installCaseAccessLossMonitor(client);
+    const releaseWrite = holdWithOtherWrite(client);
+    const screen = detailScreenOf(client);
+    await flushTicks();
+    const lateAnswer = gate();
+    const state = { calls: 0 };
+    server.use(
+      http.get("/api/cases/:caseId", async () => {
+        state.calls += 1;
+        if (state.calls === 1) {
+          await lateAnswer.promise;
+          return HttpResponse.json(
+            caseSummary(N, { isParticipant: false, channelId: null }),
+          );
+        }
+        if (state.calls === 2) return HttpResponse.json(caseSummary(N));
+        if (reply === "participant") return HttpResponse.json(caseSummary(N));
+        if (reply === "notFound")
+          return apiErrorResponse(404, "NOT_FOUND", "[UNIT_TEST]5517画面の404");
+        if (reply === "same")
+          return HttpResponse.json(client.getQueryData([...SUMMARY]));
+        return HttpResponse.json(
+          caseSummary(N, { isParticipant: false, channelId: null }),
+        );
+      }),
+    );
+    await denyContent(client);
+    await waitFor(() => expect(state.calls).toBe(1));
+    clock.now += 1_000;
+    window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-new");
+    saveDrafts();
+    clock.now += 1_000;
+    lateAnswer.resolve();
+    await waitFor(() => expect(state.calls).toBe(2));
+    await waitFor(() =>
+      expect(withdrawAccessLoss).toHaveBeenCalledWith(USER, CASE),
+    );
+    await flushTicks();
+    clock.now += 1_000;
+    const before = client.getQueryData([...SUMMARY]);
+    await act(async () => {
+      await client.refetchQueries({ queryKey: [...SUMMARY] });
+    });
+    await flushTicks();
+    await flushTicks();
+    expect(state.calls).toBe(3);
+    if (reply === "same")
+      expect(client.getQueryData([...SUMMARY])).toBe(before);
+    const kind = await noticeAfterReload(client, releaseWrite);
+    screen.unmount();
+    uninstall();
+    return kind;
+  }
+
+  it.each([
+    ["違う値の非参加", "differ"],
+    ["同じ値の非参加（同じオブジェクト）", "same"],
+    ["404", "notFound"],
+  ] as const)(
+    "#151 重大（%s）: 取り下げの後の独立した答えで喪失を知らせ、その根拠より前の下書きを消し、合図を1回送る",
+    async (_label, reply) => {
+      expect(await run(reply)).toBe("lost");
+      expect(present(ROOM_DRAFTS)).toEqual([]);
+      expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(1);
+    },
+  );
+
+  it("#151 対照（参加者のまま）: 取り下げたまま知らせず、下書きを消さず、合図も送らない", async () => {
+    expect(await run("participant")).toBeNull();
     expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
     expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(0);
   });

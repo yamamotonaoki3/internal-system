@@ -34,7 +34,7 @@ import {
 } from "../case-access-loss-monitor";
 import {
   isCaseNotFound,
-  verifyBySummaryRefetch,
+  verifyBySummaryRefetchWithAnswer,
   type CaseAccessVerdict,
 } from "../case-access-verification";
 import type { CaseSummary } from "../api/case-api";
@@ -70,6 +70,16 @@ function requestReloadOnce(
 ): void {
   if (requested.current) return;
   requested.current = true;
+  requestReload(queryClient, userId, caseId, login);
+}
+
+/** 入口へ喪失を登録する（一度だけの印を見ない。独立した新しい根拠で、取り下げた後にも登録し直すため。#151 再レビュー 436c94cc ④） */
+function requestReload(
+  queryClient: QueryClient,
+  userId: string,
+  caseId: string,
+  login: string | null,
+): void {
   // 本人のアーカイブの結果を待っているときは、結果が出てから（成功なら求めない。#151 レビュー2回目 S3）
   afterOwnArchive(
     queryClient,
@@ -127,6 +137,11 @@ type VerificationContext = {
   login: string | null;
   /** 始めた時点の時刻（これより後に書かれた下書きは消さない。#151 再レビュー 重大2） */
   since: number;
+  /**
+   * この確かめの取り直しの答え（データ・エラーのオブジェクト）。画面が同じ答えを描いたとき、同じ取り直しを別の根拠として
+   * 確定し直さないため（#151 再レビュー 436c94cc ①：世代を見分けられなかった事実を、描き直しの根拠で上書きしない）
+   */
+  answer?: unknown;
 };
 
 /**
@@ -439,11 +454,13 @@ function settleLostHere(
 }
 
 /**
- * 参加者として見ていた画面が、手で書いた非参加を描いた（#151 再レビュー 9baf8eb8 ④）：表示は守るが、喪失の根拠にはしない。
- * 画面が次に自分で取得した答えを待ち、非参加・404 ならその取得の根拠で入口・合図・消去へ進む。同じ値の答えは構造の共有で同じオブジェクトに
- * なり描き直しが起きないため、描画ではなく概要の Query の出来事で受ける。参加者・確かめられない答えでは何もしない（参加の期間を進めない）
+ * 参加者として見ていた画面が、手で書いた非参加・この画面の確かめで使った答えを描いた（#151 再レビュー 9baf8eb8 ④・436c94cc ④）：
+ * 描いた答えは、新しい喪失の根拠にしない。画面が次に自分で取得した（独立した）答えを待ち、非参加・404 ならその取得の根拠で入口・合図・消去へ
+ * 進む。入口へは一度だけの印を見ずに登録する（書いた側が確かめ直して取り下げた後でも、独立した根拠は登録し直す）。
+ * 同じ値の答えは構造の共有で同じオブジェクトになり描き直しが起きないため、描画ではなく概要の Query の出来事で受ける。
+ * 参加者の答えでは何もしない（参加の期間を進めない）。確かめられない答え（5xx・通信の失敗）では、次の取得の答えを待ち続ける
  */
-function awaitFetchAfterManualOutsider(
+function awaitIndependentFetch(
   queryClient: QueryClient,
   {
     userId,
@@ -454,26 +471,27 @@ function awaitFetchAfterManualOutsider(
   fresh: FreshSummary,
 ): void {
   const period = currentLossPeriod(queryClient, userId, caseId);
-  // 手で書いた時点で、前の取得の答えは捨てられている。前の答えに頼らず、次に届く取得の答えだけを待つ
-  fresh.pending = {
-    summaryHash: hashKey(caseKeys.summary(userId, caseId)),
+  const summaryHash = hashKey(caseKeys.summary(userId, caseId));
+  // 描いた答えより後に届く取得の答えだけを待つ（手で書いた時点で、前の取得の答えは捨てられている。前の答えに頼らない）
+  const pending: NonNullable<FreshSummary["pending"]> = {
+    summaryHash,
     onAnswer: ({ verdict, evidence }) => {
+      if (verdict === "unverified") {
+        fresh.pending ??= pending;
+        return;
+      }
       if (verdict !== "lost" && verdict !== "notFound") return;
       if (
         sessionUserId(queryClient) !== userId ||
         currentLossPeriod(queryClient, userId, caseId) !== period
       )
         return;
-      requestReloadOnce(
-        reloadRequested,
-        queryClient,
-        userId,
-        caseId,
-        evidence.login,
-      );
+      reloadRequested.current = true;
+      requestReload(queryClient, userId, caseId, evidence.login);
       confirmLossOnce(queryClient, userId, caseId, roomId, period, evidence);
     },
   };
+  fresh.pending = pending;
 }
 
 /**
@@ -495,19 +513,21 @@ function resetShownThreadsBeforeForget(
  * それぞれの根拠で受け持つ。画面がこの答えで登録すると、確かめ直しで取り下げた喪失を登録し直してしまう。
  * この画面の確かめの答えでない手書き（見張りの暫定の非参加など）は表示の保護だけ（displayOnly）にし、参加者として見ていた記録を使い切らない
  * （#151 再レビュー 9baf8eb8 ④：後の実際の取得の答えで決める。使い切ると、後の非参加・404 を見落とし、参加者の答えで期間を進めてしまう）。
- * この画面の確かめが非参加と答えた後の自分の手書き（ownManual）は、使い切るが登録はしない（確かめの側で登録済み）
+ * この画面の確かめが使った答え（その取り直しのデータ・エラーと、確定の後に自分で書いた非参加。own）は、使い切るが登録はしない
+ * （確かめの側が、その取り直しの根拠で登録済み。同じ取り直しを別の根拠として確定し直さない。#151 再レビュー 436c94cc ①）。
+ * own・displayOnly のどちらも、後の独立した実際の取得の答えは一度受ける（436c94cc ④）
  */
 function lossHere(
   lostHere: boolean,
   summaryAnswer: unknown,
-  lostAnsweredHere: boolean,
-): "none" | "fetched" | "ownManual" | "displayOnly" {
+  answeredHere: boolean,
+): "none" | "fetched" | "own" | "displayOnly" {
   if (!lostHere) return "none";
-  if (!isManualSummaryAnswer(summaryAnswer)) return "fetched";
-  return lostAnsweredHere ? "ownManual" : "displayOnly";
+  if (answeredHere) return "own";
+  return isManualSummaryAnswer(summaryAnswer) ? "displayOnly" : "fetched";
 }
 
-/** 描いた喪失の扱い（lossHere）ごとに、実際の取得の答えを待つか、入口・合図・消去へ進む（自分の手書き・喪失なしでは何もしない） */
+/** 描いた喪失の扱い（lossHere）ごとに、次の独立した取得の答えを待つか、入口・合図・消去へ進む（喪失なしでは何もしない） */
 function settleLossHere(
   loss: ReturnType<typeof lossHere>,
   queryClient: QueryClient,
@@ -517,8 +537,8 @@ function settleLossHere(
   participantEvidence: LossEvidence | undefined,
   summaryAnswer: unknown,
 ): void {
-  if (loss === "displayOnly")
-    awaitFetchAfterManualOutsider(queryClient, target, reloadRequested, fresh);
+  if (loss === "displayOnly" || loss === "own")
+    awaitIndependentFetch(queryClient, target, reloadRequested, fresh);
   else if (loss === "fetched")
     settleLostHere(
       queryClient,
@@ -527,6 +547,15 @@ function settleLossHere(
       participantEvidence,
       summaryAnswer,
     );
+}
+
+/** この画面の確かめが使った答え（オブジェクト）を覚える */
+function rememberAnswer(answers: WeakSet<object>, answer: unknown): void {
+  if (typeof answer === "object" && answer !== null) answers.add(answer);
+}
+
+function isAnsweredHere(answers: WeakSet<object>, answer: unknown): boolean {
+  return typeof answer === "object" && answer !== null && answers.has(answer);
 }
 
 /** 参加者として見始めたとき（初めて・喪失の後にまた参加者になったとき）のログインの世代を控える（#151 レビュー5回目 重大1） */
@@ -591,9 +620,10 @@ export function useCaseAccessLoss({
   const previousOutsider = useRef(false);
   // 同じ参加の期間の中で、読み込み直しを1回だけ求める印（(a) の確かめと (b) の効果の両方が喪失を見るため。#338）
   const reloadRequested = useRef(false);
-  // この参加の期間で、この画面の確かめ（S-17）が非参加と答え、自分で概要を非参加に書いた（#151 再レビュー 9baf8eb8 ④）。
-  // その手で書いた非参加は、取得の答えを根拠にした自分の後片付けなので、表示の保護だけに留めず、参加者として見ていた記録を使い切る
-  const lostAnsweredHere = useRef(false);
+  // この画面の確かめ（S-17）が使った答え（取り直しのデータ・エラーと、確定の後に自分で書いた非参加。#151 再レビュー 436c94cc ①④）。
+  // 描いたときは参加者として見ていた記録を使い切るが、同じ取り直しを別の根拠として確定し直さない。答えごとに持つ（期間の旗にしない：
+  // 後から別の側が書いた非参加・独立した取得の答えを、この画面の答えと取り違えないため）
+  const answeredHere = useRef(new WeakSet<object>());
   // 確定した喪失をほかのタブへ知らせた印（#341）と、下書きの処理の印は、見張りが利用者・案件ごとに持つ
   // （画面の外の確定・作り直した画面と1回にまとめるため。#339）。この部品では、参加者に戻ったときだけ、参加の期間を進めて外す
   // 最後に分かった、この案件の部屋の ID（#340）。喪失の片付けで詳細が消え、非参加の概要には部屋の ID がないため、消す前に覚えておく
@@ -626,7 +656,7 @@ export function useCaseAccessLoss({
       reloadRequested.current = false;
       startCaseParticipationPeriod(queryClient, userId, caseId);
       freshSummary.current.pending = null;
-      lostAnsweredHere.current = false;
+      answeredHere.current = new WeakSet();
     }
     rememberParticipantLogin(
       participantLogin,
@@ -638,7 +668,7 @@ export function useCaseAccessLoss({
     const loss = lossHere(
       outsider && wasParticipant,
       summaryAnswer,
-      lostAnsweredHere.current,
+      isAnsweredHere(answeredHere.current, summaryAnswer),
     );
     if (loss !== "none") {
       if (loss !== "displayOnly") participantSeen.current = false;
@@ -750,7 +780,7 @@ export function useCaseAccessLoss({
     const settleLoss: typeof settle.current = (
       verdict,
       retried,
-      { period, route, login, since },
+      { period, route, login, since, answer },
     ) => {
       // 文書ごと読み込み直すので、片付け・読み込み直しの予約・合図・下書きの消去・表示の切り替えをしない
       if (verdict === "switched") return;
@@ -804,8 +834,13 @@ export function useCaseAccessLoss({
       onLost();
       if (verdict === "lost") {
         setUnverified(false);
-        lostAnsweredHere.current = true;
+        rememberAnswer(answeredHere.current, answer);
         void forgetCaseAfterLeave(queryClient, userId, caseId, roomId);
+        // 確定の後に自分で書いた非参加も、この確かめの答えとして覚える
+        rememberAnswer(
+          answeredHere.current,
+          queryClient.getQueryData(caseKeys.summary(userId, caseId)),
+        );
         requestReloadOnce(reloadRequested, queryClient, userId, caseId, login);
         confirmLoss(period, { login, since });
         return;
@@ -815,6 +850,7 @@ export function useCaseAccessLoss({
       void forgetCaseContent(queryClient, userId, caseId, roomId);
       requestReloadOnce(reloadRequested, queryClient, userId, caseId, login);
       if (verdict === "notFound") {
+        rememberAnswer(answeredHere.current, answer);
         confirmLoss(period, { login, since });
       }
     };
@@ -859,14 +895,15 @@ export function useCaseAccessLoss({
           route,
         );
         // 答えの後の処理の想定外の例外も、印を外したうえで標準の報告に渡す（未処理の拒否にしない）
-        verifyBySummaryRefetch(queryClient, summaryKey)
-          .then((verdict) => {
+        verifyBySummaryRefetchWithAnswer(queryClient, summaryKey)
+          .then(({ verdict, answer }) => {
             if (verification.route === "content") handling.current = true;
             settle.current(verdict, false, {
               period,
               route: verification.route,
               login,
               since,
+              answer,
             });
           })
           .finally(verification.release)
@@ -885,10 +922,12 @@ export function useCaseAccessLoss({
         caseId,
         "content",
       );
-      void verifyBySummaryRefetch(
+      void verifyBySummaryRefetchWithAnswer(
         queryClient,
         caseKeys.summary(userId, caseId),
-      ).then((verdict) => settle.current(verdict, true, context));
+      ).then(({ verdict, answer }) =>
+        settle.current(verdict, true, { ...context, answer }),
+      );
     },
   };
 }
