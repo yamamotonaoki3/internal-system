@@ -211,6 +211,63 @@ function claimedVerificationContext(
 }
 
 /**
+ * 確かめの答えの根拠（#151 再レビュー 4878420a ①④）。答えが、確かめで始めた取得とは別の取得（始めた取り直しを取り消して置き換えた、
+ * 独立した取り直し）のものなら、その取得の開始の組（世代・時刻・番号）を使う：始めた時点の見分けられない世代・時刻に、別の取得の番号を混ぜない。
+ * 同じ取得の答え（合流を含む）・どちらかの番号をたどれないときは、始めた時点の組に、答えの取得の番号を添える
+ */
+function evidenceOfVerification(
+  { login, since }: Pick<VerificationContext, "login" | "since">,
+  started: LossEvidence | null,
+  answer: unknown,
+): Pick<VerificationContext, "login" | "since" | "evidenceId"> {
+  const answered = evidenceOfSummaryAnswer(answer);
+  if (
+    answered?.id !== undefined &&
+    started?.id !== undefined &&
+    answered.id !== started.id
+  )
+    return {
+      login: answered.login,
+      since: answered.since,
+      evidenceId: answered.id,
+    };
+  return { login, since, evidenceId: answered?.id };
+}
+
+/**
+ * 確かめの取り直しを始め、答えと、その答えの根拠を返す。始めた時点の文脈は、世代の取得が想定外の例外を投げても見分けられない根拠として続ける
+ * （claimedVerificationContext。自動の確かめと手動の再試行で同じ扱い）。始めた取得の開始の組は、取り直しを始めた直後に控える（取得の開始は同期で控えられる）
+ */
+function startVerificationRefetch(
+  queryClient: QueryClient,
+  userId: string,
+  caseId: string,
+  route: CaseAccessLossRoute,
+): Promise<{ verdict: Verdict; context: VerificationContext }> {
+  const summaryKey = caseKeys.summary(userId, caseId);
+  const { period, login, since } = claimedVerificationContext(
+    queryClient,
+    userId,
+    caseId,
+    route,
+  );
+  const answered = verifyBySummaryRefetchWithAnswer(queryClient, summaryKey);
+  const query = queryClient
+    .getQueryCache()
+    .find({ queryKey: summaryKey, exact: true });
+  const started = query === undefined ? null : evidenceAtSummaryFetch(query);
+  return answered.then(({ verdict, answer }) => ({
+    verdict,
+    context: {
+      period,
+      route,
+      answer,
+      ...evidenceOfVerification({ login, since }, started, answer),
+    },
+  }));
+}
+
+/**
  * 初回の非参加・404 を確定してよいか：いまのセッションの利用者がこの画面の利用者で、その案件の部屋・スレッドの取得の実績がある。
  * 確定してよければ、実績から分かる部屋の ID（分からなければ null）、だめなら undefined
  */
@@ -359,7 +416,12 @@ function watchFreshSummary(
     const pending = fresh.pending;
     if (pending?.summaryHash !== summaryHash) return;
     fresh.pending = null;
-    pending.onAnswer(answer);
+    // Query の出来事の購読の中で動く：想定外の例外を外へ投げると、取得の成功が失敗に変わる。標準の報告に渡す（#151 再レビュー 4878420a）
+    try {
+      pending.onAnswer(answer);
+    } catch (error) {
+      reportError(error);
+    }
   });
   return () => {
     stop();
@@ -897,23 +959,13 @@ export function useCaseAccessLoss({
         if (verification === null) return;
         // 中身の拒否の確かめの間と、参加者のままと分かった後は、拒否で確かめを重ねない（行の消失は印を立てない）
         if (route === "content") handling.current = true;
-        const { period, login, since } = claimedVerificationContext(
-          queryClient,
-          userId,
-          caseId,
-          route,
-        );
         // 答えの後の処理の想定外の例外も、印を外したうえで標準の報告に渡す（未処理の拒否にしない）
-        verifyBySummaryRefetchWithAnswer(queryClient, summaryKey)
-          .then(({ verdict, answer }) => {
+        startVerificationRefetch(queryClient, userId, caseId, route)
+          .then(({ verdict, context }) => {
             if (verification.route === "content") handling.current = true;
             settle.current(verdict, false, {
-              period,
+              ...context,
               route: verification.route,
-              login,
-              since,
-              answer,
-              evidenceId: evidenceOfSummaryAnswer(answer)?.id,
             });
           })
           .finally(verification.release)
@@ -925,23 +977,14 @@ export function useCaseAccessLoss({
   return {
     unverified: unverified && !archivedSummary,
     archived: archived || archivedSummary,
+    // 手動の再試行も、自動の確かめと同じ扱い（#151 再レビュー 4878420a）：始めるときの世代の取得の想定外の例外は1回だけ報告して
+    // 見分けられない根拠として続け、答えの後の処理の例外も標準の報告に渡す（次の再試行を押せる状態を保つ）
     retry() {
-      const context = verificationContext(
-        queryClient,
-        userId,
-        caseId,
-        "content",
-      );
-      void verifyBySummaryRefetchWithAnswer(
-        queryClient,
-        caseKeys.summary(userId, caseId),
-      ).then(({ verdict, answer }) =>
-        settle.current(verdict, true, {
-          ...context,
-          answer,
-          evidenceId: evidenceOfSummaryAnswer(answer)?.id,
-        }),
-      );
+      startVerificationRefetch(queryClient, userId, caseId, "content")
+        .then(({ verdict, context }) => {
+          settle.current(verdict, true, context);
+        })
+        .catch((error: unknown) => reportError(error));
     },
   };
 }

@@ -1354,3 +1354,330 @@ describe("#151 再レビュー（4878420a）④ 再参加の取得の開始順�
     },
   );
 });
+
+// #151 再レビュー（4878420a）①④：S-17 の取り直し A を始めるときの世代の取得だけが例外になり（A の根拠は見分けられない）、A の途中で
+// 別の取り直し B（TODO の書き込みの後の取り直しなど）が A を取り消して置き換える。A の待ち手は B の答えを受け取るが、それは A の答えではない。
+// B の世代は読めるので、A の見分けられない世代・時刻に B の番号を混ぜず、独立した B の根拠（世代・時刻・番号）で扱う。
+// 同じ取り直しへの合流（A 自身の答え）・取り消しだけ・同じ値の参加者は対照
+describe("#151 再レビュー（4878420a）①④ 取り直し A が独立した取得 B に置き換わったら、A の見分けられない根拠に B を混ぜない", () => {
+  type Variant =
+    | "replaced404"
+    | "replaced404LateDraft"
+    | "replacedParticipant"
+    | "own404"
+    | "cancelOnly";
+  const THREAD_DRAFT = ROOM_DRAFTS[1] ?? "";
+
+  async function run(variant: Variant) {
+    const reported = vi
+      .spyOn(globalThis, "reportError")
+      .mockImplementation(() => undefined);
+    const requestedBefore = vi.mocked(requestAccessLossReload).mock.calls
+      .length;
+    const client = detailClient();
+    const uninstall = installCaseAccessLossMonitor(client);
+    const releaseWrite = holdWithOtherWrite(client);
+    const screen = detailScreenOf(client);
+    await flushTicks();
+    saveDrafts();
+    clock.now += 1_000;
+    const state = { calls: 0, a: gate(), b: gate() };
+    server.use(
+      http.get("/api/cases/:caseId", async () => {
+        state.calls += 1;
+        if (state.calls === 1) {
+          await state.a.promise;
+          return variant === "own404"
+            ? apiErrorResponse(404, "NOT_FOUND", "[UNIT_TEST]5517A の404")
+            : HttpResponse.json(caseSummary(N));
+        }
+        if (state.calls === 2) await state.b.promise;
+        // 3回目：B の開始より後の下書きがあるときの、いまのログインでの確かめ直し（参加者のまま）
+        if (state.calls >= 3) return HttpResponse.json(caseSummary(N));
+        return variant === "replacedParticipant"
+          ? HttpResponse.json(caseSummary(N))
+          : apiErrorResponse(404, "NOT_FOUND", "[UNIT_TEST]5517B の404");
+      }),
+    );
+    // A を始めるときの世代の取得だけが1回投げる（取得の開始の時点では読める）
+    const unexpected = new TypeError("[UNIT_TEST]5517世代の取得の想定外");
+    const getItem = Storage.prototype.getItem;
+    let thrown = false;
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (
+      this: Storage,
+      key: string,
+    ) {
+      if (key === GENERATION_KEY && !thrown) {
+        thrown = true;
+        throw unexpected;
+      }
+      return getItem.call(this, key);
+    });
+    await denyContent(client);
+    await waitFor(() => expect(state.calls).toBe(1));
+    expect(thrown).toBe(true);
+    clock.now += 1_000;
+    let bFetch: Promise<void> | undefined;
+    const replaced = variant.startsWith("replaced");
+    if (replaced) {
+      // 進行中の A を取り消して、B が始まる（データがあるときの取り直しの既定の動き）
+      bFetch = client.refetchQueries({ queryKey: [...SUMMARY] });
+      await waitFor(() => expect(state.calls).toBe(2));
+    }
+    clock.now += 1_000;
+    // B の開始より後に書いた下書き（B の根拠で消さず、いまのログインで確かめ直す）
+    if (variant === "replaced404LateDraft")
+      window.localStorage.setItem(
+        THREAD_DRAFT,
+        JSON.stringify({
+          body: "[UNIT_TEST]5517新しい下書き",
+          updatedAt: clock.now,
+        }),
+      );
+    clock.now += 1_000;
+    if (variant === "cancelOnly")
+      await act(async () => {
+        await client.cancelQueries({ queryKey: [...SUMMARY] });
+      });
+    else if (variant === "own404") state.a.resolve();
+    else state.b.resolve();
+    await act(async () => {
+      await bFetch;
+    });
+    await flushTicks();
+    await flushTicks();
+    const calls = state.calls;
+    const requested =
+      vi.mocked(requestAccessLossReload).mock.calls.length - requestedBefore;
+    const kind =
+      requested > 0 ? await noticeAfterReload(client, releaseWrite) : null;
+    state.a.resolve();
+    state.b.resolve();
+    const next = claimCaseVerification(client, USER, CASE, "content");
+    const claimable = next !== null;
+    next?.release();
+    screen.unmount();
+    uninstall();
+    return { kind, calls, reported, unexpected, requested, claimable };
+  }
+
+  it("#151 重大（B が 404）: B の根拠で喪失を知らせ、B の開始までの下書きを消し、合図を1回送る。例外は1回だけ報告し、担当を外す", async () => {
+    const { kind, calls, reported, unexpected, claimable } =
+      await run("replaced404");
+    expect(calls).toBe(2);
+    expect(kind).toBe("lost");
+    expect(present(ROOM_DRAFTS)).toEqual([]);
+    expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(1);
+    expect(reported).toHaveBeenCalledTimes(1);
+    expect(reported).toHaveBeenCalledWith(unexpected);
+    expect(claimable).toBe(true);
+  });
+
+  it("#151 重大（B が 404、B の開始より後の下書きあり）: B の根拠では消さず、いまのログインで1回確かめ直し、参加者なら取り下げて消さず合図もしない", async () => {
+    const { kind, calls, reported } = await run("replaced404LateDraft");
+    expect(calls).toBe(3);
+    expect(withdrawAccessLoss).toHaveBeenCalledWith(USER, CASE);
+    expect(kind).toBeNull();
+    expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
+    expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(0);
+    expect(reported).toHaveBeenCalledTimes(1);
+  });
+
+  it("#151 対照（B が同じ値の参加者）: 喪失にせず、読み込み直しを求めず、消さず、合図も送らない", async () => {
+    const { kind, calls, requested, claimable } = await run(
+      "replacedParticipant",
+    );
+    expect(calls).toBe(2);
+    expect(requested).toBe(0);
+    expect(kind).toBeNull();
+    expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
+    expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(0);
+    expect(claimable).toBe(true);
+  });
+
+  it("#151 対照（置き換えなし：A 自身の 404）: A の見分けられない根拠のまま、消さず合図せず、残っている可能性を知らせる", async () => {
+    const { kind, calls, reported } = await run("own404");
+    expect(calls).toBe(1);
+    expect(kind).toBe("lostDraftsRemain");
+    expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
+    expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(0);
+    expect(reported).toHaveBeenCalledTimes(1);
+  });
+
+  it("#151 対照（取り消しだけ）: 答えのない確かめとして中身を隠して読み込み直し、消さず合図もしない", async () => {
+    const { kind, calls, claimable } = await run("cancelOnly");
+    expect(calls).toBe(1);
+    expect(kind).toBe("lost");
+    expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
+    expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(0);
+    expect(claimable).toBe(true);
+  });
+});
+
+// #151 再レビュー（4878420a）手動の再試行：概要の取り直しが 5xx で確かめられない表示から、利用者が再試行を押す。
+// 始めるときの世代の取得の想定外の例外で同期に中断せず（自動の確かめと同じく1回報告して見分けられない根拠で続ける）、
+// 答えの後の処理の想定外の例外も標準の報告に渡す（未処理の拒否にしない）
+describe("#151 再レビュー（4878420a）手動の再試行の世代の例外と、決着の例外", () => {
+  async function unverifiedScreen(retryAnswer: "participant" | "notFound") {
+    const reported = vi
+      .spyOn(globalThis, "reportError")
+      .mockImplementation(() => undefined);
+    const client = detailClient();
+    const uninstall = installCaseAccessLossMonitor(client);
+    const releaseWrite = holdWithOtherWrite(client);
+    const screen = detailScreenOf(client);
+    await flushTicks();
+    saveDrafts();
+    clock.now += 1_000;
+    const state = { calls: 0 };
+    server.use(
+      http.get("/api/cases/:caseId", () => {
+        state.calls += 1;
+        if (state.calls === 1)
+          return apiErrorResponse(500, "INTERNAL", "[UNIT_TEST]5517概要の500");
+        return retryAnswer === "participant"
+          ? HttpResponse.json(caseSummary(N))
+          : apiErrorResponse(404, "NOT_FOUND", "[UNIT_TEST]5517再試行の404");
+      }),
+    );
+    await denyContent(client);
+    await waitFor(() => expect(state.calls).toBe(1));
+    await flushTicks();
+    expect(screen.result.current.unverified).toBe(true);
+    // 確かめられない表示で読み込み直しを求めているので、待機を解いて読み込み直しまで済ませる（次の試験へ持ち越さない）
+    const done = async () => {
+      const kind = await noticeAfterReload(client, releaseWrite);
+      screen.unmount();
+      uninstall();
+      return kind;
+    };
+    return { client, screen, state, reported, done };
+  }
+
+  it("#151（再試行を始めるときの世代の取得の例外）: 同期に投げず、例外を1回報告し、取得して答えまで処理し、次の確かめを担当できる", async () => {
+    const { client, screen, state, reported, done } =
+      await unverifiedScreen("participant");
+    const unexpected = new TypeError("[UNIT_TEST]5517世代の取得の想定外");
+    const getItem = Storage.prototype.getItem;
+    let thrown = false;
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (
+      this: Storage,
+      key: string,
+    ) {
+      if (key === GENERATION_KEY && !thrown) {
+        thrown = true;
+        throw unexpected;
+      }
+      return getItem.call(this, key);
+    });
+    act(() => {
+      expect(() => screen.result.current.retry()).not.toThrow();
+    });
+    await waitFor(() => expect(state.calls).toBe(2));
+    await flushTicks();
+    expect(thrown).toBe(true);
+    expect(reported).toHaveBeenCalledTimes(1);
+    expect(reported).toHaveBeenCalledWith(unexpected);
+    expect(screen.result.current.unverified).toBe(false);
+    expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
+    const next = claimCaseVerification(client, USER, CASE, "content");
+    expect(next).not.toBeNull();
+    next?.release();
+    await done();
+  });
+
+  it("#151（再試行の答えの後の処理の例外）: 下書きの消去の想定外の例外を標準の報告に1回渡し、未処理の拒否にしない", async () => {
+    const { state, reported, screen, done } =
+      await unverifiedScreen("notFound");
+    const unexpected = new TypeError("[UNIT_TEST]5517消去の想定外");
+    const removeItem = Storage.prototype.removeItem;
+    vi.spyOn(Storage.prototype, "removeItem").mockImplementation(function (
+      this: Storage,
+      key: string,
+    ) {
+      if (ROOM_DRAFTS.includes(key)) throw unexpected;
+      removeItem.call(this, key);
+    });
+    act(() => {
+      screen.result.current.retry();
+    });
+    await waitFor(() => expect(state.calls).toBe(2));
+    await flushTicks();
+    await flushTicks();
+    expect(reported).toHaveBeenCalledTimes(1);
+    expect(reported).toHaveBeenCalledWith(unexpected);
+    await done();
+  });
+});
+
+// #151 再レビュー（4878420a）購読中の例外：自分で書いた非参加の後の、独立した取得の答えを待つ処理は、概要の Query の出来事の購読の中で動く。
+// そこで下書きの消去が想定外の例外を投げても、取得の成功を失敗に変えず、例外を標準の報告に1回渡す
+describe("#151 再レビュー（4878420a）独立した取得の答えを待つ処理の例外を、取得の結果に混ぜない", () => {
+  it("#151（本人の操作の待ちなし・すぐの消去だけ例外）: 取得は成功のまま、例外を1回報告し、知らせ・合図は1回、保留は残さない", async () => {
+    const reported = vi
+      .spyOn(globalThis, "reportError")
+      .mockImplementation(() => undefined);
+    const client = detailClient();
+    const uninstall = installCaseAccessLossMonitor(client);
+    const releaseWrite = holdWithOtherWrite(client);
+    const screen = detailScreenOf(client);
+    await flushTicks();
+    const lateAnswer = gate();
+    const state = { calls: 0 };
+    server.use(
+      http.get("/api/cases/:caseId", async () => {
+        state.calls += 1;
+        if (state.calls === 1) {
+          await lateAnswer.promise;
+          return HttpResponse.json(
+            caseSummary(N, { isParticipant: false, channelId: null }),
+          );
+        }
+        if (state.calls === 2) return HttpResponse.json(caseSummary(N));
+        return HttpResponse.json(
+          caseSummary(N, { isParticipant: false, channelId: null }),
+        );
+      }),
+    );
+    await denyContent(client);
+    await waitFor(() => expect(state.calls).toBe(1));
+    clock.now += 1_000;
+    window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-new");
+    saveDrafts();
+    clock.now += 1_000;
+    lateAnswer.resolve();
+    await waitFor(() => expect(state.calls).toBe(2));
+    await waitFor(() =>
+      expect(withdrawAccessLoss).toHaveBeenCalledWith(USER, CASE),
+    );
+    await flushTicks();
+    clock.now += 1_000;
+    const unexpected = new TypeError("[UNIT_TEST]5517消去の想定外");
+    const removeItem = Storage.prototype.removeItem;
+    vi.spyOn(Storage.prototype, "removeItem").mockImplementation(function (
+      this: Storage,
+      key: string,
+    ) {
+      if (ROOM_DRAFTS.includes(key)) throw unexpected;
+      removeItem.call(this, key);
+    });
+    await act(async () => {
+      await client.refetchQueries({ queryKey: [...SUMMARY] });
+    });
+    await flushTicks();
+    expect(state.calls).toBe(3);
+    const query = client
+      .getQueryCache()
+      .find({ queryKey: [...SUMMARY], exact: true });
+    expect(query?.state.status).toBe("success");
+    expect(query?.state.error).toBeNull();
+    expect(reported).toHaveBeenCalledTimes(1);
+    expect(reported).toHaveBeenCalledWith(unexpected);
+    vi.mocked(Storage.prototype.removeItem).mockRestore();
+    const kind = await noticeAfterReload(client, releaseWrite);
+    expect(kind).toBe("lost");
+    expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(1);
+    screen.unmount();
+    uninstall();
+  });
+});
