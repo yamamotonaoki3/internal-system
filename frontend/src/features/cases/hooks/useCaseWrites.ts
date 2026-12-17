@@ -8,6 +8,7 @@ import {
   type QueryFilters,
 } from "@tanstack/react-query";
 import type { PublicationVisibility } from "../../../../../shared/attachment-rules";
+import type { PersonalItem } from "../../../../../shared/personal-space-rules";
 import { setQueryDataUnlessBlocked } from "../../../lib/query-write-guard";
 import {
   announceCaseAccessLoss,
@@ -22,6 +23,7 @@ import {
   removeRoomDrafts,
 } from "../../drafts";
 import { messageKeys } from "../../messages";
+import { personalSpaceKeys } from "../../personal-space";
 import { searchKeys } from "../../search/keys";
 import { threadKeys } from "../../threads";
 import { forgetUnreadCaseRows, unreadKeys } from "../../unread";
@@ -370,6 +372,83 @@ function resetArchivedRoomThreads(
   return cancelling;
 }
 
+type PersonalItemPages = { items: PersonalItem[]; hasMore: boolean };
+
+/** 整理スペースの項目が、アーカイブされた案件そのもの、またはその部屋のメッセージ・ファイルか（取得済みで表示できる状態のものだけ） */
+function isArchivedPersonalItem(
+  item: PersonalItem,
+  caseId: string,
+  roomId: string | null,
+): boolean {
+  if (item.sourceStatus !== "available") return false;
+  if (item.targetType === "case") return item.destination.caseId === caseId;
+  if (item.targetType === "message" || item.targetType === "file")
+    return roomId !== null && item.destination.roomId === roomId;
+  return false;
+}
+
+/** サーバーがアーカイブされた部屋の項目に返すのと同じ形（表示の内容・移動先なし） */
+function asArchivedPersonalItem(item: PersonalItem): PersonalItem {
+  const { itemId, targetId, folderId, registeredAt, targetType } = item;
+  return {
+    itemId,
+    targetId,
+    folderId,
+    registeredAt,
+    targetType,
+    sourceStatus: "archived",
+    display: null,
+    destination: null,
+  };
+}
+
+/**
+ * 整理スペースに、アーカイブされた案件の件名・案件番号・リンクと、その部屋のメッセージ・ファイルの内容を残さない（#151 レビュー5回目 重大3・表K12）。
+ * 進行中の取得（確定の前の内容を返しうる）を取り消してから、取得済みの一覧の該当する項目をサーバーと同じ「アーカイブされた」形に書き換えて、
+ * 表示中の購読先に知らせる。取得が失敗した状態の一覧は、書き換えで成功に変えず、初期の状態に戻す。そのうえで、表示中のものはサーバーから取り直す。
+ * 別の案件・別の部屋の項目はそのまま残す
+ */
+function hideArchivedPersonalItems(
+  queryClient: QueryClient,
+  userId: string,
+  caseId: string,
+  roomId: string | null,
+): Promise<void> {
+  const filters: QueryFilters = {
+    queryKey: personalSpaceKeys.itemsAll(userId),
+  };
+  const cancelling = queryClient.cancelQueries(filters);
+  const failed: unknown[] = [];
+  for (const query of queryClient.getQueryCache().findAll(filters)) {
+    const data = query.state.data as PersonalItemPages | undefined;
+    if (
+      data === undefined ||
+      !data.items.some((item) => isArchivedPersonalItem(item, caseId, roomId))
+    )
+      continue;
+    if (query.state.status === "error") {
+      failed.push(query);
+      continue;
+    }
+    queryClient.setQueryData<PersonalItemPages>(query.queryKey, {
+      ...data,
+      items: data.items.map((item) =>
+        isArchivedPersonalItem(item, caseId, roomId)
+          ? asArchivedPersonalItem(item)
+          : item,
+      ),
+    });
+  }
+  if (failed.length > 0)
+    void queryClient.resetQueries({
+      ...filters,
+      predicate: (query) => failed.includes(query),
+    });
+  // 取り直しの完了は待たない（取り消しの完了だけを待つ。forgetCaseSummary と同じ）
+  void queryClient.invalidateQueries(filters);
+  return cancelling;
+}
+
 /**
  * アーカイブされた案件（#151）の片付け：中身（forgetCaseContent。スレッドはこの部屋の分だけ）と、一覧の行（参加中・すべての案件の全ページから、件名・番号ごと同期で外す）。
  * 資格を失ったのではないので、読み込み直し・下書きの消去はしない。概要は案内のために残す。呼び出し側は、部屋の ID を
@@ -385,6 +464,7 @@ export function forgetArchivedCase(
   const threadsReset = resetArchivedRoomThreads(queryClient, roomId);
   return Promise.all([
     threadsReset,
+    hideArchivedPersonalItems(queryClient, userId, caseId, roomId),
     forgetCaseContent(queryClient, userId, caseId, roomId, "room"),
     forgetCaseInLists(queryClient, userId, caseId, "remove"),
   ]).then(() => undefined);
