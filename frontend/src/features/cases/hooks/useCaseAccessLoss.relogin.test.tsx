@@ -24,6 +24,7 @@ import {
 import { FakeBroadcastChannel } from "../../../test/fake-broadcast-channel";
 import { apiErrorResponse } from "../../../test/message-handlers";
 import { server } from "../../../test/server";
+import { installCaseAccessLossMonitor } from "../case-access-loss-monitor";
 import { useCaseAccessLoss } from "./useCaseAccessLoss";
 
 vi.mock(
@@ -182,8 +183,9 @@ afterEach(() => {
 describe("#151 質問48 S-17：参加者として見た後の喪失（画面の概要が非参加になった）", () => {
   it("#151 質問48 対照（ログインし直していない）: 確かめ直さず、その部屋の投稿・返信の下書きを消し、合図を1回送る。ほかの部屋・ほかの利用者は残す", () => {
     const recheck = respondRecheck("lost");
-    const { rerender } = setup();
+    // 喪失の根拠（参加者として見始めた時点）より前から在る下書き（後に書いた分は、#151 再レビュー 重大2 の試験で扱う）
     saveDrafts();
+    const { rerender } = setup();
     becomeOutsider(rerender);
     expectErased();
     expect(requestAccessLossReload).toHaveBeenCalledTimes(1);
@@ -304,4 +306,106 @@ describe("#151 質問48 S-17：拒否の後の確かめ（概要の取り直し�
       else expectKept();
     },
   );
+});
+
+// #151 再レビュー（41134512）重大1：参加者の概要をキャッシュに持ったまま、前のログインで始めた概要の取り直しの途中に画面を離れ、
+// 別のタブで同じ人がログインし直して新しい下書きを書いた後に、S-17 を開き直した（キャッシュの参加者で描かれる）。
+// その後に届いた前のログインの非参加の答えは、取り直しを始めた時点の世代で照らす（開き直した時点の世代ではない）。
+describe("#151 再レビュー 重大1 S-17 を開き直した後に届いた、前のログインで始めた概要の取り直しの非参加", () => {
+  function reopen(client: QueryClient) {
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    return renderHook(
+      (props: Props) =>
+        useCaseAccessLoss({
+          caseId: CASE,
+          userId: USER,
+          roomId: ROOM,
+          participantRoomId: ROOM,
+          isParticipant: props.isParticipant,
+          outsider: props.outsider,
+          onLost: () => undefined,
+        }),
+      { wrapper, initialProps: { isParticipant: true, outsider: false } },
+    );
+  }
+
+  /** drafts：下書きを書くのが、前のログインの取り直しの開始より前か後か（時計を進めて、同じミリ秒にしない） */
+  async function run(relogin: boolean, drafts: "beforeFetch" | "afterFetch") {
+    const clock = { now: 1_700_000_000_000 };
+    vi.spyOn(Date, "now").mockImplementation(() => clock.now);
+    const first = setup();
+    const { client, screen } = first;
+    clock.now += 1_000;
+    if (drafts === "beforeFetch") saveDrafts();
+    clock.now += 1_000;
+    // main.tsx と同じく、画面とは別に見張りを登録しておく（画面を離れても、取得の開始の世代を控え続ける）
+    const uninstall = installCaseAccessLossMonitor(client);
+    let release!: () => void;
+    screen.gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    screen.answer = "lost";
+    // 前のログインで、概要の取り直しを始める（非参加の答えは保留）
+    const refetch = client.refetchQueries({ queryKey: [...SUMMARY] });
+    clock.now += 1_000;
+    first.unmount();
+    if (relogin) otherTabLogsIn();
+    if (drafts === "afterFetch") saveDrafts();
+    clock.now += 1_000;
+    // 開き直す：キャッシュの参加者で描かれる
+    const second = reopen(client);
+    await act(async () => {
+      release();
+      await refetch;
+    });
+    expect(
+      (client.getQueryData([...SUMMARY]) as { isParticipant: boolean })
+        .isParticipant,
+    ).toBe(false);
+    second.rerender({ isParticipant: false, outsider: true });
+    return { uninstall, second };
+  }
+
+  it("#151 再レビュー 重大1: 別のタブでのログインし直しの後なら、いまのログインで確かめ直し、参加者なら新しい投稿・返信の下書きを消さず、合図も喪失の知らせの消去もしない", async () => {
+    const recheck = respondRecheck("participant");
+    const { uninstall, second } = await run(true, "afterFetch");
+    await settleRecheck(recheck);
+    expectKept();
+    expect(noteDraftsRemain).not.toHaveBeenCalled();
+    second.unmount();
+    uninstall();
+  });
+
+  it("#151 再レビュー 重大1 対照: いまのログインの確かめ直しでも非参加なら、従来どおり消して合図を1回送る", async () => {
+    const recheck = respondRecheck("lost");
+    const { uninstall, second } = await run(true, "afterFetch");
+    await settleRecheck(recheck);
+    expectErased();
+    second.unmount();
+    uninstall();
+  });
+
+  it("#151 再レビュー 重大2（S-17）: ログインし直したと見分けられなくても、取り直しを始めた後に書かれた下書きは、その答えで消さず、いまのログインで確かめ直す（参加者なら残す）", async () => {
+    const recheck = respondRecheck("participant");
+    const { uninstall, second } = await run(false, "afterFetch");
+    await settleRecheck(recheck);
+    expectKept();
+    expect(noteDraftsRemain).not.toHaveBeenCalled();
+    second.unmount();
+    uninstall();
+  });
+
+  it("#151 再レビュー 重大1 対照: ログインし直しておらず、下書きが取り直しの開始より前からあれば、確かめ直さず、従来どおり消して合図を1回送る", async () => {
+    const recheck = respondRecheck("participant");
+    const { uninstall, second } = await run(false, "beforeFetch");
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(recheck.calls).toBe(0);
+    expectErased();
+    second.unmount();
+    uninstall();
+  });
 });

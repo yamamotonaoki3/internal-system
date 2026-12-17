@@ -28,6 +28,8 @@ export type PageRestoreContext = {
   period: number;
   /** 確かめる直前のログインの世代（別のタブでのログインし直しの後に、新しいセッションの下書きを消さないため。#151） */
   login: string | null;
+  /** 確かめる直前の時刻（これより後に書かれた下書きは消さない。#151 再レビュー 重大2） */
+  since: number;
 };
 
 type SessionOutcome = "same" | "otherUser" | "unauthenticated" | "unknown";

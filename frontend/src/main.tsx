@@ -112,6 +112,7 @@ installPageRestoreGuard({
     roomId: target.roomId,
     generation: currentUserGeneration(queryClient),
     period: currentLossPeriod(queryClient, userId, target.caseId),
+    since: Date.now(),
     login: captureLoginGeneration(),
   }),
   verifyCase: (caseId) =>

@@ -144,6 +144,7 @@ function currentContext(roomId: string | null = ROOM): Context {
     generation: currentUserGeneration(client),
     period: currentLossPeriod(client, USER, CASE),
     login: captureLoginGeneration(),
+    since: Date.now(),
   };
 }
 
@@ -246,6 +247,7 @@ describe("#342 AC-4 U8 participant：確かめの成功だけを返す", () => {
       roomId: null,
       period,
       login: captureLoginGeneration(),
+      since: Date.now(),
     });
     expect(announced()).toHaveLength(1);
     expect(
@@ -258,6 +260,7 @@ describe("#342 AC-4 U8 participant：確かめの成功だけを返す", () => {
       roomId: null,
       period,
       login: captureLoginGeneration(),
+      since: Date.now(),
     });
     expect(announced()).toHaveLength(1);
   });

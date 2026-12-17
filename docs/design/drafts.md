@@ -169,6 +169,7 @@
 | `writeDraft(storage, userId, scope, body, now)` | 同上＋本文 | 空白だけなら消す。そうでなければ`{ body, updatedAt: now }`を保存 |
 | `removeDraft(storage, userId, scope)`・`removeUserDrafts(storage, userId)` | 保存先・利用者ID（・scope） | 1件／その利用者の全件を消す |
 | `removeRoomDrafts(storage, userId, roomId)`（#340） | 保存先・利用者ID・部屋ID | その利用者の、`room:<部屋ID>`の1件と、`thread:<部屋ID>:`で始まる全件を消す。先にキーを集めてから消す。保存先が使えない例外は`DraftStorageUnavailableError`にして投げ、ほかは変えずに投げる |
+| `removeRoomDrafts(storage, userId, roomId, writtenUpTo)`・`hasRoomDraftsWrittenAfter(storage, userId, roomId, time)`（#151 再レビュー 重大2） | 上＋時刻 | `writtenUpTo`より後に書かれた（`updatedAt`が大きい）下書きは残し、残した数を返す（省くとすべて消す。壊れた値は消す）。キーごとに読んでから消す。`hasRoomDraftsWrittenAfter`は読むだけで、その時刻より後の下書きがあるかを返す |
 | `purgeExpiredDrafts(storage, now)` | 保存先・現在時刻 | 全利用者の期限切れ・壊れた値を消す |
 | `purgeExpiredDraftsOnStartup(storage \| null, now)` | 保存先（なければ何もしない）・現在時刻 | 保存先が使えない例外だけ受け止める |
 | `useDraft(userId, scope)` | 利用者ID（なければ読み書きしない）・scope | `initialBody`・`unavailable`・`save(body)`・`discard()` |
@@ -241,6 +242,7 @@
 - **同じログインの証拠にしないもの**【#151 静的レビュー（2026-12-17）。元の記述は残す】：世代の読み出しの一時的な拒否（控えた時といまの両方を含む）は、見分けられないときと同じに扱う（消さない）。前の世代を消せなかったログインは、そのタブが次に下書きを書く直前（`writeDraft`の前に`setBeforeDraftWrite`で渡した確かめ）に世代を書き直す。下書きの保存そのものは止めない。確かめ直しで参加者と分かったときは、その案件の喪失の知らせを出さない（質問50 A）
 - **部屋の ID の取得元**：返信の親の部屋・スレッド一覧の行の部屋・実績の判定に使った部屋（`caseRoomEvidence`が、判定と同じ読み方で返す）・概要と詳細の`channelId`・チャンネルの詳細の対応。片付けの前に得る。得られなければ消さない（ID を求める追加の通信・保存のキーの推測はしない）
 - 範囲（消す下書き）・持ち主・失敗の扱い（消せなかったときの知らせ）は、#340 のまま。別のタブの書き戻し・bfcache の限界も変わらない
+- **根拠より後の下書き**【#151 再レビュー（2026-12-17。41134512 の重大2）。元の記述は残す】：喪失の根拠を得始めた時刻（確かめの取得の開始）より後に書かれた下書きは、その根拠では消さない。あれば、消す前にいまのログインで確かめ直し、非参加・404 のときだけ、控え直した時刻までの下書きを消す。照らした後・消す前に書かれた下書きは残し、`forgetCaseRoomDrafts`が`kept`を返して「残っている」の知らせにする（呼ぶ側の`removed`・`failed`に`kept`が加わった。`forgetCaseRoomDraftsAfterLoss`は変えていない）。保存の形式は変えない（既存の`updatedAt`を使う）。詳細は[access-loss.md](access-loss.md)
 
 ## 関係するIssue・ADR
 

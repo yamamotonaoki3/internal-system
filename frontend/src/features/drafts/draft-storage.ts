@@ -158,19 +158,58 @@ export function removeUserDrafts(storage: Storage, userId: string): void {
   });
 }
 
-/** その利用者の、その部屋の下書き（部屋への投稿の1件と、その部屋のスレッドの返信すべて）だけを消す（#340・C-207） */
+function roomDraftKeys(
+  storage: Storage,
+  userId: string,
+  roomId: string,
+): string[] {
+  return [
+    draftKey(userId, roomDraftScope(roomId)),
+    ...collectKeys(
+      storage,
+      draftKey(userId, roomThreadDraftScopePrefix(roomId)),
+    ),
+  ];
+}
+
+/** その利用者の、その部屋の下書きのうち、その時刻より後に書かれたものがあるか（読むだけ。#151 再レビュー 重大2） */
+export function hasRoomDraftsWrittenAfter(
+  storage: Storage,
+  userId: string,
+  roomId: string,
+  time: number,
+): boolean {
+  return guard(() =>
+    roomDraftKeys(storage, userId, roomId).some((key) => {
+      const raw = storage.getItem(key);
+      const stored = raw === null ? null : parseStored(raw);
+      return stored !== null && stored.updatedAt > time;
+    }),
+  );
+}
+
+/**
+ * その利用者の、その部屋の下書き（部屋への投稿の1件と、その部屋のスレッドの返信すべて）だけを消す（#340・C-207）。
+ * writtenUpTo を渡したら、その時刻より後に書かれた（updatedAt が大きい）下書きは消さずに残す（#151 再レビュー 重大2）：
+ * 喪失の根拠を得始めた後に書かれた下書きは、別のタブ・別の文書の新しいログインのものかもしれず、根拠と結び付けられないため。
+ * 読んでから消すまでを1つの同期の処理で行う。返り値は、残した下書きの数
+ */
 export function removeRoomDrafts(
   storage: Storage,
   userId: string,
   roomId: string,
-): void {
-  guard(() => {
-    const threadKeys = collectKeys(
-      storage,
-      draftKey(userId, roomThreadDraftScopePrefix(roomId)),
-    );
-    storage.removeItem(draftKey(userId, roomDraftScope(roomId)));
-    for (const key of threadKeys) storage.removeItem(key);
+  writtenUpTo: number = Number.POSITIVE_INFINITY,
+): number {
+  return guard(() => {
+    let kept = 0;
+    for (const key of roomDraftKeys(storage, userId, roomId)) {
+      const raw = storage.getItem(key);
+      if (raw === null) continue;
+      const stored = parseStored(raw);
+      if (stored !== null && stored.updatedAt > writtenUpTo) kept += 1;
+      else storage.removeItem(key);
+    }
+    return kept;
   });
 }
 

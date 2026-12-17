@@ -555,8 +555,9 @@ describe("#151 レビュー5回目 重大1 対照：ログインし直してい�
       if (hasGeneration)
         window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
       const operation = beginOwnArchive(client, USER, CASE);
-      const { summary, release } = await startOutsideVerification();
+      // 確かめを始める前から在る下書き（後に書いた分は、#151 再レビュー 重大2 の試験で扱う）
       saveDrafts([...ROOM_DRAFTS, ...OTHER_DRAFTS]);
+      const { summary, release } = await startOutsideVerification();
       release();
       await settle();
       expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
@@ -570,8 +571,9 @@ describe("#151 レビュー5回目 重大1 対照：ログインし直してい�
 
   it("#151 質問48 対照（別のタブの世代の書き込みが照合より後＝合図の遅れ）: 照合の時点では同じログインなので、その時点の下書きを消す。その後に新しいセッションで書いた下書きは消さない", async () => {
     window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
-    const { summary, release } = await startOutsideVerification();
+    // 確かめを始める前から在る下書き（後に書いた分は、#151 再レビュー 重大2 の試験で扱う）
     saveDrafts(ROOM_DRAFTS);
+    const { summary, release } = await startOutsideVerification();
     release();
     await settle();
     expect(present(ROOM_DRAFTS)).toEqual([]);
@@ -590,7 +592,13 @@ describe("#151 質問48 同じ参加の期間で既に消した後の、見分�
   it("#151 質問48: 同じログインで消した後に、見分けられない確定が届いても、その後に書いた下書きを消さず、残っている知らせも付けない", () => {
     window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
     const period = currentLossPeriod(client, USER, CASE);
-    const context = { userId: USER, caseId: CASE, roomId: ROOM, period };
+    const context = {
+      userId: USER,
+      caseId: CASE,
+      roomId: ROOM,
+      period,
+      since: Date.now(),
+    };
     saveDrafts(ROOM_DRAFTS);
     confirmCaseAccessLossOnce(client, {
       ...context,
@@ -612,6 +620,7 @@ describe("#151 質問48 同じ参加の期間で既に消した後の、見分�
       roomId: null,
       period,
       login: null,
+      since: Date.now(),
     });
     expect(noteDraftsRemain).not.toHaveBeenCalled();
     confirmCaseAccessLossOnce(client, {
@@ -620,6 +629,7 @@ describe("#151 質問48 同じ参加の期間で既に消した後の、見分�
       roomId: ROOM,
       period,
       login: null,
+      since: Date.now(),
     });
     expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
     expect(noteDraftsRemain).toHaveBeenCalledWith(USER);
@@ -725,4 +735,94 @@ describe("#151 静的レビュー 重大2 保存先の一時的な失敗を、�
       expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(erased ? 1 : 0);
     },
   );
+});
+
+// #151 再レビュー（41134512）重大2：前の世代を消せなかったログイン（世代が同じまま）・別の文書・第3のタブで、
+// 確かめを始めた後に書かれた下書きは、その確かめの答えで消さない。合図・消去の前に、いまのログインで確かめ直す。
+// 時計を固定して、書いた時刻と確かめを始めた時刻を分ける（同じミリ秒にしない）。
+describe("#151 再レビュー 重大2 確かめを始めた後に書かれた下書き（世代では見分けられない）", () => {
+  function fixClock() {
+    const clock = { now: 1_700_000_000_000 };
+    vi.spyOn(Date, "now").mockImplementation(() => clock.now);
+    return clock;
+  }
+
+  it.each([
+    ["参加者", "participant", "kept"],
+    ["非参加", "lost", "erased"],
+    ["404", "notFound", "erased"],
+    ["確かめられない（500）", 500, "noted"],
+  ] as const)(
+    "#151 再レビュー 重大2: 世代が同じまま（前の世代を消せなかったログイン・別の文書・第3のタブ）、確かめの開始の後に投稿・返信の下書きが書かれたら、いまのログインで確かめ直す（%s）",
+    async (_name, answer, expected) => {
+      window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+      const clock = fixClock();
+      const { summary, release } = await startOutsideVerification();
+      summary.recheck = answer;
+      clock.now += 1_000;
+      // 新しいログインのタブが書いた（世代は書き換えられず、同じまま）
+      saveDrafts([...ROOM_DRAFTS, ...OTHER_DRAFTS]);
+      clock.now += 1_000;
+      release();
+      await settle();
+      await settleRecheck(summary);
+      expect(present(OTHER_DRAFTS)).toEqual(OTHER_DRAFTS);
+      if (expected === "erased") {
+        expectErasedInCurrentLogin();
+        return;
+      }
+      expectNewSessionKept();
+      if (expected === "kept") expect(noteDraftsRemain).not.toHaveBeenCalled();
+      else expect(noteDraftsRemain).toHaveBeenCalledWith(USER);
+    },
+  );
+
+  it("#151 再レビュー 重大2: 照らした後・消す前に書かれた下書き（別のタブの書き込み）は、消さずに残し、残っている可能性を知らせる。それより前からある下書きは消す", async () => {
+    window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+    const clock = fixClock();
+    saveDrafts(ROOM_DRAFTS.slice(0, 1));
+    clock.now += 1_000;
+    const { release } = await startOutsideVerification();
+    clock.now += 1_000;
+    const lateKey = draftKey(USER, `thread:${ROOM}:01JTESTMSG5515000000000LT1`);
+    // 最初に部屋の投稿の下書きを読んだ時点（照らしている途中）で、別のタブが同じ部屋の返信の下書きを書く
+    const getItem = Storage.prototype.getItem;
+    let written = false;
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (
+      this: Storage,
+      key: string,
+    ) {
+      if (!written && key === ROOM_DRAFTS[0]) {
+        written = true;
+        window.localStorage.setItem(
+          lateKey,
+          JSON.stringify({
+            body: "[UNIT_TEST]5515照らした後の返信の下書き",
+            updatedAt: Date.now(),
+          }),
+        );
+      }
+      return getItem.call(this, key);
+    });
+    release();
+    await settle();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(window.localStorage.getItem(ROOM_DRAFTS[0] ?? "")).toBeNull();
+    expect(window.localStorage.getItem(lateKey)).not.toBeNull();
+    expect(noteDraftsRemain).toHaveBeenCalledWith(USER);
+  });
+
+  it("#151 再レビュー 重大2 対照: 確かめの開始より前からある下書きだけなら、確かめ直さず、従来どおり消して合図を1回送る", async () => {
+    window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+    const clock = fixClock();
+    saveDrafts([...ROOM_DRAFTS, ...OTHER_DRAFTS]);
+    clock.now += 1_000;
+    const { summary, release } = await startOutsideVerification();
+    clock.now += 1_000;
+    release();
+    await settle();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expectErasedInCurrentLogin();
+    expect(summary.calls).toBe(1);
+  });
 });

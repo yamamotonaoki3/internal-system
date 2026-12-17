@@ -17,6 +17,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { draftKey, roomDraftScope } from "./draft-policy";
 import {
   DraftStorageUnavailableError,
+  hasRoomDraftsWrittenAfter,
   openDraftStorage,
   purgeExpiredDrafts,
   purgeExpiredDraftsOnStartup,
@@ -656,5 +657,81 @@ describe("#340 資格を失った案件の部屋の下書きを消す（removeRo
     const unexpected = new TypeError("[UNIT_TEST]340想定外");
     storage.throwOn = { removeItem: unexpected };
     expect(() => removeRoomDrafts(storage, USER_A, R1)).toThrow(unexpected);
+  });
+});
+
+// #151 再レビュー 重大2：喪失の根拠を得始めた時刻（writtenUpTo）より後に書かれた下書きは、その根拠では消さない。
+// 時刻ちょうど（updatedAt === writtenUpTo）は消す側。壊れた値は時刻を読めないため、従来どおり消す。データは架空（[UNIT_TEST]）。
+describe("#151 再レビュー 重大2 根拠の時刻より後の下書きを残す（removeRoomDrafts の writtenUpTo・hasRoomDraftsWrittenAfter）", () => {
+  const R1 = "01JTESTROOM151000000000R1";
+  const R2 = "01JTESTROOM151000000000R2";
+  const P1 = "01JTESTMSG1510000000000P1";
+  const P2 = "01JTESTMSG1510000000000P2";
+  const SINCE = NOW;
+  const at = (label: string, updatedAt: number) =>
+    valueOf(`[UNIT_TEST]151${label}`, updatedAt);
+
+  function seeded() {
+    const storage = new MemoryStorage();
+    storage.setItem(keyOf(USER_A, `room:${R1}`), at("前", SINCE - 1));
+    storage.setItem(keyOf(USER_A, `thread:${R1}:${P1}`), at("ちょうど", SINCE));
+    storage.setItem(keyOf(USER_A, `thread:${R1}:${P2}`), at("後", SINCE + 1));
+    storage.setItem(keyOf(USER_A, `room:${R2}`), at("別の部屋", SINCE - 1));
+    storage.setItem(keyOf(USER_B, `room:${R1}`), at("別の利用者", SINCE + 1));
+    return storage;
+  }
+
+  it("#151 重大2: 時刻より後に書かれた下書きだけを残し、その数を返す。時刻以前（ちょうどを含む）は消し、ほかの部屋・利用者は触らない", () => {
+    const storage = seeded();
+    expect(removeRoomDrafts(storage, USER_A, R1, SINCE)).toBe(1);
+    expect(storage.keys().sort()).toEqual(
+      [
+        keyOf(USER_A, `thread:${R1}:${P2}`),
+        keyOf(USER_A, `room:${R2}`),
+        keyOf(USER_B, `room:${R1}`),
+      ].sort(),
+    );
+    expect(storage.getItem(keyOf(USER_A, `thread:${R1}:${P2}`))).toBe(
+      at("後", SINCE + 1),
+    );
+  });
+
+  it("#151 重大2 対照: 時刻を渡さなければ、従来どおりその部屋の下書きをすべて消し、残した数は 0", () => {
+    const storage = seeded();
+    expect(removeRoomDrafts(storage, USER_A, R1)).toBe(0);
+    expect(storage.getItem(keyOf(USER_A, `room:${R1}`))).toBeNull();
+    expect(storage.getItem(keyOf(USER_A, `thread:${R1}:${P2}`))).toBeNull();
+    expect(storage.getItem(keyOf(USER_B, `room:${R1}`))).not.toBeNull();
+  });
+
+  it("#151 重大2: 壊れた値は時刻を読めないため、時刻を渡しても消す（残した数に数えない）", () => {
+    const storage = new MemoryStorage();
+    storage.setItem(keyOf(USER_A, `room:${R1}`), "{壊れた値");
+    expect(removeRoomDrafts(storage, USER_A, R1, SINCE)).toBe(0);
+    expect(storage.length).toBe(0);
+  });
+
+  it("#151 重大2: 時刻より後の下書きがあるかを、読むだけで答える（消さない）", () => {
+    const storage = seeded();
+    expect(hasRoomDraftsWrittenAfter(storage, USER_A, R1, SINCE)).toBe(true);
+    expect(hasRoomDraftsWrittenAfter(storage, USER_A, R1, SINCE + 1)).toBe(
+      false,
+    );
+    expect(hasRoomDraftsWrittenAfter(storage, USER_A, R2, SINCE)).toBe(false);
+    expect(storage.length).toBe(5);
+  });
+
+  it("#151 重大2: 有無の確かめで保存先が SecurityError を投げたら、DraftStorageUnavailableError を投げる（無いことにしない）", () => {
+    const storage = seeded();
+    const cause = security();
+    storage.throwOn = { getItem: cause };
+    let thrown: unknown;
+    try {
+      hasRoomDraftsWrittenAfter(storage, USER_A, R1, SINCE);
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(DraftStorageUnavailableError);
+    expect((thrown as Error).cause).toBe(cause);
   });
 });

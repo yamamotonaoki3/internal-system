@@ -12,6 +12,7 @@ export {
 } from "./session-snapshot";
 export {
   captureLoginGeneration,
+  isOtherLogin,
   matchLoginGeneration,
   readLoginGeneration,
   renewLoginGeneration,

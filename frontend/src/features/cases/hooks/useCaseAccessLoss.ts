@@ -24,7 +24,8 @@ import {
   currentLossPeriod,
   confirmCaseAccessLossOnce,
   installCaseAccessLossMonitor,
-  loginAtSummaryFetch,
+  evidenceAtSummaryFetch,
+  type LossEvidence,
   registerCaseAccessLossHandler,
   startCaseParticipationPeriod,
 } from "../case-access-loss-monitor";
@@ -61,18 +62,50 @@ function requestReloadOnce(
   queryClient: QueryClient,
   userId: string,
   caseId: string,
+  /** 喪失の根拠を得た時点のログインの世代（本人のアーカイブの記録を使うかを決める。#151 再レビュー 重大3） */
+  login: string | null,
 ): void {
   if (requested.current) return;
   requested.current = true;
   // 本人のアーカイブの結果を待っているときは、結果が出てから（成功なら求めない。#151 レビュー2回目 S3）
-  afterOwnArchive(queryClient, userId, caseId, () => {
-    void requestAccessLossReload(queryClient, {
-      ownerId: userId,
-      reason: "lost",
-      caseId,
-    });
-  });
+  afterOwnArchive(
+    queryClient,
+    userId,
+    caseId,
+    () => {
+      void requestAccessLossReload(queryClient, {
+        ownerId: userId,
+        reason: "lost",
+        caseId,
+      });
+    },
+    login,
+  );
 }
+
+/**
+ * 参加者だったと見た後の喪失の根拠のログイン（#151 再レビュー 重大1）：概要のいまの状態を作った取得を、始めた時点の世代（見張りが控えたもの）。
+ * 参加者の概要を表示し直した時点（participantLogin）ではない：前のログインで始めた取得に、表示し直した画面が合流して答えを受けることがあるため。
+ * 取得をたどれなければ（見張りの登録の前に始まった・手で書いた状態）、参加者として見始めた時点
+ */
+function lossEvidence(
+  queryClient: QueryClient,
+  userId: string,
+  caseId: string,
+  participantEvidence: LossEvidence | undefined,
+): LossEvidence {
+  const query = queryClient
+    .getQueryCache()
+    .find({ queryKey: caseKeys.summary(userId, caseId), exact: true });
+  return (
+    (query === undefined ? null : evidenceAtSummaryFetch(query)) ??
+    participantEvidence ??
+    UNTRACED
+  );
+}
+
+/** 根拠をたどれない：世代は見分けられず（下書きを消さない）、どの下書きも根拠より後とみなす */
+const UNTRACED: LossEvidence = { login: null, since: 0 };
 
 /**
  * 確かめを始めた時点の参加の期間（遅れて届いた答えで、新しい期間の合図・下書きの印を使わせないため）と、確かめの経路
@@ -84,6 +117,8 @@ type VerificationContext = {
   route: CaseAccessLossRoute;
   /** 始めた時点のログインの世代（別のタブでのログインし直しの後に届いた答えで、新しいセッションの下書きを消さない。#151 レビュー5回目 重大1） */
   login: string | null;
+  /** 始めた時点の時刻（これより後に書かれた下書きは消さない。#151 再レビュー 重大2） */
+  since: number;
 };
 
 /**
@@ -97,7 +132,7 @@ function confirmLossOnce(
   caseId: string,
   roomId: string | null,
   period: number,
-  login: string | null,
+  { login, since }: LossEvidence,
 ): void {
   confirmCaseAccessLossOnce(queryClient, {
     userId,
@@ -105,6 +140,7 @@ function confirmLossOnce(
     roomId,
     period,
     login,
+    since,
   });
 }
 
@@ -117,6 +153,7 @@ function verificationContext(
   return {
     period: currentLossPeriod(queryClient, userId, caseId),
     route,
+    since: Date.now(),
     login: captureLoginGeneration(),
   };
 }
@@ -202,7 +239,7 @@ type FreshSummary = {
   } | null;
 };
 
-type FreshAnswer = { verdict: Verdict; login: string | null };
+type FreshAnswer = { verdict: Verdict; evidence: LossEvidence };
 
 /** 届いた答えを受け取る。届いていなければ、届いたときに受け取る（待ち） */
 function whenFreshSummary(
@@ -255,7 +292,10 @@ function watchFreshSummary(
       fresh.answer = null;
       return;
     }
-    const answer = { verdict, login: loginAtSummaryFetch(event.query) };
+    const answer = {
+      verdict,
+      evidence: evidenceAtSummaryFetch(event.query) ?? UNTRACED,
+    };
     fresh.answer = answer;
     // 取得で参加者と分かった（復元された）：本人のアーカイブの成功の記録は、もう使わない（#151）
     if (verdict === "participant")
@@ -292,7 +332,7 @@ function confirmFirstOutsider(
   whenFreshSummary(
     fresh,
     caseKeys.summary(userId, caseId),
-    ({ verdict, login }) => {
+    ({ verdict, evidence }) => {
       if (verdict !== "lost" && verdict !== "notFound") return;
       // 待つ間に、別の利用者に替わった・参加者に戻った：古い答えで確定しない
       if (
@@ -301,20 +341,33 @@ function confirmFirstOutsider(
       )
         return;
       forgetConfirmedOutsider(queryClient, userId, caseId, roomOfCase, verdict);
-      requestReloadOnce(reloadRequested, queryClient, userId, caseId);
-      confirmLossOnce(queryClient, userId, caseId, roomOfCase, period, login);
+      requestReloadOnce(
+        reloadRequested,
+        queryClient,
+        userId,
+        caseId,
+        evidence.login,
+      );
+      confirmLossOnce(
+        queryClient,
+        userId,
+        caseId,
+        roomOfCase,
+        period,
+        evidence,
+      );
     },
   );
 }
 
 /** 参加者として見始めたとき（初めて・喪失の後にまた参加者になったとき）のログインの世代を控える（#151 レビュー5回目 重大1） */
 function rememberParticipantLogin(
-  login: { current: string | null | undefined },
+  login: { current: LossEvidence | undefined },
   seen: boolean,
   isParticipant: boolean,
 ): void {
   if (isParticipant && (!seen || login.current === undefined))
-    login.current = captureLoginGeneration();
+    login.current = { since: Date.now(), login: captureLoginGeneration() };
 }
 
 export function useCaseAccessLoss({
@@ -358,7 +411,7 @@ export function useCaseAccessLoss({
   const participantSeen = useRef(isParticipant);
   // 参加者として見始めたときのログインの世代（この画面で見た喪失の合図・下書きの消去の前に照らす。#151 レビュー5回目 重大1）。
   // 別のタブでログインし直した後に、前のセッションで始めた概要の取得の答えが非参加で描かれても、新しいセッションの下書きを消さない
-  const participantLogin = useRef<string | null | undefined>(undefined);
+  const participantLogin = useRef<LossEvidence | undefined>(undefined);
   // 片付けを、参加者でないと確かめられた状態に「なったとき」だけ走らせる印。偽から始め、作られた時点で既に確かめられていても1回片付ける
   const previousOutsider = useRef(false);
   // 同じ参加の期間の中で、読み込み直しを1回だけ求める印（(a) の確かめと (b) の効果の両方が喪失を見るため。#338）
@@ -433,7 +486,19 @@ export function useCaseAccessLoss({
     previousOutsider.current = outsider;
     previousParticipant.current = isParticipant;
     if (lostHere) {
-      requestReloadOnce(reloadRequested, queryClient, userId, caseId);
+      const evidence = lossEvidence(
+        queryClient,
+        userId,
+        caseId,
+        participantLogin.current,
+      );
+      requestReloadOnce(
+        reloadRequested,
+        queryClient,
+        userId,
+        caseId,
+        evidence.login,
+      );
       // 参加者だったと見た後の喪失に限る（見ていない非参加は、古い概要かもしれず、消すと戻らない。実績がある初回は confirmFirstOutsider）。
       // 想定外の例外は境界まで伝える
       confirmLossOnce(
@@ -442,7 +507,7 @@ export function useCaseAccessLoss({
         caseId,
         knownRoomId.current,
         currentLossPeriod(queryClient, userId, caseId),
-        participantLogin.current ?? null,
+        evidence,
       );
     }
   }, [
@@ -490,14 +555,14 @@ export function useCaseAccessLoss({
     (verdict: Verdict, retried: boolean, context: VerificationContext) => void
   >(() => undefined);
   useEffect(() => {
-    const confirmLoss = (period: number, login: string | null) =>
+    const confirmLoss = (period: number, evidence: LossEvidence) =>
       confirmLossOnce(
         queryClient,
         userId,
         caseId,
         knownRoomId.current,
         period,
-        login,
+        evidence,
       );
     // アーカイブされた案件：資格を失ったのではないので、読み込み直し・下書きの消去・喪失の確定はしない。
     // 中身（詳細・TODO・添付・メッセージなど）と一覧の行だけを取り除き、開いているダイアログを閉じて知らせる（#151。AC-5）
@@ -516,7 +581,7 @@ export function useCaseAccessLoss({
     const settleLoss: typeof settle.current = (
       verdict,
       retried,
-      { period, route, login },
+      { period, route, login, since },
     ) => {
       // 文書ごと読み込み直すので、片付け・読み込み直しの予約・合図・下書きの消去・表示の切り替えをしない
       if (verdict === "switched") return;
@@ -542,10 +607,16 @@ export function useCaseAccessLoss({
         // 確かめの応答の前に画面を離れていても、読み込み直す（利用者の決定 2026-11-21）。同じ案件の画面が作り直されて表示中でも呼ぶ
         // （その画面に新しい拒否が届くとは限らない）。重なった要求は、入口が同じ持ち主の待機に合流する（#338）
         if (verdict !== "participant")
-          requestReloadOnce(reloadRequested, queryClient, userId, caseId);
+          requestReloadOnce(
+            reloadRequested,
+            queryClient,
+            userId,
+            caseId,
+            login,
+          );
         // 確かめられない（unverified）ときは、参加者のままかもしれないので消さない（利用者の決定 2026-11-22 の Q2）
         if (verdict === "lost" || verdict === "notFound") {
-          confirmLoss(period, login);
+          confirmLoss(period, { login, since });
         }
         return;
       }
@@ -559,16 +630,16 @@ export function useCaseAccessLoss({
       if (verdict === "lost") {
         setUnverified(false);
         void forgetCaseAfterLeave(queryClient, userId, caseId, roomId);
-        requestReloadOnce(reloadRequested, queryClient, userId, caseId);
-        confirmLoss(period, login);
+        requestReloadOnce(reloadRequested, queryClient, userId, caseId, login);
+        confirmLoss(period, { login, since });
         return;
       }
       // 概要は書き換えない：404 は既存の概要の失敗の表示に、確かめられないときは unverified の表示に任せる
       setUnverified(verdict === "unverified");
       void forgetCaseContent(queryClient, userId, caseId, roomId);
-      requestReloadOnce(reloadRequested, queryClient, userId, caseId);
+      requestReloadOnce(reloadRequested, queryClient, userId, caseId, login);
       if (verdict === "notFound") {
-        confirmLoss(period, login);
+        confirmLoss(period, { login, since });
       }
     };
     settle.current = (verdict, retried, context) =>
@@ -605,7 +676,7 @@ export function useCaseAccessLoss({
         if (verification === null) return;
         // 中身の拒否の確かめの間と、参加者のままと分かった後は、拒否で確かめを重ねない（行の消失は印を立てない）
         if (route === "content") handling.current = true;
-        const { period, login } = verificationContext(
+        const { period, login, since } = verificationContext(
           queryClient,
           userId,
           caseId,
@@ -618,6 +689,7 @@ export function useCaseAccessLoss({
               period,
               route: verification.route,
               login,
+              since,
             });
           })
           .finally(verification.release);

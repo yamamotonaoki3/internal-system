@@ -76,6 +76,7 @@ export function coverWithRestoreGuard(): () => void {
       generation: 0,
       period: 0,
       login: null,
+      since: 0,
     }),
     verifyCase: () =>
       Promise.resolve({ verdict: "unverified", failureStatus: 0 }),

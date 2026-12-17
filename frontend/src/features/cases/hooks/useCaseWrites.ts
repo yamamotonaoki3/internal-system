@@ -20,6 +20,7 @@ import { caseRequestKeys } from "../../case-requests/form-parts";
 import { channelKeys } from "../../channels";
 import {
   DraftStorageUnavailableError,
+  hasRoomDraftsWrittenAfter,
   openDraftStorage,
   removeRoomDrafts,
 } from "../../drafts";
@@ -527,15 +528,37 @@ export function forgetCaseSummary(
 export function forgetCaseRoomDrafts(
   userId: string,
   roomId: string | null,
-): "removed" | "failed" {
+  /** この時刻より後に書かれた下書きは残す（removeRoomDrafts。省くとすべて消す） */
+  writtenUpTo?: number,
+): "removed" | "kept" | "failed" {
   if (roomId === null) return "removed";
   const storage = openDraftStorage();
   if (storage === null) return "failed";
   try {
-    removeRoomDrafts(storage, userId, roomId);
-    return "removed";
+    return removeRoomDrafts(storage, userId, roomId, writtenUpTo) > 0
+      ? "kept"
+      : "removed";
   } catch (error) {
     if (error instanceof DraftStorageUnavailableError) return "failed";
+    throw error;
+  }
+}
+
+/**
+ * その部屋の持ち主の下書きに、その時刻より後に書かれたものがあるか（#151 再レビュー 重大2）。
+ * 保存先を開けない・使えないときは偽（消す処理の側で、消せなかったと扱う）
+ */
+export function hasCaseRoomDraftsWrittenAfter(
+  userId: string,
+  roomId: string,
+  time: number,
+): boolean {
+  const storage = openDraftStorage();
+  if (storage === null) return false;
+  try {
+    return hasRoomDraftsWrittenAfter(storage, userId, roomId, time);
+  } catch (error) {
+    if (error instanceof DraftStorageUnavailableError) return false;
     throw error;
   }
 }

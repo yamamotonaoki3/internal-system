@@ -9,6 +9,7 @@ export {
   DraftStorageUnavailableError,
   openDraftStorage,
   purgeExpiredDraftsOnStartup,
+  hasRoomDraftsWrittenAfter,
   removeRoomDrafts,
   removeUserDrafts,
   setBeforeDraftWrite,

@@ -43,7 +43,8 @@ import {
   forgetCaseAfterLeave,
   forgetCaseContent,
   forgetArchivedCase,
-  forgetCaseRoomDraftsAfterLoss,
+  forgetCaseRoomDrafts,
+  hasCaseRoomDraftsWrittenAfter,
   forgetCaseSummary,
   resetShownRoomThreads,
 } from "./hooks/useCaseWrites";
@@ -89,6 +90,11 @@ type Candidate = {
    * 変わらないので、合図・下書きの消去の直前にこれで照らす（新しいセッションの下書きを消さない。#151 レビュー5回目 重大1）
    */
   login: string | null;
+  /**
+   * 喪失の根拠を得始めた時刻（Date.now。確かめの取得を始める前に控える）。これより後に書かれた下書きは消さない（#151 再レビュー 重大2：
+   * 世代を書き換えられなかったログイン・別の文書・別のタブ・照合と消去の間の書き込みでも、根拠より後の下書きを、その根拠で消さない）
+   */
+  since: number;
 };
 
 /**
@@ -119,15 +125,18 @@ type ListAction = Extract<QueryCacheNotifyEvent, { type: "updated" }>["action"];
 
 const states = new WeakMap<QueryClient, MonitorState>();
 
+/** 喪失の根拠を得始めた時点のログインの世代と時刻（Candidate の login・since） */
+export type LossEvidence = { login: string | null; since: number };
+
 /**
- * 概要の取得を始めた時点のログインの世代（Query ごと。見張りの購読が、取得の開始の出来事で控える。#151 静的レビュー 重大1）。
+ * 概要の取得を始めた時点のログインの世代と時刻（Query ごと。見張りの購読が、取得の開始の出来事で控える。#151 静的レビュー 重大1・再レビュー 重大2）。
  * 応答の後に控えた世代は、その応答のログインの証拠にならない（応答を待つ間に、別のタブでログインし直しうるため）
  */
-const summaryFetchLogins = new WeakMap<Query, string | null>();
+const summaryFetchEvidence = new WeakMap<Query, LossEvidence>();
 
-/** その概要の Query の、最後の取得を始めた時点のログインの世代。見張りが開始を見ていなければ null（見分けられない） */
-export function loginAtSummaryFetch(query: Query): string | null {
-  return summaryFetchLogins.get(query) ?? null;
+/** その概要の Query の、最後の取得を始めた時点の世代と時刻。見張りが開始を見ていなければ null（見分けられない） */
+export function evidenceAtSummaryFetch(query: Query): LossEvidence | null {
+  return summaryFetchEvidence.get(query) ?? null;
 }
 
 function stateOf(queryClient: QueryClient): MonitorState {
@@ -219,13 +228,14 @@ export function currentUserGeneration(queryClient: QueryClient): number {
   return stateOf(queryClient).generation;
 }
 
-/** 確定した喪失の副作用に要る文脈（login は、喪失の根拠を得る前に控えたログインの世代） */
+/** 確定した喪失の副作用に要る文脈（login・since は、喪失の根拠を得る前に控えたログインの世代と時刻。Candidate の説明） */
 export type CaseLossEffectContext = {
   userId: string;
   caseId: string;
   roomId: string | null;
   period: number;
   login: string | null;
+  since: number;
 };
 
 /**
@@ -234,16 +244,34 @@ export type CaseLossEffectContext = {
  * 同じ喪失の2回目の確定・遅れて届いた古い確定で消さない。部屋が分からないときは消さない（処理済みにもしない）
  */
 function applyLossEffects(
+  queryClient: QueryClient,
   marks: LossMarks,
-  { userId, caseId, roomId }: CaseLossEffectContext,
+  context: CaseLossEffectContext,
+  /** いまのログインで確かめ直した後の効果か（確かめ直しを重ねない） */
+  rechecked: boolean,
 ): void {
+  const { userId, caseId, roomId, since } = context;
+  if (
+    !rechecked &&
+    roomId !== null &&
+    !marks.draftsHandled &&
+    hasCaseRoomDraftsWrittenAfter(userId, roomId, since)
+  ) {
+    // 根拠より後に書かれた下書きがある：同じログインかを世代だけでは確かめきれない（前の世代を消せなかったログイン・別の文書・
+    // 第3のタブ）ので、合図・消去の前に、いまのログインで確かめ直す（#151 再レビュー 重大2）
+    recheckInCurrentLogin(queryClient, marks, context);
+    return;
+  }
   if (!marks.announced) {
     marks.announced = true;
     announceCaseAccessLoss({ userId, caseId });
   }
   if (roomId === null || marks.draftsHandled) return;
   marks.draftsHandled = true;
-  forgetCaseRoomDraftsAfterLoss(userId, roomId);
+  // 消すのは、根拠を得始めた時刻までに書かれた下書きだけ（照らした後・消すまでの間に書かれた分も残る）。
+  // 消せなかった・残した下書きがあれば、消さずに、残っている可能性を知らせる（質問48 A）
+  if (forgetCaseRoomDrafts(userId, roomId, since) !== "removed")
+    noteDraftsRemain(userId);
 }
 
 /**
@@ -275,7 +303,13 @@ function recheckInCurrentLogin(
   marks.rechecking = true;
   const { userId, caseId, period } = context;
   const release = holdAccessLossReload(userId);
-  const login = captureLoginGeneration();
+  // いまのログインで得る根拠の時刻と世代（消すのは、この時刻までに書かれた下書きだけ。#151 再レビュー 重大2）
+  const recheckContext = {
+    ...context,
+    since: Date.now(),
+    login: captureLoginGeneration(),
+  };
+  const { login } = recheckContext;
   const stillThisLoss = () =>
     marks.period === period && sessionUserId(queryClient) === userId;
   const settle = (verdict: CaseAccessVerdict) => {
@@ -293,12 +327,19 @@ function recheckInCurrentLogin(
       return;
     }
     if (verdict !== "lost" && verdict !== "notFound") return;
-    afterOwnArchive(queryClient, userId, caseId, () => {
-      if (!stillThisLoss()) return;
-      if (matchLoginGeneration(login) === "same")
-        applyLossEffects(marks, context);
-      else noteUndecidedDrafts(marks, context);
-    });
+    // いまのログインで得た根拠なので、前のログインの本人の操作は待たない（#151 再レビュー 重大4。前の操作の結果をもう一度待たない）
+    afterOwnArchive(
+      queryClient,
+      userId,
+      caseId,
+      () => {
+        if (!stillThisLoss()) return;
+        if (matchLoginGeneration(login) === "same")
+          applyLossEffects(queryClient, marks, recheckContext, true);
+        else noteUndecidedDrafts(marks, context);
+      },
+      login,
+    );
   };
   verifyBySummaryFetch(caseId)
     .then(settle, (error: unknown) => {
@@ -324,15 +365,22 @@ export function confirmCaseAccessLossOnce(
 ): void {
   const { userId, caseId, period, login } = context;
   // 本人のアーカイブの結果を待っているときは、結果が出てから（成功なら何もしない。#151 レビュー2回目 S3）
-  afterOwnArchive(queryClient, userId, caseId, () => {
-    const marks = marksOf(stateOf(queryClient), markOf(userId, caseId));
-    if (marks.period !== period) return;
-    const match = matchLoginGeneration(login);
-    if (match === "same") applyLossEffects(marks, context);
-    else if (match === "changed")
-      recheckInCurrentLogin(queryClient, marks, context);
-    else noteUndecidedDrafts(marks, context);
-  });
+  afterOwnArchive(
+    queryClient,
+    userId,
+    caseId,
+    () => {
+      const marks = marksOf(stateOf(queryClient), markOf(userId, caseId));
+      if (marks.period !== period) return;
+      const match = matchLoginGeneration(login);
+      if (match === "same")
+        applyLossEffects(queryClient, marks, context, false);
+      else if (match === "changed")
+        recheckInCurrentLogin(queryClient, marks, context);
+      else noteUndecidedDrafts(marks, context);
+    },
+    login,
+  );
 }
 
 /** 参加者に戻ったと分かったとき：参加の期間を進め、次の喪失で、また知らせ・下書きを消せるようにする */
@@ -388,19 +436,28 @@ function outsideTarget(
 /** 確定の副作用に要る文脈（確かめを始める直前に控える） */
 export type CaseAccessContext = Omit<Candidate, "route">;
 
+/** 返り値は、この場で読み込み直しを求めたか（本人の結果待ち・成功なら偽。復元の守りへの答えに使う。#151 再レビュー 重大3） */
 function requestLostReload(
   queryClient: QueryClient,
-  userId: string,
-  caseId: string,
-): void {
+  { userId, caseId, login }: CaseAccessContext,
+): boolean {
+  let requested = false;
   // 本人のアーカイブの結果を待っているときは、結果が出てから（成功なら求めない。#151 レビュー2回目 S3）
-  afterOwnArchive(queryClient, userId, caseId, () => {
-    void requestAccessLossReload(queryClient, {
-      ownerId: userId,
-      reason: "lost",
-      caseId,
-    });
-  });
+  afterOwnArchive(
+    queryClient,
+    userId,
+    caseId,
+    () => {
+      requested = true;
+      void requestAccessLossReload(queryClient, {
+        ownerId: userId,
+        reason: "lost",
+        caseId,
+      });
+    },
+    login,
+  );
+  return requested;
 }
 
 /**
@@ -409,22 +466,21 @@ function requestLostReload(
  */
 function resetShownThreadsBeforeOwnArchive(
   queryClient: QueryClient,
-  userId: string,
-  caseId: string,
-  roomId: string | null,
+  { userId, caseId, roomId, login }: CaseAccessContext,
 ): void {
-  if (roomId !== null && hasOwnArchive(queryClient, userId, caseId))
+  if (roomId !== null && hasOwnArchive(queryClient, userId, caseId, login))
     void resetShownRoomThreads(queryClient, roomId);
 }
 
 /** 確かめられないまま、拒否を受けた中身を隠して読み込み直す。参加者のままかもしれないので、合図・下書きの消去はしない */
 function hideUnconfirmedContent(
   queryClient: QueryClient,
-  { userId, caseId, roomId }: CaseAccessContext,
-): void {
-  resetShownThreadsBeforeOwnArchive(queryClient, userId, caseId, roomId);
+  context: CaseAccessContext,
+): boolean {
+  const { userId, caseId, roomId } = context;
+  resetShownThreadsBeforeOwnArchive(queryClient, context);
   void forgetCaseContent(queryClient, userId, caseId, roomId, "room");
-  requestLostReload(queryClient, userId, caseId);
+  return requestLostReload(queryClient, context);
 }
 
 /**
@@ -434,22 +490,25 @@ function hideUnconfirmedContent(
  */
 function confirmLoss(
   queryClient: QueryClient,
-  { userId, caseId, roomId, period, login }: CaseAccessContext,
+  context: CaseAccessContext,
   verdict: "lost" | "notFound",
-): void {
-  resetShownThreadsBeforeOwnArchive(queryClient, userId, caseId, roomId);
+): boolean {
+  const { userId, caseId, roomId, period, login, since } = context;
+  resetShownThreadsBeforeOwnArchive(queryClient, context);
   if (verdict === "lost")
     void forgetCaseAfterLeave(queryClient, userId, caseId, roomId, "room");
   // 404 は、概要・案件一覧を非参加に書き換えない
   else void forgetCaseContent(queryClient, userId, caseId, roomId, "room");
-  requestLostReload(queryClient, userId, caseId);
+  const requested = requestLostReload(queryClient, context);
   confirmCaseAccessLossOnce(queryClient, {
     userId,
     caseId,
     roomId,
     period,
     login,
+    since,
   });
+  return requested;
 }
 
 /** 画面の外の確定（計画 3 節の表） */
@@ -513,9 +572,11 @@ export function settleVerifiedCaseAccess(
     return isUserSwitchReloadRequested() ? "handedOff" : "unverified";
   if (!stillCurrent(queryClient, context)) return "unverified";
   if (verdict === "participant") return "confirmed";
-  if (verdict === "forbidden") hideUnconfirmedContent(queryClient, context);
-  else confirmLoss(queryClient, context, verdict);
-  return handOffAfterOwnArchive(queryClient, context);
+  const requested =
+    verdict === "forbidden"
+      ? hideUnconfirmedContent(queryClient, context)
+      : confirmLoss(queryClient, context, verdict);
+  return handOffAfterOwnArchive(queryClient, context, requested);
 }
 
 /**
@@ -527,13 +588,17 @@ export function settleVerifiedCaseAccess(
 function handOffAfterOwnArchive(
   queryClient: QueryClient,
   context: CaseAccessContext,
+  /** この確定の中で、読み込み直しを求めたか */
+  requested: boolean,
 ): VerifiedCaseAccessSettlement | Promise<VerifiedCaseAccessSettlement> {
   const verdict = ownArchiveVerdict(
     queryClient,
     context.userId,
     context.caseId,
+    context.login,
   );
-  if (verdict === null) return "handedOff";
+  // 記録が無いのに読み込み直しを求めていない（判定が食い違った）なら、引き渡しにせず再試行に戻す（#151 再レビュー 重大3）
+  if (verdict === null) return requested ? "handedOff" : "unverified";
   if (verdict === "succeeded")
     return releaseAfterOwnArchive(queryClient, context);
   return verdict.then((outcome) => {
@@ -679,6 +744,7 @@ function subscribe(queryClient: QueryClient, state: MonitorState): () => void {
           route: "list",
           generation: state.generation,
           period: currentLossPeriod(queryClient, userId, caseId),
+          since: Date.now(),
           login: captureLoginGeneration(),
         },
         [...state.handlers].filter(
@@ -741,6 +807,7 @@ function subscribe(queryClient: QueryClient, state: MonitorState): () => void {
         route: "content",
         generation: state.generation,
         period: currentLossPeriod(queryClient, userId, target.caseId),
+        since: Date.now(),
         login: captureLoginGeneration(),
       },
       [],
@@ -762,7 +829,10 @@ function subscribe(queryClient: QueryClient, state: MonitorState): () => void {
       query.queryKey[0] === "cases" &&
       query.queryKey[1] === "summary"
     )
-      summaryFetchLogins.set(query, captureLoginGeneration());
+      summaryFetchEvidence.set(query, {
+        since: Date.now(),
+        login: captureLoginGeneration(),
+      });
     // 捨てられた Query に遅れて届いた応答は、使わない
     if (cache.get(query.queryHash) !== query) return;
     const isList =

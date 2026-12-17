@@ -65,6 +65,16 @@ export function matchLoginGeneration(
   return current === captured ? "same" : "changed";
 }
 
+/**
+ * 控えた2つの世代が、別のログインのものと分かるか（保存先は読まない。控えた値だけで決まるので、読み出しの成否で答えが変わらない）。
+ * どちらかが控え無し・読めなかった値なら、分からない（偽）
+ */
+export function isOtherLogin(a: string | null, b: string | null): boolean {
+  return (
+    a !== null && b !== null && a !== UNREADABLE && b !== UNREADABLE && a !== b
+  );
+}
+
 /** このタブのログインで、前の世代を消せなかった（下書きを書く前に、もう一度新しくする。#151 静的レビュー 重大2） */
 let renewPending = false;
 
