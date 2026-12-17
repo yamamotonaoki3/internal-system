@@ -16,6 +16,7 @@ import {
   isUserSwitchReloadRequested,
   requestAccessLossReload,
 } from "../access-loss";
+import { captureLoginGeneration, isSameLoginGeneration } from "../auth";
 import { threadKeys } from "../threads";
 import {
   caseIdOfRoom,
@@ -78,6 +79,11 @@ type Candidate = {
   /** 始めた時点の利用者の世代と、参加の期間（終わったときと副作用の直前に照らす） */
   generation: number;
   period: number;
+  /**
+   * 始めた時点のログインの世代（captureLoginGeneration）。別のタブで同じ利用者がログインし直すと、このタブの利用者・世代・期間は
+   * 変わらないので、合図・下書きの消去の直前にこれで照らす（新しいセッションの下書きを消さない。#151 レビュー5回目 重大1）
+   */
+  login: string | null;
 };
 
 /** 利用者・案件ごとの、確定の副作用の印。参加の期間（period）は、参加者に戻ったと分かるたびに進める */
@@ -186,18 +192,20 @@ export function currentUserGeneration(queryClient: QueryClient): number {
 
 /**
  * 確定した喪失を、ほかのタブへ1回だけ知らせる（読み込み直しの印とは別。入口の後・下書きの消去の前に呼ぶ。送る処理は投げない）。
- * 古い参加の期間の確定では送らない
+ * 古い参加の期間の確定では送らない。確かめを始めた後に別のタブでログインし直した（login が今の世代と違う・見分けられない）ときも送らない
  */
 export function announceCaseAccessLossOnce(
   queryClient: QueryClient,
   userId: string,
   caseId: string,
   period: number,
+  login: string | null,
 ): void {
   // 本人のアーカイブの結果を待っているときは、結果が出てから（成功なら知らせない。#151 レビュー2回目 S3）
   afterOwnArchive(queryClient, userId, caseId, () => {
     const marks = marksOf(stateOf(queryClient), markOf(userId, caseId));
     if (marks.period !== period || marks.announced) return;
+    if (!isSameLoginGeneration(login)) return;
     marks.announced = true;
     announceCaseAccessLoss({ userId, caseId });
   });
@@ -206,7 +214,8 @@ export function announceCaseAccessLossOnce(
 /**
  * 確定した喪失の、その部屋の下書きを、同じ参加の期間で1回だけ消す（C-207(5)〜(9)）。消去は呼んだ時点の保存の内容を消すため、
  * 1回目の後に同じ持ち主が書いた新しい下書きを、同じ喪失の2回目の確定・遅れて届いた古い確定で消さない。
- * 部屋が分からないときは何もしない（処理済みにもしない）
+ * 部屋が分からないときは何もしない（処理済みにもしない）。確かめを始めた後に別のタブでログインし直した（login が今の世代と違う・
+ * 見分けられない）ときも消さない：同じ端末の保存先を共有する新しいセッションの下書きかもしれないため（#151 レビュー5回目 重大1）
  */
 export function forgetCaseRoomDraftsOnce(
   queryClient: QueryClient,
@@ -214,12 +223,14 @@ export function forgetCaseRoomDraftsOnce(
   caseId: string,
   roomId: string | null,
   period: number,
+  login: string | null,
 ): void {
   // 本人のアーカイブの結果を待っているときは、結果が出てから（成功なら消さない。#151 レビュー2回目 S3）
   afterOwnArchive(queryClient, userId, caseId, () => {
     const marks = marksOf(stateOf(queryClient), markOf(userId, caseId));
     if (roomId === null || marks.period !== period || marks.draftsHandled)
       return;
+    if (!isSameLoginGeneration(login)) return;
     marks.draftsHandled = true;
     forgetCaseRoomDraftsAfterLoss(userId, roomId);
   });
@@ -302,11 +313,12 @@ function hideUnconfirmedContent(
 
 /**
  * 確定した喪失（非参加・404）。スレッドは、別の部屋の表示中のものを巻き込まないよう、この部屋のものだけ（"room"）。
- * 順序は、片付け → 入口 → 合図 → 下書きの消去。部屋の ID は、片付けの前に決めておく（片付けで返信・詳細が消えるため）
+ * 順序は、片付け → 入口 → 合図 → 下書きの消去。部屋の ID は、片付けの前に決めておく（片付けで返信・詳細が消えるため）。
+ * 確かめの後に別のタブでログインし直していたら、合図・下書きの消去はしない（中身の片付けと読み込み直しで確かめ直す）
  */
 function confirmLoss(
   queryClient: QueryClient,
-  { userId, caseId, roomId, period }: CaseAccessContext,
+  { userId, caseId, roomId, period, login }: CaseAccessContext,
   verdict: "lost" | "notFound",
 ): void {
   if (verdict === "lost")
@@ -314,8 +326,8 @@ function confirmLoss(
   // 404 は、概要・案件一覧を非参加に書き換えない
   else void forgetCaseContent(queryClient, userId, caseId, roomId, "room");
   requestLostReload(queryClient, userId, caseId);
-  announceCaseAccessLossOnce(queryClient, userId, caseId, period);
-  forgetCaseRoomDraftsOnce(queryClient, userId, caseId, roomId, period);
+  announceCaseAccessLossOnce(queryClient, userId, caseId, period, login);
+  forgetCaseRoomDraftsOnce(queryClient, userId, caseId, roomId, period, login);
 }
 
 /** 画面の外の確定（計画 3 節の表） */
@@ -545,6 +557,7 @@ function subscribe(queryClient: QueryClient, state: MonitorState): () => void {
           route: "list",
           generation: state.generation,
           period: currentLossPeriod(queryClient, userId, caseId),
+          login: captureLoginGeneration(),
         },
         [...state.handlers].filter(
           (h) => h.userId === userId && h.caseId === caseId,
@@ -606,6 +619,7 @@ function subscribe(queryClient: QueryClient, state: MonitorState): () => void {
         route: "content",
         generation: state.generation,
         period: currentLossPeriod(queryClient, userId, target.caseId),
+        login: captureLoginGeneration(),
       },
       [],
     );

@@ -75,6 +75,7 @@ export function coverWithRestoreGuard(): () => void {
       roomId: target.roomId,
       generation: 0,
       period: 0,
+      login: null,
     }),
     verifyCase: () =>
       Promise.resolve({ verdict: "unverified", failureStatus: 0 }),

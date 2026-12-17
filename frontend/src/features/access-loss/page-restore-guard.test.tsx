@@ -1077,6 +1077,7 @@ describe("#342 AC-1 T1 新しい文書の守りの状態", () => {
         ...target,
         generation: 0,
         period: 0,
+        login: null,
       }),
       verifyCase: () =>
         Promise.resolve({ verdict: "participant", failureStatus: null }),

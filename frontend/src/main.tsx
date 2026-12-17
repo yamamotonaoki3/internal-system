@@ -13,6 +13,7 @@ import {
   takeAccessLossNotice,
 } from "./features/access-loss";
 import {
+  captureLoginGeneration,
   createSessionUserMismatchHandler,
   expectedUserIdFor,
   installDocumentUser,
@@ -107,6 +108,7 @@ installPageRestoreGuard({
     roomId: target.roomId,
     generation: currentUserGeneration(queryClient),
     period: currentLossPeriod(queryClient, userId, target.caseId),
+    login: captureLoginGeneration(),
   }),
   verifyCase: (caseId) =>
     verifyBySummaryFetch(caseId, { withFailureStatus: true }),

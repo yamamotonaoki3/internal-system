@@ -26,6 +26,8 @@ export type PageRestoreContext = {
   roomId: string | null;
   generation: number;
   period: number;
+  /** 確かめる直前のログインの世代（別のタブでのログインし直しの後に、新しいセッションの下書きを消さないため。#151） */
+  login: string | null;
 };
 
 type SessionOutcome = "same" | "otherUser" | "unauthenticated" | "unknown";

@@ -13,7 +13,11 @@ import {
   getPageRestoreState,
   retryPageRestoreVerification,
 } from "../access-loss/page-restore-guard";
-import { authKeys, renewLoginGeneration } from "../auth";
+import {
+  authKeys,
+  captureLoginGeneration,
+  renewLoginGeneration,
+} from "../auth";
 import { fetchLatestMessages } from "../messages/api/message-api";
 import { apiErrorResponse, message } from "../../test/message-handlers";
 import { TEST_USER } from "../../test/auth-handlers";
@@ -108,6 +112,7 @@ function guard() {
         roomId: target.roomId,
         generation: currentUserGeneration(client),
         period: currentLossPeriod(client, userId, target.caseId),
+        login: captureLoginGeneration(),
       }),
       verifyCase: async () => ({ verdict: "notFound", failureStatus: 404 }),
       settleCase: (context, verdict) =>
@@ -248,6 +253,7 @@ describe("#151 AC-13 T3 確かめの後の扱いの順序（復元の守り）",
           roomId: target.roomId,
           generation: currentUserGeneration(client),
           period: currentLossPeriod(client, userId, target.caseId),
+          login: captureLoginGeneration(),
         }),
         verifyCase: async () => ({ verdict: "notFound", failureStatus: 404 }),
         settleCase,
@@ -394,6 +400,7 @@ describe("#151 AC-13 R1 本人の結果待ちが、参加し直しで破棄さ�
           roomId: target.roomId,
           generation: currentUserGeneration(client),
           period: currentLossPeriod(client, userId, target.caseId),
+          login: captureLoginGeneration(),
         }),
         verifyCase: async () =>
           verdict === "notFound"
@@ -443,6 +450,7 @@ describe("#151 AC-13 R3 別のタブで同じ利用者がログインし直し�
     roomId: ROOM,
     generation: currentUserGeneration(client),
     period: currentLossPeriod(client, USER, CASE),
+    login: captureLoginGeneration(),
   });
   const NEW_DRAFT = "[UNIT_TEST]151新しいセッションの下書き";
 
@@ -498,6 +506,64 @@ describe("#151 AC-13 R3 別のタブで同じ利用者がログインし直し�
     beginOwnArchive(client, USER, CASE).succeeded();
     renewLoginGeneration();
     settleVerifiedCaseAccess(client, context(), "notFound");
+    expect(localStorage.getItem(DRAFT)).toBeNull();
+    expect(requestAccessLossReload).toHaveBeenCalledTimes(1);
+  });
+});
+
+// #151（レビュー5回目 重大1）：復元の守りの確定の入口と、本人の結果待ちの時間切れ。別のタブのログインし直しは、保存先の世代の書き換えで表す。
+describe("#151 レビュー5回目 重大1 別のタブでのログインし直しと、復元の守り・時間切れ", () => {
+  const GENERATION_KEY = "internal-system:login-generation:v1";
+  const NEW_DRAFT = "[UNIT_TEST]151新しいセッションの下書き";
+  const context = () => ({
+    userId: USER,
+    caseId: CASE,
+    roomId: ROOM,
+    generation: currentUserGeneration(client),
+    period: currentLossPeriod(client, USER, CASE),
+    login: captureLoginGeneration(),
+  });
+  const saveNewDraft = () =>
+    localStorage.setItem(
+      DRAFT,
+      JSON.stringify({ body: NEW_DRAFT, updatedAt: Date.now() }),
+    );
+
+  it("#151 重大1 A: ログインし直しより前に控えた文脈で、後から 404 が届いても、新しいセッションの下書きを消さない", async () => {
+    localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+    const old = context();
+    localStorage.setItem(GENERATION_KEY, "unit-test-generation-new");
+    saveNewDraft();
+    await settleVerifiedCaseAccess(client, old, "notFound");
+    expect(localStorage.getItem(DRAFT)).toContain(NEW_DRAFT);
+  });
+
+  it.each([
+    ["世代あり", true],
+    ["世代なし（記録なしから始めた）", false],
+  ] as const)(
+    "#151 重大1 時間切れ（%s）: 本人の結果待ちの間に、別のタブでログインし直し（世代の書き込みは失敗）、30秒が過ぎても、新しいセッションの下書きを消さない",
+    async (_name, hasGeneration) => {
+      vi.useFakeTimers();
+      if (hasGeneration)
+        localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+      beginOwnArchive(client, USER, CASE);
+      const settled = settleVerifiedCaseAccess(client, context(), "notFound");
+      localStorage.removeItem(GENERATION_KEY);
+      saveNewDraft();
+      await vi.advanceTimersByTimeAsync(OWN_ARCHIVE_VERDICT_TIMEOUT_MS);
+      expect(await settled).toBe("unverified");
+      expect(localStorage.getItem(DRAFT)).toContain(NEW_DRAFT);
+      expect(requestAccessLossReload).not.toHaveBeenCalled();
+    },
+  );
+
+  it("#151 重大1 時間切れ（対照）: ログインし直していなければ、30秒が過ぎたら喪失として下書きを消し、読み込み直しを求める", async () => {
+    vi.useFakeTimers();
+    beginOwnArchive(client, USER, CASE);
+    const settled = settleVerifiedCaseAccess(client, context(), "notFound");
+    await vi.advanceTimersByTimeAsync(OWN_ARCHIVE_VERDICT_TIMEOUT_MS);
+    expect(await settled).toBe("handedOff");
     expect(localStorage.getItem(DRAFT)).toBeNull();
     expect(requestAccessLossReload).toHaveBeenCalledTimes(1);
   });

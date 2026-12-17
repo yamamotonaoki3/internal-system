@@ -632,3 +632,70 @@ describe("#340 AC-5 D-3・D-4 (a) の確定でも、入口が先に呼ばれ、�
     expect(noteDraftsRemain).not.toHaveBeenCalled();
   });
 });
+
+// #151（レビュー5回目 重大1）：別のタブで同じ利用者がログインし直した後に、ログインし直しより前に始めた確かめ・前に見ていた参加者の表示から
+// 喪失に進んでも、新しいセッションの下書き（同じ端末の保存先を共有する）を消さない。中身は隠して、読み込み直しで確かめ直す。
+// 経路B：世代が無い（記録なし）まま始め、別のタブのログインで世代の書き込みだけが失敗しても、記録なし同士を同じセッションと見なさない。
+// 別のタブは、保存先の世代のキーの書き換えで表す（キーは本番の定数を使わず、リテラルで書く）。
+const GENERATION_KEY = "internal-system:login-generation:v1";
+const OUTSIDER: Props = {
+  isParticipant: false,
+  outsider: true,
+  roomId: ROOM,
+  participantRoomId: null,
+};
+
+describe("#151 レビュー5回目 重大1 S-17：別のタブでのログインし直しの後に届いた、前のセッションの答え", () => {
+  it.each([
+    ["非参加", "lost", false],
+    ["404", 404, false],
+    ["非参加（画面を離れた後）", "lost", true],
+    ["404（画面を離れた後）", 404, true],
+  ] as const)(
+    "#151 重大1 A (a): 確かめの途中で別のタブがログインし直し、その後に%sが届いても、下書きを消さず、読み込み直しで確かめ直す",
+    async (_name, answer, leave) => {
+      window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+      const { client, server, unmount } = setup();
+      const gate = deferred();
+      server.gate = gate.promise;
+      server.answer = answer;
+      await rejectTodos(client);
+      await waitFor(() =>
+        expect(client.isFetching({ queryKey: [...SUMMARY] })).toBe(1),
+      );
+      if (leave) unmount();
+      window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-new");
+      gate.release();
+      await waitFor(() => expect(requestAccessLossReload).toHaveBeenCalled());
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expectAllKept();
+      expect(noteDraftsRemain).not.toHaveBeenCalled();
+    },
+  );
+
+  it("#151 重大1 A (b): 参加者として見た後に別のタブでログインし直し、その後に非参加が描かれても、下書きを消さず、読み込み直しで確かめ直す", () => {
+    window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+    const { rerender } = setup();
+    window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-new");
+    rerender(OUTSIDER);
+    expect(requestAccessLossReload).toHaveBeenCalledTimes(1);
+    expectAllKept();
+  });
+
+  it("#151 重大1 B (b): 世代が無いまま参加者として見て、別のタブのログインで世代の書き込みが失敗した後に非参加が描かれても、下書きを消さない", () => {
+    const { rerender } = setup();
+    // 別のタブのログイン：前の世代を消した後の書き込みが失敗した
+    window.localStorage.removeItem(GENERATION_KEY);
+    rerender(OUTSIDER);
+    expect(requestAccessLossReload).toHaveBeenCalledTimes(1);
+    expectAllKept();
+  });
+
+  it("#151 重大1 対照: 世代が無いまま始めても、ログインし直していなければ、喪失として下書きを消す", () => {
+    const { rerender } = setup();
+    rerender(OUTSIDER);
+    expectErased();
+  });
+});

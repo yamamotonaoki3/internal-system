@@ -19,6 +19,7 @@ import {
   noteDraftsRemain,
   requestAccessLossReload,
 } from "../access-loss/reload-after-access-loss";
+import { captureLoginGeneration } from "../auth";
 import { TEST_USER } from "../../test/auth-handlers";
 import {
   caseDetail,
@@ -142,6 +143,7 @@ function currentContext(roomId: string | null = ROOM): Context {
     roomId,
     generation: currentUserGeneration(client),
     period: currentLossPeriod(client, USER, CASE),
+    login: captureLoginGeneration(),
   };
 }
 
@@ -237,12 +239,24 @@ describe("#342 AC-4 U8 participant：確かめの成功だけを返す", () => {
 
   it("#342 AC-4 U8: 参加者の確定は、合図・下書きの印を外さない（同じ期間で合図を送った後に confirmed でも、同じ期間の2回目の合図は送らない）", () => {
     const period = currentLossPeriod(client, USER, CASE);
-    announceCaseAccessLossOnce(client, USER, CASE, period);
+    announceCaseAccessLossOnce(
+      client,
+      USER,
+      CASE,
+      period,
+      captureLoginGeneration(),
+    );
     expect(announced()).toHaveLength(1);
     expect(
       settleVerifiedCaseAccess(client, currentContext(), "participant"),
     ).toBe("confirmed");
-    announceCaseAccessLossOnce(client, USER, CASE, period);
+    announceCaseAccessLossOnce(
+      client,
+      USER,
+      CASE,
+      period,
+      captureLoginGeneration(),
+    );
     expect(announced()).toHaveLength(1);
   });
 });

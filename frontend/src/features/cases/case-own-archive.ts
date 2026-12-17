@@ -10,6 +10,7 @@
 // 参加者に戻った（参加の期間が進んだ）ときは、待っている処理と成功の記録を捨てる（その後の喪失は、通常の扱い）。
 import type { QueryClient } from "@tanstack/react-query";
 import {
+  captureLoginGeneration,
   captureSession,
   isSameSession,
   readLoginGeneration,
@@ -83,7 +84,8 @@ export function beginOwnArchive(
 ): OwnArchiveOperation {
   const entry: Entry = {
     session: captureSession(queryClient),
-    loginGeneration: readLoginGeneration(),
+    // 記録なしのまま控えない（別のタブのログインで世代の書き込みだけが失敗したとき、記録なし同士を同じと見ないため。レビュー5回目 重大1）
+    loginGeneration: captureLoginGeneration(),
     outcome: "pending",
     waiters: new Set(),
   };

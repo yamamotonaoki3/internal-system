@@ -29,6 +29,34 @@ function newGeneration(): string {
 }
 
 /**
+ * 確かめ・操作を始めるときに控える世代。まだ記録が無ければ、ここで新しい世代を書いてから控える（#151 レビュー5回目 重大1 経路B）：
+ * 記録なしのまま控えると、別のタブのログインで世代の書き込みだけが失敗したとき、記録なし同士を同じログインと見てしまうため。
+ * 書けなければ null（同じログインかを見分けられない）。書けなかったことは標準の報告に渡す
+ */
+export function captureLoginGeneration(): string | null {
+  const current = readLoginGeneration();
+  if (current !== null) return current;
+  try {
+    window.localStorage.setItem(LOGIN_GENERATION_KEY, newGeneration());
+  } catch (error) {
+    reportError(error);
+    return null;
+  }
+  return readLoginGeneration();
+}
+
+/**
+ * 控えた世代のときと同じログインか（下書きの消去・ほかのタブへの合図など、新しいセッションの分に及びうる処理の直前に照らす）。
+ * 見分けられない（控えた世代が null）ときは、同じと見なさない。いま保存先を読めない（参照を拒まれた）ときは、
+ * タブが共有する下書きも読み書きできないので、これまでどおり同じと見なす
+ */
+export function isSameLoginGeneration(captured: string | null): boolean {
+  if (captured === null) return false;
+  const current = readLoginGeneration();
+  return current === UNREADABLE || current === captured;
+}
+
+/**
  * ログインが成功したときに呼ぶ：新しい世代を書く。書けなくても、ログインは進める（主の処理を止めない）。
  * 先に消してから書く：書けない場合も、前の世代とは違う値（記録なし）になり、前のセッションの操作を見分けられる。失敗は標準の報告に渡す
  */

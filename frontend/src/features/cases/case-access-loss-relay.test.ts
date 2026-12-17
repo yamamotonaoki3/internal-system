@@ -869,6 +869,7 @@ describe("#391 AC-5 計画 8-1 直接確認：覆いの間も、中継の概要�
         roomId: target.roomId,
         generation: 0,
         period: 0,
+        login: null,
       }),
       verifyCase: () =>
         Promise.resolve({ verdict: "unverified", failureStatus: 0 }),
