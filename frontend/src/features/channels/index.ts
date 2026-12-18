@@ -10,6 +10,9 @@ export { ChannelList } from "./components/ChannelList";
 export { DepartmentFilter } from "./components/DepartmentFilter";
 export { JoinedChannelsSection } from "./components/JoinedChannelsSection";
 export { useJoinChannel } from "./hooks/useJoinChannel";
+export { cancelFirstOtherAnnouncements } from "./hooks/cancel-first-other-announcements";
+export { OtherDepartmentSection } from "./components/OtherDepartmentSection";
+export { useOtherDepartmentAnnouncements } from "./hooks/useOtherDepartmentAnnouncements";
 // #143-b の S-39・S-38 が使う管理の部品
 export { ChannelArchiveDialog } from "./components/ChannelArchiveDialog";
 export { ChannelManageMenu } from "./components/ChannelManageMenu";

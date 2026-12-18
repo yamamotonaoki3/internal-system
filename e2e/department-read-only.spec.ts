@@ -55,11 +55,16 @@ test("#154 AC-1 E-1: 無効な部署の専用・お知らせ専用チャンネ�
   await expect(page).toHaveURL(/\/$/);
 
   const sidebar = page.getByRole("navigation", { name: "メインメニュー" });
-  for (const [name, body] of [
-    ["E2E_TEST_154a_専用", "[E2E_TEST] 154a 専用の本文"],
-    ["E2E_TEST_154a_お知らせ", "[E2E_TEST] 154a お知らせの本文"],
+  // #483: 他部署の無効な部署のお知らせは、サイドバーの「他部署」の欄に「（無効）」付きで出る
+  for (const [name, body, linkName] of [
+    ["E2E_TEST_154a_専用", "[E2E_TEST] 154a 専用の本文", "E2E_TEST_154a_専用"],
+    [
+      "E2E_TEST_154a_お知らせ",
+      "[E2E_TEST] 154a お知らせの本文",
+      "E2E_TEST_154a_お知らせ（無効）",
+    ],
   ]) {
-    await sidebar.getByRole("link", { name: roomLinkName(name) }).click();
+    await sidebar.getByRole("link", { name: roomLinkName(linkName) }).click();
     await expect(
       page.getByRole("heading", { name, exact: true }),
     ).toBeVisible();

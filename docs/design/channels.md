@@ -121,6 +121,18 @@
 - 詳細画面（`ChannelDetailView`）は、404を「チャンネルが見つかりません」と表示する。参加ボタンの成功後は、一覧とサイドバーを取り直す
 - テストでは、サイドバーが一覧を取るため、MSWの既定の応答（`frontend/src/test/server.ts`）に`GET /api/channels`の空の一覧を足した
 
+### 「他部署」の欄（Issue #483。C-246）
+
+| ファイル | 役割 |
+| --- | --- |
+| `backend/src/routes/channels.ts`・`backend/src/db/channel.repository.ts` | `GET /api/channels`の任意の`section=otherDepartmentAnnouncements`。公開・未アーカイブのお知らせ専用のうち、有効な本人の所属部署と違う部署のものだけを返す（本人の条件はSQLの`EXISTS`で確かめ、所属のない人・無効な人には0件）。指定したときだけ`departmentIsActive`を返す。`departmentId`・`joined`との併用は422。指定しない一覧は変えない |
+| `frontend/src/features/channels/hooks/useOtherDepartmentAnnouncements.ts` | 欄の取得。クエリキーに本人と所属部署のIDを含め、異動・利用者の切り替えで前の部署の行を出さない。401では行を使わない。取得後に本人の所属部署になった行は落とす。先頭のページを読んだ後の改名で同じIDが後のページにも来たら、後に読んだ行だけをその位置に出す |
+| `frontend/src/features/channels/components/OtherDepartmentSection.tsx` | 見出し「他部署」、読み込み中・エラー（「もう一度読み込む」）・なし・続き。無効な部署は「（無効）」。未読の件数は参加中のものだけ。取り直しの途中は「さらに表示」を押せなくし、ボタンが止まる描画より先に届いたクリックでも、続き・続きの再試行は`cancelRefetch: false`で取り直しを取り消さない（既定では取り直しが取り消され、参加・無効化の反映が次の取り直しまで遅れるため） |
+| `frontend/src/features/channels/hooks/useJoinedChannels.ts` | 参加中の一覧。確認済みの本人の所属を受け取り、開いたまま異動で所属が替わったら取り直す（サーバーが前の部署の専用・お知らせから外すため、前の部署の行を「参加中」に残さない）。利用者の切り替えは`installUserSwitchGuard`が扱う。最初の取得の途中の異動でも前の所属の応答を使わないよう、進行中の取得を取り消してから取り直す。参加中の欄（`JoinedChannelsSection.tsx`）の「さらに表示」は、取り直しの途中なら続きを取らない（`cancelRefetch: false`） |
+| `frontend/src/features/channels/hooks/cancel-first-other-announcements.ts` | 参加（`useJoinChannel`）・部署の作成・改名・オーナー交代（`useDepartmentMutations`の`onSuccessWithChannels`）・部署の無効化（同`deactivate`）の成功の後、チャンネルのキーを取り直す前に、本人のこの欄の**最初の取得**（まだデータが無いもの）だけを取り消す。`invalidateQueries`は最初の取得に相乗りし、操作の前の応答が最新として残るため（新しい部署のお知らせ・新しい名前・全体管理者が自分をオーナーにしたときの自動参加による未読・「（無効）」が出ない）。取得中のほかのクエリは取り消さない。キーは`channelKeys.otherAnnouncementsOf(userId)` |
+
+欄の並びと、参加中の欄からの除外は、`ChannelSidebarSections.tsx`が受け持つ（[channel-folders.md](channel-folders.md)）。
+
 ## チャンネルへの招待（Issue #135・#132の残り。EP-2-12・S-12）
 
 参加者が有効な社員をチャンネルに追加する。招待の表は作らず、`channel_members`の行と監査ログ`channel.invite`で記録する（C-175）。確定と同時に参加者になり、`201`で`channelId`・`userId`・`joinedAt`を返す。migrationはない。
