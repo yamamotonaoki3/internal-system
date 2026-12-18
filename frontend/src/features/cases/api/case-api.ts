@@ -38,6 +38,8 @@ const summarySchema = z.object({
   // 有効な参加者だけ値。ほかは null
   lastActivityAt: z.string().nullable(),
   channelId: z.string().min(1).nullable(),
+  // アーカイブ中の案件は、中身を読める人（151-d 以降の全体管理者）にだけ true で返る。サーバーが送らないあいだは省略（#151）
+  archived: z.boolean().optional(),
 });
 const pageSchema = z.object({
   items: z.array(summarySchema),
@@ -266,4 +268,21 @@ export async function changeAttachmentVisibility(
     { publicationVisibility },
   );
   return visibilityChangedSchema.parse(response.data);
+}
+
+const archivedSchema = z.object({
+  id: z.string().min(1),
+  archivedAt: z.string().min(1),
+});
+
+/** アーカイブ（EP-5-21。#151）。理由は任意（なければ送らない） */
+export async function archiveCase(
+  caseId: string,
+  input: { reason?: string },
+): Promise<z.infer<typeof archivedSchema>> {
+  const response = await apiClient.post(
+    `/cases/${encodeURIComponent(caseId)}/delete`,
+    input,
+  );
+  return archivedSchema.parse(response.data);
 }

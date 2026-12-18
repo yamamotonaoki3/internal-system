@@ -19,6 +19,10 @@ export const PARTICIPANTS_ONLY_TEXT = "参加者だけが見られます（非�
 /** 表示中に外されたかを確かめる概要の取り直しが失敗したとき（#308）。中身を隠して再試行を出す */
 export const CASE_ACCESS_UNVERIFIED_TEXT = "案件の情報を確かめられませんでした";
 
+/** 開いている間にアーカイブされたと分かったときの知らせ（#151） */
+export const CASE_ARCHIVED_NOTICE =
+  "この案件はアーカイブされました。中身はアーカイブ画面から開けます";
+
 const INACTIVE_MARK = "（無効）";
 
 export const nameWithMark = (item: { name: string; isActive: boolean }) =>

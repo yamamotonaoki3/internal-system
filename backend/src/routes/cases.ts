@@ -12,6 +12,7 @@ import { noStore } from "../lib/security";
 import { traceIdOf } from "../lib/trace-id";
 import { isUlid } from "../lib/ulid";
 import { validate } from "../lib/validation";
+import { withCaseArchiveService } from "../services/case-archive.service";
 import { withCaseAttachmentService } from "../services/case-attachment.service";
 import {
   CASE_LIST_SCOPES,
@@ -177,6 +178,29 @@ export function caseRoutes() {
             service.close(actor, c.req.valid("param").caseId),
           );
           return c.json(closed);
+        },
+      )
+      // アーカイブ（#151。EP-5-21）。管理の資格を持つ人だけ・再認証が要る。本文の外形（JSON のオブジェクトか）も含め、
+      // 本文の検証は Service が 404・403（権限・再認証）の判定の後に行う（表 A の順。外形で先に 422 にしない）
+      .post(
+        "/:caseId/delete",
+        noStore,
+        validate("param", caseParamSchema),
+        async (c) => {
+          const actor = {
+            ...actorOf(c),
+            reauthenticatedAt: c.get("principal")?.reauthenticatedAt ?? null,
+          };
+          // 読めない本文は null にして渡す（Service が本文の形の 422 として扱う）
+          // （構文の誤りだけ。読み取りの途中の失敗など、ほかの失敗は握りつぶさず投げ直す）
+          const body: unknown = await c.req.json().catch((error: unknown) => {
+            if (error instanceof SyntaxError) return null;
+            throw error;
+          });
+          const archived = await withCaseArchiveService(c.env, (service) =>
+            service.archive(actor, c.req.valid("param").caseId, body),
+          );
+          return c.json(archived);
         },
       )
       // 再開は参加者の選び直しの本文を持つ（項目の形は Service が 403 までの判定の後に確かめる）

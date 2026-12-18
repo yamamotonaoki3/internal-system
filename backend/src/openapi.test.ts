@@ -1911,8 +1911,8 @@ describe("#298 AC-9 API の仕様書：利用者の食い違い（SESSION_USER_M
     ).toContain("X-Expected-User-Id");
   });
 
-  it("#298 AC-9・#418 2-7 AC-1・#420 2-8 AC-4・#221 AC-1・#141 AC-6・#127 AC-1・#481 AC-1・#482 AC-2・#498 AC-1・#154: 全146操作に 409 があり、SESSION_USER_MISMATCH を説明している", () => {
-    expect(operations).toHaveLength(146);
+  it("#298 AC-9・#418 2-7 AC-1・#420 2-8 AC-4・#221 AC-1・#141 AC-6・#127 AC-1・#481 AC-1・#482 AC-2・#498 AC-1・#154・#151 151-b: 全147操作に 409 があり、SESSION_USER_MISMATCH を説明している", () => {
+    expect(operations).toHaveLength(147);
     const missing = operations
       .filter(({ name }) => !text409(name).includes("SESSION_USER_MISMATCH"))
       .map(({ name }) => name);

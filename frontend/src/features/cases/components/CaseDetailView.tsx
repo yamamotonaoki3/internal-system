@@ -9,7 +9,8 @@
 // 参加者の本文は、説明 → 参加者 → TODO（#149。CaseTodoSection）→ 添付ファイル（#148。CaseAttachments）→ やり取り（#148。CaseConversation）の順に見出しで縦に並べる（C-184(3)。タブは作らない）。
 // 表示中に外されたこと（#308）は useCaseAccessLoss が見つけ、非公開の表示（概要が非参加）・確かめられない表示（再試行）に切り替え、ダイアログ（添付の公開範囲の変更も）を閉じる。
 // TODO の一覧は、参加者が取る（詳細の失敗の間も、外されたことの検出の契機にする。#308）。添付の一覧は、詳細が取れた参加者だけが取る。参加者のヘッダーの進捗は、区画と同じ TODO の一覧の取得から出す（2秒ごとに両方が一致する。#149 計画 6.9(4)）。非参加者は概要の進捗。
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router";
 import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
 import type {
@@ -27,24 +28,27 @@ import { useCaseTodos } from "../hooks/useCaseTodos";
 import { useParticipantWrites } from "../hooks/useParticipantWrites";
 import {
   CASE_ACCESS_UNVERIFIED_TEXT,
+  CASE_ARCHIVED_NOTICE,
   CASE_EDIT_TEXTS,
   CASE_STATUS_CHANGE_TEXTS,
   closeTodoWarning,
   PARTICIPANTS_ONLY_TEXT,
 } from "../labels";
+import { CaseArchiveDialog } from "./CaseArchiveDialog";
 import { CaseAttachments } from "./CaseAttachments";
 import { CaseConfirmDialog } from "./CaseConfirmDialog";
 import { CaseConversation } from "./CaseConversation";
 import { CaseDueDateDialog } from "./CaseDueDateDialog";
 import { CaseEditDialog, type CaseEditBasis } from "./CaseEditDialog";
 import { CaseHeader } from "./CaseHeader";
+import { CaseManageMenu } from "./CaseManageMenu";
 import { CaseParticipantList } from "./CaseParticipantList";
 import { CaseParticipantManager } from "./CaseParticipantManager";
 import { CaseReopenDialog } from "./CaseReopenDialog";
 import { CaseTodoSection } from "./CaseTodoSection";
 
 type OpenDialog =
-  "participants" | "dueDate" | "close" | "reopen" | "edit" | null;
+  "participants" | "dueDate" | "close" | "reopen" | "edit" | "archive" | null;
 type StatusChangeResult = { tone: "info" | "error"; text: string };
 /** 再開の 422（ダイアログの中に出す）。field は欄に結び付ける項目 */
 type ReopenInvalid = { field: string | undefined; text: string };
@@ -94,9 +98,22 @@ function participantRoomIdOf(
 
 /** 資格を失った証拠がある：概要が成功して非参加、または 404。5xx・通信の失敗は含めない（#363） */
 function isOutsiderOf(summary: ReturnType<typeof useCaseSummary>): boolean {
+  // アーカイブされた案件は、資格を失ったのではない（#151）
   return summary.isSuccess
-    ? !summary.data.isParticipant
+    ? !summary.data.isParticipant && summary.data.archived !== true
     : summary.isError && isCaseNotFound(summary.error);
+}
+
+/** 概要が archived: true を返している（#151。この版のサーバーは返さない。151-d） */
+function isArchivedSummary(
+  summary: ReturnType<typeof useCaseSummary>,
+): boolean {
+  return summary.isSuccess && summary.data.archived === true;
+}
+
+/** 「内容を編集」を押せる：進行中で、有効な参加者か管理の資格のある人 */
+function isEditableBy(item: CaseSummary, isParticipant: boolean): boolean {
+  return item.status === "active" && (isParticipant || item.canManage);
 }
 
 function todosWanted(detail: ReturnType<typeof useCaseDetail>): boolean {
@@ -162,35 +179,6 @@ function editBasisOf(
 const hasHeaderActions = (item: CaseSummary, isParticipant: boolean) =>
   item.canEditDueDate || isParticipant || item.canManage;
 
-/**
- * 「内容を編集」：進行中で、有効な参加者か管理の資格のある人に出す（表示の制御。認可はサーバー）。
- * 参加者は詳細が取れるまで押せない（基準を詳細の応答から作るため）。detail は参加者のときだけ渡す
- */
-function CaseEditButton({
-  item,
-  detail,
-  onOpen,
-}: {
-  item: CaseSummary;
-  detail: ReturnType<typeof useCaseDetail> | null;
-  onOpen: (basis: CaseEditBasis) => void;
-}) {
-  if (item.status !== "active" || (detail === null && !item.canManage))
-    return null;
-  const basis = editBasisOf(item, detail);
-  return (
-    <Button
-      variant="secondary"
-      disabled={basis === null}
-      onClick={() => {
-        if (basis !== null) onOpen(basis);
-      }}
-    >
-      {CASE_EDIT_TEXTS.button}
-    </Button>
-  );
-}
-
 /** 内容の編集のダイアログ（basis があるときだけ）と、結果の表示（ダイアログの外） */
 function CaseEditPanel({
   caseId,
@@ -250,6 +238,55 @@ function UnverifiedAlert({ onRetry }: { onRetry: () => void }) {
   );
 }
 
+/** 確かめられない・アーカイブされたと分かったら、中身を描かず知らせる（アーカイブは資格を失ったのではないので、読み込み直さない。#151） */
+function accessLossNotice(accessLoss: {
+  unverified: boolean;
+  archived: boolean;
+  retry: () => void;
+}) {
+  if (accessLoss.unverified)
+    return <UnverifiedAlert onRetry={accessLoss.retry} />;
+  if (!accessLoss.archived) return null;
+  return (
+    <Alert tone="info" role="status">
+      {CASE_ARCHIVED_NOTICE}
+    </Alert>
+  );
+}
+
+/** アーカイブの片付けで使う部屋の ID：詳細の部屋、なければ概要の部屋（参加者でなければ null） */
+function archiveRoomOf(
+  roomId: string | null,
+  summary: ReturnType<typeof useCaseSummary>,
+): string | null {
+  return roomId ?? participantRoomIdOf(summary);
+}
+
+/**
+ * アーカイブの確認の寿命と、成功の後の移動（#151 R5）。
+ * 管理の資格を失ったら（参加者のまま）、確認・再認証・入力を捨てる（戻っても開き直さない）。
+ * 成功で一覧へ移るのは、この案件の画面がまだ表示されているときだけ（遅れて届いた成功で、別の画面を奪わない。片付けは useArchiveCase が必ず行う）
+ */
+function useArchiveScreen(
+  caseId: string,
+  summary: ReturnType<typeof useCaseSummary>,
+  open: OpenDialog,
+  closeDialog: () => void,
+): () => void {
+  const navigate = useNavigate();
+  const shownCaseId = useRef<string | null>(caseId);
+  useEffect(() => {
+    shownCaseId.current = caseId;
+    return () => {
+      shownCaseId.current = null;
+    };
+  }, [caseId]);
+  if (open === "archive" && summary.data?.canManage !== true) closeDialog();
+  return () => {
+    if (shownCaseId.current === caseId) void navigate("/cases");
+  };
+}
+
 export function CaseDetailView({
   caseId,
   selfId,
@@ -283,6 +320,7 @@ export function CaseDetailView({
     setVisibilityTarget(null);
     setEditBasis(null);
   }, []);
+  const onArchived = useArchiveScreen(caseId, summary, open, closeDialog);
   const accessLoss = useCaseAccessLoss({
     caseId,
     userId: selfId,
@@ -290,11 +328,12 @@ export function CaseDetailView({
     participantRoomId: participantRoomIdOf(summary),
     isParticipant,
     outsider: isOutsiderOf(summary),
+    archivedSummary: isArchivedSummary(summary),
     onLost: closeDialog,
   });
 
-  if (accessLoss.unverified)
-    return <UnverifiedAlert onRetry={accessLoss.retry} />;
+  const lossNotice = accessLossNotice(accessLoss);
+  if (lossNotice) return lossNotice;
   if (summary.isPending) return <p role="status">読み込み中です</p>;
   if (summary.isError)
     return (
@@ -376,10 +415,13 @@ export function CaseDetailView({
       <>
         {hasHeaderActions(item, isParticipant) && (
           <div className="mb-4 flex flex-wrap gap-2">
-            <CaseEditButton
+            <CaseManageMenu
               item={item}
-              detail={isParticipant ? detail : null}
-              onOpen={openEdit}
+              // 「内容を編集」：進行中で、有効な参加者か管理の資格のある人（参加者は詳細が取れるまで押せない）
+              editable={isEditableBy(item, isParticipant)}
+              editBasis={editBasisOf(item, isParticipant ? detail : null)}
+              onEdit={openEdit}
+              onArchive={() => setOpen("archive")}
             />
             {item.canEditDueDate && (
               <Button variant="secondary" onClick={() => setOpen("dueDate")}>
@@ -425,6 +467,16 @@ export function CaseDetailView({
             }
             onConfirm={reopenCase}
             onClose={closeReopenDialog}
+          />
+        )}
+        {open === "archive" && (
+          <CaseArchiveDialog
+            userId={selfId}
+            caseId={caseId}
+            roomId={archiveRoomOf(roomId, summary)}
+            title={item.title}
+            onClose={close}
+            onArchived={onArchived}
           />
         )}
         <CaseEditPanel

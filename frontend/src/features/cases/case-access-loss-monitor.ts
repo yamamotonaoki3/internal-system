@@ -4,10 +4,11 @@
 // （同じ出来事を2つの購読で受けて、後から打ち消し合う形にしないため）。担当が無ければ、概要を直接1回取って確かめ、画面の外の確定をする。
 // 初回の概要（概要を一度も取得していない画面が、初回に非参加・404 を受ける場合）は、S-17 のフックが扱う（ここでは概要を確かめない）。
 // 保つのは、担当・進行中の確かめ・合図を送った印・行の比較の元（{ parentId, caseId, roomId } だけ）。取得の実績は、その場のキャッシュから読む。
-import type {
-  Query,
-  QueryCacheNotifyEvent,
-  QueryClient,
+import {
+  notifyManager,
+  type Query,
+  type QueryCacheNotifyEvent,
+  type QueryClient,
 } from "@tanstack/react-query";
 import { isTransientReadFailure } from "../../lib/read-failure";
 import {
@@ -27,11 +28,18 @@ import {
   verifyBySummaryFetch,
   type CaseAccessVerdict,
 } from "./case-access-verification";
+import {
+  afterOwnArchive,
+  ownArchiveVerdict,
+  resetOwnArchiveForNewParticipation,
+} from "./case-own-archive";
 import { isApiError } from "./describe-error";
 import {
   forgetCaseAfterLeave,
   forgetCaseContent,
+  forgetArchivedCase,
   forgetCaseRoomDraftsAfterLoss,
+  forgetCaseSummary,
 } from "./hooks/useCaseWrites";
 
 const ACCESS_LOSS_STATUSES: readonly number[] = [403, 404];
@@ -186,10 +194,13 @@ export function announceCaseAccessLossOnce(
   caseId: string,
   period: number,
 ): void {
-  const marks = marksOf(stateOf(queryClient), markOf(userId, caseId));
-  if (marks.period !== period || marks.announced) return;
-  marks.announced = true;
-  announceCaseAccessLoss({ userId, caseId });
+  // 本人のアーカイブの結果を待っているときは、結果が出てから（成功なら知らせない。#151 レビュー2回目 S3）
+  afterOwnArchive(queryClient, userId, caseId, () => {
+    const marks = marksOf(stateOf(queryClient), markOf(userId, caseId));
+    if (marks.period !== period || marks.announced) return;
+    marks.announced = true;
+    announceCaseAccessLoss({ userId, caseId });
+  });
 }
 
 /**
@@ -204,10 +215,14 @@ export function forgetCaseRoomDraftsOnce(
   roomId: string | null,
   period: number,
 ): void {
-  const marks = marksOf(stateOf(queryClient), markOf(userId, caseId));
-  if (roomId === null || marks.period !== period || marks.draftsHandled) return;
-  marks.draftsHandled = true;
-  forgetCaseRoomDraftsAfterLoss(userId, roomId);
+  // 本人のアーカイブの結果を待っているときは、結果が出てから（成功なら消さない。#151 レビュー2回目 S3）
+  afterOwnArchive(queryClient, userId, caseId, () => {
+    const marks = marksOf(stateOf(queryClient), markOf(userId, caseId));
+    if (roomId === null || marks.period !== period || marks.draftsHandled)
+      return;
+    marks.draftsHandled = true;
+    forgetCaseRoomDraftsAfterLoss(userId, roomId);
+  });
 }
 
 /** 参加者に戻ったと分かったとき：参加の期間を進め、次の喪失で、また知らせ・下書きを消せるようにする */
@@ -220,6 +235,7 @@ export function startCaseParticipationPeriod(
   marks.period += 1;
   marks.announced = false;
   marks.draftsHandled = false;
+  resetOwnArchiveForNewParticipation(queryClient, userId, caseId);
 }
 
 /** 拒否のきっかけを受ける S-17 の担当（中身のキー・部屋・その案件の返信） */
@@ -261,10 +277,17 @@ function outsideTarget(
 /** 確定の副作用に要る文脈（確かめを始める直前に控える） */
 export type CaseAccessContext = Omit<Candidate, "route">;
 
-function requestLostReload(queryClient: QueryClient, userId: string): void {
-  void requestAccessLossReload(queryClient, {
-    ownerId: userId,
-    reason: "lost",
+function requestLostReload(
+  queryClient: QueryClient,
+  userId: string,
+  caseId: string,
+): void {
+  // 本人のアーカイブの結果を待っているときは、結果が出てから（成功なら求めない。#151 レビュー2回目 S3）
+  afterOwnArchive(queryClient, userId, caseId, () => {
+    void requestAccessLossReload(queryClient, {
+      ownerId: userId,
+      reason: "lost",
+    });
   });
 }
 
@@ -274,7 +297,7 @@ function hideUnconfirmedContent(
   { userId, caseId, roomId }: CaseAccessContext,
 ): void {
   void forgetCaseContent(queryClient, userId, caseId, roomId, "room");
-  requestLostReload(queryClient, userId);
+  requestLostReload(queryClient, userId, caseId);
 }
 
 /**
@@ -290,7 +313,7 @@ function confirmLoss(
     void forgetCaseAfterLeave(queryClient, userId, caseId, roomId, "room");
   // 404 は、概要・案件一覧を非参加に書き換えない
   else void forgetCaseContent(queryClient, userId, caseId, roomId, "room");
-  requestLostReload(queryClient, userId);
+  requestLostReload(queryClient, userId, caseId);
   announceCaseAccessLossOnce(queryClient, userId, caseId, period);
   forgetCaseRoomDraftsOnce(queryClient, userId, caseId, roomId, period);
 }
@@ -303,6 +326,16 @@ function settleOutside(
 ): void {
   // 利用者の切り替えは、切り替えの入口に任せる
   if (verdict === "switched") return;
+  // アーカイブされた案件：資格を失ったのではないので、読み込み直し・合図・下書きの消去はしない。中身と一覧の行だけを取り除く（#151）
+  if (verdict === "archived") {
+    void forgetArchivedCase(
+      queryClient,
+      candidate.userId,
+      candidate.caseId,
+      candidate.roomId,
+    );
+    return;
+  }
   if (verdict === "participant") {
     startCaseParticipationPeriod(
       queryClient,
@@ -324,7 +357,10 @@ function settleOutside(
 export type VerifiedCaseAccessVerdict =
   "participant" | "lost" | "notFound" | "switched" | "forbidden";
 
-/** confirmed：参加者を採用できた／handedOff：片付け・入口への引き渡しが成立した／unverified：照合で採用できなかった */
+/**
+ * confirmed：参加者を採用できた・本人のアーカイブが成功して中身を描き替えた／handedOff：片付け・入口への引き渡しが成立した／
+ * unverified：照合で採用できなかった・本人の結果待ちが破棄されて、読み込み直しを求めていない
+ */
 export type VerifiedCaseAccessSettlement =
   "confirmed" | "handedOff" | "unverified";
 
@@ -337,7 +373,7 @@ export function settleVerifiedCaseAccess(
   queryClient: QueryClient,
   context: CaseAccessContext,
   verdict: VerifiedCaseAccessVerdict,
-): VerifiedCaseAccessSettlement {
+): VerifiedCaseAccessSettlement | Promise<VerifiedCaseAccessSettlement> {
   // 別の利用者に替わったときは、セッションの利用者がもう違うので照合せず、切り替えの入口が動いているかだけを見る
   if (verdict === "switched")
     return isUserSwitchReloadRequested() ? "handedOff" : "unverified";
@@ -345,7 +381,50 @@ export function settleVerifiedCaseAccess(
   if (verdict === "participant") return "confirmed";
   if (verdict === "forbidden") hideUnconfirmedContent(queryClient, context);
   else confirmLoss(queryClient, context, verdict);
-  return "handedOff";
+  return handOffAfterOwnArchive(queryClient, context);
+}
+
+/**
+ * 復元の守りへ返す結果。本人のアーカイブの結果を待っている・成功しているときは、読み込み直しは行わないので、覆いを残さないように分ける（T3）：
+ * 成功（応答の前後どちらでも）は、表示中の件名・番号・本文を捨てて描き替えてから、参加者と同じに覆いを外す（confirmed。R2）。
+ * 失敗・時間切れは、待っていた読み込み直しを求めた後なので handedOff。
+ * 待ちが破棄された（参加し直した・セッションが替わった）ときは、読み込み直しを求めていないので unverified（守りが再試行を出す。R1）
+ */
+function handOffAfterOwnArchive(
+  queryClient: QueryClient,
+  context: CaseAccessContext,
+): VerifiedCaseAccessSettlement | Promise<VerifiedCaseAccessSettlement> {
+  const verdict = ownArchiveVerdict(
+    queryClient,
+    context.userId,
+    context.caseId,
+  );
+  if (verdict === null) return "handedOff";
+  if (verdict === "succeeded")
+    return releaseAfterOwnArchive(queryClient, context);
+  return verdict.then((outcome) => {
+    if (outcome === "succeeded")
+      return releaseAfterOwnArchive(queryClient, context);
+    return outcome === "failed" ? "handedOff" : "unverified";
+  });
+}
+
+/**
+ * 本人のアーカイブの成功で、覆いを外す前の出口（R2）。404 の確定は概要・一覧の行を残し、本人の成功の片付け（useArchiveCase）は
+ * この知らせより後に動くので、ここでも同じ片付けを同期で行う（重ねて行っても同じ結果）。
+ * キャッシュの変更は、Query の通知の配布（notifyManager の予定）で画面に届き、React はその購読（useSyncExternalStore）を同期の優先度で描く。
+ * そのため、通知の配布の列の最後に置いた知らせを待ってから外す：外した最初の時点に、前の件名・番号・本文を描かない
+ */
+async function releaseAfterOwnArchive(
+  queryClient: QueryClient,
+  { userId, caseId, roomId }: CaseAccessContext,
+): Promise<VerifiedCaseAccessSettlement> {
+  void forgetArchivedCase(queryClient, userId, caseId, roomId);
+  void forgetCaseSummary(queryClient, userId, caseId);
+  await new Promise<void>((resolve) => {
+    notifyManager.schedule(resolve);
+  });
+  return "confirmed";
 }
 
 /** 確かめを始めたときの利用者の世代・参加の期間のままか（古い答えを、新しい世代・期間に作用させない。切り替えは verdict の switched で扱う） */

@@ -58,6 +58,7 @@ const ROOM_ARCHIVED_KINDS = [
   "channel_request.approved",
   "channel.archived",
   "channel.restored",
+  "case.archived",
 ] as const satisfies readonly NotificationKind[];
 
 export type NotificationItem = {
@@ -221,15 +222,23 @@ export function createNotificationRepository(
             WHEN 'channel.archived'
             THEN (SELECT e.reason FROM channel_archive_events e
               WHERE e.id = ${sql`${notifications.targetId}`} AND e.channel_id = ${sql`${notifications.roomId}`})
+            WHEN 'case.archived'
+            THEN (SELECT e.reason FROM channel_archive_events e
+              WHERE e.id = ${sql`${notifications.targetId}`} AND e.channel_id = ${sql`${notifications.roomId}`})
             WHEN 'announcement.message_deleted'
             THEN (SELECT d.reason FROM announcement_deletions d
               WHERE d.id = ${sql`${notifications.targetId}`} AND d.message_id = ${sql`${notifications.messageId}`})
             END`,
           // 外側の列は入れ子の SQL で渡す（直接書くと表名なしになり、内側の表の同名の列と解釈されうる）
-          roomArchived: sql<boolean>`${channelNotice}
+          // 案件の終了・再開の通知（target_id は案件）は、その案件の部屋がいまアーカイブ中のときも真（#151。押しても開かない）
+          roomArchived: sql<boolean>`(${channelNotice}
             AND EXISTS (SELECT 1 FROM channels c
               WHERE c.room_id = ${roomId} AND c.deleted_at IS NOT NULL
-                AND NOT EXISTS (SELECT 1 FROM channel_purges p WHERE p.room_id = c.room_id))`.mapWith(
+                AND NOT EXISTS (SELECT 1 FROM channel_purges p WHERE p.room_id = c.room_id)))
+            OR (${sql`${notifications.kind}`} IN ('case.closed', 'case.reopened')
+            AND EXISTS (SELECT 1 FROM cases k JOIN channels c ON c.room_id = k.channel_id
+              WHERE k.id = ${sql`${notifications.targetId}`} AND c.deleted_at IS NOT NULL
+                AND NOT EXISTS (SELECT 1 FROM channel_purges p WHERE p.room_id = c.room_id)))`.mapWith(
             Boolean,
           ),
           roomDeleted:

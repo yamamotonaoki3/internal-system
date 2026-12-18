@@ -56,6 +56,7 @@ export const AUDIT_ACTIONS = [
   "case.due_date.change",
   "case.close",
   "case.reopen",
+  "case.archive",
   "case.edit",
   "case.attachment.visibility.change",
   "message.delete",

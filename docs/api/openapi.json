@@ -9856,6 +9856,90 @@
         }
       }
     },
+    "/api/cases/{caseId}/delete": {
+      "post": {
+        "operationId": "archiveCase",
+        "summary": "案件をアーカイブする（EP-5-21）",
+        "description": "案件の担当部署のオーナー（案件に参加していなくてもよい）と全体管理者が、案件をアーカイブする（案件専用チャンネルの論理削除）。再認証が必要。判定の順は、案件がない・見えない（404。存在を明かさない）→ 権限 perm.case.delete（403）→ 管理できない（403）→ 再認証（403 REAUTH_REQUIRED）→ 本文の形（422 fields: [\"reason\"]）→ すでにアーカイブ済み・削除中（409 CONFLICT。reason: archived）→ 判定の後の変更（409。1 回だけ読み直し、なお重なれば 409）。操作した本人を除く有効な参加者に通知 case.archived、アーカイブの記録（channel_archive_events）、監査 case.archive（detail は hasReason だけ）を、案件の版・権限・状態の判定と同じ batch で確定する。メッセージ・TODO・添付は残る。アーカイブした案件の取得（概要・詳細・TODO・添付・メッセージなど個別の取得）は、全員に 404 になる。一覧・検索（案件・メッセージ）と未読は、404 ではなく、その案件を除いた 200 を返す（151-d で、管理者への扱いを足す）。",
+        "parameters": [
+          {
+            "name": "caseId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CaseArchive"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "アーカイブした。Cache-Control: no-store",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaseArchived"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "権限がない・案件を管理できない（FORBIDDEN）、送信元不正（FORBIDDEN_ORIGIN）、再認証が必要（REAUTH_REQUIRED）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "案件がない・見えない（NOT_FOUND「案件が見つかりません」。区別しない）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "すでにアーカイブ済み・削除中（CONFLICT。reason: archived。管理できる人だけ。ほかの人は 404）、または判定の後にほかの人が案件を変更した。加えて、画面の想定する利用者と Cookie のセッションの利用者が食い違うとき（要求ヘッダー X-Expected-User-Id。SESSION_USER_MISMATCH。共通の応答 SessionUserMismatch と同じ形で、Cache-Control: no-store）も 409 になる",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          }
+        }
+      }
+    },
     "/api/cases/{caseId}/reopen": {
       "post": {
         "operationId": "reopenCase",
@@ -13149,11 +13233,11 @@
               "string",
               "null"
             ],
-            "description": "channel.archived はその回のアーカイブの理由。announcement.message_deleted は投稿者宛ての直接削除の理由。それ以外や理由がない場合は null"
+            "description": "channel.archived・case.archived はその回のアーカイブの理由。announcement.message_deleted は投稿者宛ての直接削除の理由。それ以外や理由がない場合は null"
           },
           "roomArchived": {
             "type": "boolean",
-            "description": "channel_request.approved・channel.archived・channel.restored の行だけ、そのチャンネルが今アーカイブ中か。物理削除の確定後とほかの種類は false"
+            "description": "channel_request.approved・channel.archived・channel.restored・case.archived・case.closed・case.reopened の行だけ、その部屋（チャンネル）が今アーカイブ中か。物理削除の確定後とほかの種類は false"
           },
           "roomDeleted": {
             "type": "boolean",
@@ -17772,6 +17856,7 @@
               "case.participant.add",
               "case.participant.remove",
               "case.due_date.change",
+              "case.archive",
               "case.close",
               "case.reopen",
               "case.edit",
@@ -17911,6 +17996,7 @@
               "case.participant.add",
               "case.participant.remove",
               "case.due_date.change",
+              "case.archive",
               "case.close",
               "case.reopen",
               "case.edit",
@@ -18831,6 +18917,36 @@
           "status": {
             "type": "string",
             "const": "closed"
+          }
+        }
+      },
+      "CaseArchive": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "任意。省略・null は理由なし。文字列は前後の空白を除いて 1〜500 文字。空・空白だけの文字列、ほかの型、範囲外（501 文字以上）は 422（EP-5-21。画面は、空・空白だけのときは理由を送らない）"
+          }
+        }
+      },
+      "CaseArchived": {
+        "type": "object",
+        "required": [
+          "id",
+          "archivedAt"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+          },
+          "archivedAt": {
+            "type": "string"
           }
         }
       },

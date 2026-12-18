@@ -144,6 +144,17 @@ export function createAttachmentService(
       run(createMessageService(repository, { authorizer })),
     );
 
+  // 返さないと決めた本文の流れを閉じる。失敗しても主の処理の結果を変えず、error ログに残す（名前・キーは出さない）
+  async function closeBody(body: ReadableStream, logger: Logger) {
+    try {
+      await body.cancel();
+    } catch (error) {
+      logger.error("添付の本文の流れを閉じられなかった", {
+        error: attachmentStorageErrorDetails(error),
+      });
+    }
+  }
+
   // 後始末の削除。失敗しても主の処理の結果を変えず、error ログに残す（キーは出さない）
   async function removeStored(key: string, logger: Logger) {
     try {
@@ -561,6 +572,26 @@ export function createAttachmentService(
       // 行はあるが実体がない（後始末の途中など）。存在しない添付と同じ扱いにする
       if (object === null)
         throw new AppError("NOT_FOUND", "添付が見つかりません");
+      // 最初の確認の後に、案件のアーカイブなどで閲覧の資格が変わっていないかを、本文を返す直前に確かめ直す。
+      // 失ったら、ファイル名も本文も返さない（取得した本文の流れは使わずに閉じる。#151 R3）
+      // 確かめ直し自体が失敗しても、本文の流れを閉じてから元のエラーを届ける。閉じる処理の失敗は結果を変えず、ログに残す
+      const logger = createLogger({
+        traceId: actor.traceId,
+        userId: actor.userId,
+      });
+      let current;
+      try {
+        current = await withAttachments(env, (repository) =>
+          repository.findVisible(attachmentId, actor.userId),
+        );
+      } catch (error) {
+        await closeBody(object.body, logger);
+        throw error;
+      }
+      if (current === null || current.storageKey !== attachment.storageKey) {
+        await closeBody(object.body, logger);
+        throw new AppError("NOT_FOUND", "添付が見つかりません");
+      }
       return {
         name: attachment.originalName,
         kind: attachment.kind,
