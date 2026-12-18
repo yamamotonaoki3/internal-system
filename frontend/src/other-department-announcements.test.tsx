@@ -9,6 +9,7 @@ import {
   within,
 } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
+import type { ComponentType } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   authKeys,
@@ -18,7 +19,11 @@ import {
 import { createUnauthenticatedHandler } from "./features/auth/unauthenticated-handler";
 import { SidebarNav } from "./features/app-shell/SidebarNav";
 import { ChannelSidebarSections } from "./features/channel-folders";
-import { channelKeys, useJoinChannel } from "./features/channels";
+import {
+  cancelFirstOtherAnnouncements,
+  channelKeys,
+  useJoinChannel,
+} from "./features/channels";
 import { useDepartmentMutations } from "./features/departments/useDepartmentMutations";
 import { profileKeys } from "./features/profile";
 import { unreadKeys } from "./features/unread";
@@ -27,6 +32,7 @@ import {
   FOLDER_ADMIN,
   FOLDER_DEPARTMENT,
   FOLDER_OWNER,
+  FOLDER_PERMISSION,
   deferredFolderResponse,
   folderChannel,
   folderPage,
@@ -47,10 +53,14 @@ import { createRenderWatch } from "./test/render-watch";
 import { respondUnread } from "./test/unread-handlers";
 import { server } from "./test/server";
 
-// 部署の無効化は再認証を挟む。この試験では再認証の画面を出さずに送る
+// 部署の書き込みは再認証を挟む。この試験では再認証の画面を出さずに送り、挟んだ操作の名前と送った順を記録する
+const writeLog = vi.hoisted(() => [] as string[]);
 vi.mock("./features/auth/hooks/useReauth", () => ({
   useReauth: () => ({
-    withReauth: <T,>(_title: string, send: () => Promise<T>) => send(),
+    withReauth: <T,>(title: string, send: () => Promise<T>) => {
+      writeLog.push(`再認証:${title}`);
+      return send();
+    },
   }),
 }));
 
@@ -89,6 +99,7 @@ type Page = { items: OtherItem[]; nextCursor: string | null };
 type Others = (
   cursor: string | null,
   call: number,
+  request: { readonly signal: AbortSignal },
 ) => Page | Response | Promise<Page | Response>;
 
 const page = (items: OtherItem[], nextCursor: string | null = null): Page => ({
@@ -128,7 +139,11 @@ function respondSidebar(joined: Joined, others: Others) {
         });
       }
       calls.push(url);
-      const result = await others(url.searchParams.get("cursor"), calls.length);
+      const result = await others(
+        url.searchParams.get("cursor"),
+        calls.length,
+        request,
+      );
       return result instanceof Response ? result : HttpResponse.json(result);
     }),
   );
@@ -163,6 +178,7 @@ const disposers: (() => void)[] = [];
 afterEach(() => {
   for (const dispose of disposers.splice(0)) dispose();
   setUnauthenticatedHandler(() => undefined);
+  writeLog.length = 0;
 });
 
 it("#483 AC-1: FE-01 他部署のお知らせを「他部署」に出し、無効な部署には（無効）を添えて開けるリンクにする", async () => {
@@ -983,13 +999,92 @@ function DeactivateProbe() {
   );
 }
 
-const operations = [
+/**
+ * 他部署の欄の最初の取得（操作の前の内容）を止めたまま、操作を成功させる。
+ * 操作の後の取り直しが始まり、操作の後の内容が出て、最初の要求が実際に中断されたことを確かめてから、止めていた応答を届ける。
+ * その後も、操作の後の内容だけが、1か所に出ていることを確かめる。
+ * 中断を無視して最後に届く遅い成功の応答への耐性は確かめない（中断を期待する経路だけを確かめる）
+ */
+async function expectOperationWinsFirstFetch({
+  Probe,
+  before,
+  after,
+  expected,
+  channelId,
+  gone = [],
+}: {
+  Probe: ComponentType;
+  before: OtherItem[];
+  after: () => OtherItem[];
+  expected: string;
+  channelId: string;
+  gone?: string[];
+}) {
+  const gate = deferredFolderResponse();
+  const first: { signal?: AbortSignal } = {};
+  let done = false;
+  const calls = respondSidebar(
+    () => (done ? after().filter((item) => item.joined) : []),
+    async (_cursor, call, request) => {
+      const result = page(done ? after() : before);
+      if (call !== 1) return result;
+      first.signal = request.signal;
+      await gate.promise;
+      return result;
+    },
+  );
+  const client = displayClient();
+  const { user } = renderFolderDisplay(
+    <>
+      <ChannelSidebarSections linkClassName={displayLinkClassName} />
+      <Probe />
+    </>,
+    client,
+  );
+  try {
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(within(section()).getByText("読み込み中です")).toBeTruthy();
+    done = true;
+    await user.click(
+      screen.getByRole("button", { name: "[E2E_TEST]操作する" }),
+    );
+    // 操作の後の取り直しが始まり、操作の後の内容が出て操作が終わってから、操作の前の応答を届ける
+    await waitFor(() => expect(calls.length).toBeGreaterThanOrEqual(2));
+    await within(section()).findByRole("link", { name: expected });
+    await waitFor(() =>
+      expect(screen.getByTestId("operation-status").textContent).toBe(
+        "success",
+      ),
+    );
+    // 操作の前の最初の要求は、止めた応答を届ける前に、実際に中断されている
+    expect(first.signal?.aborted).toBe(true);
+  } finally {
+    // 途中で失敗しても、止めた応答を残さない
+    gate.release();
+  }
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(
+    within(section()).getAllByRole("link", { name: expected }),
+  ).toHaveLength(1);
+  expect(
+    screen
+      .getAllByRole("link")
+      .filter((link) => link.getAttribute("href") === `/channels/${channelId}`),
+  ).toHaveLength(1);
+  for (const name of gone)
+    expect(screen.queryByRole("link", { name })).toBeNull();
+  return { client, calls };
+}
+
+it.each([
   {
     label: "参加",
     Probe: JoinProbe,
-    before: { ...OF_B, joined: false },
-    after: { ...OF_B, joined: true },
+    before: [{ ...OF_B, joined: false }],
+    after: [{ ...OF_B, joined: true }],
+    counts: { [OF_B.roomId]: 5 },
     expected: `${OF_B.name} 未読 5件`,
+    channelId: OF_B.id,
     respond: () =>
       server.use(
         http.post(`/api/channels/${OF_B.id}/join`, () =>
@@ -1004,9 +1099,11 @@ const operations = [
   {
     label: "部署の無効化",
     Probe: DeactivateProbe,
-    before: { ...OF_C, departmentIsActive: true },
-    after: OF_C,
+    before: [{ ...OF_C, departmentIsActive: true }],
+    after: [OF_C],
+    counts: { [OF_B.roomId]: 5 },
     expected: C_LINK,
+    channelId: OF_C.id,
     respond: () =>
       server.use(
         http.post(`/api/admin/departments/${DEPT_C.id}/deactivate`, () =>
@@ -1019,51 +1116,310 @@ const operations = [
         ),
       ),
   },
-];
-
-it.each(operations)(
-  "#483 AC-1: FE-10 最初の取得の途中に$labelが成功し、操作の前の応答が最後に届いても、操作の後の内容（未読・（無効））を出す",
-  async ({ Probe, before, after, expected, respond }) => {
-    respondUnread({ counts: { [OF_B.roomId]: 5 } });
+])(
+  "#483 AC-1: FE-10 最初の取得の途中に$labelが成功し、操作の後の取り直しの内容（未読・（無効））が出た後に操作の前の応答が届いても、操作の前の内容に戻さない",
+  async ({ Probe, before, after, counts, expected, channelId, respond }) => {
+    respondUnread({ counts });
     respond();
-    const gate = deferredFolderResponse();
-    let done = false;
-    const calls = respondSidebar(
-      () => (done ? [after].filter((item) => item.joined) : []),
-      async (_cursor, call) => {
-        const result = page([done ? after : before]);
-        if (call === 1) await gate.promise;
-        return result;
+    await expectOperationWinsFirstFetch({
+      Probe,
+      before,
+      after: () => after,
+      expected,
+      channelId,
+    });
+  },
+);
+
+// 部署の操作の試験の部署 ID は、実物と同じ ULID の形（26文字）にする
+const ulid = (tag: string) => `01JTE483${tag}`.padEnd(26, "0");
+const OPS_DEPT = { id: ulid("DPTD"), name: "[E2E_TEST]調達部" };
+const OF_OPS = announcement("008", OPS_DEPT);
+const RENAMED_NAME = "[E2E_TEST]調達第二部";
+const NEW_DEPT = { id: ulid("DPTE"), name: "[E2E_TEST]新設部" };
+const NEW_ANN = announcement("009", NEW_DEPT);
+const UPDATED_AT = "2026-12-17T00:00:00.000Z";
+
+/** 部署の作成・改名・オーナー交代ができる全体管理者（本人）。再認証は済んだばかり */
+function respondAdminSession() {
+  server.use(
+    http.get("/api/auth/session", () =>
+      HttpResponse.json({
+        ...folderSession([
+          FOLDER_PERMISSION,
+          "perm.client.manage",
+          "perm.workspace.create",
+          "perm.workspace.manage",
+        ]),
+        reauthenticatedAt: new Date().toISOString(),
+      }),
+    ),
+  );
+}
+
+type DepartmentWorld = {
+  /** 他部署の欄の、サーバーの今の内容 */
+  others: OtherItem[];
+  /** 届いた書き込みの要求 */
+  sent: { method: string; path: string; body: Record<string, unknown> }[];
+};
+
+/**
+ * 部署の書き込みの模擬（形は department-harness と同じ。作成は 201）。
+ * 送られた名前・指名先から、他部署の欄の内容を変える。オーナーになった人だけが、その部署の専用・お知らせに参加する（#206 AC-1・AC-2、C-164）
+ */
+function respondDepartmentWrites(world: DepartmentWorld) {
+  const receive = async (
+    request: { readonly method: string; json(): Promise<unknown> },
+    path: string,
+  ) => {
+    const body = (await request.json()) as Record<string, unknown>;
+    world.sent.push({ method: request.method, path, body });
+    writeLog.push(`${request.method} ${path}`);
+    return body;
+  };
+  server.use(
+    http.post("/api/departments", async ({ request }) => {
+      const body = await receive(request, "/api/departments");
+      const name = String(body.name);
+      const ownerUserId = String(body.ownerUserId);
+      world.others = [
+        ...world.others,
+        announcement(
+          "009",
+          { id: NEW_DEPT.id, name },
+          { joined: ownerUserId === FOLDER_OWNER.id },
+        ),
+      ];
+      return HttpResponse.json(
+        {
+          id: NEW_DEPT.id,
+          name,
+          description: String(body.description),
+          ownerUserId,
+          dedicatedChannelId: ulid("RMDE"),
+          announcementChannelId: NEW_ANN.id,
+          version: 1,
+          createdAt: UPDATED_AT,
+        },
+        { status: 201 },
+      );
+    }),
+    http.patch("/api/admin/departments/:id", async ({ request, params }) => {
+      const id = String(params.id);
+      const body = await receive(request, `/api/admin/departments/${id}`);
+      const name = String(body.name);
+      world.others = world.others.map((item) =>
+        item.departmentId === id
+          ? { ...item, name: `${name}のお知らせ`, departmentName: name }
+          : item,
+      );
+      return HttpResponse.json({
+        id,
+        name,
+        version: Number(body.version) + 1,
+        updatedAt: UPDATED_AT,
+      });
+    }),
+    http.put("/api/departments/:id/owner", async ({ request, params }) => {
+      const id = String(params.id);
+      const body = await receive(request, `/api/departments/${id}/owner`);
+      const ownerUserId = String(body.ownerUserId);
+      world.others = world.others.map((item) =>
+        item.departmentId === id && ownerUserId === FOLDER_OWNER.id
+          ? { ...item, joined: true }
+          : item,
+      );
+      return HttpResponse.json({
+        departmentId: id,
+        ownerUserId,
+        version: Number(body.version) + 1,
+        updatedAt: UPDATED_AT,
+      });
+    }),
+  );
+}
+
+type DepartmentOperation = "create" | "createSelf" | "rename" | "changeOwner";
+
+function DepartmentProbe({ operation }: { operation: DepartmentOperation }) {
+  const mutations = useDepartmentMutations();
+  const start = {
+    create: () =>
+      mutations.create.mutate({
+        name: NEW_DEPT.name,
+        description: "",
+        ownerUserId: FOLDER_ADMIN.id,
+      }),
+    createSelf: () =>
+      mutations.create.mutate({
+        name: NEW_DEPT.name,
+        description: "",
+        ownerUserId: FOLDER_OWNER.id,
+      }),
+    rename: () =>
+      mutations.rename.mutate({
+        id: OPS_DEPT.id,
+        version: 1,
+        name: RENAMED_NAME,
+      }),
+    // 画面（OwnerChangeDialog）と同じく、選んだ人の所属と全体管理者かどうかを添えて送る
+    changeOwner: () =>
+      mutations.changeOwner.mutate({
+        department: { id: OPS_DEPT.id, version: 1 },
+        assignment: { ownerUserId: FOLDER_OWNER.id },
+        expected: {
+          ownerDepartmentId: FOLDER_DEPARTMENT.id,
+          ownerIsGlobalAdmin: true,
+        },
+      }),
+  }[operation];
+  const status =
+    mutations[operation === "createSelf" ? "create" : operation].status;
+  return (
+    <>
+      <button type="button" onClick={start}>
+        [E2E_TEST]操作する
+      </button>
+      <output data-testid="operation-status">{status}</output>
+    </>
+  );
+}
+
+it.each([
+  {
+    label: "部署の作成（別の人をオーナーに指名）",
+    operation: "create" as const,
+    before: [OF_B],
+    expected: NEW_ANN.name,
+    channelId: NEW_ANN.id,
+    gone: [],
+    reauth: "部署の作成",
+    sent: {
+      method: "POST",
+      path: "/api/departments",
+      body: {
+        name: NEW_DEPT.name,
+        description: "",
+        ownerUserId: FOLDER_ADMIN.id,
       },
+    },
+    joined: false,
+  },
+  {
+    label: "部署の作成（自分をオーナーに指名）",
+    operation: "createSelf" as const,
+    before: [OF_B],
+    expected: NEW_ANN.name,
+    channelId: NEW_ANN.id,
+    gone: [],
+    reauth: "部署の作成",
+    sent: {
+      method: "POST",
+      path: "/api/departments",
+      body: {
+        name: NEW_DEPT.name,
+        description: "",
+        ownerUserId: FOLDER_OWNER.id,
+      },
+    },
+    joined: true,
+  },
+  {
+    label: "部署の改名",
+    operation: "rename" as const,
+    before: [OF_B, OF_OPS],
+    expected: `${RENAMED_NAME}のお知らせ`,
+    channelId: OF_OPS.id,
+    gone: [OF_OPS.name],
+    reauth: "部署名の変更",
+    sent: {
+      method: "PATCH",
+      path: `/api/admin/departments/${OPS_DEPT.id}`,
+      body: { name: RENAMED_NAME, version: 1 },
+    },
+    joined: false,
+  },
+  {
+    label: "オーナー交代（自分を指名）",
+    operation: "changeOwner" as const,
+    before: [OF_B, OF_OPS],
+    expected: OF_OPS.name,
+    channelId: OF_OPS.id,
+    gone: [],
+    reauth: "オーナーの変更",
+    sent: {
+      method: "PUT",
+      path: `/api/departments/${OPS_DEPT.id}/owner`,
+      body: {
+        ownerUserId: FOLDER_OWNER.id,
+        version: 1,
+        expectedOwnerDepartmentId: FOLDER_DEPARTMENT.id,
+        expectedOwnerIsGlobalAdmin: true,
+      },
+    },
+    joined: true,
+  },
+])(
+  "#483 AC-1: FE-10 最初の取得の途中に全体管理者の$labelが成功し、送った名前・指名先どおりの行が出た後に操作の前の応答が届いても戻さない。未読の件数は、操作の後の未読の取得で、参加したものにだけ出す",
+  async ({
+    operation,
+    before,
+    expected,
+    channelId,
+    gone,
+    reauth,
+    sent,
+    joined,
+  }) => {
+    respondAdminSession();
+    const unread = respondUnread({ counts: {} });
+    const world: DepartmentWorld = { others: [...before], sent: [] };
+    respondDepartmentWrites(world);
+    const { client } = await expectOperationWinsFirstFetch({
+      Probe: () => <DepartmentProbe operation={operation} />,
+      before,
+      after: () => world.others,
+      expected,
+      channelId,
+      gone,
+    });
+    // 再認証を挟んで1回だけ送り、送った内容で応答した
+    expect(writeLog).toEqual([
+      `再認証:${reauth}`,
+      `${sent.method} ${sent.path}`,
+    ]);
+    expect(world.sent).toEqual([sent]);
+    expect(world.others.find((item) => item.id === channelId)?.joined).toBe(
+      joined,
     );
-    const client = displayClient();
-    const invalidate = vi.spyOn(client, "invalidateQueries");
-    const { user } = renderFolderDisplay(
-      <>
-        <ChannelSidebarSections linkClassName={displayLinkClassName} />
-        <Probe />
-      </>,
-      client,
-    );
-    await waitFor(() => expect(calls).toHaveLength(1));
-    expect(within(section()).getByText("読み込み中です")).toBeTruthy();
-    done = true;
-    await user.click(
-      screen.getByRole("button", { name: "[E2E_TEST]操作する" }),
-    );
-    // 操作の後の取り直しを始めてから、操作の前に送った応答を最後に届ける
-    await waitFor(() =>
-      expect(invalidate).toHaveBeenCalledWith({ queryKey: channelKeys.all }),
-    );
-    gate.release();
-    await waitFor(() =>
-      expect(screen.getByTestId("operation-status").textContent).toBe(
-        "success",
-      ),
-    );
-    await waitFor(() => expect(client.isFetching()).toBe(0));
-    await within(section()).findByRole("link", { name: expected });
-    expect(screen.getAllByRole("link", { name: expected })).toHaveLength(1);
+    // 操作の後に、そのお知らせと、参加済みの対照の行（OF_B）の未読が、同じ応答で届く。
+    // 次の未読の取得（ポーリングの代わりに取り直す）で受け取り、対照の件数が出たことで、応答が画面に反映されたことを確かめる
+    expect(before[0]).toEqual(OF_B);
+    expect(OF_B.joined).toBe(true);
+    unread.counts.set(channelId, 3);
+    unread.counts.set(OF_B.roomId, 2);
+    const requested = unread.listRequests.length;
+    await act(() => client.refetchQueries({ queryKey: unreadKeys.counts }));
+    expect(unread.listRequests.length).toBeGreaterThan(requested);
+    await within(section()).findByRole("link", {
+      name: `${OF_B.name} 未読 2件`,
+    });
+    if (joined) {
+      await within(section()).findByRole("link", {
+        name: `${expected} 未読 3件`,
+      });
+    } else {
+      // 参加していないお知らせは、未読の件数が返っても出さない
+      expect(
+        within(section()).getByRole("link", { name: expected }),
+      ).toBeTruthy();
+      expect(
+        screen.queryByRole("link", { name: `${expected} 未読 3件` }),
+      ).toBeNull();
+    }
+    for (const name of gone)
+      expect(screen.queryByRole("link", { name })).toBeNull();
   },
 );
 
@@ -1179,4 +1535,118 @@ it("#483 AC-2: FE-04g 異動の後の参加中の取り直しの途中に、参�
   await within(joinedSection()).findByRole("link", { name: JOINED_MORE.name });
   expect(linkNames(joinedSection())).toEqual([COMPANY.name, JOINED_MORE.name]);
   expect(screen.queryByRole("link", { name: OF_A.name })).toBeNull();
+});
+
+it("#483 AC-1: FE-11 参加の成功の後に取り消すのは本人の他部署の欄の最初の取得だけで、取得中のほかのクエリ（異動を反映するプロフィールの取り直し）は取り消さない", async () => {
+  respondUnread({ counts: {} });
+  respondSidebar([], () => page([{ ...OF_B, joined: false }]));
+  server.use(
+    http.post(`/api/channels/${OF_B.id}/join`, () =>
+      HttpResponse.json({
+        channelId: OF_B.id,
+        roomId: OF_B.roomId,
+        joinedAt: UPDATED_AT,
+      }),
+    ),
+  );
+  const client = displayClient();
+  const { user } = renderFolderDisplay(
+    <>
+      <ChannelSidebarSections linkClassName={displayLinkClassName} />
+      <JoinProbe />
+    </>,
+    client,
+  );
+  await screen.findByRole("link", { name: OF_B.name });
+  await screen.findByText(`自部署のチャンネル（${FOLDER_DEPARTMENT.name}）`);
+  // 参加ではプロフィールを取り直さない。異動の反映（プロフィールの取り直し）を止めたまま、参加を成功させる
+  const profileGate = deferredFolderResponse();
+  respondFolderProfile(DEPT_B);
+  server.use(
+    // 何も返さないと、止めた後に次のハンドラー（B の応答）へ進む
+    http.get("/api/me/profile", async () => {
+      await profileGate.promise;
+    }),
+  );
+  act(() => {
+    void client.refetchQueries({ queryKey: profileKeys.me });
+  });
+  await waitFor(() =>
+    expect(client.isFetching({ queryKey: profileKeys.me })).toBe(1),
+  );
+  await user.click(screen.getByRole("button", { name: "[E2E_TEST]操作する" }));
+  await waitFor(() =>
+    expect(screen.getByTestId("operation-status").textContent).toBe("success"),
+  );
+  profileGate.release();
+  await screen.findByText(`自部署のチャンネル（${DEPT_B.name}）`);
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(client.getQueryState(profileKeys.me)?.status).toBe("success");
+});
+
+it("#483 AC-1: FE-11b 取り消すのは本人の他部署の欄の、まだデータの無い取得だけ（別人・無関係・データのある取り直しは取り消さず、本人が分からなければ何も取り消さない）", async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const gate = deferredFolderResponse();
+  const aborted: string[] = [];
+  const fetchHeld = (label: string, queryKey: readonly unknown[]) =>
+    client
+      .fetchQuery({
+        queryKey,
+        queryFn: ({ signal }) => {
+          signal.addEventListener("abort", () => aborted.push(label));
+          return gate.promise.then(() => label);
+        },
+      })
+      .then(
+        () => `${label}:完了`,
+        () => `${label}:取り消し`,
+      );
+  // 本人の、データのある他部署の欄（前の所属）。取り直しの途中にする
+  client.setQueryData(
+    channelKeys.otherAnnouncements(FOLDER_OWNER.id, DEPT_B.id),
+    page([OF_B]),
+  );
+  const results = Promise.all([
+    fetchHeld(
+      "本人の初回",
+      channelKeys.otherAnnouncements(FOLDER_OWNER.id, FOLDER_DEPARTMENT.id),
+    ),
+    fetchHeld(
+      "本人の別の所属の初回",
+      channelKeys.otherAnnouncements(FOLDER_OWNER.id, DEPT_C.id),
+    ),
+    fetchHeld(
+      "別人の初回",
+      channelKeys.otherAnnouncements(FOLDER_ADMIN.id, FOLDER_DEPARTMENT.id),
+    ),
+    fetchHeld("チャンネルの一覧の初回", channelKeys.list({ joined: true })),
+    fetchHeld("プロフィールの初回", profileKeys.me),
+    fetchHeld("未読の初回", unreadKeys.counts),
+    fetchHeld(
+      "本人の取り直し",
+      channelKeys.otherAnnouncements(FOLDER_OWNER.id, DEPT_B.id),
+    ),
+  ]);
+  try {
+    expect(client.isFetching()).toBe(7);
+    // 本人が分からないときは、何も取り消さない
+    await cancelFirstOtherAnnouncements(client, undefined);
+    expect(aborted).toEqual([]);
+    await cancelFirstOtherAnnouncements(client, FOLDER_OWNER.id);
+    expect([...aborted].sort()).toEqual(["本人の初回", "本人の別の所属の初回"]);
+  } finally {
+    gate.release();
+  }
+  expect(await results).toEqual([
+    "本人の初回:取り消し",
+    "本人の別の所属の初回:取り消し",
+    "別人の初回:完了",
+    "チャンネルの一覧の初回:完了",
+    "プロフィールの初回:完了",
+    "未読の初回:完了",
+    "本人の取り直し:完了",
+  ]);
+  expect(client.isFetching()).toBe(0);
 });

@@ -78,6 +78,8 @@ export function useDepartmentMutations() {
     );
   // 作成・交代で専用チャンネルへ自動参加し、改名でそのチャンネル名が変わる。
   const onSuccessWithChannels = async () => {
+    // 新しい部署・名前・本人の自動参加を、他部署の欄の最初の取得が操作の前の応答で確定させない
+    await cancelFirstOtherAnnouncements(queryClient, userId);
     await Promise.all([
       onSuccess(),
       queryClient.invalidateQueries({ queryKey: channelKeys.all }),
