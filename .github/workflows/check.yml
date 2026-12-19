@@ -1,11 +1,16 @@
 # 品質チェック（F-16）。
-# - 文書だけの変更では npm run security を実行し、それ以外は手元と同じ npm run check を実行する
+# - changes：変更の種類を判定する。コードを含む変更なら test:safety を先に実行する
+# - app：コードを含む変更のときだけ、手元の npm run check:app の各検査と build（＋size:report）を別々のジョブで実行する
+#   失敗したジョブだけを再実行できる（合格した他の検査はやり直さない）
+# - security：変更の種類によらず、Semgrep・gitleaks・OSV-Scanner を別々のジョブで実行する
+#   イメージの取得（一時障害だけ 5 秒・15 秒後に再試行、計 3 回）と検査を別の step に分ける
+# - check：上の 3 ジョブの結果だけを集計する。文書のみの変更では app のスキップを許す
 # - 環境変数ファイルは、実値を含まない .env.example から作る（C-05。Secrets は使わない）
 #   ただし SETUP_TOKEN・PII_ENCRYPTION_KEY・LOGIN_THROTTLE_KEY の空欄だけは、実行ごとに乱数で作った値を入れる（CIの中でその場で作って捨てる。ログに出さない）
-# - OSV-Scanner は外部通信するため、通信失敗は再実行で対応する
+# - OSV-Scanner の検査本体の通信失敗は、該当ジョブを手動で再実行して対応する
 # - docs/* は拡張子を問わず文書扱いにする（docs 配下に実行されるコードを置かない前提）
 # - 文書扱いは docs/*、ルート直下の README.md、LICENSE だけ。.prettierignore の README.md はどの階層にも一致するが、CI の判定では下の階層の README.md や、それ以外の *.md は安全側に倒してコード扱いにする
-# - npm run check の後にビルドと初回表示の大きさの記録（size:report）を行う。大きさは表示するだけで、失敗にはしない（#171）
+# - size:report は大きさを表示するだけで、失敗にはしない（#171）
 # - ジョブ名 check は、ブランチ保護の必須チェックの名前のため変えない
 name: 品質チェック
 
@@ -18,13 +23,16 @@ permissions:
   contents: read
 
 jobs:
-  check:
+  changes:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 10
+    outputs:
+      code: ${{ steps.changes.outputs.code }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: 変更の種類を判定する
         id: changes
         env:
@@ -81,12 +89,46 @@ jobs:
       - uses: actions/setup-node@v7.1.0
         with:
           node-version-file: .node-version
+      - name: テストの安全確認を実行する（コードを含む変更）
+        if: steps.changes.outputs.code == 'true'
+        run: npm run test:safety
+
+  app:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        task:
+          - test
+          - lint
+          - typecheck
+          - format:check
+          - deps:check
+          - dup:check
+          - audit:prod
+          - build
+    env:
+      TASK: ${{ matrix.task }}
+      npm_config_fetch_retries: "2"
+      npm_config_fetch_retry_mintimeout: "5000"
+      npm_config_fetch_retry_factor: "3"
+      npm_config_fetch_retry_maxtimeout: "15000"
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version-file: .node-version
           cache: npm
       - name: 依存を入れる
-        if: steps.changes.outputs.code == 'true'
+        if: env.TASK != 'audit:prod'
         run: npm ci
       - name: 環境変数のファイルを .env.example から作る
-        if: steps.changes.outputs.code == 'true'
         run: |
           set -euo pipefail
           cp .env.example .env.development
@@ -101,14 +143,55 @@ jobs:
               grep -Eq "^${key}=.+\$" "$f" || { echo "::error::${f} の ${key} の行がない、または空のまま"; exit 1; }
             done
           done
-      - name: 品質チェックを実行する
-        if: steps.changes.outputs.code == 'true'
-        run: npm run check
-      - name: ビルドして、初回表示の大きさを記録する（失敗にはしない）
-        if: steps.changes.outputs.code == 'true'
+      - name: 検査を実行する
         run: |
-          npm run build
-          npm run size:report
-      - name: セキュリティのテストだけ実行する（文書のみの変更）
-        if: steps.changes.outputs.code == 'false'
-        run: npm run security
+          set -euo pipefail
+          npm run "$TASK"
+          if [ "$TASK" = "build" ]; then
+            # 初回表示の大きさを記録する（表示するだけ）
+            npm run size:report
+          fi
+
+  security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        tool:
+          - semgrep
+          - secrets
+          - osv
+    env:
+      TOOL: ${{ matrix.tool }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version-file: .node-version
+      - name: 固定したイメージを取得する（一時障害だけ再試行）
+        run: node scripts/ci-check.mjs pull "$TOOL"
+      - name: セキュリティのテストを実行する
+        run: npm run "security:$TOOL"
+
+  check:
+    needs: [changes, app, security]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version-file: .node-version
+      - name: 各ジョブの結果を集計する
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          CODE: ${{ needs.changes.outputs.code }}
+          APP: ${{ needs.app.result }}
+          SECURITY: ${{ needs.security.result }}
+        run: node scripts/ci-check.mjs result "$CHANGES" "$CODE" "$APP" "$SECURITY"
