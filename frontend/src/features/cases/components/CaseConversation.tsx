@@ -3,6 +3,7 @@
 // 開いている間にほかの人が案件を終了すると、投稿が 409 になる。理由を出し続け、概要・詳細を取り直して読み取り専用に切り替える。
 // 自分の投稿・返信と、その削除が成功したら、案件の添付の一覧を取り直す（添付つきの投稿の添付を一覧に出すため。#148）。
 // 部屋とスレッドの入力欄では、添付ごとに公開範囲を選べる（#148。5-2 AC-8）。
+// スレッドの返信には「案件全体に共有」を出す（#561。出すかは返信の取得の応答で決まり、終了中は出ない。概要で先に終了と分かった場合も止める）。
 // 利用者・案件が替われば、ページごと作り直す（pages/CaseDetailPage.tsx の key）。下書きは RoomMessages が部屋×利用者で持つ。
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -11,6 +12,10 @@ import { RoomMessages } from "../../messages";
 import { ThreadLayout, useThreadParam } from "../../threads";
 import { useMarkRoomRead } from "../../unread";
 import { caseKeys } from "../api/query-keys";
+import {
+  renderCaseDecisionShare,
+  renderClosedCaseDecisionShare,
+} from "./CaseDecisionShare";
 import { describeError, isApiError } from "../describe-error";
 import {
   CASE_ATTACHMENT_PUBLICATION,
@@ -65,6 +70,10 @@ export function CaseConversation({
       onReplied={refetchAttachments}
       onDeleted={refetchAttachments}
       publication={CASE_ATTACHMENT_PUBLICATION}
+      // 概要で先に終了と分かったら、返信の取得の答えが古くても入口と送信を止める
+      renderReplyAction={
+        closed ? renderClosedCaseDecisionShare : renderCaseDecisionShare
+      }
     >
       <section className="mt-6 min-w-0 flex-1">
         <h2 className="mb-2 text-lg font-bold">やり取り</h2>

@@ -1734,3 +1734,61 @@ S-17 を開いたまま、ほかの参加者に外された人の画面が、開
 - Issue #298・#376：画面の利用者とセッションの利用者の食い違い。資格の確かめを、取り直した答えで決め、409 `SESSION_USER_MISMATCH`を喪失と取り違えない。決定記録[C-209](../requirements/decision-register.md)、[ADR-0035](../adr/0035-session-user-mismatch-header.md)、設計は[auth-session.md](auth-session.md)・[access-loss.md](access-loss.md)
 - Issue #402（関係 #323）：参加者の削除の確認に、書きかけが消える注意の文を出す（147-B の「画面」）。決定記録[C-214](../requirements/decision-register.md)、運用の手引きは[access-loss-guide.md](../operations/access-loss-guide.md)
 - 関連する設計：[case-requests.md](case-requests.md)、[app-shell.md](app-shell.md)、[notifications.md](notifications.md)、[channels.md](channels.md)、[audit-logs.md](audit-logs.md)
+
+## #561 の設計（スレッドの決定事項を案件全体へ共有する）
+
+要件は [5-2 AC-10〜AC-15](../requirements/05-case.md)、決定記録 [C-247](../requirements/decision-register.md)、画面 S-07（S-17・S-35 から開く）。**サーバー・DB・API は変えていない**（既存の部屋への投稿 EP-1-02 を使う）。
+
+### 使う人の操作と結果
+
+1. 案件の画面（S-17）か、スレッド一覧（S-35）で、案件のスレッドを開く。参加中で進行中の案件なら、未削除の返信の行に「案件全体に共有」が出る（本人の返信とほかの参加者の返信）。
+2. 押すと確認画面「決定事項を案件全体に共有」。共有先「{案件番号}　{件名}」は文字だけで、変えられない。決定文の初期値は返信の本文で、編集できる（添付だけの返信は空で始まり、入力するまで送れない）。残りの文字数（見出し・リンクを含む）と注意書きを出す。
+3. 「共有する」で、案件のやり取りに、本人の名前の通常の投稿が1件増える。本文は「**【決定事項】**」・決定文（引用）・「元のスレッドを開く」のリンク。成功すると確認画面を閉じ、返信の行に「案件全体に共有しました」。
+4. スレッドに加わっていない参加者には、通常の投稿と同じ未読として届く。リンクを押すと新しいタブで案件の画面のそのスレッドが開き、対象の返信が示される（非参加者には概要だけで、スレッドは「見つかりません」）。
+
+### ファイルと役割
+
+| ファイル | 役割 |
+| --- | --- |
+| `frontend/src/features/cases/decision-share.ts` | 純関数。`decisionShareThreadUrl`（`<origin>/cases/<案件ID>?thread=<親ID>&reply=<返信ID>`）・`buildDecisionShareBody`（見出し・引用・リンク）・`decisionShareProblem`（空白だけ・組み立てた本文の 4,000 UTF-16 単位の超過） |
+| `frontend/src/features/cases/components/CaseDecisionShare.tsx` | `renderCaseDecisionShare`（`caseId` がなければ何も出さない）・`renderClosedCaseDecisionShare`（S-17 の概要で終了と分かったとき。`writable` を偽にして渡す）→ `CaseDecisionShare`（ボタンと成功の表示。開いた時点の利用者・案件・部屋・返信・本文・リンク・確かめの番号・利用者の世代を `ShareSession` に固定）→ `DecisionShareDialog`（確認画面。`dialogHost` が求めた先に `createPortal` で出す）。判定は `isShareLost`・`shareBlockedReason`・`lossVerdict`・`startOfAnswer`、確かめは `useSettleShareLoss`・`useRecheckWhenBlocked`、中止の表示は `ShareLostNotice`、送信は `useShareSubmit`（`usePostMessage` を使う） |
+| `frontend/src/features/cases/hooks/useCases.ts`（`useDecisionShareCheck`・`DecisionShareCheckError`）・`api/query-keys.ts`（`caseKeys.decisionShareCheck`） | 確認画面の送る前の確かめ。画面の概要（`caseKeys.summary`）とキャッシュを分け、開くたびに別のキーで取る（自動で再試行しない）。取得を始める直前の値（利用者の世代・参加の期間）を、答え（`{ summary, start }`）と失敗（`DecisionShareCheckError` の `start`）の両方と組にする |
+| `frontend/src/features/cases/case-access-loss-monitor.ts`（`stillCurrent` を公開） | 確認画面が、答えを取りに行った時点の世代・期間のままかを、確定に渡す前に見分けるために使う |
+| `frontend/src/features/messages/components/ThreadReplies.tsx` | 任意の `renderReplyAction` を受け、返信の行ごとに `{ reply, parentMessageId, roomId, caseId, writable }` を渡す（`replyActionRenderer`）。`writable` は編集・削除と同じ「参加中で部屋に書き込める（アーカイブを確かめた後は偽）」 |
+| `frontend/src/features/messages/components/MessageList.tsx`・`MessageItem.tsx` | `renderAction` を行の末尾に描く。削除済みの行でも呼ぶ（開いている確認画面を、呼び出し側が「削除された」に切り替えられるように） |
+| `frontend/src/features/threads/components/ThreadPane.tsx`・`ThreadLayout.tsx` | `renderReplyAction` を通すだけ |
+| `frontend/src/features/cases/components/CaseConversation.tsx`・`frontend/src/pages/ThreadsPage.tsx` | `renderCaseDecisionShare` を渡す（S-17・S-35）。S-17 は、概要で終了（`closed`）なら `renderClosedCaseDecisionShare` を渡す |
+
+`messages` は `cases` を参照しない（`cases` が `messages` を参照するため、逆にすると循環する）。案件に固有の判断（概要の確かめ・文言）は `cases` に置き、`messages` は「行に操作を足す口」だけを持つ。
+
+### 判定と失敗のときのふるまい
+
+- **出す条件**：`caseId` があり、`writable` が真、返信が未削除で、返信の部屋がスレッドの部屋と同じ。表示の制御だけで、認可はサーバーの投稿の判定（参加者・進行中・部署が有効・利用者の一致）が行う。
+- **共有先の確かめ**：確認画面を開くたびに、案件の概要を、画面の概要とは別のキャッシュ（`useDecisionShareCheck`。キーに利用者の ID と開いた番号）で取る。**最新の確かめが成功していて、取り直しの途中でもないときだけ**送れる。取得に失敗したら「共有先の案件を確かめられませんでした」と「確かめ直す」を出す（画面の概要は失敗にしないので、S-17 の入力中の内容・添付の選択は消えない。画面に古い概要があっても送れない）。参加者で、`channelId` がスレッドの部屋と同じときだけ、共有先と決定文を出す。違う・403・404 なら隠して「この案件に投稿できなくなったため、共有を中止しました」。終了なら「終了した案件のため、共有できません」で送れない。
+- **確かめで資格の喪失と分かったとき**：非参加（`lost`）・404（`notFound`）・403（`forbidden`）は、既存の確定の入口 `settleVerifiedCaseAccess`（`case-access-loss-monitor.ts`）に、答えごとに1回だけ渡す。渡す文脈の世代・期間は、その答えを取りに行った時点の値（応答の後の値ではない）。答えを待つ間に参加者に戻った（期間が進んだ）・利用者が替わったなら、古い答えとして確定に渡さず、「確かめている間に参加の状態が変わりました。確かめ直してください」と「確かめ直す」を出す（新しい下書きを古い答えで消さない）。この部屋のスレッドのキャッシュとスレッド一覧の行を片付け、読み込み直しを求める（待つ間は `AccessLossBoundary` が画面全体を隠す）。非参加・404 では合図と下書きの消去も既存のとおり。5xx・通信の失敗は喪失と決めない（「確かめ直す」だけ）。
+- **確認中に書き込めなくなったとき**：返信の取得の答え（`roomWritable`）、または S-17 の概要の終了で `writable` が偽になったら、その時点で「この案件のやり取りに今は投稿できないため、共有できません」を出して送れなくし、確かめを取り直す（終了と分かれば、終了の文に替わる）。入口のボタンも消える。
+- **本文の行**：決定文は CRLF・LF・CR のどれでも行に分け、各行を引用にする（Markdown は CR だけでも行を分けるため。分けないと、引用の外に出た行がリンクを飲み込みうる）。
+- **確認画面の出し先**：返信一覧は新着を読み上げる領域（`role="log"`・`aria-live="polite"`）のため、確認画面は、押したボタンを囲む読み上げの領域のうち一番外側のものの親に出す（`dialogHost`。入力ごとの残りの文字数を新着として読み上げさせない）。`document.body` には出さない：資格の喪失の読み込み直し・ページの復元（bfcache）の確かめの間に画面を隠す境界（`AccessLossBoundary`）の包みの外に出て、共有先・決定文が隠れなくなるため。
+- **送信**：本文を組み立てて、部屋への投稿を1回だけ送る（メンション・添付なし）。送信中は「共有する」「キャンセル」を押せず、`ref` でも2回目を止める。`retry` は使わない。
+- **失敗**：応答なし（`status: 0`）・5xx・形の分からない失敗は成否不明として「共有できたか確認できませんでした。案件のやり取りで投稿されたかを確かめてから、必要ならもう一度共有してください」を出し、部屋の一覧を取り直す。409 はサーバーの文を出して送れなくし、確かめ・スレッドを取り直す。403・404 は上の「隠す」に切り替え、確かめ・スレッドを取り直す（確かめの答えで、上の資格の喪失の確定に進む）。そのほか（422 など）は文を出し、決定文を直して押し直せる。
+- **切り替え**：スレッド・利用者が替わると `ThreadReplies` が部品ごと作り直す（確認画面も消える）。`CaseDecisionShare` も利用者の ID の食い違いで確認画面を閉じる。送信は `X-Expected-User-Id`（C-209）でも守られる。確認中に元の返信が削除済みと分かったら（スレッドのキャッシュに削除が載ったら）「元の返信が削除されたため、共有できません」で送れない。元の返信の編集は決定文に反映しない（開いた時点の本文を使う）。
+- **下書き**：返信の入力欄の下書きには触れない。決定文を変えたまま離れようとすると `useLeaveGuard` が確認する。
+
+### 採用した案と、検討した別案
+
+- **採用**：画面で本文を組み立て、既存の部屋への投稿で送る。権限・未読・上限・通知を既存の投稿にそろえられ、サーバー・DB・API の変更が要らない。
+- **別案（不採用）**：共有専用の API（元の返信の所属・削除をサーバーで確かめられる）。API・権限の判定・OpenAPI を増やすため見送り。決定文の全部をエスケープする案（返信の書式が失われる）。原文のまま転記する案（承認済みの画面案と違う）。
+
+### 制約・既知の限界
+
+- リンクは絶対 URL（本文の Markdown は絶対 URL の http/https だけをリンクにし、新しいタブで開く。ADR-0026）。投稿した時点の配信元（origin）が本文に残るため、配信のドメインが変わると古い共有のリンクは移らない。
+- 決定文は引用（`>`）で出る。決定文の中の Markdown は、許可された範囲（ADR-0026）で引用の中に整形される。
+- 元の返信の削除は、スレッドのキャッシュに載ったときだけ分かる（取り足しは「最後の ID 以降」のため、既存の返信の削除は開き直すまで届かないことがある）。送信の後の投稿は独立していて、元の返信の削除・編集とは結び付かない。
+- 二重押下の `ref` の守りは、単体テストでは単独で検出できない（1回目の押下の同期の再描画でボタンが押せなくなるため。二重の守り）。
+
+### テストの場所（#561）
+
+- 純関数：`frontend/src/features/cases/decision-share.test.ts`。表示（特殊な Markdown でも壊れない）：`decision-share.markdown.test.tsx`
+- 部品：`frontend/src/features/cases/case-decision-share.test.tsx`（出す条件・確認画面・送信・失敗・確認中の変化・確かめの失敗と確かめ直し・資格の喪失の確定・古い答えの見分け・利用者の交代・読み上げの領域の外）、`case-decision-share.cover.test.tsx`（境界の包みの内側に出て、ページを離れると一緒に隠れる）
+- 配線：`frontend/src/pages/CaseDetailPage.decision-share.test.tsx`（概要で先に分かった終了・確かめの失敗でも画面と書きかけが残る）・`ThreadsPage.decision-share.test.tsx`（S-35 から送信まで・資格の喪失で一覧の行を片付ける・確認中に別の案件のスレッドへ移る）
+- E2E：`e2e/case-decision-share.spec.ts`（シードは `e2e/seeds/case-decision-share.sql`・後始末は `case-decision-share-cleanup.sql`）
