@@ -13,6 +13,12 @@ export const caseKeys = {
     ["cases", "summary", userId, caseId] as const,
   detail: (userId: string, caseId: string) =>
     ["cases", "detail", userId, caseId] as const,
+  /**
+   * 決定事項の共有の確認画面（#561）が、送る前に取る概要。画面の概要（summary）と分け、確認画面を開くたびに別のキーにする
+   * （確かめの失敗で画面の概要を失敗にしない・前に開いたときの答えを使わない）。all の下なので、参加者の変更などの後の取り直しにも含まれる
+   */
+  decisionShareCheck: (userId: string, caseId: string, opened: number) =>
+    ["cases", "decisionShareCheck", userId, caseId, opened] as const,
   /** 案件の TODO の一覧（#149）。all の下なので、参加者の変更などの後の取り直しにも含まれる */
   todos: (userId: string, caseId: string) =>
     ["cases", "todos", userId, caseId] as const,
@@ -30,7 +36,7 @@ export const caseKeys = {
     ["cases", "deletedTodos", userId, caseId] as const,
 };
 
-/** list・summary・detail・todos・attachments・todoEvents・deletedTodos のキーで、利用者の ID がある位置 */
+/** list・summary・detail・decisionShareCheck・todos・attachments・todoEvents・deletedTodos のキーで、利用者の ID がある位置 */
 export const CASE_KEY_USER_ID_INDEX = 2;
 
 /**

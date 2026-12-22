@@ -46,6 +46,8 @@ type MessageListProps = {
   onDeleted?: () => void;
   targetMessageId?: string;
   targetRef?: Ref<HTMLLIElement>;
+  /** 各行の末尾に足す、呼び出し側の操作（#561） */
+  renderAction?: (message: RoomMessage) => ReactNode;
 };
 
 export function MessageList({
@@ -220,6 +222,7 @@ function MessageItems({
   onDeleted,
   targetMessageId,
   targetRef,
+  renderAction,
   onEditDirtyChange,
 }: MessageRowOptions & {
   rows: readonly Row[];
@@ -263,6 +266,7 @@ function MessageItems({
             pickerOpen={pickerOpenId === id}
             onPickerOpenChange={(open) => setPickerOpenId(open ? id : null)}
             onDeleted={onDeleted}
+            renderAction={renderAction}
             onEditDirtyChange={(session, dirty) =>
               onEditDirtyChange(id, session, dirty)
             }

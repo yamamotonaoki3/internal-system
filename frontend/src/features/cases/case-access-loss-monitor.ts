@@ -348,8 +348,11 @@ export function settleVerifiedCaseAccess(
   return "handedOff";
 }
 
-/** 確かめを始めたときの利用者の世代・参加の期間のままか（古い答えを、新しい世代・期間に作用させない。切り替えは verdict の switched で扱う） */
-function stillCurrent(
+/**
+ * 確かめを始めたときの利用者の世代・参加の期間のままか（古い答えを、新しい世代・期間に作用させない。切り替えは verdict の switched で扱う）。
+ * 決定事項の共有の確認画面（#561）も、確定に渡す前に、古い答えかの見分けに使う
+ */
+export function stillCurrent(
   queryClient: QueryClient,
   candidate: CaseAccessContext,
 ): boolean {

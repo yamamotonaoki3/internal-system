@@ -19,6 +19,7 @@ export {
   type CaseAccessFetchAnswer,
   type CaseAccessVerdict,
 } from "./case-access-verification";
+export { renderCaseDecisionShare } from "./components/CaseDecisionShare";
 export { CaseDetailView } from "./components/CaseDetailView";
 export { CaseList } from "./components/CaseList";
 export { CaseSidebarSection } from "./components/CaseSidebarSection";

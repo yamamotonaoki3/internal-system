@@ -66,7 +66,7 @@ Issue #137（親：#133）。メッセージに返信し（スレッド。S-07�
 | `features/threads/hooks/useMyThreads.ts` | `useInfiniteQuery`。先頭から最大5ページまで。2秒ごとの取り直し（`pollIntervalUnlessDenied`。権限がない・見つからないときは止める） |
 | `features/threads/hooks/useMarkThreadRead.ts` | `useReadPositionSender`でスレッドの既読を送り、成功したら`threadKeys.all`を取り直す |
 | `features/threads/api/thread-api.ts`・`query-keys.ts` | EP-3-08・EP-3-09の通信と応答のZod、`threadKeys`。【#339】一覧の各項目の`caseId`（`string`か`null`。必須）を検証する。型`ThreadItem`・`ThreadPage`は`features/threads/index.ts`から公開する（案件の資格の見張りが、一覧の行を読むため） |
-| `features/messages/components/ThreadReplies.tsx` | S-07の中身（親の表示・返信の一覧・返信の入力欄・案内）。親は表示だけ |
+| `features/messages/components/ThreadReplies.tsx` | S-07の中身（親の表示・返信の一覧・返信の入力欄・案内）。親は表示だけ。【#561】任意の`renderReplyAction`を受け、返信の行ごとに呼ぶ（案件の「案件全体に共有」。`ThreadPane`・`ThreadLayout`は通すだけ。[cases.md の #561 の設計](cases.md#561-の設計スレッドの決定事項を案件全体へ共有する)） |
 | `features/messages/hooks/useThreadReplies.ts` | 返信のキャッシュ（`messageKeys.thread`）と、2秒ごとの「最後のID以降」の取り足し。親・`replyBlockedReason`・`joined`・`roomWritable`は応答のたびに置き換える。【#339】`caseId`も保持する（追加の取得が0件で`lastPage`が無いときは、現在の値を残す。返信の 403・404 のあと、案件を確かめるときの対象になる。[access-loss.md](access-loss.md)） |
 | `features/messages/hooks/message-polling.ts` | 部屋とスレッドの共通の部品：`hasMore`の間は続けて取る`catchUpMessages`・ポーリングの設定・非表示から戻ったときの取り直し |
 | `features/messages/hooks/usePostMessage.ts`・`replace-room-message.ts`・`useEditMessage.ts`・`useDeleteMessage.ts` | 部屋とスレッドの両方を扱う。返信の投稿後は、スレッドを取り直し、部屋の一覧の親の`replyCount`を`setQueryData`で1増やす（返信はEP-1-01に出ず、取り直しでは件数が変わらないため） |
@@ -222,5 +222,6 @@ SQLの本数：スレッド一覧は2本、返信のGETは6本（認証・親・
 - [ADR-0006](../adr/0006-id-cursor-unread.md)（ID・カーソル・未読）・[ADR-0004](../adr/0004-realtime-polling-then-websocket.md)（ポーリング）・[ADR-0020](../adr/0020-test-scope-mutation-e2e.md)（ミューテーションとE2Eの範囲。(c)に当たる）
 - 関連する設計書：[messages.md](messages.md)・[unread.md](unread.md)・[drafts.md](drafts.md)・[dms.md](dms.md)・[message-edit-markdown.md](message-edit-markdown.md)・[app-shell.md](app-shell.md)・[reactions.md](reactions.md)（#138。返信・親にもリアクションを付けられる。スレッド一覧の項目`reactions`、`ThreadReplies.tsx`の`canReact`）、[attachments.md](attachments.md)（#140。返信にも添付できる。返信用のアップロードの入口、スレッド一覧の親の項目`attachments`）
 - 要件：1-4 AC-1〜AC-4、EP-1-07・EP-1-08・EP-3-08・EP-3-09、S-07・S-35
+- Issue #561：案件のスレッドの返信から決定事項を案件全体へ共有する（5-2 AC-10〜AC-15。決定記録C-247）。スレッドの側は返信の行に操作を足す口（`renderReplyAction`）だけで、返信の取得・投稿の API は変えていない。詳細は[cases.md](cases.md)
 - Issue #339（親 #323）：スレッド一覧・返信の成功応答に`caseId`を足し、一覧の SQL に`cases`との結び付きを足した。決定記録C-210、[ADR-0036](../adr/0036-case-access-loss-outside-view.md)。使う側の設計は[access-loss.md](access-loss.md)の「S-17 の外での検出」
 - Issue #148の148-A：案件専用チャンネルの部屋のスレッド。返信できない理由に`case_closed`を足し、スレッドの一覧に`includeCase`を足した。詳細は[cases.md](cases.md)の「148-A の設計」。決定記録C-184。要件：5-2 AC-4、5-1 AC-11、S-07・S-35

@@ -22,7 +22,12 @@ export {
   RoomMessagesContent,
   useRoomRead,
 } from "./components/RoomMessages";
-export { ThreadReplies } from "./components/ThreadReplies";
+export {
+  ThreadReplies,
+  type RenderReplyAction,
+  type ThreadReplyActionContext,
+} from "./components/ThreadReplies";
+export { usePostMessage } from "./hooks/usePostMessage";
 export { formatAttachmentSize } from "./format-size";
 export { formatMessageTime } from "./format-time";
 export { MESSAGE_POLL_INTERVAL_MS } from "./polling";
