@@ -402,8 +402,10 @@ function useShareSubmit(
     if (sending.current) return;
     sending.current = true;
     setFailure(null);
+    // 守りを通った押下ごとに1つの操作の番号（#564）。同じ要求が通信の途中で再び届いても、サーバーは投稿を1件にする。
+    // 成否不明の後の押し直し・確認画面の開き直しは、別の番号（本人の改めての共有）
     post.mutate(
-      { body, mentions: [] },
+      { body, mentions: [], decisionShareKey: crypto.randomUUID() },
       {
         onSuccess: onShared,
         onError: handleError,

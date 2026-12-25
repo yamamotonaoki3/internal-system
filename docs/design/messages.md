@@ -336,6 +336,10 @@ S-05のチャンネルのメッセージ一覧で、有効な投稿者の名前�
 - `requirePostable`・`requireReplyable`は、操作の種類（投稿／アップロード）の引数を受け取る（409の文言を選ぶため）。部屋の情報は`findForViewer`の`caseId`・`caseStatus`から得る（問い合わせは増やしていない）
 - テスト：`backend/src/db/case-room.db.test.ts`・`backend/src/services/message.case-room.test.ts`・`message.case-room.interleave.test.ts`・`backend/src/routes/messages.case-room.test.ts`
 
+## 決定共有の1回の操作を1件にする（Issue #564）
+
+部屋への投稿（`POST /api/rooms/:roomId/messages`）の入力だけに、任意の `decisionShareKey`（決定共有の1回の操作の番号。UUID）を足した。番号の無い投稿・返信・編集の流れと応答は変えていない。番号付きの要求は案件の部屋だけで受け付け、`insertIfOrdered` の同じ batch に受付の挿入とそのガードを足す（ガードは直前の文の `changes()` を見るため、投稿のガードの直後と受付の挿入の直後に置き、索引の文は末尾のまま）。挿入が0件のときの再試行と上限（`MAX_ID_RETRIES`）は従来どおりで、番号付きは再試行の前に先行の保存を確かめる。判定の順・照合・失敗のときのふるまいは [cases.md の「#564 の設計」](cases.md) に書く。
+
 ## お知らせ専用チャンネルの直接削除と依頼（Issue #480・#481）
 
 全体管理者による他人の投稿・返信の削除を EP-1-04 に追加した。本人の削除と添付・検索索引を更新する処理を共有し、直接削除では理由の記録・通知・監査も同じ D1 バッチに含める。[直接削除の設計](announcement-moderation.md)

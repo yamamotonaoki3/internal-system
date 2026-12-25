@@ -106,6 +106,8 @@ describe("#147 147-B 5-1 AC-17: 納期の変更", () => {
   });
 
   it("#147 AC-17: 日付を選んで「保存する」で PATCH { dueDate } を1回送り、ダイアログを閉じ、概要を取り直す", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-17T03:00:00.000Z"));
     const { writes } = respondCaseWrites();
     const { user, summaryCalls } = renderPage(
       caseSummary(N, { dueDate: null }),
@@ -165,6 +167,8 @@ describe("#147 147-B 5-1 AC-17: 納期の変更", () => {
   });
 
   it("#147 AC-17: サーバーの 422 の文言を、納期の欄のエラーとして出す", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-17T03:00:00.000Z"));
     respondCaseWrites(() =>
       HttpResponse.json(
         {
@@ -186,6 +190,8 @@ describe("#147 147-B 5-1 AC-17: 納期の変更", () => {
   });
 
   it("#147 二重送信の防止: 応答を待つ間は「保存する」「未定に戻す」を押せず、送るのは1回だけ", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-17T03:00:00.000Z"));
     const gate = deferred();
     const { writes } = respondCaseWrites(async () => {
       await gate.promise;

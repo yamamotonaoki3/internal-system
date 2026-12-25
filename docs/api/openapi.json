@@ -4158,7 +4158,7 @@
       "post": {
         "operationId": "postMessage",
         "summary": "チャンネルまたは DM にメッセージを投稿する",
-        "description": "チャンネルの参加者だけが投稿できる。お知らせ専用は、参加者のうち、その部署のオーナーと全体管理者だけ。本文は1〜4,000文字（UTF-16 の単位。空白・改行だけは不可。前後の空白は削らず、送られたまま保存する）。投稿者はセッションの利用者で、投稿時点の表示名を保存する。IDの作り直しが上限を超えたときは 503。DM の部屋は、当事者だけが投稿できる（当事者でなければ 404、perm.dm.message.send がなければ 403）。相手のアカウントが無効なら 409（CONFLICT）で、行は増えない。 attachmentIds の添付が他人の・別の部屋の・別の文脈の・存在しないものなら 404、使用済みなら 409、合計が200,000,000バイトを超えるなら 422。どれもメッセージは作られない。",
+        "description": "チャンネルの参加者だけが投稿できる。お知らせ専用は、参加者のうち、その部署のオーナーと全体管理者だけ。本文は1〜4,000文字（UTF-16 の単位。空白・改行だけは不可。前後の空白は削らず、送られたまま保存する）。投稿者はセッションの利用者で、投稿時点の表示名を保存する。IDの作り直しが上限を超えたときは 503。DM の部屋は、当事者だけが投稿できる（当事者でなければ 404、perm.dm.message.send がなければ 403）。相手のアカウントが無効なら 409（CONFLICT）で、行は増えない。 attachmentIds の添付が他人の・別の部屋の・別の文脈の・存在しないものなら 404、使用済みなら 409、合計が200,000,000バイトを超えるなら 422。どれもメッセージは作られない。 決定共有（#564）：案件の部屋の決定共有の確認画面は、「共有する」の1回の操作ごとに decisionShareKey（UUID の形）を付ける。同じ送信者・同じ番号の要求が再び届いても（同時を含む）、投稿は1件で、同じ部屋・初回と同じ本文なら、先に保存した投稿の id・roomId・createdAt を 201 で返す（書き込みはしない）。番号の無い投稿は従来どおり。判定の順は、共通の確かめ（ログイン・送信元・画面の想定する利用者）、入力の検証、要求先の部屋の今の投稿資格、受付の照合の順。番号が UUID の形でない、または番号付きでメンションか添付が1件以上あるときは、入力の検証で 422（投稿資格の判定より先）。形が正しければ、要求先の部屋の今の投稿資格を受付の照合よりいつも先に判定し、資格が無ければ番号の無い投稿と同じ 404・403・409 を返す（受付の有無・番号・先行の投稿の情報は含めない）。投稿できる部屋のうち案件の部屋でない（DM・通常のチャンネル）ときは、投稿資格の判定の後に 422。",
         "parameters": [
           {
             "name": "roomId",
@@ -4176,7 +4176,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/MessageCreate"
+                "$ref": "#/components/schemas/RoomMessageCreate"
               }
             }
           }
@@ -4216,7 +4216,7 @@
             }
           },
           "409": {
-            "description": "部署が無効になっている（「部署が無効になっているため、投稿できません」）、DM の相手のアカウントが無効になっている（CONFLICT）、または添付がすでに使われている。案件専用チャンネルで案件が終了している（「終了した案件には投稿できません」。#148）。加えて、画面の想定する利用者と Cookie のセッションの利用者が食い違うとき（要求ヘッダー X-Expected-User-Id。SESSION_USER_MISMATCH。共通の応答 SessionUserMismatch と同じ形で、Cache-Control: no-store）も 409 になる",
+            "description": "部署が無効になっている（「部署が無効になっているため、投稿できません」）、DM の相手のアカウントが無効になっている（CONFLICT）、または添付がすでに使われている。案件専用チャンネルで案件が終了している（「終了した案件には投稿できません」。#148）。加えて、画面の想定する利用者と Cookie のセッションの利用者が食い違うとき（要求ヘッダー X-Expected-User-Id。SESSION_USER_MISMATCH。共通の応答 SessionUserMismatch と同じ形で、Cache-Control: no-store）も 409 になる。決定共有では、同じ番号で部屋か本文が初回と違うときも 409（CONFLICT。先行の投稿の部屋・ID・時刻・本文は含めない）",
             "content": {
               "application/json": {
                 "schema": {
@@ -4229,7 +4229,7 @@
             "$ref": "#/components/responses/ValidationError"
           },
           "503": {
-            "description": "混み合っていて投稿できない（IDの作り直しが上限を超えた）。しばらくしてからやり直す",
+            "description": "混み合っていて投稿できない（IDの作り直しが上限を超えた）。しばらくしてからやり直す。決定共有では、上限の前に同じ操作が先に保存されていないかを確かめる。加えて、要求先の部屋の投稿資格の判定は通るのに、受付の照合で資格を確かめられないとき（読み直しは1回）も 503（照合できない。IDの作り直しの上限とは別の場合）",
             "content": {
               "application/json": {
                 "schema": {
@@ -14395,6 +14395,64 @@
               "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
             },
             "description": "任意。結び付ける未投稿の添付の ID（本人がアップロードし、同じ部屋・同じ文脈（通常の投稿用か、同じ親の返信用）のもの）。合計は200,000,000バイトまで"
+          }
+        }
+      },
+      "RoomMessageCreate": {
+        "type": "object",
+        "required": [
+          "body"
+        ],
+        "additionalProperties": false,
+        "description": "部屋への投稿（postMessage）の入力。MessageCreate と同じ項目と制約に、決定共有の1回の操作の番号（decisionShareKey）を任意で足したもの（#564）。decisionShareKey を付けたときだけ、mentions・attachmentIds はそれぞれ省略か空の配列に限る（dependentSchemas）。番号の無い入力の制約は MessageCreate と同じ。返信・編集の入力は MessageCreate のまま",
+        "properties": {
+          "body": {
+            "type": "string",
+            "minLength": 0,
+            "maxLength": 4000,
+            "description": "本文。空・空白だけは、attachmentIds が1件以上のときだけ受け付ける（編集は、削除されていない添付があるときだけ。#270・C-205）"
+          },
+          "mentions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MessageMention"
+            },
+            "description": "任意。本文中の指名範囲"
+          },
+          "attachmentIds": {
+            "type": "array",
+            "maxItems": 10,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+            },
+            "description": "任意。結び付ける未投稿の添付の ID（本人がアップロードし、同じ部屋・同じ文脈（通常の投稿用か、同じ親の返信用）のもの）。合計は200,000,000バイトまで"
+          },
+          "decisionShareKey": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+            "description": "任意。決定共有の1回の操作の番号（#564。UUID の形）。案件の部屋だけで使え、付けたときは mentions・attachmentIds をそれぞれ省略するか空の配列にする"
+          }
+        },
+        "dependentSchemas": {
+          "decisionShareKey": {
+            "description": "decisionShareKey を付けたときだけの条件。mentions・attachmentIds は、それぞれ省略か空の配列（1件以上なら 422）",
+            "properties": {
+              "mentions": {
+                "type": "array",
+                "maxItems": 0
+              },
+              "attachmentIds": {
+                "type": "array",
+                "maxItems": 0,
+                "items": {
+                  "type": "string",
+                  "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                }
+              }
+            }
           }
         }
       },
