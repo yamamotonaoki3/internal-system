@@ -581,6 +581,54 @@ describe("#564 AC-1 要求先の今の投稿資格を先に判定する", () => 
     expect(await messageCountIn(cw.open.roomId)).toBe(0);
     expect(logLines.join("\n")).not.toContain("IDの作り直しが上限を超えた");
   });
+
+  it("#564 AC-1: 判定の後、受付の読み取りの前に案件が終了すると、通常の投稿と同じ 409（終了の文言）で、監査は message.post", async () => {
+    let reads = 0;
+    const db = observedD1({
+      beforeQuery: async (text) => {
+        if (!isReceiptRead(text)) return;
+        reads += 1;
+        if (reads === 1) await setCaseStatus(cw.open.id, "closed");
+      },
+    });
+    const token = cw.w.memberS1.token;
+    const res = await errorOf(
+      await share(cw.open.roomId, token, crypto.randomUUID(), { db }),
+    );
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({
+      code: "CONFLICT",
+      message: CASE_CLOSED_MESSAGE,
+    });
+    expect(reads).toBe(1);
+    expect(await messageCountIn(cw.open.roomId)).toBe(0);
+    expect(await receiptCountOf(cw.w.memberS1.id)).toBe(0);
+    // 通常の投稿を送る前に、この要求の監査だけを読む（拒否は投稿の操作として残す）
+    const audits = logLines
+      .filter((line) => line.startsWith("{"))
+      .map(
+        (line) =>
+          JSON.parse(line) as {
+            body?: string;
+            attributes?: Record<string, unknown>;
+          },
+      )
+      .filter((line) => line.attributes?.log_type === "audit");
+    const closedAudits = audits.filter(
+      (line) => line.attributes?.reason === "case_closed",
+    );
+    expect(closedAudits).toHaveLength(1);
+    expect(closedAudits[0]).toMatchObject({
+      body: "message.post",
+      attributes: { target: cw.open.roomId, result: "failure" },
+    });
+    expect(
+      audits.filter((line) => line.body === "attachment.upload"),
+    ).toHaveLength(0);
+    expect(comparable(res)).toEqual(
+      comparable(await errorOf(await post(cw.open.roomId, token))),
+    );
+  });
 });
 
 describe("#564 AC-1 採番の競合の上限", () => {
@@ -845,6 +893,40 @@ describe("#564 AC-4 番号付きの要求の範囲（資格の拒否を先に）
       },
     );
     expect(withAttachment.status).toBe(404);
+  });
+
+  it.each([
+    ["前に余分な文字", (key: string) => `x${key}`],
+    ["後ろに余分な文字", (key: string) => `${key}x`],
+    ["桁の不足", (key: string) => key.slice(0, -1)],
+    ["桁の超過", (key: string) => `${key}0`],
+    ["16進でない文字", (key: string) => `g${key.slice(1)}`],
+  ])(
+    "#564 AC-4: 番号が UUID の形でなければ 422（%s）",
+    async (_label, malform) => {
+      const res = await share(
+        cw.open.roomId,
+        cw.w.memberS1.token,
+        malform(crypto.randomUUID()),
+      );
+      expect(await errorOf(res)).toMatchObject({
+        status: 422,
+        body: { code: "VALIDATION_ERROR", fields: ["decisionShareKey"] },
+      });
+      expect(await messageCountIn(cw.open.roomId)).toBe(0);
+      expect(await receiptCountOf(cw.w.memberS1.id)).toBe(0);
+    },
+  );
+
+  it("#564 AC-4 対照: 大文字の UUID の番号は受け付ける（201）", async () => {
+    await createdOf(
+      await share(
+        cw.open.roomId,
+        cw.w.memberS1.token,
+        crypto.randomUUID().toUpperCase(),
+      ),
+    );
+    expect(await messageCountIn(cw.open.roomId)).toBe(1);
   });
 });
 
