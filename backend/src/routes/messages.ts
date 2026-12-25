@@ -19,6 +19,7 @@ import {
 } from "../services/message.service";
 import { attachmentIdsSchema } from "../../../shared/attachment-rules";
 import {
+  decisionShareKeySchema,
   isBlankMessageBody,
   MESSAGE_BODY_REQUIRED_MESSAGE,
   messageContentMaybeBlankSchema,
@@ -40,18 +41,44 @@ const roomParamSchema = z.object({ roomId: z.string().min(1).max(64) });
 
 // 投稿・返信には、アップロード済みの添付の ID を付けられる（#140）。結び付けてよいかは Service と同じ batch の条件で確かめる
 // 本文が空（空白だけ）でよいのは、添付を1件以上付けたときだけ（#270・C-137(3)）
-const postSchema = messageContentMaybeBlankSchema
-  .safeExtend({
-    attachmentIds: attachmentIdsSchema.optional(),
-  })
-  .superRefine(({ body, attachmentIds = [] }, ctx) => {
-    if (isBlankMessageBody(body) && attachmentIds.length === 0)
-      ctx.addIssue({
-        code: "custom",
-        path: ["body"],
-        message: MESSAGE_BODY_REQUIRED_MESSAGE,
-      });
-  });
+const postFields = messageContentMaybeBlankSchema.safeExtend({
+  attachmentIds: attachmentIdsSchema.optional(),
+});
+function requireBodyOrAttachments(
+  { body, attachmentIds = [] }: { body: string; attachmentIds?: string[] },
+  ctx: z.RefinementCtx,
+) {
+  if (isBlankMessageBody(body) && attachmentIds.length === 0)
+    ctx.addIssue({
+      code: "custom",
+      path: ["body"],
+      message: MESSAGE_BODY_REQUIRED_MESSAGE,
+    });
+}
+// 返信の入力。決定共有の番号は受け付けない（厳格な検証で 422。#564）
+const postSchema = postFields.superRefine(requireBodyOrAttachments);
+// 部屋への投稿の入力だけ、決定共有の1回の操作の番号（decisionShareKey）を任意で受け付ける（#564）。
+// 番号付きの要求はメンション・添付を持たない（空の配列は可）。案件の部屋かは、投稿資格の判定の後に Service が確かめる
+const roomPostSchema = postFields
+  .safeExtend({ decisionShareKey: decisionShareKeySchema.optional() })
+  .superRefine(requireBodyOrAttachments)
+  .superRefine(
+    ({ decisionShareKey, mentions = [], attachmentIds = [] }, ctx) => {
+      if (decisionShareKey === undefined) return;
+      if (mentions.length > 0)
+        ctx.addIssue({
+          code: "custom",
+          path: ["mentions"],
+          message: "決定共有にはメンションを付けられません",
+        });
+      if (attachmentIds.length > 0)
+        ctx.addIssue({
+          code: "custom",
+          path: ["attachmentIds"],
+          message: "決定共有には添付を付けられません",
+        });
+    },
+  );
 const candidateQuerySchema = cursorQuerySchema({
   defaultLimit: PAGE_LIMIT.default,
 })
@@ -355,7 +382,7 @@ export function messageRoutes() {
     .post(
       "/:roomId/messages",
       validate("param", roomParamSchema),
-      validate("json", postSchema),
+      validate("json", roomPostSchema),
       async (c) => {
         const actor = actorOf(c);
         const created = await withMessageService(c.env, actor, (service) =>
@@ -365,6 +392,7 @@ export function messageRoutes() {
             c.req.valid("json").body,
             c.req.valid("json").mentions ?? [],
             c.req.valid("json").attachmentIds ?? [],
+            c.req.valid("json").decisionShareKey,
           ),
         );
         return c.json(created, 201);

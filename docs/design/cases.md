@@ -1737,7 +1737,7 @@ S-17 を開いたまま、ほかの参加者に外された人の画面が、開
 
 ## #561 の設計（スレッドの決定事項を案件全体へ共有する）
 
-要件は [5-2 AC-10〜AC-15](../requirements/05-case.md)、決定記録 [C-247](../requirements/decision-register.md)、画面 S-07（S-17・S-35 から開く）。**サーバー・DB・API は変えていない**（既存の部屋への投稿 EP-1-02 を使う）。
+要件は [5-2 AC-10〜AC-15](../requirements/05-case.md)、決定記録 [C-247](../requirements/decision-register.md)、画面 S-07（S-17・S-35 から開く）。**サーバー・DB・API は変えていない**（既存の部屋への投稿 EP-1-02 を使う）。【[C-248](../requirements/decision-register.md)（#564）により追記：決定共有の1回の操作が複数回届いても投稿を1件にするため、保存の範囲だけを変えた（画面・API・サーバー・保存）。下の「#564 の設計」。元の記述は残す】
 
 ### 使う人の操作と結果
 
@@ -1792,3 +1792,72 @@ S-17 を開いたまま、ほかの参加者に外された人の画面が、開
 - 部品：`frontend/src/features/cases/case-decision-share.test.tsx`（出す条件・確認画面・送信・失敗・確認中の変化・確かめの失敗と確かめ直し・資格の喪失の確定・古い答えの見分け・利用者の交代・読み上げの領域の外）、`case-decision-share.cover.test.tsx`（境界の包みの内側に出て、ページを離れると一緒に隠れる）
 - 配線：`frontend/src/pages/CaseDetailPage.decision-share.test.tsx`（概要で先に分かった終了・確かめの失敗でも画面と書きかけが残る）・`ThreadsPage.decision-share.test.tsx`（S-35 から送信まで・資格の喪失で一覧の行を片付ける・確認中に別の案件のスレッドへ移る）
 - E2E：`e2e/case-decision-share.spec.ts`（シードは `e2e/seeds/case-decision-share.sql`・後始末は `case-decision-share-cleanup.sql`）
+
+## #564 の設計（決定共有の1回の操作を1件にする）
+
+要件は [5-2 AC-12・AC-14 の C-248 の注記](../requirements/05-case.md)、決定記録 [C-248](../requirements/decision-register.md)（C-247 の保存の範囲だけを置き換える）、API EP-1-02（`postMessage` の入力 `RoomMessageCreate`）。**migration あり（0045。表 `decision_share_receipts` の追加だけ。既存の表・行は変えない）**。コードは書き写さず、ファイル名・関数名で指す。
+
+### 使う人の操作と結果
+
+1. 確認画面の「共有する」を1回押すと、その押下に操作の番号（UUID）が1つ付き、案件のやり取りに投稿が1件増える（#561 と同じ見え方）。
+2. 初回の保存の後に応答だけが失われ、同じ要求が通信の途中で再び届いても、投稿は増えない（2回目の応答は初回と同じ ID・部屋・時刻）。同時に届いても1件。ほかの参加者の未読・検索の索引・通知・元のスレッドの返信の件数も1回分のまま。
+3. 成否不明の案内の後に本人が押し直す・確認画面を開き直して共有すると、新しい番号の別の操作になり、本文が同じでも投稿が1件増える（#561 と同じ）。
+4. 通常の入力欄の投稿・返信・編集は番号を送らず、従来どおり。
+
+### ファイルと役割
+
+| ファイル | 役割 |
+| --- | --- |
+| `backend/db/schema.ts`（`decisionShareReceipts`）・`backend/db/migrations/0045_add_decision_share_receipts.sql` | 受付の表。主キー（`sender_id`, `operation_key`）、`message_id` は一意で `messages` を参照し、投稿の物理削除で一緒に消える。`body_digest` は初回の本文の SHA-256（本文そのものは持たない） |
+| `shared/message-rules.ts`（`DECISION_SHARE_KEY_PATTERN`・`decisionShareKeySchema`） | 番号の形（UUID）。サーバーの入力検証と API 仕様書の pattern は同じ規則 |
+| `backend/src/routes/messages.ts`（`roomPostSchema`） | 部屋への投稿の入力だけに任意の `decisionShareKey`。番号付きのメンション・添付は、それぞれ省略か空の配列だけ（1件以上なら 422）。返信は `postSchema`、編集は `editSchema` のまま（番号を付けると 422） |
+| `backend/src/services/message.service.ts`（`post`・`matchDecisionShare`・`decisionShareDigest`） | 判定の順と照合（下）。番号の無い投稿は従来の流れのまま |
+| `backend/src/db/message.repository.ts`（`insertIfOrdered`・`findDecisionShareReceipt`・`channelPostable`） | 番号付きの保存の batch と、受付の読み取り。投稿できるチャンネルの条件（`channelPostable`）は保存と読み取りで同じ部品。読んだ行の形は `toDecisionShareReceipt` が実行時に確かめる（下の「失敗のときのふるまい」） |
+| `backend/src/db/decision-share-receipt.sql.ts` | 受付の挿入・受付のガード・読み取りの SQL、`translateDecisionShareError`（`DecisionShareReceiptConflictError`・`DecisionShareReceiptGuardError`） |
+| `frontend/src/features/messages/api/message-api.ts`（`postMessage`）・`hooks/usePostMessage.ts`（`PostMessageInput.decisionShareKey`） | 番号があるときだけ要求に足す（部屋への投稿だけ。返信には送らない） |
+| `frontend/src/features/cases/components/CaseDecisionShare.tsx`（`useShareSubmit`） | 送信中の守り（`sending` の ref）を通った押下ごとに `crypto.randomUUID()` で番号を1つ作る |
+| `docs/api/openapi.json`（`RoomMessageCreate`・`postMessage`） | 投稿の入力だけに任意の番号。番号を付けたときだけ `mentions`・`attachmentIds` を省略か空の配列に限る条件は `dependentSchemas`（`maxItems: 0`。`attachmentIds` の要素の ULID の pattern は、ID の位置の番人（#289）に合わせて同じものを書く）で表す。`postReply`・`updateMessage` は `MessageCreate` のまま |
+
+### 処理の流れ（番号付きの要求）
+
+判定の順は、共通の確かめ → 入力の検証 → 要求先の今の投稿資格（2）→ 受付の照合（4）。C-248 の「いつも先」は、2 が 4 より先であることを指す。
+
+1. ルートの前の共通の確かめ（401・送信元の 403・利用者の不一致の 409）と入力の検証（422）は、番号の無い投稿と同じ。番号の形の誤りと、番号付きでメンション・添付が1件以上ある入力も、ここで 422（投稿資格の判定より先。省略と空の配列は通す）。
+2. `requirePostable`（要求先の部屋）：拒否なら番号の無い投稿と同じ 404・403・409。
+3. 要求先が案件の部屋でなければ 422（DM・通常のチャンネル。投稿できる人にだけ出る）。
+4. `matchDecisionShare`：要求先の今の投稿資格（`channelPostable` ＋ 案件が進行中）と、同じ送信者・同じ番号の受付を1つの SQL で読む。読んだ行は、可否が数値の 0 か 1、受付の4項目（投稿の ID・部屋・時刻・本文の要約）がすべて null かすべて文字列のときだけ使う。
+   - 資格が SQL で偽（判定との食い違い）なら、`requirePostable` をやり直し（拒否ならその応答）、1回だけ読み直す。読み直しで真なら続ける。まだ偽なら `requirePostable` を最後にもう一度行い、拒否ならその応答（503 にしない）。それも通るときだけ 503（照合できない。WARN「決定共有の受付の照合で、要求先の投稿資格が確かめられなかった」）。
+   - 受付なし → 保存へ。同じ部屋・初回と同じ本文の要約 → 先行の投稿の `{ id, roomId, createdAt }` で 201（書き込みはしない。INFO を1行。本文・番号は出さない）。部屋か本文が違う → 409（先行の投稿の情報を含めない）。先行の投稿の部屋の今の資格は見ない。
+5. 保存の batch（`insertIfOrdered`）：投稿の挿入（従来の条件 ＋ 案件の部屋で進行中 ＋ 受付がまだ無い）→ 投稿のガード → メンション・通知・添付（番号付きは空）→ 受付の挿入（今回の投稿の行があるときだけ）→ 受付のガード → 検索の索引。どれかが失敗すれば全体が取り消される。
+6. 挿入が0件なら、`requirePostable` → `matchDecisionShare` をしてから、従来どおり ID を作り直して再試行する（最後の回も、503 の前に確かめる）。上限を超えたら従来と同じ 503。
+7. 受付の複合の一意（`sender_id`, `operation_key`）の違反だけを `DecisionShareReceiptConflictError` にし、`requirePostable` → `matchDecisionShare` で照合する。受付が無ければ挿入し直さず、元の違反のまま 500。
+
+### 失敗のときのふるまい
+
+- 受付のガード（`messages.sender_display_name` の NOT NULL）が失敗すると、`DecisionShareReceiptGuardError` で 500。投稿・受付・メンション・通知・索引は残らない。
+- 部屋が保存の直前に物理的に消えたときは、投稿・受付とも0件で、`requirePostable` が通常の 404 にする（ガードは0行の更新で止まらない）。
+- 受付の単独の一意（`message_id`）・`messages` の主キーの衝突・未知のエラーは、受付の競合として扱わず、そのまま上へ（500）。
+- 受付を読んだ行の形が崩れている（項目の欠落・一部だけ null・型の違い・可否が 0 と 1 以外）ときは、`toDecisionShareReceipt` が Error を投げて 500。受付なしとして保存せず、再試行・先行の投稿としての応答・受付の情報の返却もしない（受付なしと読むと、同じ操作が2件目として保存されうるため）。
+- 拒否（401・403・404・409・422・503）の応答には、受付の有無・番号・先行の投稿の情報を含めない。
+- 画面は #561 のまま：応答なし・5xx は成否不明の案内（自動で再送しない）、409 はサーバーの文を出して送れなくする。
+
+### 採用した案と、検討した別案
+
+- **採用**：既存の部屋への投稿に、決定共有の送信だけが任意の番号を付け、受付の表で同じ操作を1件にまとめる（投稿と同じ batch で書く）。
+- **別案（不採用）**：`X-Request-Id` の流用（追跡用で、全部の書き込みに及び通常の投稿へ広がる）、本文の一致の時間の窓（正当な別の投稿を消す）、共有専用の新しい API（エンドポイントが増える）、受付の期限切れ（遅い到着が新しい投稿になる。受付は投稿と同じ寿命）。
+- **受付の表の外部キー**：`message_id` だけが `messages` を参照する（削除で連動）。`sender_id` は同じ文で投稿の行から写すため、`users` への外部キーは重ねない（投稿の送信者が既に `users` を参照する。連動付きで重ねると、将来 `users` を作り直す移行で受付が全部消え、表を消す順によっては連動の削除で親の表が無いエラーになる）。
+
+### 制約・既知の限界
+
+- 照合は送信者ごとに閉じる（ほかの人の番号・投稿の有無は分からない）。
+- ロールの権限（`perm.case.post`）は SQL では確かめない。判定と保存の間の権限の変化は、通常の投稿と同じ扱い。
+- 503（照合できない）は、資格が数ミリ秒の間に揺れるときだけ起きる。
+- デプロイの前から開いていた画面は番号を送らないため、重複は防げない（読み込み直せば新しい画面）。前の版のサーバーに戻すと、新しい画面からの番号付きの要求は厳格な入力検証で 422（保存なし）。表は残しても前の版は使わない。表の削除は別のデプロイで行う（行うかは別途）。
+- 将来 `messages` を作り直す移行では、表を消すときの連動で受付も消える（その後の再到着は新しい投稿になりうる）。
+
+### テストの場所（#564）
+
+- API の定義：`backend/src/openapi.decision-share.test.ts`。D1 の前提（架空の表）：`backend/src/db/decision-share-receipt.premise.db.test.ts`。表の一生・移行：`decision-share-receipt.lifecycle.db.test.ts`
+- 保存の振る舞い：`backend/src/routes/messages.decision-share-once.test.ts`（補助は `backend/test/decision-share-fixtures.ts`）
+- 画面：`frontend/src/features/cases/case-decision-share.once.test.tsx`・`frontend/src/pages/decision-share-once.pages.test.tsx`
+- E2E：`e2e/case-decision-share-once.spec.ts`（シードは `e2e/seeds/case-decision-share-once.sql`・`-remove.sql`、後始末は `-cleanup.sql`）

@@ -31,6 +31,8 @@ export type PostMessageInput = {
   signal?: AbortSignal;
   /** アップロードが全部終わり、投稿の要求を送る直前に呼ぶ（ここから先は取り消せない） */
   onUploaded?: () => void;
+  /** 決定共有の1回の操作の番号（#564。部屋への投稿だけ）。呼び出し側が押下ごとに1つ作る。返信には送らない */
+  decisionShareKey?: string;
 };
 
 /** 添付のアップロードに失敗した（取り消しを含む）。投稿はしていない */
@@ -97,6 +99,7 @@ export function usePostMessage(roomId: string, parentMessageId?: string) {
           content.body,
           content.mentions,
           attachmentIds,
+          content.decisionShareKey,
         );
       else
         await postReply(
