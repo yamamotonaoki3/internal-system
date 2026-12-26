@@ -5,6 +5,7 @@
 //   アーカイブ：行がない、または読めず管理もできない → 404 → authorize → 403 → 再認証 → 403 REAUTH_REQUIRED
 //              → アーカイブできない種類 → 409 → すでにアーカイブ済み → 409 → 版の不一致 → 409 → 書き込み
 //   復元：アーカイブと同じ順。状態は「アーカイブされていない」→ 409
+//   アーカイブできるかの確認（#501 の書き込み中の人数）：アーカイブと同じ順のうち、再認証と版を除く（404 → 403 → 種類・状態 409）
 // 再認証を権限の後に置くのは、権限のない人に再認証を求めないため。種類・状態の 409 を権限と再認証の後に置くのは、範囲外の人に漏らさないため。
 // 見えないチャンネルの 404 は拒否の監査に残さない（can で判定する）。監査に残る拒否は authorize の 403 だけ。
 // 書き込みが0行・前提の確認の失敗の後は、操作者が有効か（401）→ 同じ順で読み直す（再認証はやり直さない）。
@@ -131,13 +132,13 @@ export function createChannelManageService(
   }
 
   /**
-   * 判定の順のとおりに確かめ、通れば読んだ行を返す。
+   * 判定の順のうち、版の照合より前（404 → 403 → 再認証 → 種類・状態 409）を確かめ、通れば読んだ行を返す。
    * 最初の判定では beforeState で再認証を確かめ、書き込みの後の読み直しでは渡さない。
    */
-  async function assertCanManage(
+  async function assertManageable(
     actor: ChannelManageActor,
     roomId: string,
-    request: { operation: Operation; version: number; renaming: boolean },
+    request: { operation: Operation; renaming: boolean },
     beforeState?: () => void,
   ): Promise<ChannelManageRow> {
     const channel = await repository.findForManage(roomId, actor.userId);
@@ -154,10 +155,23 @@ export function createChannelManageService(
     await authorizer.authorize({ userId: actor.userId }, permission, scope);
     beforeState?.();
     assertState(request.operation, channel, request.renaming);
+    return channel;
+  }
+
+  /** 判定の順のとおりに確かめ（版の不一致 409 まで）、通れば読んだ行を返す */
+  async function assertCanManage(
+    actor: ChannelManageActor,
+    roomId: string,
+    request: { operation: Operation; version: number; renaming: boolean },
+    beforeState?: () => void,
+  ): Promise<ChannelManageRow> {
+    const channel = await assertManageable(actor, roomId, request, beforeState);
     if (channel.version !== request.version)
       throw new AppError("CONFLICT", VERSION_MISMATCH_MESSAGE);
     return channel;
   }
+
+  const archivable = { operation: "archive", renaming: false } as const;
 
   /** 書き込みの後の読み直し：操作者が有効か（401）→ 判定の順。理由に当たれば、その応答を投げる */
   async function reassert(
@@ -165,9 +179,14 @@ export function createChannelManageService(
     roomId: string,
     request: { operation: Operation; version: number; renaming: boolean },
   ): Promise<void> {
+    await assertActorActive(actor);
+    await assertCanManage(actor, roomId, request);
+  }
+
+  /** 読み直しの最初：操作者が無効なら、ほかの理由より先に 401 */
+  async function assertActorActive(actor: ChannelManageActor): Promise<void> {
     if (!(await repository.isUserActive(actor.userId)))
       throw new AppError("UNAUTHENTICATED", "ログインしてください");
-    await assertCanManage(actor, roomId, request);
   }
 
   /**
@@ -203,6 +222,26 @@ export function createChannelManageService(
   }
 
   return {
+    /**
+     * アーカイブできる人・状態か（#501。書き込み中の人数を見る前）。再認証と版は求めない
+     * （再認証はアーカイブの確定で既存の流れが求める）
+     */
+    async assertArchivable(
+      actor: ChannelManageActor,
+      roomId: string,
+    ): Promise<void> {
+      await assertManageable(actor, roomId, archivable);
+    },
+
+    /** 集計が NULL だった後の読み直し：操作者が有効か（401）→ assertArchivable と同じ順。理由に当たれば、その応答を投げる */
+    async reassertArchivable(
+      actor: ChannelManageActor,
+      roomId: string,
+    ): Promise<void> {
+      await assertActorActive(actor);
+      await assertManageable(actor, roomId, archivable);
+    },
+
     async update(
       actor: ChannelManageActor,
       roomId: string,

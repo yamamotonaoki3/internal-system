@@ -1,10 +1,16 @@
 // チャンネルの管理（#143。名前・説明の変更、アーカイブ・復元）の書き込みの文。
 // 1つの db.batch の順：(0) 前提の確認 → (1) 監査 → (2) 通知・アーカイブの記録 → (3) チャンネルの UPDATE。
+// アーカイブだけは (2) の後・(3) の前に、書き込み中の報告（#501）の入力中の行を終了にする文を置く（後ろだと deleted_at IS NULL が偽になり何も変わらない）。
 // 前提の確認（#196 の方式）は channels.version を「そのままか NULL」にする UPDATE で、条件が崩れていれば NOT NULL 違反で batch 全体を取り消す。
 // 条件は Service の最初の判定のうち DB の行で決まるもの（状態・種類・操作者が有効・管理できる人・版・宛先の集合）をすべて含む。再認証は DB の行でないので入れない。
 // 監査・通知・記録の文にも同じ条件を付ける：チャンネルの行が消えた場合、先頭の UPDATE は0行で失敗しないため、それらだけが残るのを防ぐ。
 import { and, eq, isNull, sql, type SQL } from "drizzle-orm";
-import { channelArchiveEvents, channels, notifications } from "../../db/schema";
+import {
+  channelArchiveEvents,
+  channelComposers,
+  channels,
+  notifications,
+} from "../../db/schema";
 import { ROLE_IDS } from "../lib/permissions";
 import { newUlid } from "../lib/ulid";
 import { auditLogInsert } from "./audit-log.repository";
@@ -153,7 +159,7 @@ export function channelUpdateStatements(
   ] as const;
 }
 
-/** アーカイブ：前提の確認 → 監査 → 通知 → 記録 → UPDATE（変えた行を返す） */
+/** アーカイブ：前提の確認 → 監査 → 通知 → 記録 → 書き込み中を終了 → UPDATE（変えた行を返す） */
 export function channelArchiveStatements(
   db: Database,
   input: ChannelArchiveInput & { now: string },
@@ -181,6 +187,17 @@ export function channelArchiveStatements(
     db.insert(channelArchiveEvents).select(sql`
       SELECT ${input.eventId}, ${input.roomId}, ${input.actorId}, ${input.now}, ${input.reason}, NULL, NULL
       WHERE ${condition}`),
+    // 書き込み中の行は消さずに終了にする（C-239「アーカイブ時に解消」。番号を残し、復元の後に遅れて届いた保存した番号以下の報告を断る。ADR-0052）
+    db
+      .update(channelComposers)
+      .set({ state: "ended" })
+      .where(
+        and(
+          eq(channelComposers.channelId, input.roomId),
+          eq(channelComposers.state, "composing"),
+          condition,
+        ),
+      ),
     db
       .update(channels)
       .set({

@@ -266,7 +266,7 @@
 | 操作 | 文の順 |
 | --- | --- |
 | 名前・説明の変更 | 前提の確認 → 監査（`channel.update`） → チャンネルのUPDATE（変えた行を返す） |
-| アーカイブ | 前提の確認 → 監査（`channel.archive`） → 通知（宛先の人数分） → アーカイブの記録のINSERT → チャンネルのUPDATE（`deleted_at`・`deleted_by`・版+1） |
+| アーカイブ | 前提の確認 → 監査（`channel.archive`） → 通知（宛先の人数分） → アーカイブの記録のINSERT → 入力中の行を終了にするUPDATE（`channel_composers`。#501 PR-B1 で追加） → チャンネルのUPDATE（`deleted_at`・`deleted_by`・版+1） |
 | 復元 | 前提の確認 → 監査（`channel.restore`） → 通知 → 開いている記録を閉じるUPDATE → チャンネルのUPDATE（`deleted_at`・`deleted_by`をNULLに、版+1） |
 
 - **前提の確認**は、`channels.version`を「条件が成り立てばそのまま、崩れていればNULL」にするUPDATE（`project-rules.md`の`assertStatement`と同じ方式）。NOT NULL違反でbatch全体が取り消される。条件は、判定のうちDBの行で決まるもの：チャンネルがある・版が送られた版と同じ・状態と種類（名前の変更は通常、説明だけなら案件以外。アーカイブ・復元は通常で、未アーカイブ／アーカイブ済み）・**操作者が有効で管理できる人（`channelManagerSql`）**。アーカイブ・復元は、さらに**通知の宛先の集合が読んだものと同じこと**（人数と、読んだ宛先に含まれる人数の両方。宛先のIDはJSONの値1つで渡し、`json_each`で展開する。C-181 (11)）、復元は**読んだ記録が開いていること**。再認証は時刻がセッションの値でDBの行でないため入れない
@@ -776,3 +776,62 @@ EP-2-40 は `GET /api/admin/deleted-items` を使う（C-242）。認証、ク�
 - `useAdminChannelCheck`：アーカイブ・復元・編集の書き込みが `403`・`404` になったら、セッションを確かめてから1件の取得（EP-2-43）で対象を確かめる。`404` ならその対象だけを閉じる
 - `useMissingChannelWatch`：ダイアログの対象や完了の文のチャンネルの行が、取り直した一覧から消えたら、1回だけ確かめる
 - S-39 から開くダイアログには、守りの中止の合図と書き込みの印（`meta`）を渡す。S-05・S-38 からは渡さないので、動きは変わらない
+
+## 書き込み中の人数（#501 PR-B1）
+
+アーカイブの確認の画面に、チャンネルで書きかけを持っている人の数だけを出すための、サーバー側の記録と取得（C-249、[ADR-0052](../adr/0052-record-composers-with-short-lived-rows.md)）。画面（10秒ごとの報告と人数の表示）は PR-C、呼びかけ・一覧の印・監査は PR-B2 で入る。
+
+### ファイルと役割
+
+| ファイル | 役割 |
+| --- | --- |
+| `backend/db/schema.ts` の `channelComposers`、migration 0046 | 表 `channel_composers`。タブごとに1行（主キー `channel_id`・`user_id`・`tab_id`）、`seq`・`state`・`reported_at_ms`。外部キーはどちらも CASCADE |
+| `backend/src/db/channel-composer.sql.ts` | 資格の部品 `composerEligibleSql`（報告できる人）・`composerManagerSql`（人数を見られる人）、報告の2文 `composerReportStatements`、資格の読み直し `composerEligibleQuery`、人数の1文 `composerCountQuery` |
+| `backend/src/db/channel-composer.repository.ts` | `report`（2文目の変更行数を返す）・`isEligible`・`count`（NULL は管理の資格がない）。結果は Zod で検証する。時計を持たない |
+| `backend/src/services/channel-composer.service.ts` | 定数 `COMPOSER_HOLD_MS`（30秒）・`STALE_ROW_RETENTION_MS`（10分）。時計を1回だけ読み、下限を作って渡す |
+| `backend/src/services/channel-manage.service.ts` | `assertManageable`（版の照合より前の判定）・`assertArchivable`・`reassertArchivable` |
+| `backend/src/db/channel-manage.sql.ts` の `channelArchiveStatements` | アーカイブの batch で、入力中の行を `ended` にする文 |
+| `backend/src/routes/channel-composers.ts` | `PUT /api/channels/:channelId/composing`（EP-2-47）・`GET /api/channels/:channelId/composers`（EP-2-48）。`tabId` は UUID と確かめた後に小文字にそろえて Service に渡す（同じ UUID の大文字・小文字は同じタブとして扱う。大文字も 422 にしない。主キーは文字列で比べるため）。`index.ts` で `channelRoutes()` の後に組み込む |
+
+依存の向きは `channel-composer.sql.ts` → `channel-manage.sql.ts`（`channelManagerSql`）・`channel-member.sql.ts`・`department-writable.sql.ts`・`channel-purge.sql.ts`。`channel-manage.sql.ts` は新しいファイルを参照しない（アーカイブの文は表の定義だけを使う）。
+
+### 判定の順
+
+| 主体 | 報告（EP-2-47） | 人数（EP-2-48） |
+| --- | --- | --- |
+| 存在しない ID・読めない非公開 | `200 { tracked: false }` | 404（同じ文言） |
+| 読めるが管理できない一般社員 | 参加者なら `true`、未参加なら `false` | 403（`authorize` が拒否を監査に残す） |
+| 未参加の非公開で、範囲内の管理者 | `false` | 200 |
+| 管理できるが、通常以外・アーカイブ済み | `false` | 409。削除中は `reason: "deleting"` |
+
+- 報告の資格（`composerEligibleSql`）：通常のチャンネルで、アーカイブ・削除中でなく、本人が有効な参加者で、部署が有効（会社直属を含む）。`requirePostable` は使わない（お知らせ専用の投稿権限を見るため欄ごとに資格が食い違い、10秒ごとの読み取りも増えるため）
+- 人数の資格（`composerManagerSql`）：通常のチャンネルで、アーカイブ・削除中でなく、既存のアーカイブと同じ `channelManagerSql`（部署の有効性は見ない）
+- 人数の Service の順：`assertArchivable`（404 → 403 → 種類・状態 409。再認証と版は求めない）→ 集計。集計が NULL なら `reassertArchivable`（401 を先に）で理由を読み直し、どれにも当たらなければ例外（0 にしない）
+- 報告の Service：書き込みが0行のときだけ `isEligible` を読み直し、資格があれば `true`（同じ番号・古い番号。統括の判断 T3）
+- `tracked: true` は「この報告の資格があり、報告を続けてよい」の意味で、今回の報告を採用した保証ではない。書き込みの時点ではアーカイブ済みで0行になり、読み直しの前に復元された場合も `true` を返す。端末は `true` なら報告を続け、`false` ならそのチャンネルへの報告をやめるので、ここで `false` を返すと、復元の後も書いている人が数えられないままになる。`true` なら次の報告（10秒後）で正しく数えられる
+- 人数の監査：取得に成功した時は監査を残さない（状態を変えない）。権限の拒否（403）は `authorize` が監査（運用ログ）に残し、隠す 404 は残さない（範囲外の人への拒否を記録に出さない）
+
+### 報告の2文と人数の1文
+
+- 1文目（掃除）：そのチャンネルの `reported_at_ms <= now − 10分` の行を消す。報告の資格がある時だけ（資格のない人の要求で、ほかの人の行を消さない）
+- 2文目（書き込み）：資格がある時だけ `INSERT … SELECT … ON CONFLICT DO UPDATE … WHERE excluded.seq > channel_composers.seq`。同じ番号・古い番号では書かず、期限を延ばさない。終了の報告も、行がなければ終了の行として入れる（後から届いた古い入力中を番号で断る）
+- 人数：`SELECT CASE WHEN <人数の資格> THEN (SELECT COUNT(DISTINCT k.user_id) … ) END`。数えるのは、最後に採用した状態が `state = 'composing'`・採用から30秒未満（`reported_at_ms > now − 30秒`。30,000ミリ秒ちょうどは数えない）・操作者本人以外・数える時点で報告の資格がある人。空白・改行だけの入力と、変更していない編集は入力中に含めない。サーバーは本文を受け取らないので、その判定は端末が行う
+- 2つの文はどちらも、主キーの自動の索引（`sqlite_autoindex_channel_composers_1`）で `channel_id` から探す。索引は足さない
+
+### アーカイブ・削除との関係
+
+- アーカイブの batch の最後のチャンネルの UPDATE の前に、そのチャンネルの入力中の行を `ended` にする文を置く（後ろだと `deleted_at IS NULL` が偽になる）。取り消された batch では何も変わらない。行を消さずに番号を残すので、復元の後に遅れて届いた、保存した番号以下の報告を断れる
+- 物理削除（`purgeFinalStatements`）と `cleanup.sql` は変えない。外部キーの CASCADE で一緒に消える
+- 残る場面（仕組みを足さない）は ADR-0052 に書いた
+
+### 時刻
+
+時刻はアプリの時計のミリ秒（整数の列）。Service が1回の操作で `now()` を1回だけ呼び、同じ値から下限（`staleBeforeMs`・`countedAfterMs`）を作って Repository に渡す。DAO は Service の定数を参照しない。端末の10秒とサーバーの30秒は変わる理由が違うので、`shared/` には置かない。
+
+### テストの場所
+
+- DB：`backend/src/db/channel-composer.db.test.ts`（30秒の両側・番号・資格・掃除・実行計画）、`channel-composer.archive.db.test.ts`（アーカイブ・復元・物理削除・`cleanup.sql`）、`channel-composers.schema.db.test.ts`（表の形）
+- Service：`backend/src/services/channel-composer.service.test.ts`
+- ルート：`backend/src/routes/channel-composers.test.ts`
+- 仕様書：`backend/src/openapi.channel-composers.test.ts`、`openapi.test.ts`
+- ミューテーションの全体実行（#160）の対象に、`channel-composer.service.ts`・`channel-composer.repository.ts`・`channel-composer.sql.ts` を足す

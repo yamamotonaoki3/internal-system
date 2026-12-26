@@ -1342,6 +1342,33 @@ export const channelArchiveEvents = sqliteTable(
   ],
 );
 
+// 書き込み中の報告（#501。C-249・ADR-0052）。端末のタブ（ページを開くたびの UUID）ごとに1行で、最後に採用した報告の番号・状態・時刻を持つ。
+// 本文・欄の種類・氏名は持たない。古い行は報告の書き込みの機会に消す（10分）。アーカイブでは消さずに ended にする（番号の守りを残すため）。
+// 外部キーを CASCADE にして、チャンネルの物理削除と利用者の削除（cleanup.sql）で一緒に消す。人数・掃除は channel_id で絞るので、主キーの索引で足りる
+export const channelComposers = sqliteTable(
+  "channel_composers",
+  {
+    channelId: text("channel_id")
+      .notNull()
+      .references(() => channels.roomId, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    tabId: text("tab_id").notNull(),
+    seq: integer("seq").notNull(),
+    state: text("state", { enum: ["composing", "ended"] }).notNull(),
+    reportedAtMs: integer("reported_at_ms").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.channelId, t.userId, t.tabId] }),
+    check("channel_composers_seq_check", sql`${t.seq} >= 1`),
+    check(
+      "channel_composers_state_check",
+      sql`${t.state} in ('composing', 'ended')`,
+    ),
+  ],
+);
+
 // 案件の TODO（#149）。削除は論理削除（5-4 AC-12・AC-13 が削除後の閲覧と復元を求めるため）。
 // recorded_assignee_* は担当した時点の人と表示名で、現在の担当が外れても残す（5-4 AC-6・C-74）。completed_assignee_* は完了した時の担当（AC-11）
 export const caseTodos = sqliteTable(
