@@ -126,6 +126,47 @@ async function columnsOf(db: D1Database, table: string): Promise<string[]> {
   return results.map((r) => r.name);
 }
 
+/** 表ごとに、外部キーで指している親の表（表の名前は決め打ちせず、pragma_foreign_key_list から読む。D1 は表をまたぐ結合を許さないため、表ごとに読む） */
+async function foreignKeyParents(
+  db: D1Database,
+  tables: string[],
+): Promise<Map<string, Set<string>>> {
+  const parents = new Map<string, Set<string>>();
+  for (const table of tables) {
+    const { results } = await db
+      .prepare(`SELECT "table" AS parent FROM pragma_foreign_key_list(?)`)
+      .bind(table)
+      .all<{ parent: string }>();
+    parents.set(table, new Set(results.map((r) => r.parent)));
+  }
+  return parents;
+}
+
+/**
+ * 子の表が先になる DROP の順。CASCADE の外部キーで2つ以上の親を指す表が残ったまま親を消すと、
+ * 2つ目の親の連鎖の削除が、先に消えた親を探して止まる（no such table）ため、残りのどの表からも指されていない表から消す。
+ * 循環して決められない表は、残りを元の順のまま消す（defer_foreign_keys の下で、これまでと同じ扱い）。
+ */
+function childrenFirst(
+  tables: string[],
+  parentsOf: Map<string, Set<string>>,
+): string[] {
+  const remaining = [...tables];
+  const order: string[] = [];
+  while (remaining.length > 0) {
+    const leaves = remaining.filter(
+      (table) =>
+        !remaining.some(
+          (other) => other !== table && parentsOf.get(other)?.has(table),
+        ),
+    );
+    const next = leaves.length > 0 ? leaves : [...remaining];
+    order.push(...next);
+    for (const table of next) remaining.splice(remaining.indexOf(table), 1);
+  }
+  return order;
+}
+
 /**
  * テスト専用の D1 を空に戻す（ほかの試験・前の試験の状態に依らないため。この D1 はこの種の試験だけで使う）。
  * 仮想の表を先に消し（付随の表も消える）、残りの表と migration の記録を消す。
@@ -145,7 +186,9 @@ async function resetUpgradeDb(db: D1Database) {
   if (rest.length > 0)
     await db.batch([
       db.prepare("PRAGMA defer_foreign_keys = ON"),
-      ...rest.map((name) => db.prepare(`DROP TABLE IF EXISTS "${name}"`)),
+      ...childrenFirst(rest, await foreignKeyParents(db, rest)).map((name) =>
+        db.prepare(`DROP TABLE IF EXISTS "${name}"`),
+      ),
     ]);
   const sequence = await db
     .prepare(
