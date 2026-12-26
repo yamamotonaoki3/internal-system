@@ -128,8 +128,11 @@ function ArchiveDialogBody({
     const input =
       parsed.data == null ? { version } : { version, reason: parsed.data };
     const controller = linkAbort(abortSignal);
-    // 押す直前に受信済みの再入力があれば、始めずに止めた案内を出す
-    if (!choice.begin(controller)) return;
+    // 押す直前に受信済みの再入力があれば、始めずに止めた案内を出す。前の確定の失敗も、選び直した後に残さない
+    if (!choice.begin(controller)) {
+      archive.reset();
+      return;
+    }
     reauth.current = controller;
     archive.mutate(
       {
@@ -184,8 +187,8 @@ function ArchiveDialogBody({
         value={reason}
         onChange={(event) => setReason(event.target.value)}
       />
-      {/* 止めた確定の失敗は onError で消す。止めている間は、押す前に止めたとき（確定を始めない）に残る前の失敗も出さず、止めた案内だけにする */}
-      {archive.isError && !choice.stopped && (
+      {/* 止めた確定の失敗は onError で、押す前に止めたときの前の確定の失敗は confirm で消す。止めた案内と並んで出ることはない */}
+      {archive.isError && (
         <Alert tone="error" role="alert">
           {describeManageError(archive.error)}
         </Alert>
@@ -273,15 +276,29 @@ function isLatestZero(latest: Seen) {
   );
 }
 
-/**
- * 0人で押した確定のあと、その0人より新しい要求で書き込み中の人が1人以上になった。
- * 比べるのは押した0人の要求番号だけで、最後に見た結果とは比べない。番号が逆順に届いても（0人より新しい1人が、
- * さらに新しい0人の後に届いても）判定は変わらない
- */
-function inputResumed(result: ComposerResult | undefined, zeroSeq: number) {
+/** 届いた結果が、同じチャンネルの正常な1人以上か */
+function isOwnComposing(
+  received: ArchiveComposerCount | undefined,
+  channelId: string,
+): received is Extract<ArchiveComposerCount, { status: "success" }> {
   return (
-    result?.status === "success" && result.count > 0 && result.seq > zeroSeq
+    received?.channelId === channelId &&
+    received.status === "success" &&
+    received.count > 0
   );
+}
+
+/**
+ * 0人で押した確定のあと、今回届いた結果が、その0人より新しい要求の正常な1人以上か。受信と描画の両方がこれで決める。
+ * 比べるのは押した0人の要求番号だけで、表示用に残した結果や最後に見た結果とは比べない。番号が逆順に届いても
+ * （0人より新しい1人が、さらに新しい失敗や0人の後に届いても）判定は変わらない
+ */
+function inputResumed(
+  received: ArchiveComposerCount | undefined,
+  channelId: string,
+  zeroSeq: number,
+) {
+  return isOwnComposing(received, channelId) && received.seq > zeroSeq;
 }
 
 /** 0人の表示で「アーカイブ」として押し、まだ送っていない確定。seq は画面に出ていた0人の結果の要求番号 */
@@ -328,6 +345,8 @@ function useComposerChoice(
   const voided = useRef(new WeakSet<AbortController>());
   // 購読で受けた正常な1人以上のうち、最も新しい要求番号（描画の前に押された確定を止めるため）
   const resumedSeq = useRef(0);
+  // 購読で知った最大の発行番号（取得中を含む）。描画の前に「待つ」を押しても、待つより前に出した要求で知らせないため
+  const subscribedIssued = useRef(0);
   // 部品は対象のチャンネルごとに作り直すため、受け手が比べる対象は変わらない
   const target = useRef(channelId);
   const { result } = latest;
@@ -339,8 +358,12 @@ function useComposerChoice(
     result !== undefined &&
     result.seq > waitAfter;
   const canConfirm = !latest.connected || becameZero || (!waiting && zero);
-  // 描画の途中の検知（購読を渡さない呼び出し元のため）。失効と中止は確定の時点で held を確かめて行う
-  if (zeroConfirm !== undefined && inputResumed(result, zeroConfirm.seq)) {
+  // 描画の途中の検知（購読を渡さない呼び出し元のため）。表示用に残した結果ではなく、今回届いた composers で決める。
+  // 失効と中止は確定の時点で held を確かめて行う
+  if (
+    zeroConfirm !== undefined &&
+    inputResumed(composers, channelId, zeroConfirm.seq)
+  ) {
     setZeroConfirm(undefined);
     setWaitAfter(undefined);
     setStopped(zeroConfirm.controller);
@@ -354,15 +377,19 @@ function useComposerChoice(
   useEffect(() => {
     if (subscribeComposers === undefined) return;
     return subscribeComposers((received) => {
-      if (
-        received.channelId !== target.current ||
-        received.status !== "success" ||
-        received.count === 0
-      )
-        return;
+      if (received.channelId !== target.current) return;
+      subscribedIssued.current = Math.max(
+        subscribedIssued.current,
+        received.issuedSeq,
+      );
+      if (!isOwnComposing(received, target.current)) return;
       resumedSeq.current = Math.max(resumedSeq.current, received.seq);
       const confirm = held.current;
-      if (confirm === undefined || !inputResumed(received, confirm.seq)) return;
+      if (
+        confirm === undefined ||
+        !inputResumed(received, target.current, confirm.seq)
+      )
+        return;
       expireHeld(held, voided, confirm.controller);
       setZeroConfirm(undefined);
       setWaitAfter(undefined);
@@ -379,7 +406,7 @@ function useComposerChoice(
     canConfirm,
     wait: () => {
       setStopped(undefined);
-      setWaitAfter(latest.issued);
+      setWaitAfter(Math.max(latest.issued, subscribedIssued.current));
     },
     /**
      * 確定を始める。人数の取得につながっていて、0人の表示で「アーカイブ」として押した確定は、送る前に入力が戻ったら止める。
@@ -423,20 +450,37 @@ function ChoiceButtons({
   pending: boolean;
   onConfirm: () => void;
 }) {
+  // 操作ごとに key を分け、押している途中で人数が変わっても、同じボタン要素を別の操作に使い回さない
+  // （「待つ」を押して離す前に0人が届いても、離した操作が「アーカイブ」にならない）。替わった後のボタンへはフォーカスを移さない
   if (choice.canConfirm)
     return (
-      <Button variant="danger" disabled={pending} onClick={onConfirm}>
+      <Button
+        key="confirm"
+        variant="danger"
+        disabled={pending}
+        onClick={onConfirm}
+      >
         アーカイブ
       </Button>
     );
   return (
     <>
       {!choice.waiting && (
-        <Button variant="secondary" disabled={pending} onClick={choice.wait}>
+        <Button
+          key="wait"
+          variant="secondary"
+          disabled={pending}
+          onClick={choice.wait}
+        >
           待つ
         </Button>
       )}
-      <Button variant="danger" disabled={pending} onClick={onConfirm}>
+      <Button
+        key="proceed"
+        variant="danger"
+        disabled={pending}
+        onClick={onConfirm}
+      >
         そのまま進む
       </Button>
     </>

@@ -7,7 +7,7 @@ import { http, HttpResponse } from "msw";
 import type { ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { MemoryRouter } from "react-router";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { CHANNEL_NAME_TAKEN_MESSAGE } from "../../../../../shared/channel-name-rules";
 import { authKeys } from "../../auth";
 import { ReauthProvider } from "../../auth/ReauthProvider";
@@ -191,9 +191,16 @@ describe("アーカイブの確認のダイアログ（#143 a-AC-2・#506 AC-3�
 });
 
 // #501（C-239 UC-1 の分かれ道）：書き込み中の人数を受け取る境界だけを模擬する。
-// 人数の取得（在席の記録・API）は未決定のため、呼び出し元から渡す取得状態と人数だけで画面の動きを確かめる。
+// 人数の取得（在席の記録・API）はまだ画面に接続していないため、呼び出し元から渡す取得状態と人数だけで画面の動きを確かめる。
 describe("アーカイブの確認の書き込み中の人数（#501 AC-2・本人回答 2026-12-24）", () => {
   const fresh = () => Date.now() + 60_000;
+
+  /** 応答を保留する合図。試験が途中で失敗しても、終わりに解いて保留を次の試験に残さない（#501 PR #568 指摘7） */
+  function heldUntilTestEnd() {
+    const held = deferred();
+    onTestFinished(() => held.release());
+    return held;
+  }
 
   type Target = { id: string; name: string; version: number };
 
@@ -424,7 +431,7 @@ describe("アーカイブの確認の書き込み中の人数（#501 AC-2・本�
   });
 
   it("#501 AC-2: 「そのまま進む」を続けて押しても1回だけ送る", async () => {
-    const gate = deferred();
+    const gate = heldUntilTestEnd();
     const sent = respondManageWrites({
       archive: async () => {
         await gate.promise;
@@ -728,7 +735,7 @@ describe("アーカイブの確認の書き込み中の人数（#501 AC-2・本�
 
   it("#501 本人回答（再認証中の再入力）: パスワードを送った後に入力が戻ると、遅れて再認証が成功しても送らない", async () => {
     const sent = respondManageWrites();
-    const gate = deferred();
+    const gate = heldUntilTestEnd();
     server.use(
       http.post("/api/auth/reauthenticate", async () => {
         await gate.promise;
@@ -810,7 +817,7 @@ describe("アーカイブの確認の書き込み中の人数（#501 AC-2・本�
   });
 
   it("#501 指摘4: 0人の通知の後の「アーカイブ」を続けて押しても1回だけ送る", async () => {
-    const gate = deferred();
+    const gate = heldUntilTestEnd();
     const sent = respondManageWrites({
       archive: async () => {
         await gate.promise;
@@ -839,9 +846,9 @@ describe("アーカイブの確認の書き込み中の人数（#501 AC-2・本�
 
   // #501 差し戻し2回目：再入力と再認証の順序を、差し替えた再認証の処理で到達・応答・完了まで直接数えて決める
   function gatedReauth() {
-    const gate = deferred();
-    const arrived = deferred();
-    const responded = deferred();
+    const gate = heldUntilTestEnd();
+    const arrived = heldUntilTestEnd();
+    const responded = heldUntilTestEnd();
     const counts = { hits: 0, responses: 0 };
     server.use(
       http.post("/api/auth/reauthenticate", async () => {
@@ -859,6 +866,10 @@ describe("アーカイブの確認の書き込み中の人数（#501 AC-2・本�
       responded.release();
     };
     server.events.on("response:mocked", onResponse);
+    // 途中で失敗しても、応答の監視を次の試験に残さない（PR #568 指摘7。通常の経路の dispose はそのまま）
+    onTestFinished(() =>
+      server.events.removeListener("response:mocked", onResponse),
+    );
     return {
       counts,
       arrived: arrived.promise,
@@ -939,8 +950,8 @@ describe("アーカイブの確認の書き込み中の人数（#501 AC-2・本�
   });
 
   it("#501 差し戻し2（認証成功が先）: 送り始めた後に再入力を受けても、要求1件のまま取消表示なし、完了1回", async () => {
-    const archiveArrived = deferred();
-    const archiveGate = deferred();
+    const archiveArrived = heldUntilTestEnd();
+    const archiveGate = heldUntilTestEnd();
     const sent = respondManageWrites({
       archive: async () => {
         archiveArrived.release();
@@ -1011,6 +1022,8 @@ describe("アーカイブの確認の書き込み中の人数（#501 AC-2・本�
     const abort = vi
       .spyOn(AbortController.prototype, "abort")
       .mockImplementation(() => undefined);
+    // 途中で失敗しても、差し替えを次の試験に残さない（PR #568 指摘7。通常の経路の復元はそのまま）
+    onTestFinished(() => abort.mockRestore());
     setComposers(success(1, fresh(), { seq: 3, issuedSeq: 3 }));
     const settled = nextSettled(client);
     reauth.release();
@@ -1218,8 +1231,8 @@ describe("アーカイブの確認の書き込み中の人数（#501 AC-2・本�
     });
 
     it("#501 段1 R-3（対照）: アーカイブの要求が届いた後に1人を受信しても、要求1件のまま成功し、完了1回、止めた案内を出さない", async () => {
-      const archiveArrived = deferred();
-      const archiveGate = deferred();
+      const archiveArrived = heldUntilTestEnd();
+      const archiveGate = heldUntilTestEnd();
       const sent = respondManageWrites({
         archive: async () => {
           archiveArrived.release();
@@ -1270,7 +1283,7 @@ describe("アーカイブの確認の書き込み中の人数（#501 AC-2・本�
       expect(screen.queryByText(stoppedText)).toBeNull();
     });
 
-    // 取得失敗・取得中を受けたときに止めないのは、Q5 が決まるまでの現行の動き
+    // 取得失敗・取得中を受けたときに止めないのは、決定どおり（確定の後に人数を確かめられなくなったら、そのまま送る）
     it.each<[string, () => ArchiveComposerCount]>([
       [
         "ほかのチャンネルの1人",
@@ -1280,11 +1293,11 @@ describe("アーカイブの確認の書き込み中の人数（#501 AC-2・本�
         }),
       ],
       [
-        "取得失敗（Q5 待ちの現行の動き）",
+        "取得失敗（決定：確かめられなければ、そのまま送る）",
         () => failed({ seq: 3, issuedSeq: 3 }),
       ],
       [
-        "取得中（Q5 待ちの現行の動き）",
+        "取得中（決定：確かめられなければ、そのまま送る）",
         () => ({ channelId: channel.id, status: "loading", issuedSeq: 3 }),
       ],
       [
@@ -1629,8 +1642,8 @@ describe("アーカイブの確認の書き込み中の人数（#501 AC-2・本�
     });
 
     it("#501 段1 R-13（軽微1）: 送り始めた後、送り始めの状態の更新が描画される前に、同期の描画で1人が届いても、止めた案内を出さず、1件・完了1回", async () => {
-      const archiveArrived = deferred();
-      const archiveGate = deferred();
+      const archiveArrived = heldUntilTestEnd();
+      const archiveGate = heldUntilTestEnd();
       const sent = respondManageWrites({
         archive: async () => {
           archiveArrived.release();
@@ -1842,6 +1855,208 @@ describe("アーカイブの確認の書き込み中の人数（#501 AC-2・本�
       await waitAfterStopShowsNoAlert(user, button);
       expect(sent.archives).toHaveLength(0);
       expect(onArchived).toHaveBeenCalledTimes(0);
+    });
+
+    // PR #568 のコードレビュー（1回目）の指摘1〜4。本体を直す前に、成り立つ順序を試験で示す
+    describe("PR #568 のレビュー指摘", () => {
+      // 指摘1：「待つ」を押してから離すまでの間に0人が描画されると、同じ位置のボタンが「アーカイブ」に替わる。
+      // 離した操作を「アーカイブ」として受け取らない。Enter は押した時点でクリックになるため（user-event の keypress、
+      // ブラウザも押した時点で働く）、押してから離すまでの隙間がなく、試験は空白キーとマウスで行う
+      it.each([
+        [
+          "空白キー",
+          async (
+            user: ReturnType<typeof userEvent.setup>,
+            hold: HTMLElement,
+            swap: () => void,
+          ) => {
+            act(() => hold.focus());
+            await user.keyboard("[Space>]");
+            swap();
+            await user.keyboard("[/Space]");
+          },
+        ],
+        [
+          "マウス",
+          async (
+            user: ReturnType<typeof userEvent.setup>,
+            hold: HTMLElement,
+            swap: () => void,
+          ) => {
+            await user.pointer({ keys: "[MouseLeft>]", target: hold });
+            swap();
+            // 押した場所に今あるボタンの上で離す
+            const now = screen.getByRole("button", { name: "アーカイブ" });
+            await user.pointer({ keys: "[/MouseLeft]", target: now });
+          },
+        ],
+      ])(
+        "#501 PR568 指摘1: 「待つ」を%sで押し、離す前に0人が届いても、離しただけでは再認証も送信も0件。改めて「アーカイブ」を押したときだけ1件",
+        async (_, pressAndRelease) => {
+          const sent = respondManageWrites();
+          const { user, client, setComposers, button, onArchived } =
+            archiveWithComposers(success(1, fresh(), { seq: 1, issuedSeq: 1 }));
+          await pressAndRelease(user, button("待つ")!, () =>
+            setComposers(success(0, fresh(), { seq: 2, issuedSeq: 2 })),
+          );
+          const started = await settleStartedArchives(client);
+          expect(sent.archives).toHaveLength(0);
+          expect(sent.reauths).toBe(0);
+          expect(onArchived).toHaveBeenCalledTimes(0);
+          expect(started).toBe(0);
+          // 切り替えた「アーカイブ」へ自動でフォーカスを移さない
+          expect(document.activeElement).not.toBe(button("アーカイブ"));
+
+          await user.click(button("アーカイブ")!);
+          await waitFor(() => expect(onArchived).toHaveBeenCalledTimes(1));
+          expect(sent.archives).toHaveLength(1);
+        },
+      );
+
+      // 指摘2：表示は要求番号の新しい結果を保つが、未送信の確定の失効は、届いた結果と押した0人の番号で決める
+      it.each([
+        [
+          "購読なし",
+          "要求3の取得失敗",
+          false,
+          () => failed({ seq: 3, issuedSeq: 3 }),
+        ],
+        [
+          "購読なし",
+          "要求3の0人",
+          false,
+          () => success(0, fresh(), { seq: 3, issuedSeq: 3 }),
+        ],
+        [
+          "購読あり（対照）",
+          "要求3の取得失敗",
+          true,
+          () => failed({ seq: 3, issuedSeq: 3 }),
+        ],
+      ])(
+        "#501 PR568 指摘2（%s）: 0人（要求1）で確定した後、%sの後に遅れた要求2の1人が届いたら、認証が成功しても送らず、止めた案内を出す",
+        async (_, __, subscribed, newer) => {
+          const sent = respondManageWrites();
+          const reauth = gatedReauth();
+          const feed = composerFeed();
+          const { user, client, setComposers, button, onArchived } =
+            archiveWithComposers(
+              success(0, fresh(), { seq: 1, issuedSeq: 1 }),
+              subscribed ? { subscribeComposers: feed.subscribe } : {},
+            );
+          staleReauth(client);
+          await user.click(button("アーカイブ")!);
+          await sendPasswordUntilArrives(user, reauth);
+          const deliver = (received: ArchiveComposerCount) => {
+            act(() => feed.emit(received));
+            setComposers(received);
+          };
+          deliver(newer());
+          const settled = nextSettled(client);
+          deliver(success(1, fresh(), { seq: 2, issuedSeq: 3 }));
+          reauth.release();
+          const status = await settled;
+          await awaitInAct(reauth.responded);
+          expect(sent.archives).toHaveLength(0);
+          expect(onArchived).toHaveBeenCalledTimes(0);
+          expect(status).toBe("error");
+          expect(screen.getByText(stoppedText)).not.toBeNull();
+        },
+      );
+
+      // 指摘2の対照（購読なし）。「そのまま進む」は「本人回答（再認証中の再入力）: 元から「そのまま進む」を選んだ確定は、
+      // 再認証中に人数が増えても止めない」、送り始めた後は「差し戻し2（認証成功が先）」と「指摘4: 0人の通知の後の
+      // 「アーカイブ」を続けて押しても1回だけ送る」が確かめている
+      it.each<[string, ArchiveComposerCount[]]>([
+        ["要求3の取得失敗だけ", [failed({ seq: 3, issuedSeq: 3 })]],
+        [
+          "要求3の取得失敗の後に、押した0人（要求2）より古い要求1の1人",
+          [
+            failed({ seq: 3, issuedSeq: 3 }),
+            success(1, fresh(), { seq: 1, issuedSeq: 3 }),
+          ],
+        ],
+        [
+          "ほかのチャンネルの1人",
+          [
+            {
+              ...success(1, fresh(), { seq: 3, issuedSeq: 3 }),
+              channelId: other.id,
+            },
+          ],
+        ],
+      ])(
+        "#501 PR568 指摘2（対照・購読なし）: 0人（要求2）で確定した後に%sが描画に届いても止めず、認証の後に1件・完了1回",
+        async (_, received) => {
+          const sent = respondManageWrites();
+          const reauth = gatedReauth();
+          const rendered = archiveWithComposers(
+            success(1, fresh(), { seq: 1, issuedSeq: 1 }),
+          );
+          const { client, setComposers, onArchived } = rendered;
+          await zeroConfirmUntilReauthArrives(rendered, reauth);
+          for (const next of received) setComposers(next);
+          const settled = nextSettled(client);
+          reauth.release();
+          expect(await settled).toBe("success");
+          expect(sent.archives).toHaveLength(1);
+          expect(onArchived).toHaveBeenCalledTimes(1);
+          expect(screen.queryByText(stoppedText)).toBeNull();
+        },
+      );
+
+      it("#501 PR568 指摘3: 要求2の取得中を購読で受け、描画の前に「待つ」を押すと、要求2の0人では知らせず、要求3の0人で知らせる", async () => {
+        const sent = respondManageWrites();
+        const feed = composerFeed();
+        const { user, setComposers, button } = archiveWithComposers(
+          success(1, fresh(), { seq: 1, issuedSeq: 1 }),
+          { subscribeComposers: feed.subscribe },
+        );
+        act(() =>
+          feed.emit({ channelId: channel.id, status: "loading", issuedSeq: 2 }),
+        );
+        await user.click(button("待つ")!);
+        // 要求2は「待つ」より前に出した要求
+        setComposers(success(0, fresh(), { seq: 2, issuedSeq: 2 }));
+        expect(screen.queryByRole("status")).toBeNull();
+        expect(button("アーカイブ")).toBeNull();
+        setComposers(success(0, fresh(), { seq: 3, issuedSeq: 3 }));
+        expect((await screen.findByRole("status")).textContent).toContain(
+          "0人になりました",
+        );
+        expect(sent.archives).toHaveLength(0);
+      });
+
+      it("#501 PR568 指摘4: 再認証を取りやめた失敗の文がある状態で、押す直前に受信済みの1人で止めた後に「待つ」を選んでも、前の失敗の文を出さない", async () => {
+        const sent = respondManageWrites();
+        const feed = composerFeed();
+        const { user, client, setComposers, button, onArchived } =
+          archiveWithComposers(success(0, fresh(), { seq: 1, issuedSeq: 1 }), {
+            subscribeComposers: feed.subscribe,
+          });
+        staleReauth(client);
+        await user.click(button("アーカイブ")!);
+        const reauthDialog = await screen.findByRole("dialog", {
+          name: "再認証",
+        });
+        await user.click(
+          within(reauthDialog).getByRole("button", { name: "キャンセル" }),
+        );
+        // 前の失敗の文（再認証を取りやめた）
+        expect((await screen.findByRole("alert")).textContent).toContain(
+          "再認証",
+        );
+        const resumed = success(1, fresh(), { seq: 2, issuedSeq: 2 });
+        act(() => feed.emit(resumed));
+        await user.click(button("アーカイブ")!);
+        // 取りやめた1件のほかに、処理は始まらない
+        expect(await settleStartedArchives(client)).toBe(1);
+        setComposers(resumed);
+        await waitAfterStopShowsNoAlert(user, button);
+        expect(sent.archives).toHaveLength(0);
+        expect(sent.reauths).toBe(0);
+        expect(onArchived).toHaveBeenCalledTimes(0);
+      });
     });
   });
 });
