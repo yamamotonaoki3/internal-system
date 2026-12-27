@@ -120,11 +120,14 @@ export function useArchiveChannel(
     mutationKey: archiveChannelMutationKey(channelId),
     mutationFn: ({
       reauthSignal,
+      onSend,
       ...input
     }: {
       version: number;
       reason?: string;
       reauthSignal?: AbortSignal;
+      /** 再認証を終えて要求を送り始める直前に呼ぶ。例外を投げると送らない（#501：失効した確定を送らないため） */
+      onSend?: () => void;
     }) =>
       sendWhenOnline(queryClient, [reauthSignal], () =>
         afterReauth(
@@ -137,7 +140,10 @@ export function useArchiveChannel(
               ),
             ),
           "チャンネルのアーカイブ",
-          () => archiveChannel(channelId, input),
+          () => {
+            onSend?.();
+            return archiveChannel(channelId, input);
+          },
         ),
       ),
     // アーカイブしたチャンネルの詳細は取り直さない（もう見られず 404 になる。画面は一覧へ移る）
