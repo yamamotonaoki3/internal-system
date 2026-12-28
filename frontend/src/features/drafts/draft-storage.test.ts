@@ -13,7 +13,7 @@
 // 期限：now - updatedAt >= 7日 で期限切れ。updatedAt > now + 5分（時計のずれの余裕）も壊れた値として消す（U-6 の改訂）。
 // 期待値は本番の定義（DRAFT_TTL_MS・DRAFT_CLOCK_SKEW_MS）から作らず、下で独立に書く。データは架空。
 import fc from "fast-check";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { draftKey, roomDraftScope } from "./draft-policy";
 import {
   DraftStorageUnavailableError,
@@ -24,6 +24,7 @@ import {
   readDraft,
   readDraftContent,
   removeDraft,
+  removeDraftIfUnchanged,
   removeRoomDrafts,
   removeUserDrafts,
   writeDraft,
@@ -733,5 +734,133 @@ describe("#151 再レビュー 重大2 根拠の時刻より後の下書きを�
     }
     expect(thrown).toBeInstanceOf(DraftStorageUnavailableError);
     expect((thrown as Error).cause).toBe(cause);
+  });
+});
+
+// #556（計画 第3版 第2節 決まり1・第6節）：控え（この欄が最後に書いた生の値）と端末の今の値が同じ時だけ消す。
+// 前提にした口（計画 第6節の案。実装の担当へ）：removeDraftIfUnchanged(storage, userId, scope, expectedRaw: string | null): boolean。
+//   消す直前に今の値を読み、expectedRaw と文字列として同じ時だけ removeItem を呼んで true を返す。違えば消さずに false。
+//   無い同士（expectedRaw も今の値も null）も同じとみなし、removeItem を呼んで true（既存の removeItem の例外の扱いを保つ）。
+//   保存先の SecurityError・QuotaExceededError は DraftStorageUnavailableError に変え（読み取りの失敗では消さない）、それ以外の例外はそのまま投げる。
+// キーは本番の draftKey を使わず keyOf で独立に書く。データは架空（[UNIT_TEST]）。
+describe("#556 控えと同じ時だけ消す（removeDraftIfUnchanged）", () => {
+  const MINE = valueOf("[UNIT_TEST]556この欄が書いた本文", NOW);
+  const OTHER = valueOf("[UNIT_TEST]556別のタブの本文", NOW + 1000);
+  const KEY = keyOf(USER_A, SCOPE_1);
+
+  function seededWith(raw: string | null) {
+    const storage = new MemoryStorage();
+    if (raw !== null) storage.setItem(KEY, raw);
+    // 触れてはいけない隣のキー（別の利用者・別の部屋・接頭辞の違うキー）
+    storage.setItem(keyOf(USER_B, SCOPE_1), MINE);
+    storage.setItem(keyOf(USER_A, SCOPE_2), MINE);
+    storage.setItem("other-app:setting", MINE);
+    return storage;
+  }
+  const neighbors = [
+    keyOf(USER_B, SCOPE_1),
+    keyOf(USER_A, SCOPE_2),
+    "other-app:setting",
+  ];
+
+  it("#556 決まり1: 今の値が控えと同じなら消して true。隣のキーは残す", () => {
+    const storage = seededWith(MINE);
+    expect(removeDraftIfUnchanged(storage, USER_A, SCOPE_1, MINE)).toBe(true);
+    expect(storage.getItem(KEY)).toBeNull();
+    expect(storage.keys().sort()).toEqual([...neighbors].sort());
+  });
+
+  it("#556 決まり1（D1・D3・D4）: 今の値が控えと違う（別のタブが後から保存した）なら消さずに false", () => {
+    const storage = seededWith(OTHER);
+    expect(removeDraftIfUnchanged(storage, USER_A, SCOPE_1, MINE)).toBe(false);
+    expect(storage.getItem(KEY)).toBe(OTHER);
+  });
+
+  it("#556 決まり1: 同じ本文でも最終編集日時が違う値（同じ文の書き直し）は違う値として消さない", () => {
+    const rewritten = valueOf("[UNIT_TEST]556この欄が書いた本文", NOW + 1);
+    const storage = seededWith(rewritten);
+    expect(removeDraftIfUnchanged(storage, USER_A, SCOPE_1, MINE)).toBe(false);
+    expect(storage.getItem(KEY)).toBe(rewritten);
+  });
+
+  it("#556 決まり1: 控えが無し（この欄は何も書いていない）で、端末に別のタブの値があるなら消さずに false", () => {
+    const storage = seededWith(OTHER);
+    expect(removeDraftIfUnchanged(storage, USER_A, SCOPE_1, null)).toBe(false);
+    expect(storage.getItem(KEY)).toBe(OTHER);
+  });
+
+  it("#556 決まり1: 控えはあるが端末の値が既に無い（別のタブが消した）なら、何も作らずに false", () => {
+    const storage = seededWith(null);
+    expect(removeDraftIfUnchanged(storage, USER_A, SCOPE_1, MINE)).toBe(false);
+    expect(storage.getItem(KEY)).toBeNull();
+    expect(storage.keys().sort()).toEqual([...neighbors].sort());
+  });
+
+  it("#556 決まり1: 無い同士は同じとみなして true。removeItem も呼ぶ（保存先の例外は DraftStorageUnavailableError で伝わる）", () => {
+    const storage = seededWith(null);
+    expect(removeDraftIfUnchanged(storage, USER_A, SCOPE_1, null)).toBe(true);
+    const cause = security();
+    storage.throwOn = { removeItem: cause };
+    let thrown: unknown;
+    try {
+      removeDraftIfUnchanged(storage, USER_A, SCOPE_1, null);
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(DraftStorageUnavailableError);
+    expect((thrown as Error).cause).toBe(cause);
+  });
+
+  it.each([
+    ["SecurityError", security],
+    ["QuotaExceededError", quota],
+  ] as const)(
+    "#556 決まり1（F6）: 消す直前の読み取り（getItem）が %s なら DraftStorageUnavailableError を投げ、消さない",
+    (_name, make) => {
+      const storage = seededWith(MINE);
+      const removeItem = vi.spyOn(storage, "removeItem");
+      const cause = make();
+      storage.throwOn = { getItem: cause };
+      let thrown: unknown;
+      try {
+        removeDraftIfUnchanged(storage, USER_A, SCOPE_1, MINE);
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown).toBeInstanceOf(DraftStorageUnavailableError);
+      expect((thrown as Error).cause).toBe(cause);
+      expect(removeItem).not.toHaveBeenCalled();
+      storage.throwOn = {};
+      expect(storage.getItem(KEY)).toBe(MINE);
+    },
+  );
+
+  it("#556 決まり1: 読み取りの想定外の例外は、変えずに投げ、消さない（もみ消さない）", () => {
+    const storage = seededWith(MINE);
+    const unexpected = new TypeError("[UNIT_TEST]556想定外の読み取り");
+    storage.throwOn = { getItem: unexpected };
+    expect(() =>
+      removeDraftIfUnchanged(storage, USER_A, SCOPE_1, MINE),
+    ).toThrow(unexpected);
+    storage.throwOn = {};
+    expect(storage.getItem(KEY)).toBe(MINE);
+  });
+
+  it("#556 決まり1: 同じ値で消す時の removeItem が SecurityError なら DraftStorageUnavailableError（消せたことにしない）。想定外の例外はそのまま", () => {
+    const storage = seededWith(MINE);
+    const cause = security();
+    storage.throwOn = { removeItem: cause };
+    let thrown: unknown;
+    try {
+      removeDraftIfUnchanged(storage, USER_A, SCOPE_1, MINE);
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(DraftStorageUnavailableError);
+    const unexpected = new TypeError("[UNIT_TEST]556想定外の消去");
+    storage.throwOn = { removeItem: unexpected };
+    expect(() =>
+      removeDraftIfUnchanged(storage, USER_A, SCOPE_1, MINE),
+    ).toThrow(unexpected);
   });
 });

@@ -627,6 +627,247 @@ test("#239 AC-4（改訂5）: 失敗の前に入力欄へフォーカスを置�
   }
 });
 
+// #556（計画 第3版 第1節の D1・D4）：実ブラウザの2つのタブで、片方の送信の成功・「破棄して離れる」が、もう片方が後から保存した書きかけを消さない。
+// A のセッションのまま、同じコンテキスト（同じ localStorage）に2つ目のタブを開く。最後のログアウトの試験の前に置き、主のタブは部屋の画面に残す。
+async function openSecondTab(context: BrowserContext) {
+  const second = await context.newPage();
+  const holder = {
+    errors: [] as string[],
+    allowed: [] as RegExp[],
+    postBodies: [] as string[],
+  };
+  watch(second, holder);
+  await openRoom(second, C01, C01_NAME);
+  return { second, holder };
+}
+
+/** 2つ目のタブの本文をすべて選んで、書き直す（click と打鍵で、利用者の操作にする） */
+async function rewriteIn(page: Page, text: string) {
+  await composer(page).click();
+  await page.keyboard.press("ControlOrMeta+A");
+  await composer(page).pressSequentially(text);
+}
+
+async function closeAccepting(page: Page) {
+  const unload = acceptBeforeUnload(page);
+  try {
+    await page.close({ runBeforeUnload: true });
+  } finally {
+    unload.stop();
+  }
+}
+
+/** D1・D4 の準備：C01 の下書きを端末から消してから開き、空の入力欄にする（前の試験の終わり方に頼らない） */
+async function openEmptyC01(page: Page) {
+  const unload = acceptBeforeUnload(page);
+  try {
+    await page.evaluate(
+      (k) => window.localStorage.removeItem(k),
+      keyOf(USER_A_ID, C01),
+    );
+    await openRoom(page, C01, C01_NAME);
+  } finally {
+    unload.stop();
+  }
+  await expect(composer(page)).toHaveValue("");
+}
+
+type RoomItem = {
+  id: string;
+  body: string | null;
+  deleted: boolean;
+  author: { id: string };
+};
+
+/** C01 の一覧から、A が投稿した未削除の、その本文の投稿の ID */
+async function ownLivePostIds(page: Page, body: string): Promise<string[]> {
+  const response = await page.request.get(`/api/rooms/${C01}/messages`);
+  expect(response.status()).toBe(200);
+  const { items } = (await response.json()) as { items: RoomItem[] };
+  return items
+    .filter(
+      (item) =>
+        !item.deleted && item.body === body && item.author.id === USER_A_ID,
+    )
+    .map((item) => item.id);
+}
+
+/** 検索（search_documents・search_fts を引く）で、C01 の中で見つかる投稿の ID */
+async function searchHitIds(page: Page, term: string): Promise<string[]> {
+  const query = new URLSearchParams({ q: term, roomId: C01 });
+  const response = await page.request.get(`/api/search/messages?${query}`);
+  expect(response.status()).toBe(200);
+  const { items } = (await response.json()) as {
+    items: { messageId: string }[];
+  };
+  return items.map((item) => item.messageId);
+}
+
+/**
+ * この試験が実際に投稿したものだけを消す。一覧で A の投稿・同じ本文と確かめてから、再認証して DELETE /api/messages/:id で消す。
+ * 削除の確定と同じ処理で検索の写し（search_documents・search_fts）も消えるので、一覧で削除済み、検索で見つからないことを確かめる。
+ * 残った行（削除済みのメッセージ）は、終了時の message-drafts-cleanup.sql が消す。
+ */
+async function removeOwnPosts(
+  page: Page,
+  ids: string[],
+  post: { body: string; searchTerm: string },
+) {
+  const { body, searchTerm } = post;
+  const own = await ownLivePostIds(page, body);
+  const targets = ids.filter((id) => own.includes(id));
+  expect(targets, "消すのは、この試験の A の投稿だけ").toEqual(ids);
+  if (targets.length === 0) return;
+  const headers = { Origin: ORIGIN };
+  const reauth = await page.request.post("/api/auth/reauthenticate", {
+    headers,
+    data: { password: PASSWORD },
+  });
+  expect(reauth.status()).toBe(200);
+  for (const id of targets) {
+    const removed = await page.request.delete(`/api/messages/${id}`, {
+      headers,
+    });
+    expect(removed.status()).toBe(204);
+  }
+  const left = await ownLivePostIds(page, body);
+  expect(left.filter((id) => targets.includes(id))).toEqual([]);
+  const hits = await searchHitIds(page, searchTerm);
+  expect(hits.filter((id) => targets.includes(id))).toEqual([]);
+}
+
+/**
+ * 試験の本体が失敗していても後始末を試みる。後始末は1つずつ別々に試し、1つが失敗しても残りを続ける
+ * （タブを閉じられなくても、投稿の削除は試す）。失敗はそれぞれ名前を付けて注記へ残す。
+ * 本体が成功した時だけ、後始末の失敗で試験を落とす。本体が失敗した時は、元の失敗を隠さない
+ */
+async function finishWithCleanup(
+  passed: boolean,
+  cleanups: [name: string, run: () => Promise<void>][],
+) {
+  const failures: string[] = [];
+  for (const [name, run] of cleanups) {
+    try {
+      await run();
+    } catch (error) {
+      failures.push(`${name}：${String(error)}`);
+      test.info().annotations.push({
+        type: "後始末の失敗",
+        description: `${name}：${String(error)}`,
+      });
+    }
+  }
+  if (passed && failures.length > 0)
+    throw new Error(`後始末に失敗しました\n${failures.join("\n")}`);
+}
+
+const SENT_556 = "[E2E_TEST]556送るタブの本文";
+/** 検索の写しは記号を除いて作るため、記号を含まない部分で引く */
+const SENT_556_SEARCH = "556送るタブの本文";
+
+test("#556 D1: 2つのタブで同じチャンネルを開き、先のタブで送信に成功しても、後から別のタブが保存した書きかけは端末に残り、別のタブを再読み込みすると復元する", async () => {
+  const { page, context } = main();
+  let second: Page | null = null;
+  let postedId: string | null = null;
+  let passed = false;
+  try {
+    await openEmptyC01(page);
+    const opened = await openSecondTab(context);
+    second = opened.second;
+    await expect(composer(second)).toHaveValue("");
+    await typeInto(page, SENT_556);
+    await rewriteIn(second, "[E2E_TEST]556別のタブの書きかけ");
+    expect((await storedDraft(page, keyOf(USER_A_ID, C01)))?.body).toBe(
+      "[E2E_TEST]556別のタブの書きかけ",
+    );
+
+    // 応答待ちとクリックを同時に受ける。クリックが失敗しても、応答待ちの失敗が拾われずに残らない
+    const [response] = await Promise.all([
+      page.waitForResponse(
+        (candidate) =>
+          candidate.request().method() === "POST" &&
+          new URL(candidate.url()).pathname === `/api/rooms/${C01}/messages`,
+      ),
+      page
+        .getByRole("main")
+        .getByRole("button", { name: "送信", exact: true })
+        .click(),
+    ]);
+    expect(response.status()).toBe(201);
+    postedId = ((await response.json()) as { id: string }).id;
+    await expect(composer(page)).toHaveValue("");
+    await expect(page.getByRole("main").getByText(SENT_556)).toBeVisible();
+    // 投稿は検索の写しにも入っている（後始末で消えたことを確かめる前提）
+    expect(await searchHitIds(page, SENT_556_SEARCH)).toContain(postedId);
+    expect((await storedDraft(page, keyOf(USER_A_ID, C01)))?.body).toBe(
+      "[E2E_TEST]556別のタブの書きかけ",
+    );
+    // 別のタブの表示は変わらず、再読み込みすると端末に残った書きかけを復元する
+    await expect(composer(second)).toHaveValue(
+      "[E2E_TEST]556別のタブの書きかけ",
+    );
+    await reloadAccepting(second);
+    await expect(composer(second)).toHaveValue(
+      "[E2E_TEST]556別のタブの書きかけ",
+    );
+    await closeAccepting(second);
+    second = null;
+    expect(opened.holder.errors).toEqual([]);
+    passed = true;
+  } finally {
+    const tab = second;
+    const ids = postedId === null ? null : [postedId];
+    await finishWithCleanup(passed, [
+      [
+        "別のタブを閉じる",
+        async () => {
+          if (tab !== null) await closeAccepting(tab);
+        },
+      ],
+      [
+        "投稿を消す",
+        async () => {
+          // 応答を受け取る前に失敗した時は、一覧で A の同じ本文の投稿を探して消す
+          await removeOwnPosts(
+            page,
+            ids ?? (await ownLivePostIds(page, SENT_556)),
+            { body: SENT_556, searchTerm: SENT_556_SEARCH },
+          );
+        },
+      ],
+    ]);
+  }
+});
+
+test("#556 D4: 2つのタブで同じチャンネルを開き、先のタブで「破棄して離れる」を選んでも、後から別のタブが保存した書きかけは端末に残る", async () => {
+  const { page, context } = main();
+  await openEmptyC01(page);
+  const { second, holder } = await openSecondTab(context);
+  await expect(composer(second)).toHaveValue("");
+  await typeInto(page, "[E2E_TEST]556破棄するタブ");
+  await rewriteIn(second, "[E2E_TEST]556破棄の後も残る書きかけ");
+  expect((await storedDraft(page, keyOf(USER_A_ID, C01)))?.body).toBe(
+    "[E2E_TEST]556破棄の後も残る書きかけ",
+  );
+
+  await mainNav(page)
+    .getByRole("link", { name: roomLinkName(C02_NAME) })
+    .click();
+  await confirmDialog(page)
+    .getByRole("button", { name: "破棄して離れる" })
+    .click();
+  await expect(page).toHaveURL(new RegExp(`/channels/${C02}$`));
+  expect((await storedDraft(page, keyOf(USER_A_ID, C01)))?.body).toBe(
+    "[E2E_TEST]556破棄の後も残る書きかけ",
+  );
+  await reloadAccepting(second);
+  await expect(composer(second)).toHaveValue(
+    "[E2E_TEST]556破棄の後も残る書きかけ",
+  );
+  await closeAccepting(second);
+  expect(holder.errors).toEqual([]);
+});
+
 test("#239 AC-4・AC-5: 変更があるままログアウトを押すと確認を出し、「破棄して離れる」でログアウトが成功すると /login へ移り、端末の下書きは0件になる", async () => {
   const { page } = main();
   await reloadAccepting(page);

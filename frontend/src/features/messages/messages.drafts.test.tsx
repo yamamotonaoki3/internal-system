@@ -11,8 +11,17 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { http } from "msw";
+import { HttpResponse, http } from "msw";
+import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { respondAttachments, sizedFile } from "../../test/attachment-handlers";
+import {
+  discardAndLeave,
+  holdResponse,
+  leaveDialogName,
+  leaveLink,
+  renderLeaveGuard,
+} from "../../test/leave-guard-harness";
 import {
   ROOM_ID,
   apiErrorResponse,
@@ -20,6 +29,8 @@ import {
 } from "../../test/message-handlers";
 import { server } from "../../test/server";
 import { authKeys } from "../auth";
+import { useLeaveConfirmation } from "../leave-guard";
+import { MessageComposer } from "./components/MessageComposer";
 import { RoomMessages } from "./index";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -466,5 +477,459 @@ describe("#239 保存できない環境", () => {
     const event = new Event("beforeunload", { cancelable: true });
     window.dispatchEvent(event);
     expect(event.defaultPrevented).toBe(true);
+  });
+});
+
+// #556（計画 第3版 第1節の D1・D3・D4・添付だけ、第2節の決まり1）：同じ欄を2つのタブで開いた時、片方の送信の成功・1回で空にする・破棄で、
+// もう片方が後から保存した書きかけを端末から消さない。2つのタブは、同じ部屋の2つの入力欄（既存の #239 AC-6 と同じ見立て）か、
+// 離脱の確認の提供元の外からの端末の値の直接の書き換え（破棄は提供元の中の見張りすべてに働くため）で見立てる。
+// 期待は本人の決定（項目257）・計画・設計書から決め、今の動き（無条件に消す）には合わせない。データは架空。
+const OTHER_TAB = "[E2E_TEST]556別のタブの書きかけ";
+const putOtherTab = (body: string, roomId = ROOM_ID) =>
+  window.localStorage.setItem(
+    keyOf(USER_A.id, roomId),
+    JSON.stringify({ body, updatedAt: Date.now() + 1 }),
+  );
+
+function renderTwoTabs(client = newClient()) {
+  const view = render(
+    <QueryClientProvider client={client}>
+      <RoomMessages roomId={ROOM_ID} canPost joined />
+      <RoomMessages roomId={ROOM_ID} canPost joined />
+    </QueryClientProvider>,
+  );
+  const boxes = screen.getAllByRole<HTMLTextAreaElement>("textbox", {
+    name: "メッセージ",
+  });
+  const sends = screen.getAllByRole<HTMLButtonElement>("button", {
+    name: "送信",
+  });
+  const [first, second] = boxes;
+  const [firstSend] = sends;
+  if (first === undefined || second === undefined || firstSend === undefined)
+    throw new Error("入力欄が2つありません");
+  return { first, second, firstSend, unmount: view.unmount };
+}
+
+describe("#556 2つのタブ：送信・空にする・破棄で、別のタブの書きかけを消さない", () => {
+  it("#556 D1: 先のタブで送信に成功しても、後から別のタブが保存した書きかけは端末に残り、開き直すと復元する", async () => {
+    const state = respondMessages([]);
+    const user = userEvent.setup();
+    const { first, second, firstSend, unmount } = renderTwoTabs();
+    await user.type(first, "[[E2E_TEST]556送るタブの本文");
+    await user.type(second, "[[E2E_TEST]556別のタブの書きかけ");
+    await user.click(firstSend);
+    await waitFor(() =>
+      expect(state.posts).toEqual(["[E2E_TEST]556送るタブの本文"]),
+    );
+    await waitFor(() => expect(first.value).toBe(""));
+    expect(second.value).toBe(OTHER_TAB);
+    expect(savedBody(USER_A.id)).toBe(OTHER_TAB);
+    unmount();
+    renderRoom(newClient());
+    expect(box().value).toBe(OTHER_TAB);
+  });
+
+  it("#556 D1: 送ったタブだけが書いた値なら、送信の成功で消える（今と同じ。対照）", async () => {
+    const state = respondMessages([]);
+    const user = userEvent.setup();
+    const { first, second, firstSend } = renderTwoTabs();
+    await user.type(second, "[[E2E_TEST]556先に書いた別のタブ");
+    await user.type(first, "[[E2E_TEST]556後に書いて送るタブ");
+    await user.click(firstSend);
+    await waitFor(() => expect(state.posts).toHaveLength(1));
+    await waitFor(() => expect(first.value).toBe(""));
+    expect(window.localStorage.getItem(keyOf(USER_A.id))).toBeNull();
+  });
+
+  it("#556 D3: 先のタブで入力欄を1回で空にしても、後から別のタブが保存した書きかけは端末に残る", async () => {
+    respondMessages([]);
+    const user = userEvent.setup();
+    const { first, second } = renderTwoTabs();
+    await user.type(first, "[[E2E_TEST]556空にするタブ");
+    await user.type(second, "[[E2E_TEST]556別のタブの書きかけ");
+    await user.clear(first);
+    expect(first.value).toBe("");
+    expect(savedBody(USER_A.id)).toBe(OTHER_TAB);
+  });
+
+  it("#556 D2（今のまま。対照）: 先のタブで1文字ずつ消す途中は、その値で上書きする（後の方だけが残る）", async () => {
+    respondMessages([]);
+    const user = userEvent.setup();
+    const { first, second } = renderTwoTabs();
+    await user.type(first, "[[E2E_TEST]556先のタブ");
+    await user.type(second, "[[E2E_TEST]556別のタブ");
+    await user.type(first, "{Backspace}");
+    expect(savedBody(USER_A.id)).toBe("[E2E_TEST]556先のタ");
+  });
+
+  it("#556 添付だけ: 先のタブで本文を空のまま添付だけを送って成功しても、後から別のタブが保存した書きかけは端末に残る", async () => {
+    respondMessages([]);
+    const api = respondAttachments();
+    const user = userEvent.setup();
+    const { second, firstSend } = renderTwoTabs();
+    const [firstPicker] =
+      screen.getAllByLabelText<HTMLInputElement>("ファイルを添付");
+    if (firstPicker === undefined) throw new Error("添付の欄がありません");
+    await user.upload(firstPicker, sizedFile("[E2E_TEST]556添付だけ.pdf", 10));
+    await user.type(second, "[[E2E_TEST]556別のタブの書きかけ");
+    await user.click(firstSend);
+    await waitFor(() => expect(api.messagePosts).toHaveLength(1));
+    expect(api.messagePosts[0]?.body).toMatchObject({ body: "" });
+    await waitFor(() =>
+      expect(screen.queryByText("[E2E_TEST]556添付だけ.pdf")).toBeNull(),
+    );
+    expect(savedBody(USER_A.id)).toBe(OTHER_TAB);
+  });
+});
+
+// 離脱の確認の提供元の中で、入力欄（MessageComposer）を直接描く。送信の応答は止めておき、待つ間に操作してから返す。
+// ログアウトの確認は、確認の入口（useLeaveConfirmation）を押す小さな部品で始める（「ログアウトを確かめる」）。
+function LogoutProbe() {
+  const confirmation = useLeaveConfirmation();
+  const [result, setResult] = useState("");
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => {
+          if (confirmation === null) throw new Error("提供元がありません");
+          void confirmation
+            .confirmLeave()
+            .then((leave) => setResult(String(leave)));
+        }}
+      >
+        ログアウトを確かめる
+      </button>
+      <output data-testid="logout-result">{result}</output>
+    </>
+  );
+}
+
+// 同じ表示名の別人（A・B）。宛先だけを替える試験で使う
+const SAME_NAME_A = "01JTESTACCT000000000556A01";
+const SAME_NAME_B = "01JTESTACCT000000000556B01";
+const SAME_NAME_TEXT = "@testuser_same556";
+const sameNameCandidates = () =>
+  http.get("/api/rooms/:roomId/mention-candidates", () =>
+    HttpResponse.json({
+      items: [
+        {
+          id: SAME_NAME_A,
+          displayName: "testuser_same556",
+          departmentName: "テスト営業部",
+        },
+        {
+          id: SAME_NAME_B,
+          displayName: "testuser_same556",
+          departmentName: "テスト開発部",
+        },
+      ],
+      nextCursor: null,
+    }),
+  );
+/** 宛先 A を付けた本文を、端末に置いておく（開くと復元する） */
+const putMentionDraftA = () =>
+  window.localStorage.setItem(
+    keyOf(USER_A.id),
+    JSON.stringify({
+      body: SAME_NAME_TEXT,
+      mentions: [{ userId: SAME_NAME_A, start: 0, end: SAME_NAME_TEXT.length }],
+      updatedAt: Date.now(),
+    }),
+  );
+
+function renderComposer() {
+  respondMessages([]);
+  const api = respondAttachments();
+  const onPosted = vi.fn();
+  const view = renderLeaveGuard(
+    <>
+      <MessageComposer
+        roomId={ROOM_ID}
+        userId={USER_A.id}
+        onPosted={onPosted}
+      />
+      <LogoutProbe />
+    </>,
+  );
+  return { ...view, api, onPosted };
+}
+
+const sendButton = () =>
+  screen.getByRole<HTMLButtonElement>("button", { name: "送信" });
+const blocksUnload = () => {
+  const event = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(event);
+  return event.defaultPrevented;
+};
+const logoutResult = () => screen.getByTestId("logout-result").textContent;
+
+describe("#556 D4 破棄して離れる", () => {
+  it("#556 D4: 「破棄して離れる」でも、開いた後に別のタブが保存した書きかけは端末に残る", async () => {
+    const { user } = renderComposer();
+    await user.type(box(), "[[E2E_TEST]556破棄するタブ");
+    putOtherTab(OTHER_TAB);
+    await user.click(leaveLink());
+    await user.click(await discardAndLeave());
+    await screen.findByRole("heading", { name: "別の画面です" });
+    expect(savedBody(USER_A.id)).toBe(OTHER_TAB);
+  });
+
+  it("#556 D4: 別のタブの保存がなければ、「破棄して離れる」でこの欄の書きかけを消す（今と同じ。対照）", async () => {
+    const { user } = renderComposer();
+    await user.type(box(), "[[E2E_TEST]556破棄するタブ");
+    await user.click(leaveLink());
+    await user.click(await discardAndLeave());
+    await screen.findByRole("heading", { name: "別の画面です" });
+    expect(window.localStorage.getItem(keyOf(USER_A.id))).toBeNull();
+  });
+});
+
+describe("#556 重大7 送信の応答を待つ間の書き足し（決まり2）", () => {
+  it("#556 重大7: 待つ間に書き足して成功したら、入力欄にも端末にも送った部分と書き足しが残り、添付は外れ、onPosted は1回、離れる時に確認が出る", async () => {
+    const { user, api, onPosted } = renderComposer();
+    await user.type(box(), "[[E2E_TEST]556送る本文");
+    await user.upload(
+      screen.getByLabelText<HTMLInputElement>("ファイルを添付"),
+      sizedFile("[E2E_TEST]556添付.pdf", 10),
+    );
+    api.holdMessagePosts = true;
+    await user.click(sendButton());
+    await waitFor(() => expect(api.messagePosts).toHaveLength(1));
+    await user.type(box(), "の書き足し");
+    api.releaseMessagePosts();
+    await waitFor(() => expect(onPosted).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(sendButton().disabled).toBe(false));
+    expect(api.messagePosts[0]?.body).toMatchObject({
+      body: "[E2E_TEST]556送る本文",
+    });
+    expect(box().value).toBe("[E2E_TEST]556送る本文の書き足し");
+    expect(savedBody(USER_A.id)).toBe("[E2E_TEST]556送る本文の書き足し");
+    expect(screen.queryByText("[E2E_TEST]556添付.pdf")).toBeNull();
+    expect(onPosted).toHaveBeenCalledTimes(1);
+    expect(blocksUnload()).toBe(true);
+    await user.click(leaveLink());
+    expect(
+      await screen.findByRole("dialog", { name: leaveDialogName }),
+    ).toBeTruthy();
+  });
+
+  it("#556 重大7: 待つ間に書き足しても、送った時の文に戻してから成功したら、今どおり空にして消す（対照）", async () => {
+    const { user, api, onPosted } = renderComposer();
+    await user.type(box(), "[[E2E_TEST]556送る本文");
+    api.holdMessagePosts = true;
+    await user.click(sendButton());
+    await waitFor(() => expect(api.messagePosts).toHaveLength(1));
+    await user.type(box(), "あ{Backspace}");
+    api.releaseMessagePosts();
+    await waitFor(() => expect(onPosted).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(box().value).toBe(""));
+    expect(window.localStorage.getItem(keyOf(USER_A.id))).toBeNull();
+    expect(blocksUnload()).toBe(false);
+  });
+
+  it("#556 重大7: 待つ間に入力欄を空にして成功したら、空のまま、端末にも残らない（対照）", async () => {
+    const { user, api, onPosted } = renderComposer();
+    await user.type(box(), "[[E2E_TEST]556送る本文");
+    api.holdMessagePosts = true;
+    await user.click(sendButton());
+    await waitFor(() => expect(api.messagePosts).toHaveLength(1));
+    await user.clear(box());
+    api.releaseMessagePosts();
+    await waitFor(() => expect(onPosted).toHaveBeenCalledTimes(1));
+    expect(box().value).toBe("");
+    expect(window.localStorage.getItem(keyOf(USER_A.id))).toBeNull();
+    expect(blocksUnload()).toBe(false);
+  });
+
+  it("#556 重大7: 待つ間に書き足して送信が 500 で失敗したら、今どおり入力欄にも端末にも書き足しまで残る（対照）", async () => {
+    const { user, onPosted } = renderComposer();
+    const gate = holdResponse();
+    let posts = 0;
+    server.use(
+      http.post("/api/rooms/:roomId/messages", async () => {
+        posts += 1;
+        await gate.promise;
+        return apiErrorResponse(500, "INTERNAL");
+      }),
+    );
+    await user.type(box(), "[[E2E_TEST]556送る本文");
+    await user.click(sendButton());
+    await waitFor(() => expect(posts).toBe(1));
+    await user.type(box(), "の書き足し");
+    gate.resolve();
+    await screen.findByRole("alert");
+    expect(box().value).toBe("[E2E_TEST]556送る本文の書き足し");
+    expect(savedBody(USER_A.id)).toBe("[E2E_TEST]556送る本文の書き足し");
+    expect(onPosted).not.toHaveBeenCalled();
+  });
+
+  it("#556 重大7: 添付のアップロードを待つ間に書き足して「送信を取り消す」と、今どおり投稿せず、書き足しまで残る（対照）", async () => {
+    const { user, api, onPosted } = renderComposer();
+    api.holdNames.add("[E2E_TEST]556遅い添付.pdf");
+    await user.type(box(), "[[E2E_TEST]556送る本文");
+    await user.upload(
+      screen.getByLabelText<HTMLInputElement>("ファイルを添付"),
+      sizedFile("[E2E_TEST]556遅い添付.pdf", 10),
+    );
+    await user.click(sendButton());
+    await waitFor(() => expect(api.uploads).toHaveLength(1));
+    await user.type(box(), "の書き足し");
+    await user.click(
+      await screen.findByRole("button", { name: "送信を取り消す" }),
+    );
+    api.release();
+    await screen.findByText("送信を取り消しました。");
+    expect(api.messagePosts).toEqual([]);
+    expect(box().value).toBe("[E2E_TEST]556送る本文の書き足し");
+    expect(savedBody(USER_A.id)).toBe("[E2E_TEST]556送る本文の書き足し");
+    expect(onPosted).not.toHaveBeenCalled();
+  });
+
+  it("#556 軽微1: 待つ間に本文を変えず宛先だけ替えると、成功の前は復元した本文と同じなので確認を出さず、成功の後は本文と宛先を残して確認を出す。もう一度送ると B の宛先で送り、成功で空になる", async () => {
+    server.use(sameNameCandidates());
+    const SENT = SAME_NAME_TEXT;
+    putMentionDraftA();
+    const { user, api, onPosted } = renderComposer();
+    expect(box().value).toBe(SENT);
+    api.holdMessagePosts = true;
+    await user.click(sendButton());
+    await waitFor(() => expect(api.messagePosts).toHaveLength(1));
+    expect(api.messagePosts[0]?.body).toMatchObject({
+      body: SENT,
+      mentions: [{ userId: SAME_NAME_A, start: 0, end: SENT.length }],
+    });
+    // 本文は同じまま、宛先だけを B に替える
+    await user.clear(box());
+    await user.type(box(), "@testuser");
+    const options = await screen.findAllByRole("option");
+    const optionB = options[1];
+    if (optionB === undefined) throw new Error("候補が2つありません");
+    await user.click(optionB);
+    expect(box().value).toBe(SENT);
+    // 成功の前：復元した本文との比較なので、確認は出ない（今と同じ）
+    expect(blocksUnload()).toBe(false);
+    api.releaseMessagePosts();
+    await waitFor(() => expect(onPosted).toHaveBeenCalledTimes(1));
+    // 成功の後：本文と宛先が残り、空との比較で確認が出る
+    expect(box().value).toBe(SENT);
+    expect(savedOf(USER_A.id)).toMatchObject({
+      body: SENT,
+      mentions: [{ userId: SAME_NAME_B, start: 0, end: SENT.length }],
+    });
+    expect(blocksUnload()).toBe(true);
+    // もう一度送ると、欄に残った宛先 B で送る。今度は送った時のままなので、成功で欄も端末も空になる
+    await user.click(sendButton());
+    await waitFor(() => expect(api.messagePosts).toHaveLength(2));
+    expect(api.messagePosts[1]?.body).toMatchObject({
+      body: SENT,
+      mentions: [{ userId: SAME_NAME_B, start: 0, end: SENT.length }],
+    });
+    await waitFor(() => expect(onPosted).toHaveBeenCalledTimes(2));
+    expect(box().value).toBe("");
+    expect(window.localStorage.getItem(keyOf(USER_A.id))).toBeNull();
+    expect(blocksUnload()).toBe(false);
+  });
+
+  it("#556 軽微1（対）: 待つ間に本文を同じ文字に打ち直して宛先が1件から0件になったら、書き足しとして残し、もう一度送ると宛先なしで送る", async () => {
+    server.use(sameNameCandidates());
+    putMentionDraftA();
+    const { user, api, onPosted } = renderComposer();
+    expect(box().value).toBe(SAME_NAME_TEXT);
+    api.holdMessagePosts = true;
+    await user.click(sendButton());
+    await waitFor(() => expect(api.messagePosts).toHaveLength(1));
+    expect(api.messagePosts[0]?.body).toMatchObject({
+      mentions: [{ userId: SAME_NAME_A, start: 0, end: SAME_NAME_TEXT.length }],
+    });
+    // 候補を選ばずに同じ文字を打ち直す。本文は同じで、宛先は無くなる
+    await user.clear(box());
+    await user.type(box(), SAME_NAME_TEXT);
+    expect(box().value).toBe(SAME_NAME_TEXT);
+    expect(savedOf(USER_A.id)).not.toHaveProperty("mentions");
+    api.releaseMessagePosts();
+    await waitFor(() => expect(onPosted).toHaveBeenCalledTimes(1));
+    // 宛先が変わったので、本文を残し、端末にも宛先なしで残す。空との比較で確認が出る
+    expect(box().value).toBe(SAME_NAME_TEXT);
+    expect(savedOf(USER_A.id)).toMatchObject({ body: SAME_NAME_TEXT });
+    expect(savedOf(USER_A.id)).not.toHaveProperty("mentions");
+    expect(blocksUnload()).toBe(true);
+    await user.click(sendButton());
+    await waitFor(() => expect(api.messagePosts).toHaveLength(2));
+    expect(api.messagePosts[1]?.body).toMatchObject({
+      body: SAME_NAME_TEXT,
+      mentions: [],
+    });
+    await waitFor(() => expect(onPosted).toHaveBeenCalledTimes(2));
+    expect(box().value).toBe("");
+    expect(window.localStorage.getItem(keyOf(USER_A.id))).toBeNull();
+  });
+
+  it("#556 決まり2（対）: 何も書き足さずに成功したら見張りが外れ、待っていたログアウトの確認はそのまま進む（今と同じ。対照）", async () => {
+    const { user, api } = renderComposer();
+    await user.type(box(), "[[E2E_TEST]556送る本文");
+    api.holdMessagePosts = true;
+    await user.click(sendButton());
+    await waitFor(() => expect(api.messagePosts).toHaveLength(1));
+    await user.click(
+      screen.getByRole("button", { name: "ログアウトを確かめる" }),
+    );
+    await screen.findByRole("dialog", { name: leaveDialogName });
+    expect(logoutResult()).toBe("");
+    api.releaseMessagePosts();
+    await waitFor(() => expect(logoutResult()).toBe("true"));
+  });
+
+  it("#556 決まり2（対）: 待つ間に書き足して成功したら見張りが続き、待っていたログアウトの確認は勝手に進まない", async () => {
+    const { user, api, onPosted } = renderComposer();
+    await user.type(box(), "[[E2E_TEST]556送る本文");
+    api.holdMessagePosts = true;
+    await user.click(sendButton());
+    await waitFor(() => expect(api.messagePosts).toHaveLength(1));
+    await user.type(box(), "の書き足し");
+    await user.click(
+      screen.getByRole("button", { name: "ログアウトを確かめる" }),
+    );
+    await screen.findByRole("dialog", { name: leaveDialogName });
+    api.releaseMessagePosts();
+    await waitFor(() => expect(onPosted).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(logoutResult()).toBe("");
+    expect(screen.getByRole("dialog", { name: leaveDialogName })).toBeTruthy();
+    expect(savedBody(USER_A.id)).toBe("[E2E_TEST]556送る本文の書き足し");
+  });
+});
+
+// 本文に触れずに添付だけを送る時の宛先（設計書 messages.md：本文が空の投稿は宛先なしでしか保存できない。送信に成功したら本文と宛先を空にする）
+describe("#556 変異検査の後の追加 添付だけを送る時の宛先", () => {
+  const picker = () =>
+    screen.getByLabelText<HTMLInputElement>("ファイルを添付");
+
+  it("#556 案2: 下書きの無い欄で、本文に触れずに添付だけを送ると、要求の宛先は空", async () => {
+    const { user, api, onPosted } = renderComposer();
+    expect(box().value).toBe("");
+    await user.upload(picker(), sizedFile("[E2E_TEST]556添付だけ1.pdf", 10));
+    await user.click(sendButton());
+    await waitFor(() => expect(api.messagePosts).toHaveLength(1));
+    expect(api.messagePosts[0]?.body).toMatchObject({ body: "" });
+    expect(api.messagePosts[0]?.body.mentions).toEqual([]);
+    await waitFor(() => expect(onPosted).toHaveBeenCalledTimes(1));
+  });
+
+  it("#556 案3: 送信に成功した後、本文に触れずに添付だけをもう一度送ると、要求の宛先は空", async () => {
+    const { user, api, onPosted } = renderComposer();
+    await user.type(box(), "[[E2E_TEST]556先に送る本文");
+    await user.click(sendButton());
+    await waitFor(() => expect(onPosted).toHaveBeenCalledTimes(1));
+    expect(box().value).toBe("");
+    await user.upload(picker(), sizedFile("[E2E_TEST]556添付だけ2.pdf", 10));
+    await user.click(sendButton());
+    await waitFor(() => expect(api.messagePosts).toHaveLength(2));
+    expect(api.messagePosts[1]?.body).toMatchObject({ body: "" });
+    expect(api.messagePosts[1]?.body.mentions).toEqual([]);
+    await waitFor(() => expect(onPosted).toHaveBeenCalledTimes(2));
   });
 });
