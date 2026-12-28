@@ -57,3 +57,4 @@
 | [0046](0046-hold-rate-limit-for-password-reissue-api.md) | パスワード再発行 API のレート上限を X-8 の決定時に扱う（Issue #127、C-233） | 採用 |
 | [0052](0052-record-composers-with-short-lived-rows.md) | 書き込み中の人数は、D1 の短命の行（タブごとに1行）と端末の10秒ごとの報告で記録する。番号が進んだ時だけ採用し、30秒数え、10分残して次の報告で消す。アーカイブで終了にする。残る場面（復元の後・30秒以内の再参加・切断前の報告の遅着）は仕組みを足さない（Issue #501、C-249） | 採用 |
 | [0053](0053-hold-rate-limit-for-composer-apis.md) | 書き込み中の報告・人数・呼びかけの3操作のレート上限を X-8 の決定時に扱う（Issue #501、C-249） | 採用 |
+| [0054](0054-hold-rate-limit-for-case-archive-api.md) | 案件のアーカイブ（EP-5-21）のレート上限を X-8 の決定時に扱う（Issue #151、C-245） | 採用 |
