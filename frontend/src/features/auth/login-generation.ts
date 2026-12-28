@@ -60,7 +60,18 @@ export function matchLoginGeneration(
   captured: string | null,
 ): LoginGenerationMatch {
   if (captured === null || captured === UNREADABLE) return "unknown";
-  const current = readLoginGeneration();
+  return compareLoginGeneration(captured, readLoginGeneration());
+}
+
+/**
+ * 控えた世代と、既に読んだいまの世代を照らす（保存先は読まない）。1つの判定の中で世代を二度読まず、同じ読取結果で
+ * 同じ・別・見分けられないを決めるため（#551 回答71。1回目だけ読めない・2回目だけ例外になる順で答えが割れないように）
+ */
+export function compareLoginGeneration(
+  captured: string | null,
+  current: string | null,
+): LoginGenerationMatch {
+  if (captured === null || captured === UNREADABLE) return "unknown";
   if (current === UNREADABLE) return "unknown";
   return current === captured ? "same" : "changed";
 }

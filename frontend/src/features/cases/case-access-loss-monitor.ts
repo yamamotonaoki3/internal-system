@@ -13,6 +13,7 @@ import {
 import { isTransientReadFailure } from "../../lib/read-failure";
 import {
   announceCaseAccessLoss,
+  getAccessLossReloadState,
   holdAccessLossReload,
   isUserSwitchReloadRequested,
   noteDraftsRemain,
@@ -139,9 +140,26 @@ type LossMarks = {
    * いまの期間へ引き継ぐ（期間の更新で捨てない。#151 再レビュー 1f93afbd ④）。分からなければ引き継がない
    */
   proofId: number | undefined;
+  // 期間更新時点の採番位置（受理と重なる判定の識別用）
+  acceptSeq: number | undefined;
   /**
-   * この参加の期間で、確かめが処理した概要の取得の番号（LossEvidence の id。#151 再レビュー 550a4bfb ①）。画面ではなく見張りが持つ：
-   * 開き直した画面が同じ取得の答えに合流して描いても、別の根拠として確定し直さない（見分けられなかった事実を上書きしない）
+   * 進行中の確かめ直しの最中に、取得の参加者の答えが届いた（開始の順に関わらない。#151 再レビュー 8ff1e9aa ②）。サーバーが読んだ順は
+   * 開始の順からは決められないので、確かめ直しの喪失の答えでは合図・消去をせず、暫定の喪失として残す。確かめ直しを始めるたびに外す
+   */
+  participantDuringRecheck: boolean;
+  /**
+   * 確かめ直しの答えと参加者の答えのどちらが新しいか決められず、暫定の喪失を残したまま確かめ直しを終えた（#151 再レビュー 8ff1e9aa ②）。
+   * 確かめ直しの根拠・番号・競合を持ち続け、後に届いた、それらすべてより後に始めたいまのログインの参加者の取得で、その案件の暫定の喪失だけを
+   * 取り下げる（回答50A）。合図・消去も、旧方式の「残っている」の印も行わない（回答49D・51・63）
+   */
+  undecided: boolean;
+  afterProofPending: boolean;
+  recheckAcceptSeq: number | undefined;
+  /**
+   * 確かめが処理した概要の取得の番号（LossEvidence の id。#151 再レビュー 550a4bfb ①）。画面ではなく見張りが持つ：
+   * 開き直した画面が同じ取得の答えに合流して描いても、別の根拠として確定し直さない（見分けられなかった事実を上書きしない）。
+   * 番号は取得ごとに一度だけ振るので、参加の期間を進めても捨てない（前の期間で処理した取得の答えが、期間の更新の後に描かれても、
+   * 新しい根拠にしない。後の別の取得は番号が替わるので処理済みにならない。#151 再レビュー 8ff1e9aa ①）
    */
   settledFetches: Set<number>;
   /** 処理した答えのうち、取得の番号をたどれないもの（確定の後に手で書いた非参加・開始を見ていない取得の答え） */
@@ -325,6 +343,11 @@ function marksOf(state: MonitorState, mark: string): LossMarks {
       recheckStartId: undefined,
       latestParticipant: null,
       proofId: undefined,
+      acceptSeq: undefined,
+      participantDuringRecheck: false,
+      recheckAcceptSeq: undefined,
+      undecided: false,
+      afterProofPending: false,
       settledFetches: new Set(),
       settledAnswers: new WeakSet(),
     };
@@ -375,6 +398,9 @@ function applyLossEffects(
   rechecked: boolean,
 ): void {
   const { userId, caseId, roomId, since } = context;
+  // 読み込み直しを始めた後に、この文書へ届いた答え（#551 回答76）：下書きを消さず、合図も送らない（処理済みの印も付けない）。
+  // 新しい文書の画面が参加状況を取り直してから判断する。保留の解除・例外の報告は呼ぶ側のまま行う
+  if (getAccessLossReloadState() === "reloading") return;
   // 同じ参加の期間で、いまのログインの確かめ直しが進んでいる：その答えに任せ、別の経路から合図・消去へ進まない（#151 再レビュー）。
   // 合流するのは、確かめ直しを始めた根拠と同じ根拠の確定だけ。別の根拠（独立した取得の非参加・404）なら、確かめ直しの答えが
   // 参加者でも取り下げず、もう一度確かめ直す（#151 再レビュー ab13afc3：古い参加者の答えで、後から外された本当の喪失を消さない）
@@ -461,12 +487,19 @@ function recheckInCurrentLogin(
   queryClient: QueryClient,
   marks: LossMarks,
   context: CaseLossEffectContext,
+  // 重複による再確認では旧式の残存印を付けず未決に留める
+  overlap = false,
 ): void {
   if (marks.rechecking) {
+    // 進行中の再確認へ合流しても証明待ちの重なりは持ち越す
+    if (overlap) marks.afterProofPending = true;
     noteIndependentEvidence(marks, context);
     return;
   }
   const { userId, caseId, period } = context;
+  // 証明待ちの重なりは後続の再確認・再判定へ引き継ぐ
+  if (overlap) marks.afterProofPending = true;
+  const pending = () => marks.afterProofPending;
   // いまのログインで得る根拠の時刻と世代（消すのは、この時刻までに書かれた下書きだけ。#151 再レビュー 重大2）。
   // 保留・印を持つ前に控える：世代の取得の想定外の例外は標準の報告に渡し、保留も印も残さない（次の確定で確かめ直せる。
   // 消さず、旧方式の「残っている」の印も付けない。質問59 A：本人への注意は #555 の仕組みで行う）
@@ -475,6 +508,14 @@ function recheckInCurrentLogin(
     login = captureLoginGeneration();
   } catch (error) {
     reportError(error);
+    if (pending()) {
+      marks.recheckEvidence = {
+        login: context.login,
+        since: context.since,
+        id: context.evidenceId,
+      };
+      marks.undecided = true;
+    }
     return;
   }
   const recheckId = nextLossEvidenceId();
@@ -492,27 +533,55 @@ function recheckInCurrentLogin(
     id: context.evidenceId,
   };
   marks.reevaluate = false;
+  marks.participantDuringRecheck = false;
+  marks.undecided = false;
   const release = holdAccessLossReload(userId);
   /** 確かめ直しの最中に別の根拠の確定が届き、参加者の答えを使わずに、もう一度確かめ直す */
   let again = false;
+  // 証明待ちの経路だけ照合例外を報告して未決に残す
+  const sameLogin = (): boolean => {
+    if (!pending()) return matchLoginGeneration(login) === "same";
+    try {
+      return matchLoginGeneration(login) === "same";
+    } catch (error) {
+      reportError(error);
+      return false;
+    }
+  };
   /**
    * この確かめ直しの答えで、いまのログインの合図・消去を済ませた（合流した別の根拠も喪失なので処理済み。
    * もう一度確かめ直して保留を作り直さない。#151 再レビュー 550a4bfb ③）
    */
   let applied = false;
   /**
-   * 喪失の答えだったが、この確かめ直しより後に始めた取得の参加者の答えがあるので採らなかった。競合の後に確かめ直すなら、その答えに任せ、
-   * 確かめ直さないときだけ、見分けられないものとして消さずに知らせる（#151 再レビュー 1f93afbd ④）
+   * 喪失・確かめられない答えだったが、参加者の答えと競合しているので採らなかった（#151 再レビュー 1f93afbd ④・8ff1e9aa ②）。
+   * 競合の後に確かめ直すなら、その答えに任せ、確かめ直さないときは、暫定の喪失を未決のまま残す（消さず、合図せず、旧方式の印も足さない）
    */
   let overtaken = false;
   const stillThisLoss = () =>
     marks.period === period && sessionUserId(queryClient) === userId;
+  /**
+   * 喪失の答えが、参加者の答えと競合している：この確かめ直しより後に始めた取得の参加者の答えか、この確かめ直しの最中に届いた参加者の答え
+   * （開始の順に関わらない。サーバーが読んだ順は決められない）がある（#151 再レビュー 1f93afbd ④・8ff1e9aa ②）。
+   * この確かめ直しを始める前に届いた参加者の答えは、この答えより前に読まれたものなので競合にしない
+   */
+  const contested = () =>
+    laterParticipant(marks, recheckId) || marks.participantDuringRecheck;
   // 答えの後の処理。いまのログインの本人の操作の結果を待つときは、その結果で処理を終えるまで解けない（#151 再レビュー 指摘3：
   // それまで読み込み直しの保留を持ち続ける。上限の5秒に達したら、入口が「残っている」の知らせにする）
   const settle = (verdict: CaseAccessVerdict): Promise<void> | undefined => {
     if (!stillThisLoss()) return;
     if (verdict === "unverified") {
-      noteUndecidedDrafts(marks, context);
+      // 競合の後にもう一度確かめ直す（finally）：その答えで決める。先に旧方式の印を立てない（#151 再レビュー 8ff1e9aa ②）
+      if (marks.reevaluate) return;
+      // 確かめられない答えで、参加者の答え（期間の更新を待たせているものを含む）を覆せない：暫定の喪失を未決のまま残す
+      // （旧方式の印を足さない。回答49D・51・63）
+      if (contested() || marks.deferredRejoin) {
+        overtaken = true;
+        return;
+      }
+      if (pending()) marks.undecided = true;
+      else noteUndecidedDrafts(marks, context);
       return;
     }
     // いまのログインのまま参加者と分かった：この案件の喪失の知らせを取り下げる（読み込み直しは行う。質問50 A）。
@@ -522,8 +591,14 @@ function recheckInCurrentLogin(
         again = true;
         return;
       }
-      if (matchLoginGeneration(login) === "same")
+      if (sameLogin()) {
         withdrawAccessLoss(userId, caseId);
+        // 期間を進めず受理した位置を記録し、それ以前の遅着を確かめ直す
+        if (pending()) {
+          marks.recheckAcceptSeq = lossEvidenceSeq;
+          marks.afterProofPending = false;
+        }
+      } else if (pending()) marks.undecided = true;
       else noteUndecidedDrafts(marks, context);
       return;
     }
@@ -539,16 +614,18 @@ function recheckInCurrentLogin(
         caseId,
         () => {
           if (!stillThisLoss()) return;
-          // この確かめ直しより後に始めた取得が参加者を返していた（いまのログインと見分けられず取り下げられなかったもの）：
-          // 後の参加を古い喪失の答えで覆さない。下書きを消さず、合図もしない（#151 再レビュー 1f93afbd ④）
-          if (laterParticipant(marks, recheckId)) {
+          // この確かめ直しより後に始めた取得・最中に届いた取得が参加者を返していた（いまのログインと見分けられず取り下げられなかったもの）：
+          // どちらが新しいか決められないので、喪失の答えで覆さない。下書きを消さず、合図もしない（#151 再レビュー 1f93afbd ④・8ff1e9aa ②）
+          if (contested()) {
             overtaken = true;
             return;
           }
-          if (matchLoginGeneration(login) === "same") {
+          if (sameLogin()) {
             applied = true;
+            marks.afterProofPending = false;
             applyLossEffects(queryClient, marks, recheckContext, true);
-          } else noteUndecidedDrafts(marks, context);
+          } else if (pending()) marks.undecided = true;
+          else noteUndecidedDrafts(marks, context);
         },
         login,
         (settlement) => {
@@ -588,7 +665,10 @@ function recheckInCurrentLogin(
       },
       (error: unknown) => {
         answered();
-        if (stillThisLoss()) noteUndecidedDrafts(marks, context);
+        if (stillThisLoss()) {
+          if (pending()) marks.undecided = true;
+          else noteUndecidedDrafts(marks, context);
+        }
         throw error;
       },
     )
@@ -599,14 +679,27 @@ function recheckInCurrentLogin(
         // 答えで取り下げを決めた後から、ここまでの間に届いた別の根拠（reevaluate）も見落とさない（#151 再レビュー 436c94cc ③）。
         // この答えで合図・消去を済ませたなら、合流した根拠は処理済み（550a4bfb ③）
         if ((again || (marks.reevaluate && !applied)) && stillThisLoss())
-          recheckInCurrentLogin(queryClient, marks, context);
+          recheckInCurrentLogin(
+            queryClient,
+            marks,
+            context,
+            marks.afterProofPending,
+          );
         // 待たせていた再参加（#151 再レビュー 4878420a ④）：確かめ直しを続けないなら、ここで決着済み。いまのログインの喪失として
-        // 合図・消去を済ませたときは、古い参加者の答えで期間を進めない（読み込み直しで終わる）。それ以外は、待たせていた期間の更新を行う
-        if (!marks.rechecking && overtaken) noteUndecidedDrafts(marks, context);
+        // 合図・消去を済ませたときは、古い参加者の答えで期間を進めない（読み込み直しで終わる）。
+        // 参加者の答えと競合して決められなかったときは、期間を進めず、暫定の喪失を未決のまま残す（後のいまのログインの参加者の取得で、
+        // その案件の分だけ取り下げる。旧方式の印は足さない。#151 再レビュー 8ff1e9aa ②）。それ以外は、待たせていた期間の更新を行う
+        if (!marks.rechecking && overtaken) marks.undecided = true;
         if (!marks.rechecking && marks.deferredRejoin) {
           marks.deferredRejoin = false;
-          if (!applied)
-            advanceParticipationPeriod(queryClient, marks, context, recheckId);
+          if (!applied && !overtaken)
+            advanceParticipationPeriod(
+              queryClient,
+              marks,
+              context,
+              recheckId,
+              pending() && marks.undecided,
+            );
         }
       }
       release();
@@ -636,11 +729,32 @@ export function confirmCaseAccessLossOnce(
       if (accepted === null) return;
       const current =
         accepted === period ? context : { ...context, period: accepted };
-      const match = matchLoginGeneration(login);
+      const carried = accepted !== period;
+      const overlapping =
+        context.evidenceId !== undefined &&
+        ((carried &&
+          marks.acceptSeq !== undefined &&
+          context.evidenceId <= marks.acceptSeq) ||
+          (marks.recheckAcceptSeq !== undefined &&
+            context.evidenceId <= marks.recheckAcceptSeq));
+      if (overlapping) {
+        recheckInCurrentLogin(queryClient, marks, current, true);
+        return;
+      }
+      let match: ReturnType<typeof matchLoginGeneration>;
+      try {
+        match = matchLoginGeneration(login);
+      } catch (error) {
+        if (!carried) throw error;
+        reportError(error);
+        leaveProvisionalLoss(marks, current);
+        return;
+      }
       if (match === "same")
         applyLossEffects(queryClient, marks, current, false);
       else if (match === "changed")
-        recheckInCurrentLogin(queryClient, marks, current);
+        recheckInCurrentLogin(queryClient, marks, current, carried);
+      else if (carried) leaveProvisionalLoss(marks, current);
       else noteUndecidedDrafts(marks, current);
     },
     login,
@@ -716,7 +830,13 @@ function settleProvisionalLossOnRejoin(
   participant: LossEvidence | null,
 ): "none" | "withdrawn" | "deferred" {
   const started = marks.recheckEvidence;
-  if (!marks.rechecking || marks.announced || started === null) return "none";
+  // 確かめ直しの最中か、確かめ直しの後に未決のまま残した暫定の喪失（#151 再レビュー 8ff1e9aa ②）だけを決着させる
+  if (
+    (!marks.rechecking && !marks.undecided) ||
+    marks.announced ||
+    started === null
+  )
+    return "none";
   // 確かめ直しより前に始めた参加者の取得は、確かめ直しの答えを覆せない（開始の番号だけでサーバーの状態を決めない。1f93afbd ④-3）
   if (
     participant?.id === undefined ||
@@ -751,20 +871,29 @@ function advanceParticipationPeriod(
   { userId, caseId }: Pick<CaseLossEffectContext, "userId" | "caseId">,
   /** 参加の証明に使った取得・確かめ直しの番号（それより後に始めた前の期間の喪失を引き継ぐ） */
   proofId: number | undefined,
+  // 未決の取り下げ根拠を保持する
+  keepUndecided = false,
 ): void {
   marks.period += 1;
   marks.proofId = proofId;
-  marks.recheckStartId = undefined;
+  marks.acceptSeq = lossEvidenceSeq;
+  marks.recheckAcceptSeq = undefined;
+  if (!keepUndecided) {
+    marks.recheckStartId = undefined;
+    marks.recheckEvidence = null;
+    marks.conflicts = [];
+    marks.undecided = false;
+    marks.afterProofPending = false;
+  }
   marks.latestParticipant = null;
   marks.announced = false;
   marks.draftsHandled = false;
   marks.rechecking = false;
-  marks.recheckEvidence = null;
   marks.reevaluate = false;
-  marks.conflicts = [];
   marks.deferredRejoin = false;
   marks.awaitingRecheck = null;
-  marks.settledFetches = new Set();
+  marks.participantDuringRecheck = false;
+  // 処理済みの取得の番号（settledFetches）は捨てない（取得ごとに一度だけ振る番号なので、後の別の取得を処理済みにしない。8ff1e9aa ①）
   marks.settledAnswers = new WeakSet();
   resetOwnArchiveForNewParticipation(queryClient, userId, caseId);
 }
@@ -781,29 +910,38 @@ export function startCaseParticipationPeriod(
   participantEvidence: LossEvidence | null = null,
 ): void {
   const marks = marksOf(stateOf(queryClient), markOf(userId, caseId));
-  if (
-    settleProvisionalLossOnRejoin(
-      marks,
-      userId,
-      caseId,
-      participantEvidence,
-    ) === "deferred"
-  ) {
+  // 確かめ直しの最中に届いた参加者の答え：確かめ直しの喪失の答えと、どちらが新しいか決められない（#151 再レビュー 8ff1e9aa ②）
+  if (marks.rechecking) marks.participantDuringRecheck = true;
+  const settled = settleProvisionalLossOnRejoin(
+    marks,
+    userId,
+    caseId,
+    participantEvidence,
+  );
+  if (settled === "deferred") {
     marks.deferredRejoin = true;
     return;
   }
+  // 未決のままでも期間は進め、取り下げ根拠だけ残す
+  const keepUndecided =
+    settled === "none" &&
+    marks.undecided &&
+    !marks.rechecking &&
+    !marks.announced;
   advanceParticipationPeriod(
     queryClient,
     marks,
     { userId, caseId },
     participantEvidence?.id,
+    keepUndecided,
   );
 }
 
 /**
  * 取得で届いた参加者の答え（画面の概要の Query の出来事。描き直しの有無・参加の変化に関わらず、取得ごと）。確かめ直しの最中なら控え、
  * 期間の更新を待たせているなら、この取得で暫定の喪失を決着させられるかを見直す（#151 再レビュー 1f93afbd ④-1：世代を読めない参加者の後の、
- * 読める参加者の取得 B2 で決着させる）
+ * 読める参加者の取得 B2 で決着させる）。確かめ直しの後に未決のまま残した暫定の喪失も、同じ条件で決着させる（8ff1e9aa ②：決着の後・
+ * 入口の終了の前に届いた B2 で、その案件の分だけ取り下げる）
  */
 export function noteParticipantAnswer(
   queryClient: QueryClient,
@@ -812,11 +950,16 @@ export function noteParticipantAnswer(
   evidence: LossEvidence | null,
 ): void {
   const marks = marksOf(stateOf(queryClient), markOf(userId, caseId));
-  if (!marks.rechecking || evidence?.id === undefined) return;
-  const latest = marks.latestParticipant?.id;
-  if (latest === undefined || evidence.id > latest)
-    marks.latestParticipant = evidence;
-  if (!marks.deferredRejoin) return;
+  // 開始をたどれない取得の参加者の答えも、確かめ直しの喪失の答えと競合させる（消さない側。8ff1e9aa ②）
+  if (marks.rechecking) marks.participantDuringRecheck = true;
+  if ((!marks.rechecking && !marks.undecided) || evidence?.id === undefined)
+    return;
+  if (marks.rechecking) {
+    const latest = marks.latestParticipant?.id;
+    if (latest === undefined || evidence.id > latest)
+      marks.latestParticipant = evidence;
+  }
+  if (!marks.deferredRejoin && !marks.undecided) return;
   if (
     settleProvisionalLossOnRejoin(marks, userId, caseId, evidence) ===
     "withdrawn"
@@ -1343,4 +1486,53 @@ function subscribe(queryClient: QueryClient, state: MonitorState): () => void {
       return;
     onDenied(query);
   });
+}
+
+/**
+ * 参加の証明を受理した後に届いた、いまのログインと見分けられない喪失（開始の世代を読めない取得の 404 など。#151 再レビュー 04:07 重大2）：
+ * 受理した参加を覆さず、消さず・合図せず・旧方式の印も足さず、暫定の喪失として残す（入口への登録は呼ぶ側が済ませている）。
+ * 後に届いた、この根拠より後に始めたいまのログインの参加者の取得で、その案件の分だけ取り下げる（回答50A）。
+ * 確かめ直しの最中なら、別の根拠として合流させる（その確かめ直しの後に、もう一度確かめ直して決める）
+ */
+function leaveProvisionalLoss(
+  marks: LossMarks,
+  context: CaseLossEffectContext,
+): void {
+  if (marks.announced) return;
+  if (marks.rechecking) {
+    marks.afterProofPending = true;
+    noteIndependentEvidence(marks, context);
+    return;
+  }
+  const evidence = {
+    login: context.login,
+    since: context.since,
+    id: context.evidenceId,
+  };
+  if (marks.undecided && marks.recheckEvidence !== null)
+    marks.conflicts.push(evidence);
+  else {
+    marks.recheckEvidence = evidence;
+    marks.conflicts = [];
+    marks.recheckStartId = undefined;
+  }
+  marks.undecided = true;
+  marks.afterProofPending = true;
+}
+
+/**
+ * その案件の喪失を、受理した参加の証明の後の確かめ直しで決めている最中か、決められずに未決で残しているか（項目56 重大3）。
+ * 画面は、この間に描いた喪失の後も、次の独立した取得の答えを一度受ける
+ */
+export function isCaseLossUnsettled(
+  queryClient: QueryClient,
+  userId: string,
+  caseId: string,
+): boolean {
+  const marks = marksOf(stateOf(queryClient), markOf(userId, caseId));
+  return (
+    !marks.announced &&
+    marks.afterProofPending &&
+    (marks.rechecking || marks.undecided)
+  );
 }

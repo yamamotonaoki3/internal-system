@@ -45,6 +45,9 @@ import { server } from "../../../test/server";
 import {
   claimCaseVerification,
   installCaseAccessLossMonitor,
+  isSummaryAnswerSettled,
+  markSummaryAnswerSettled,
+  startCaseParticipationPeriod,
 } from "../case-access-loss-monitor";
 import { fetchCaseSummary } from "../api/case-api";
 import { isCaseNotFound } from "../case-access-verification";
@@ -86,8 +89,18 @@ const ROOM_DRAFTS = [
   `internal-system:draft:v1:${USER}:thread:${ROOM}:${PARENT}`,
 ];
 
+/** 別の案件の部屋の下書き（その案件の部屋だけを消すことの対照。#151 再レビュー 8ff1e9aa） */
+const OTHER_ROOM_DRAFT = `internal-system:draft:v1:${USER}:room:${caseRoomId(N + 1)}`;
+
 const present = (keys: string[]) =>
   keys.filter((key) => window.localStorage.getItem(key) !== null);
+
+function saveOtherRoomDraft() {
+  window.localStorage.setItem(
+    OTHER_ROOM_DRAFT,
+    JSON.stringify({ body: "[UNIT_TEST]5517別の部屋", updatedAt: Date.now() }),
+  );
+}
 
 function saveDrafts() {
   for (const key of ROOM_DRAFTS)
@@ -245,6 +258,19 @@ async function noticeAfterReload(
   const kind = takeAccessLossNotice(client);
   dismissAccessLossNotice();
   return kind;
+}
+
+/**
+ * 決められない暫定の喪失の後に読み込み直したときの確かめ（#151 再レビュー 8ff1e9aa ②③）。未決の間の案内（質問70）は決まっていないので、
+ * 知らせの種類は固定しない。旧方式の複合の知らせ（宛先の照合も期限もない「残っている」。回答49D・51・63）を出さず、その印も立てず、
+ * 読み込み直しは1回、下書きは残し、合図は送らない。呼ぶ試験は、始めに noteDraftsRemain の記録を消しておく
+ */
+function expectUndecidedAfterReload(kind: unknown) {
+  expect(["lostDraftsRemain", "leftDraftsRemain"]).not.toContain(kind);
+  expect(noteDraftsRemain).not.toHaveBeenCalled();
+  expect(reloadPage).toHaveBeenCalledTimes(1);
+  expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
+  expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(0);
 }
 
 function newClient(screenAnswer: { participant: boolean }) {
@@ -1309,27 +1335,40 @@ describe("#151 再レビュー（4878420a）④ 再参加の取得の開始順�
 
   // R1 が非参加でも、R1 より後に始めた B（世代を読めない参加者）がある：後の参加を古い答えで覆さず、消さず合図もしない
   // （#151 再レビュー 1f93afbd ④。4878420a の対応では R1 の非参加で消していた）
-  it.each([
-    ["参加者", "participant", null, 0],
-    ["非参加", "outsider", "lostDraftsRemain", 0],
-  ] as const)(
-    "#151 重大（世代を読めない B の参加者は証明にしない。R1 が%s）: 期間を進めずに R1 の答えで決着させる",
-    async (_label, recheck, expected, sent) => {
-      const { kind, calls } = await run({
-        start: "later",
-        unreadable: true,
-        plan: [
-          { answer: "outsider", held: true },
-          { answer: recheck, held: true },
-          { answer: "participant" },
-        ],
-      });
-      expect(calls).toBe(3);
-      expect(kind).toBe(expected);
-      expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
-      expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(sent);
-    },
-  );
+  it("#151 重大（世代を読めない B の参加者は証明にしない。R1 が参加者）: 期間を進めずに R1 の答えで取り下げる", async () => {
+    const { kind, calls } = await run({
+      start: "later",
+      unreadable: true,
+      plan: [
+        { answer: "outsider", held: true },
+        { answer: "participant", held: true },
+        { answer: "participant" },
+      ],
+    });
+    expect(calls).toBe(3);
+    expect(kind).toBeNull();
+    expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
+    expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(0);
+  });
+
+  // R1 の非参加と、R1 より後に始めた B の参加者のどちらが新しいか決められない：暫定の判断なので、確定した効果（合図・消去）をせず、
+  // 旧方式の「残っている」の知らせ（宛先の照合も期限もない複合の知らせ）も足さない（#151 再レビュー 8ff1e9aa ②③。回答49D・51・63：
+  // 残っている可能性の注意は、同じログインの本人だけに #555 の仕組みで出す）。未決の間の案内（質問70）は固定しない。
+  // 決まる場合（いまのログインの R2 が非参加・参加者）の対照は、下の「競合の後の確かめ直し R2」の試験
+  it("#151 重大（世代を読めない B の参加者の後に、R1 が非参加）: 消さず、合図せず、旧方式の複合の知らせも出さず、読み込み直しは1回", async () => {
+    vi.mocked(noteDraftsRemain).mockClear();
+    const { kind, calls } = await run({
+      start: "later",
+      unreadable: true,
+      plan: [
+        { answer: "outsider", held: true },
+        { answer: "outsider", held: true },
+        { answer: "participant" },
+      ],
+    });
+    expect(calls).toBe(3);
+    expectUndecidedAfterReload(kind);
+  });
 
   it("#151 重大（合流の後の、世代を読めない B の参加者。R1 も非参加）: R1 より後に始めた B の参加を古い答えで覆さず、競合の後の確かめ直し R2 で1回だけ決める（参加者なら取り下げ）", async () => {
     const { kind, calls } = await run({
@@ -1707,15 +1746,34 @@ describe("#151 再レビュー（4878420a）独立した取得の答えを待つ
 // 取得済みの返信の拒否から見張りが画面の外で直接確かめる（C。H）。開き直した S-17 が B に合流して B の非参加を描き、H で確かめ直す（R）間に、
 // B より後に始めた C が参加者を返す。C の開始の組（番号・世代）で、その案件の暫定の喪失だけを取り下げる（回答50A）
 describe("#151 再レビュー（4878420a）④ 画面の外の直接の確かめで参加者に戻ったときも、開始の組で暫定の喪失を決着させる", () => {
-  // C は R より前に始めた（開始の番号だけでは R の答えを覆せない。#151 再レビュー 1f93afbd ④-3）。C が先に届いても、R の答えで決める
+  // C は R より前に始めた（開始の番号だけでは R の答えを覆せない。#151 再レビュー 1f93afbd ④-3）。C が先に届いても、R の答えで決める。
+  // R が非参加でも、C の参加者の答えは R の最中に届いた（サーバーが読んだ順は、開始の順からは決められない）ので、確定した効果（合図・消去）は
+  // 保留し、旧方式の複合の知らせも足さない（#151 再レビュー 8ff1e9aa ②③。前回は R の非参加で消していた）。未決の間の案内（質問70）は固定しない。
+  // 対照：重なりが解けた後の、いまのログインの直接の確かめ D の 404 では、喪失として知らせ、合図を1回送り、その案件の部屋の下書きだけを消す
   it.each([
-    ["参加者", "participant", null, 0],
-    ["非参加（本当に外された）", "outsider", "lost", 1],
+    ["参加者", "participant", "withdrawn"],
+    [
+      "非参加（C の参加と、どちらが新しいか決められない）",
+      "outsider",
+      "undecided",
+    ],
+    [
+      "非参加の後に、重なりの解けたいまのログインの直接の確かめ D が 404（対照）",
+      "outsider",
+      "confirmedLater",
+    ],
   ] as const)(
     "#151 重大（B の非参加から確かめ直し R が始まった後に、R より前に始めた C が参加者を返し、R が%s）: R の答えで決める",
-    async (_label, recheck, expected, sent) => {
+    async (_label, recheck, outcome) => {
+      vi.mocked(noteDraftsRemain).mockClear();
       // 1回目：B（非参加）、2回目：C（参加者）、3回目：R。どれも門で止める
       const answers = serverAnswers(["outsider", "participant", recheck]);
+      // C の確かめ（見張りの直接の確かめ）が進行中か。担当を取れたらすぐ外す（見張りは、答えの処理を終える同じ処理の中で担当を外す）
+      const outsideRunning = () => {
+        const probe = claimCaseVerification(client, USER, CASE, "list");
+        probe?.release();
+        return probe === null;
+      };
       const client = detailClient();
       const uninstall = installCaseAccessLossMonitor(client);
       const releaseWrite = holdWithOtherWrite(client);
@@ -1727,6 +1785,7 @@ describe("#151 再レビュー（4878420a）④ 画面の外の直接の確か�
       clock.now += 1_000;
       window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-new");
       saveDrafts();
+      saveOtherRoomDraft();
       clock.now += 1_000;
       await startOutsideVerification(client);
       await waitFor(() => expect(answers.calls).toBe(2));
@@ -1738,18 +1797,52 @@ describe("#151 再レビュー（4878420a）④ 画面の外の直接の確か�
       });
       await waitFor(() => expect(answers.calls).toBe(3));
       await flushTicks();
+      vi.mocked(withdrawAccessLoss).mockClear();
+      expect(outsideRunning()).toBe(true);
       answers.gates[1]?.resolve();
-      await flushTicks();
-      await flushTicks();
+      // 固定の待ちではなく、C の答えの処理を終えたこと（担当が外れたこと）を見てから確かめる
+      await waitFor(() => expect(outsideRunning()).toBe(false));
+      // C の参加者の答えを処理した後・R の答えの前：取り下げず、合図・消去もしない（C は R より前に始めたので、R の答えを待つ）
+      expect(withdrawAccessLoss).not.toHaveBeenCalled();
+      expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(0);
+      expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
+      expect(noteDraftsRemain).not.toHaveBeenCalled();
       answers.gates[2]?.resolve();
       await flushTicks();
       await flushTicks();
       expect(answers.calls).toBe(3);
+      if (outcome === "confirmedLater") {
+        // 画面を離れ、いまのログインのまま画面の外で再び拒否を受けて直接確かめる（D）
+        second.unmount();
+        const later = serverAnswers(["notFound"]);
+        later.gates[0]?.resolve();
+        clock.now += 1_000;
+        await startOutsideVerification(client);
+        await waitFor(() => expect(later.calls).toBe(1));
+        await waitFor(() => expect(outsideRunning()).toBe(false));
+        await flushTicks();
+      }
       const kind = await noticeAfterReload(client, releaseWrite);
-      expect(kind).toBe(expected);
-      expect(present(ROOM_DRAFTS)).toEqual(sent === 0 ? ROOM_DRAFTS : []);
-      expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(sent);
-      second.unmount();
+      // R の後に確かめ直しを重ねていない（R の答えの処理を終えてから D を始めた）
+      expect(answers.calls).toBe(3);
+      if (outcome === "withdrawn") {
+        expect(kind).toBeNull();
+        expect(withdrawAccessLoss).toHaveBeenCalledTimes(1);
+        expect(withdrawAccessLoss).toHaveBeenCalledWith(USER, CASE);
+        expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
+        expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(0);
+        expect(noteDraftsRemain).not.toHaveBeenCalled();
+      } else if (outcome === "undecided") {
+        expect(withdrawAccessLoss).not.toHaveBeenCalled();
+        expectUndecidedAfterReload(kind);
+      } else {
+        expect(kind).toBe("lost");
+        expect(present(ROOM_DRAFTS)).toEqual([]);
+        expect(present([OTHER_ROOM_DRAFT])).toEqual([OTHER_ROOM_DRAFT]);
+        expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(1);
+        expect(noteDraftsRemain).not.toHaveBeenCalled();
+      }
+      if (outcome !== "confirmedLater") second.unmount();
       uninstall();
     },
   );
@@ -1897,7 +1990,7 @@ describe("#151 再レビュー（1f93afbd）④ 期間の更新を待たせて�
   });
 
   it.each([
-    ["R1 の参加者が先、C の 404 が後", "recheckFirst", "notFound", "lost", 4],
+    ["R1 の参加者が先、C の 404 が後", "recheckFirst", "notFound", "lost", 5],
     ["C の 404 が先、R1 の参加者が後（対照）", "cFirst", "notFound", "lost", 5],
     [
       "R1 の参加者が先、C は 5xx（対照）",
@@ -1940,4 +2033,235 @@ describe("#151 再レビュー（1f93afbd）④ 期間の更新を待たせて�
       );
     },
   );
+
+  // #151 再レビュー（8ff1e9aa）：案件・本人・取得ごとの3つの条件で見る。
+  //   (a) 同じ取得の処理は一度：前の期間で確かめが処理した取得（C の 404）は、期間を進めた後に同じ答えが遅れて描かれても、新しい根拠にしない
+  //   (b) 暫定の判断と確定した効果を分ける：確かめ直しの答えと、その最中に届いた参加者の答えのどちらが新しいか決められないときは、
+  //       合図・消去（確定した効果）をせず、旧方式の「残っている」の知らせ（期限も宛先の照合もない複合の知らせ）も足さない。暫定の喪失の知らせは残す
+  //   (c) いまのログインで参加が分かった取得（50A）では、その案件の暫定の喪失だけを取り下げる（決着の後・入口の終了の前に届いても）
+  describe("8ff1e9aa", () => {
+    // 入口の差し替えの呼び出しの記録は試験をまたいで残るので、この試験の分だけを数える（実装は残す）
+    beforeEach(() => {
+      vi.mocked(withdrawAccessLoss).mockClear();
+      vi.mocked(noteDraftsRemain).mockClear();
+    });
+
+    // ① 前の期間で確かめが処理した C の 404 と、期間を進めた後の独立した取得。描画を止める差し替え（notifyManager）を入れても、
+    // この構成では C の確かめの決着の中で画面が自分の状態を更新して描き直し、C は前の期間のうちに処理済み（own）として描かれる
+    // （調査用の一時的な記録で確認）。そのため、C の描画を R2 の後まで遅らせる順は、画面の試験では作れない。
+    // 処理済みの印を期間をまたいで受け直さないことは、下の見張りの試験で直接確かめる
+    it.each([
+      ["C を描いてから R1・R2", "first", "error500", null, false, 5],
+      ["R1・R2 の後に画面を開き直した", "remount", "error500", null, false, 6],
+      [
+        "R1・R2 の後に、独立した取得 D が本当に 404",
+        "realLoss",
+        "notFound",
+        "lost",
+        true,
+        6,
+      ],
+    ] as const)(
+      "#151 重大①（R1 の答えの前に C の 404 を確かめが処理し、R1・R2 がいまのログインの参加者。%s）: 処理済みの C で消さず、後の新しい拒否は捨てない",
+      async (_label, after, sixth, expected, confirmed, calls) => {
+        const { client, script, screen, finish } = await untilDeferred([
+          { reply: "outsider", held: true },
+          { reply: "participant", held: true },
+          { reply: "participant" },
+          { reply: "notFound", held: true },
+          { reply: "participant" },
+          { reply: sixth },
+        ]);
+        saveOtherRoomDraft();
+        clock.now += 1_000;
+        await denyContent(client);
+        await waitFor(() => expect(script.calls).toBe(4));
+        clock.now += 1_000;
+        script.gates[3]?.resolve();
+        await flushTicks();
+        await flushTicks();
+        // C を確かめが処理した後・R1 の答えの前：取り下げず、合図・消去もしない
+        expect(withdrawAccessLoss).not.toHaveBeenCalled();
+        expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(0);
+        expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
+        script.gates[1]?.resolve();
+        await flushTicks();
+        await flushTicks();
+        await flushTicks();
+        expect(script.calls).toBe(5);
+        expect(withdrawAccessLoss).toHaveBeenCalledTimes(1);
+        expect(withdrawAccessLoss).toHaveBeenCalledWith(USER, CASE);
+        let again: ReturnType<typeof detailScreenOf> | null = null;
+        if (after === "remount") {
+          screen.unmount();
+          again = detailScreenOf(client);
+          await flushTicks();
+          await flushTicks();
+        }
+        if (after === "realLoss") {
+          clock.now += 1_000;
+          await screenFetch(client);
+        }
+        expect(script.calls).toBe(calls);
+        expect(await finish()).toBe(expected);
+        again?.unmount();
+        // 確定したときも、消すのはその案件の部屋の下書きだけ。処理済みの C では二重に消さない（合図は1回）
+        expect(present(ROOM_DRAFTS)).toEqual(confirmed ? [] : ROOM_DRAFTS);
+        expect(present([OTHER_ROOM_DRAFT])).toEqual([OTHER_ROOM_DRAFT]);
+        expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(
+          confirmed ? 1 : 0,
+        );
+        expect(noteDraftsRemain).not.toHaveBeenCalled();
+      },
+    );
+
+    it("#151 重大①（見張り：前の期間で処理済みの取得の答え）: 参加の期間を進めた後も処理済みのまま。後に始めた別の取得の答えは処理済みにしない", async () => {
+      const client = detailClient();
+      const uninstall = installCaseAccessLossMonitor(client);
+      const script = scripted([{ reply: "notFound" }, { reply: "notFound" }]);
+      await act(async () => {
+        await client.refetchQueries({ queryKey: [...SUMMARY] });
+      });
+      const first = client.getQueryState([...SUMMARY])?.error;
+      expect(first).toBeTruthy();
+      markSummaryAnswerSettled(client, USER, CASE, first);
+      expect(isSummaryAnswerSettled(client, USER, CASE, first)).toBe(true);
+      startCaseParticipationPeriod(client, USER, CASE);
+      expect(isSummaryAnswerSettled(client, USER, CASE, first)).toBe(true);
+      await act(async () => {
+        await client.refetchQueries({ queryKey: [...SUMMARY] });
+      });
+      const later = client.getQueryState([...SUMMARY])?.error;
+      expect(later).not.toBe(first);
+      expect(script.calls).toBe(2);
+      expect(isSummaryAnswerSettled(client, USER, CASE, later)).toBe(false);
+      // 何期間分を持つか（保持の方式）は合否にしない。区別するのは、同じ取得（処理済み）と、後の別の取得（未処理）だけ
+      uninstall();
+    });
+
+    // R2 が参加者：いまのログインで参加と分かったので、その案件の暫定の喪失だけを取り下げる（回答50A）。
+    // R2 も 5xx（対照）：確かめられず、期間の更新を待たせている B の参加者とも決められない。最後の知らせの種類（質問70）は固定せず、
+    // 旧方式の複合の知らせを出さない・読み込み直し1回・下書きを残す・合図0を確かめる（R1 で先に印を立てても通る期待にしない）
+    it.each([
+      ["R2 が参加者", "participant"],
+      ["対照：R2 も 5xx", "error500"],
+    ] as const)(
+      "#151 重大②（C の 5xx が先に合流し、R1 も 5xx。%s）: R1 の確かめられない答えで、競合の後の R2 より先に「残っている」を立てない",
+      async (_label, r2) => {
+        const { client, script, finish } = await untilDeferred([
+          { reply: "outsider", held: true },
+          { reply: "error500", held: true },
+          { reply: "participant" },
+          { reply: "error500", held: true },
+          { reply: r2, held: true },
+        ]);
+        clock.now += 1_000;
+        await denyContent(client);
+        await waitFor(() => expect(script.calls).toBe(4));
+        clock.now += 1_000;
+        script.gates[3]?.resolve();
+        await flushTicks();
+        await flushTicks();
+        script.gates[1]?.resolve();
+        // R2 を始めた後・R2 の答えの前：R1 の確かめられない答えで「残っている」の印を立てず、取り下げも合図・消去もしない
+        await waitFor(() => expect(script.calls).toBe(5));
+        await flushTicks();
+        expect(noteDraftsRemain).not.toHaveBeenCalled();
+        expect(withdrawAccessLoss).not.toHaveBeenCalled();
+        expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(0);
+        expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
+        script.gates[4]?.resolve();
+        await flushTicks();
+        await flushTicks();
+        expect(script.calls).toBe(5);
+        const kind = await finish();
+        if (r2 === "participant") {
+          expect(kind).toBeNull();
+          expect(withdrawAccessLoss).toHaveBeenCalledTimes(1);
+          expect(withdrawAccessLoss).toHaveBeenCalledWith(USER, CASE);
+          expect(noteDraftsRemain).not.toHaveBeenCalled();
+          expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
+          expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(0);
+        } else {
+          expect(withdrawAccessLoss).not.toHaveBeenCalled();
+          expectUndecidedAfterReload(kind);
+        }
+      },
+    );
+
+    // 取り下げるのは、その案件の暫定の喪失だけ。先に登録した別の案件の確定した喪失・本人の退出の知らせは残す（入口の分け方は ab13afc3 (1) の対照）。
+    // 対照：B2 の世代も読めないときは、いまのログインの参加と言えないので取り下げない。最後の知らせの種類（質問70）は固定しない
+    it.each([
+      ["いまのログインの B2（同じ値）", "participant", false, "none", null],
+      [
+        "いまのログインの B2（別の値）",
+        "participantOther",
+        false,
+        "none",
+        null,
+      ],
+      [
+        "いまのログインの B2（同じ値。別の案件の確定した喪失あり）",
+        "participant",
+        false,
+        "otherCase",
+        "lost",
+      ],
+      [
+        "いまのログインの B2（同じ値。本人の退出あり）",
+        "participant",
+        false,
+        "left",
+        "left",
+      ],
+      ["対照：B2 の世代も読めない", "participant", true, "none", "undecided"],
+    ] as const)(
+      "#151 重大②（B の世代不明・R1 の非参加で決着した後、入口の終了の前に%s が参加者）: その案件の暫定の喪失だけを取り下げる",
+      async (_label, b2, unreadableB2, extra, expected) => {
+        const { client, script, finish } = await untilDeferred([
+          { reply: "outsider", held: true },
+          { reply: "outsider", held: true },
+          { reply: "participant" },
+          { reply: b2 },
+        ]);
+        if (extra === "otherCase")
+          void requestAccessLossReload(client, {
+            ownerId: USER,
+            reason: "lost",
+            caseId: OTHER_CASE,
+          });
+        if (extra === "left")
+          void requestAccessLossReload(client, {
+            ownerId: USER,
+            reason: "left",
+            leftCasePath: `/cases/${CASE}`,
+          });
+        script.gates[1]?.resolve();
+        await flushTicks();
+        await flushTicks();
+        expect(script.calls).toBe(3);
+        expect(withdrawAccessLoss).not.toHaveBeenCalled();
+        expect(noteDraftsRemain).not.toHaveBeenCalled();
+        clock.now += 1_000;
+        const unread = unreadableB2 ? unreadableOnce() : null;
+        await screenFetch(client);
+        unread?.restore();
+        // 世代を読めない対照では、実際に B2 の開始で読み取りの拒否が起きたこと
+        expect(unread?.state.thrown ?? unreadableB2).toBe(unreadableB2);
+        expect(script.calls).toBe(4);
+        const kind = await finish();
+        if (expected === "undecided") {
+          expect(withdrawAccessLoss).not.toHaveBeenCalled();
+          expectUndecidedAfterReload(kind);
+          return;
+        }
+        expect(kind).toBe(expected);
+        expect(withdrawAccessLoss).toHaveBeenCalledTimes(1);
+        expect(withdrawAccessLoss).toHaveBeenCalledWith(USER, CASE);
+        expect(present(ROOM_DRAFTS)).toEqual(ROOM_DRAFTS);
+        expect(FakeBroadcastChannel.sent(CHANNEL)).toHaveLength(0);
+        expect(noteDraftsRemain).not.toHaveBeenCalled();
+      },
+    );
+  });
 });

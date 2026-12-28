@@ -27,6 +27,7 @@ import {
   installCaseAccessLossMonitor,
   evidenceAtSummaryFetch,
   evidenceOfSummaryAnswer,
+  isCaseLossUnsettled,
   isManualSummaryAnswer,
   isSummaryAnswerSettled,
   type LossEvidence,
@@ -550,28 +551,48 @@ function awaitIndependentFetch(
   reloadRequested: { current: boolean },
   fresh: FreshSummary,
 ): void {
-  const period = currentLossPeriod(queryClient, userId, caseId);
   const summaryHash = hashKey(caseKeys.summary(userId, caseId));
   // 描いた答えより後に届く取得の答えだけを待つ（手で書いた時点で、前の取得の答えは捨てられている。前の答えに頼らない）
-  const pending: NonNullable<FreshSummary["pending"]> = {
-    summaryHash,
-    onAnswer: ({ verdict, evidence }) => {
-      if (verdict === "unverified") {
-        fresh.pending ??= pending;
-        return;
-      }
-      if (verdict !== "lost" && verdict !== "notFound") return;
-      if (
-        sessionUserId(queryClient) !== userId ||
-        currentLossPeriod(queryClient, userId, caseId) !== period
-      )
-        return;
-      reloadRequested.current = true;
-      requestReload(queryClient, userId, caseId, evidence.login);
-      confirmLossOnce(queryClient, userId, caseId, roomId, period, evidence);
-    },
+  const makePending = (
+    period: ReturnType<typeof currentLossPeriod>,
+  ): NonNullable<FreshSummary["pending"]> => {
+    const pending: NonNullable<FreshSummary["pending"]> = {
+      summaryHash,
+      onAnswer: ({ verdict, evidence }) => {
+        if (verdict === "unverified") {
+          fresh.pending ??= pending;
+          return;
+        }
+        if (verdict !== "lost" && verdict !== "notFound") return;
+        // 待ちを設けた後に参加の期間が進んでも、参加の証明より後に始めた取得の答えは、いまの期間の新しい喪失として受ける
+        // （見張りの持越しの規則。期間の更新の前に設けた待ちで、後の独立した拒否を捨てない。#151 再レビュー 8ff1e9aa ①）。
+        // 証明より前に始めた取得・たどれない取得の答えは、古い期間のものとして使わない。待ちは消さず、次の独立した取得の答えを待つ
+        // （退けた古い答えで、後の本当の拒否を見落とさない。#151 再レビュー 04:07 重大3）。証明と重なる取得の答えは、見張りがいまのログインで確かめ直す
+        if (sessionUserId(queryClient) !== userId) return;
+        const accepted = acceptedLossPeriod(
+          queryClient,
+          userId,
+          caseId,
+          period,
+          evidence.id,
+        );
+        if (accepted === null) {
+          fresh.pending ??= pending;
+          return;
+        }
+        reloadRequested.current = true;
+        requestReload(queryClient, userId, caseId, evidence.login);
+        confirmLossOnce(queryClient, userId, caseId, roomId, period, evidence);
+        // この答えも重なりの確かめ直しに渡った（まだ決まっていない）：後の独立した取得の答えを、また一度受ける（項目56 重大3）
+        // 次回の待ちに限り、この答えで持越しを認めた期間へ進める（古い期間のまま再登録し続けると、次の期間更新で新しい取得を2期間前と誤判定する。#551）
+        if (isCaseLossUnsettled(queryClient, userId, caseId))
+          fresh.pending ??=
+            accepted === period ? pending : makePending(accepted);
+      },
+    };
+    return pending;
   };
-  fresh.pending = pending;
+  fresh.pending = makePending(currentLossPeriod(queryClient, userId, caseId));
 }
 
 /**
@@ -619,7 +640,7 @@ function settleLossHere(
 ): void {
   if (loss === "displayOnly" || loss === "own")
     awaitIndependentFetch(queryClient, target, reloadRequested, fresh);
-  else if (loss === "fetched")
+  else if (loss === "fetched") {
     settleLostHere(
       queryClient,
       target,
@@ -627,6 +648,11 @@ function settleLossHere(
       participantEvidence,
       summaryAnswer,
     );
+    // 描いた喪失を、見張りが受理した参加の証明の後の確かめ直し（重なり）で決めているか、未決で残した：その答えが参加者でも、
+    // 後に始めた独立した取得の非参加・404 を見落とさないよう、次の独立した取得の答えを一度受ける（項目56 重大3。同じ答えの描き直しは受けない）
+    if (isCaseLossUnsettled(queryClient, target.userId, target.caseId))
+      awaitIndependentFetch(queryClient, target, reloadRequested, fresh);
+  }
 }
 
 /** 参加者として見始めたとき（初めて・喪失の後にまた参加者になったとき）のログインの世代を控える（#151 レビュー5回目 重大1） */

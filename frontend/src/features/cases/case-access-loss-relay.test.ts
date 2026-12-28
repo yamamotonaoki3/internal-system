@@ -1517,3 +1517,174 @@ describe("#151 再レビュー（1f93afbd）中継：世代の鍵が消えた後
     expect(entryCalls()).toHaveLength(0);
   });
 });
+
+// #151 再レビュー（8ff1e9aa）④：本人の操作なし。G の確かめの 404 が遅れている間に、別のタブの同じ人のログインで鍵が消え（空）、
+// その間に届いた合図を預ける。G が返る前に H が保存され、G の非参加の後に H で確かめ直す。
+// 空の合図より後に始めた H の確かめが、その合図を引き受けたかを、受けた順と確かめを始めた順で結ぶ（空を全世代に一致させない）。
+//   H が形式不正の例外：引き受けた空の合図を未確認として回収し、1回だけ確かめる（報告1）
+//   H が参加者で、片付けの時だけ保存先の参照を拒まれる：引き受けた合図をもう一度取らない
+//   H の確かめの最中に届いた新しい空の合図：引き受けていないので、終わった後に1回確かめる
+//   通常の失敗（5xx）・別の利用者に替わった・最初から双方に記録がない・保存先の参照の拒否（質問71）は、それぞれの既存の扱いのまま
+describe("#151 再レビュー（8ff1e9aa）中継：空の合図と、後から保存された世代での確かめ", () => {
+  const GENERATION = "internal-system:login-generation:v1";
+
+  type Second = "malformed" | "participant" | "status500";
+
+  async function run({
+    second,
+    beforeH = () => undefined,
+    duringH = () => undefined,
+    afterH = () => undefined,
+    third = "notFound",
+  }: {
+    second: Second;
+    beforeH?: () => void;
+    duringH?: () => void;
+    afterH?: () => void;
+    third?: "notFound" | "participant";
+  }) {
+    window.localStorage.setItem(GENERATION, "unit-test-generation-old");
+    const gGate = deferred();
+    const hGate = deferred();
+    const state = { calls: 0 };
+    server.use(
+      http.get("/api/cases/:caseId", async () => {
+        state.calls += 1;
+        if (state.calls === 1) {
+          await gGate.promise;
+          return apiErrorResponse(404, "NOT_FOUND", "[UNIT_TEST]551概要の404");
+        }
+        if (state.calls === 2) {
+          await hGate.promise;
+          afterH();
+          if (second === "malformed")
+            return HttpResponse.json({ id: 341, isParticipant: "no" });
+          if (second === "status500")
+            return apiErrorResponse(
+              500,
+              "INTERNAL_ERROR",
+              "[UNIT_TEST]551概要の500",
+            );
+          return HttpResponse.json(caseSummary(N));
+        }
+        return third === "participant"
+          ? HttpResponse.json(caseSummary(N))
+          : apiErrorResponse(404, "NOT_FOUND", "[UNIT_TEST]551概要の404");
+      }),
+    );
+    primeParticipantTab();
+    postFromOtherTab(CHANNEL, hint());
+    await flushTasks();
+    expect(state.calls).toBe(1);
+    // 別のタブのログイン：前の世代の削除だけが成功し、空の間に合図が届く
+    window.localStorage.removeItem(GENERATION);
+    postFromOtherTab(CHANNEL, hint());
+    await flushTasks();
+    // G が返る前に、H が保存された
+    window.localStorage.setItem(GENERATION, "unit-test-generation-new");
+    beforeH();
+    gGate.release();
+    await flushTasks();
+    await flushTasks();
+    duringH();
+    await flushTasks();
+    hGate.release();
+    for (let index = 0; index < 6; index += 1) await flushTasks();
+    return state;
+  }
+
+  it("#151 中（H が形式不正の例外）: 引き受けた空の合図を未確認として回収し、例外を1回報告して1回だけ確かめる", async () => {
+    const state = await run({ second: "malformed" });
+    expect(state.calls).toBe(3);
+    expect(entryCalls()).toHaveLength(1);
+    expect(reportError).toHaveBeenCalledTimes(1);
+    expect(relaySent()).toHaveLength(0);
+  });
+
+  it("#151 中（H が参加者で、片付けの時だけ保存先の参照を拒まれる）: 引き受けた空の合図をもう一度取らない", async () => {
+    const getItem = Storage.prototype.getItem;
+    const blocked = { armed: false };
+    const spy = vi
+      .spyOn(Storage.prototype, "getItem")
+      .mockImplementation(function (this: Storage, key: string) {
+        if (blocked.armed && key === GENERATION)
+          throw new DOMException("[UNIT_TEST]551保存先の拒否", "SecurityError");
+        return getItem.call(this, key);
+      });
+    onTestFinished(() => spy.mockRestore());
+    const state = await run({
+      second: "participant",
+      afterH: () => {
+        blocked.armed = true;
+      },
+    });
+    expect(state.calls).toBe(2);
+    expect(entryCalls()).toHaveLength(0);
+    expect(reportError).not.toHaveBeenCalled();
+  });
+
+  it("#151 中（対照：H の確かめの最中に、新しい空の合図が届いた）: 引き受けていない新しい合図を、終わった後に1回確かめる", async () => {
+    const state = await run({
+      second: "participant",
+      duringH: () => {
+        window.localStorage.removeItem(GENERATION);
+        postFromOtherTab(CHANNEL, hint());
+      },
+    });
+    expect(state.calls).toBe(3);
+    expect(entryCalls()).toHaveLength(1);
+    expect(reportError).not.toHaveBeenCalled();
+  });
+
+  it("#151 中（対照：H の確かめが通常の失敗〔5xx〕）: 例外ではないので報告せず、引き受けた合図を重ねて取らない", async () => {
+    const state = await run({ second: "status500" });
+    expect(state.calls).toBe(2);
+    expect(entryCalls()).toHaveLength(0);
+    expect(reportError).not.toHaveBeenCalled();
+  });
+
+  it("#151 中（対照：H の確かめの前に別の利用者に替わった）: H でも、預かった合図でも取得しない", async () => {
+    const state = await run({
+      second: "participant",
+      beforeH: () => {
+        client.setQueryData(["auth", "session"], sessionOf(USER_B));
+      },
+    });
+    expect(state.calls).toBe(1);
+    expect(entryCalls()).toHaveLength(0);
+  });
+
+  it("#151 中（対照：最初から双方に記録がない〔世代を書けない〕）: 空の合図を預からず、G の確かめの答えだけで進む", async () => {
+    const setItem = Storage.prototype.setItem;
+    const spy = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (this: Storage, key: string, value: string) {
+        if (key === GENERATION)
+          throw new DOMException(
+            "[UNIT_TEST]551保存の失敗",
+            "QuotaExceededError",
+          );
+        setItem.call(this, key, value);
+      });
+    onTestFinished(() => spy.mockRestore());
+    window.localStorage.removeItem(GENERATION);
+    const gGate = deferred();
+    const state = { calls: 0 };
+    server.use(
+      http.get("/api/cases/:caseId", async () => {
+        state.calls += 1;
+        await gGate.promise;
+        return apiErrorResponse(404, "NOT_FOUND", "[UNIT_TEST]551概要の404");
+      }),
+    );
+    primeParticipantTab();
+    postFromOtherTab(CHANNEL, hint());
+    await flushTasks();
+    postFromOtherTab(CHANNEL, hint());
+    await flushTasks();
+    gGate.release();
+    for (let index = 0; index < 6; index += 1) await flushTasks();
+    expect(state.calls).toBe(1);
+    expect(entryCalls()).toHaveLength(1);
+  });
+});

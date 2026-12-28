@@ -546,6 +546,7 @@ describe("#151 再レビュー（4878420a・1f93afbd）実POST：入口の上限
             `reloadedBeforeFinish:${vi.mocked(reloadPage).mock.calls.length}`,
           );
         };
+      let draftBeforeLateAnswer: string | null = null;
       if (limit === "beforeAnswer" || limit === "extraHold") {
         clock.advance(1);
         expect(limitTimer.state).toBe("fired");
@@ -553,6 +554,8 @@ describe("#151 再レビュー（4878420a・1f93afbd）実POST：入口の上限
         // 終了の処理は済み、保留はまだ解放していない（解放は終了の後）
         expect(holds.releaseCalls).toBe(0);
         expect(realEntry.getAccessLossReloadState()).toBe("reloading");
+        draftBeforeLateAnswer = localStorage.getItem(DRAFT_KEY);
+        expect(draftBeforeLateAnswer).toContain("5518の下書き");
       }
       recheck.release();
       await waitFor(() => expect(holds.releaseCalls).toBe(1));
@@ -570,14 +573,21 @@ describe("#151 再レビュー（4878420a・1f93afbd）実POST：入口の上限
       expect(realEntry.getAccessLossReloadState()).toBe("reloading");
       expect(noticeAfterReload(client)).toBe(expected);
       expect(draft.presentAtReload).toEqual([draftAtReload]);
-      // 確かめ直しの取得は1回、保留は1つ取って1回だけ解放、報告なし、合図・消去は1回ずつ
+      // 確かめ直しの取得は1回、保留は1つ取って1回だけ解放、報告なし
       expect(state.summaryReads).toBe(reads + 1);
       expect(holds.taken).toBe(1);
       expect(holds.releaseCalls).toBe(1);
       expect(reported).not.toHaveBeenCalled();
-      expect(FakeBroadcastChannel.sent(CHANNEL).length - sentBefore).toBe(1);
-      expect(draft.removals).toBe(1);
-      expect(localStorage.getItem(DRAFT_KEY)).toBeNull();
+      if (limit === "beforeAnswer" || limit === "extraHold") {
+        // 読み込み直しを始めた後に届いた非参加の答えでは、旧画面から合図を送らず、下書きに触れない。
+        expect(FakeBroadcastChannel.sent(CHANNEL).length - sentBefore).toBe(0);
+        expect(draft.removals).toBe(0);
+        expect(localStorage.getItem(DRAFT_KEY)).toBe(draftBeforeLateAnswer);
+      } else {
+        expect(FakeBroadcastChannel.sent(CHANNEL).length - sentBefore).toBe(1);
+        expect(draft.removals).toBe(1);
+        expect(localStorage.getItem(DRAFT_KEY)).toBeNull();
+      }
     },
   );
 
