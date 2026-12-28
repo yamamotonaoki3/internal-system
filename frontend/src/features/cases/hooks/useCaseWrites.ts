@@ -4,6 +4,7 @@ import {
   useMutation,
   useQueryClient,
   type InfiniteData,
+  type MutationFilters,
   type Query,
   type QueryClient,
   type QueryFilters,
@@ -24,7 +25,7 @@ import {
   openDraftStorage,
   removeRoomDrafts,
 } from "../../drafts";
-import { messageKeys } from "../../messages";
+import { messageKeys, messageMutationKeys } from "../../messages";
 import { personalSpaceKeys } from "../../personal-space";
 import { searchKeys } from "../../search/keys";
 import { threadKeys } from "../../threads";
@@ -103,16 +104,26 @@ function stripUnreadCount(queryClient: QueryClient, roomId: string): void {
 
 /**
  * この案件の、完了した操作を MutationCache から取り除く（応答・変数に、TODO の題名・担当者の名前・説明などを含むため）。
- * 進行中の操作は取り消さず残す（ADR-0030）。ほかの案件の操作は残す
+ * 部屋が分かれば、その部屋の投稿・返信・決定事項の共有の記録（変数に本文を含む。#551）も、キーの完全な一致で同じに扱う。
+ * 部屋が分からないときは、投稿の記録を回収しない（どの部屋のものか決められず、全部の部屋を対象にしないため）。
+ * 進行中の操作は取り消さず残す（ADR-0030。成功の処理も最後まで行う）。ほかの案件・ほかの部屋の操作は残す
  */
-function forgetSettledMutations(queryClient: QueryClient, caseId: string) {
+function forgetSettledMutations(
+  queryClient: QueryClient,
+  caseId: string,
+  roomId: string | null,
+) {
   const mutationCache = queryClient.getMutationCache();
   const pending = new Set<unknown>();
-  for (const mutationKey of [
-    caseMutationKeys.todoWrite(caseId),
-    caseMutationKeys.write(caseId),
-  ])
-    for (const mutation of mutationCache.findAll({ mutationKey }))
+  const filters: MutationFilters[] = [
+    { mutationKey: caseMutationKeys.todoWrite(caseId) },
+    { mutationKey: caseMutationKeys.write(caseId) },
+    ...(roomId === null
+      ? []
+      : [{ mutationKey: messageMutationKeys.post(roomId), exact: true }]),
+  ];
+  for (const filter of filters)
+    for (const mutation of mutationCache.findAll(filter))
       if (mutation.state.status === "pending") pending.add(mutation);
       else mutationCache.remove(mutation);
   if (pending.size === 0) return;
@@ -132,8 +143,8 @@ function forgetSettledMutations(queryClient: QueryClient, caseId: string) {
 
 /**
  * 閲覧の資格を失った（または確かめられない）案件の中身のキャッシュを取り除く（進行中の取得も取り消す）：
- * 詳細・TODO・添付の一覧（外された人にファイル名を残さない）・TODO の履歴・削除済みの TODO と、この案件の完了した操作（MutationCache）。
- * 部屋が分かっていれば、その部屋のメッセージ・スレッド（threads の説明を参照）・
+ * 詳細・TODO・添付の一覧（外された人にファイル名を残さない）・TODO の履歴・削除済みの TODO・決定事項の共有の確かめと、この案件の完了した操作（MutationCache）。
+ * 部屋が分かっていれば、その部屋の投稿・返信・共有の完了した操作の記録、その部屋のメッセージ・スレッド（threads の説明を参照）・
  * メンションの候補とチャンネルの詳細（どちらも部屋の参加者の名前）も取り除き、自分のスレッドの一覧（親の本文）と未読の件数から、その部屋の分だけを除く。
  * 通知一覧の未読の行は、部屋が分からない場合も案件 ID で除く。
  * 開き直したとき、再取得の応答を待つ間に前の説明・参加者・やり取りを出さないため（コードレビュー1回目の重大1・#308 AC-2・#323）
@@ -181,7 +192,8 @@ export function forgetCaseContent(
   });
   cancelled.push(forgetSearchResults(queryClient, userId));
   cancelled.push(forgetUnreadCaseRows(queryClient, caseId));
-  forgetSettledMutations(queryClient, caseId);
+  cancelled.push(forgetDecisionShareChecks(queryClient, userId, caseId));
+  forgetSettledMutations(queryClient, caseId, roomId);
   if (roomId === null) return Promise.all(cancelled).then(() => undefined);
   stripUnreadCount(queryClient, roomId);
   // スレッドの一覧は、ほかの部屋の行を残すため取り除かない。取得の途中なら取り消す（後から届いた応答で、この部屋の行を書き戻させない）
@@ -190,6 +202,27 @@ export function forgetCaseContent(
     .then(() => stripThreadRows(queryClient, roomId));
   stripThreadRows(queryClient, roomId);
   return Promise.all([...cancelled, threadsCancelled]).then(() => undefined);
+}
+
+/**
+ * 決定事項の共有の確かめ（#561。開くたびの全部の回。案件の件名・番号を持つ）を捨てる（#551）。取得中は取り消し（後から届いた答えを書き戻させない）、
+ * 開いている確認画面の値も初期の状態に戻して知らせる（removeQueries だけでは、表示中の画面に件名・番号が残る）。
+ * 取り直さない：資格を失った・アーカイブされた案件の確かめを取り直すと、その 404 で確定の入口にもう一度渡るため。
+ * 失敗の答え（拒否・404 など）は件名・番号を出さず、確認画面がその答えで中止を伝えるので、状態を変えない（初期に戻すと案内が消える）
+ */
+function forgetDecisionShareChecks(
+  queryClient: QueryClient,
+  userId: string,
+  caseId: string,
+): Promise<void> {
+  const filters: QueryFilters = {
+    queryKey: caseKeys.decisionShareChecks(userId, caseId),
+  };
+  const cancelling = queryClient.cancelQueries(filters);
+  for (const query of queryClient.getQueryCache().findAll(filters))
+    if (query.state.status !== "error") query.reset();
+  queryClient.removeQueries({ ...filters, type: "inactive" });
+  return cancelling;
 }
 
 function isRoomThread(query: Query, roomId: string): boolean {

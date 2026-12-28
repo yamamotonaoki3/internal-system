@@ -1,7 +1,9 @@
 // 案件のアーカイブの確認（S-17。EP-5-21。#151）。理由は任意で、前後の空白を除いて 1〜500 文字（規則は shared/case-rules.ts の caseArchiveBodySchema。サーバーと同じ）。
 // 空・空白だけなら理由を送らない。画面が外れたら、再認証の待ちを中止する（送った後の応答には触れない）。「アーカイブ」→ 再認証（S-26）→ 送る。
 // 送信中は二重に送らせない。422 は fields の項目（理由）の欄に出す。成功したら onArchived（画面が一覧へ移る）。
-import { useEffect, useRef, useState } from "react";
+// 説明と案内（本人の決定 2026-12-28：入力中の参加者の書きかけが消えること、見る・元に戻す機能がまだ無いこと）は、理由の欄・ボタンより前に置き、
+// ダイアログの説明（aria-describedby）にして、開いたときに読み上げで届くようにする。
+import { useEffect, useId, useRef, useState } from "react";
 import { caseArchiveBodySchema } from "../../../../../shared/case-rules";
 import { ARCHIVE_REASON_MAX_LENGTH } from "../../../../../shared/channel-name-rules";
 import { Alert } from "../../../components/Alert";
@@ -26,6 +28,8 @@ export function CaseArchiveDialog({
   onArchived: () => void;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const descriptionId = useId();
+  const noticeId = useId();
   const archive = useArchiveCase(userId, caseId, roomId, onArchived);
   const [reason, setReason] = useState("");
   const dialogTitle = `案件「${caseTitle}」をアーカイブしますか`;
@@ -66,6 +70,7 @@ export function CaseArchiveDialog({
     <dialog
       ref={dialogRef}
       aria-label={dialogTitle}
+      aria-describedby={`${descriptionId} ${noticeId}`}
       onCancel={(event) => {
         event.preventDefault();
         if (!archive.isPending) onClose();
@@ -73,9 +78,14 @@ export function CaseArchiveDialog({
       className="w-full max-w-md rounded-lg bg-surface p-6 text-text shadow-float backdrop:bg-overlay"
     >
       <h2 className="mb-4 text-xl font-bold">{dialogTitle}</h2>
-      <p className="mb-4">
+      <p id={descriptionId} className="mb-4">
         アーカイブすると、案件は一覧・検索から消え、参加者にも見えなくなります。メッセージ・TODO・添付は削除されません。
       </p>
+      <div id={noticeId}>
+        <Alert tone="warning" as="p">
+          入力中の参加者の書きかけは消えます。アーカイブした案件を見たり元に戻したりする機能は、まだありません。
+        </Alert>
+      </div>
       <TextAreaField
         label="理由（任意）"
         hint={`残り${Math.max(0, ARCHIVE_REASON_MAX_LENGTH - trimmed.length)}文字。参加者への通知に表示されます`}

@@ -217,13 +217,25 @@ function startOfAnswer(check: ShareCheck): CheckStart | undefined {
   return check.status === "success" ? check.data.start : check.error?.start;
 }
 
-/** 共有先と決定文を出してよいか。確かめで、今も参加者で、同じ部屋の案件だと確かめられないときは出さない */
+/**
+ * 確かめが、案件の片付け（資格の喪失・アーカイブ。useCaseWrites の forgetDecisionShareChecks）で初期の状態に戻され、取り直されないままか。
+ * この確かめは画面を開くと必ず取りに行き、無効にもしないので、値も失敗もないまま通信していない状態になるのは片付けの後だけ（#551 レビュー1回目 軽微1）
+ */
+function isCheckForgotten(check: ShareCheck): boolean {
+  return check.status === "pending" && check.fetchStatus === "idle";
+}
+
+/**
+ * 共有先と決定文を出してよいか。確かめで、今も参加者で、同じ部屋の案件だと確かめられないときは出さない。
+ * 確かめが片付けで捨てられたときも、中止として扱う（喪失の確定は片付けた側が行うので、ここから新しい確定・取り直しはしない）
+ */
 function isShareLost(
   failure: Failure | null,
   check: ShareCheck,
   roomId: string,
 ): boolean {
   if (failure?.kind === "lost") return true;
+  if (isCheckForgotten(check)) return true;
   const denied = checkFailure(check);
   if (isApiError(denied) && [403, 404].includes(denied.status)) return true;
   const target = check.data?.summary;

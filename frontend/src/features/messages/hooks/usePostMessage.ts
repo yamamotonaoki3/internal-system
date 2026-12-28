@@ -19,7 +19,7 @@ import {
   type AttachmentTarget,
   type RoomMessage,
 } from "../api/message-api";
-import { messageKeys } from "../api/query-keys";
+import { messageKeys, messageMutationKeys } from "../api/query-keys";
 
 export type PostMessageInput = {
   body: string;
@@ -75,6 +75,7 @@ export function usePostMessage(roomId: string, parentMessageId?: string) {
   const queryClient = useQueryClient();
   const writeStop = useWriteStopSignal();
   return useMutation({
+    mutationKey: messageMutationKeys.post(roomId),
     mutationFn: async (input: string | PostMessageInput): Promise<void> => {
       const content: PostMessageInput =
         typeof input === "string" ? { body: input, mentions: [] } : input;

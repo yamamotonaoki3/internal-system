@@ -17,6 +17,14 @@ export const messageKeys = {
   roomMentionCandidates: (roomId: string) => mentionCandidatesOfRoom(roomId),
 };
 
+/**
+ * メッセージの操作（mutation）のキー。部屋への投稿・スレッドの返信・決定事項の共有（どれも usePostMessage）は、部屋ごとに1つ。
+ * 案件の閲覧の資格を失った・アーカイブされたら、その部屋の完了した記録を MutationCache から取り除く（変数に本文を含むため。#551）
+ */
+export const messageMutationKeys = {
+  post: (roomId: string) => ["messagePost", roomId] as const,
+};
+
 export const changeRequestKeys = {
   room: (roomId: string) => ["change-requests", roomId] as const,
   marks: (roomId: string) => ["change-requests", roomId, "marks"] as const,
