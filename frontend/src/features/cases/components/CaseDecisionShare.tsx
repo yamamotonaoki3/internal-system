@@ -303,7 +303,10 @@ function useSettleShareLoss(session: ShareSession, check: ShareCheck): boolean {
     // 同じ答え（同じ開始の値）を2回渡さない
     if (handled.current === start) return;
     handled.current = start ?? null;
-    settleVerifiedCaseAccess(queryClient, context, verdict);
+    // 確定は、本人のアーカイブの結果を待つときに Promise を返す（#151）。この画面は結果を使わないが、失敗は標準の報告へ渡す。
+    // 呼び出しの中で同期に出た例外は、ここで受け止めず、既存の境界に任せる
+    const settled = settleVerifiedCaseAccess(queryClient, context, verdict);
+    void Promise.resolve(settled).catch((error: unknown) => reportError(error));
   });
   return stale;
 }

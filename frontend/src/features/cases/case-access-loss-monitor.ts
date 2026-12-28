@@ -1254,8 +1254,13 @@ async function releaseAfterOwnArchive(
   queryClient: QueryClient,
   { userId, caseId, roomId }: CaseAccessContext,
 ): Promise<VerifiedCaseAccessSettlement> {
-  void forgetArchivedCase(queryClient, userId, caseId, roomId);
-  void forgetCaseSummary(queryClient, userId, caseId);
+  // 片付けの完了は待たない（同期の部分で捨てる）。切り離した処理の失敗は、返す Promise の外なので、それぞれ標準の報告へ渡す
+  forgetArchivedCase(queryClient, userId, caseId, roomId).catch(
+    (error: unknown) => reportError(error),
+  );
+  forgetCaseSummary(queryClient, userId, caseId).catch((error: unknown) =>
+    reportError(error),
+  );
   await new Promise<void>((resolve) => {
     notifyManager.schedule(resolve);
   });
