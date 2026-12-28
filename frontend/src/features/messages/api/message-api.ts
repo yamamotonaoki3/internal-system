@@ -201,16 +201,19 @@ export async function fetchMessagesAfter(
   return afterPageSchema.parse(response.data);
 }
 
+/** decisionShareKey は決定共有の1回の操作の番号（#564）。決定共有の送信だけが付け、通常の投稿は付けない */
 export async function postMessage(
   roomId: string,
   body: string,
   mentions: readonly Mention[] = [],
   attachmentIds: readonly string[] = [],
+  decisionShareKey?: string,
 ) {
   const response = await apiClient.post(messagesPath(roomId), {
     body,
     mentions,
     ...(attachmentIds.length > 0 && { attachmentIds }),
+    ...(decisionShareKey !== undefined && { decisionShareKey }),
   });
   return createdSchema.parse(response.data);
 }

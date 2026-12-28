@@ -13,6 +13,7 @@ import {
   isNull,
   ne,
   sql,
+  type SQL,
   type SQLWrapper,
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
@@ -70,6 +71,16 @@ import {
   announcementPostable,
 } from "./channel-member.sql";
 import { caseRoomOpen } from "./case-room.sql";
+import {
+  activeCaseRoom,
+  decisionShareUnclaimed,
+  guardDecisionShareReceipt,
+  insertDecisionShareReceipt,
+  readDecisionShareReceipt,
+  translateDecisionShareError,
+  type DecisionShareInsert,
+  type DecisionShareReceiptRow,
+} from "./decision-share-receipt.sql";
 
 export class AnnouncementDeletePreconditionError extends Error {
   override readonly name = "AnnouncementDeletePreconditionError";
@@ -126,7 +137,66 @@ export type MessageInsert = {
   mentions?: readonly Mention[];
   /** 結び付ける未投稿の添付（#140。条件は attachment.repository.ts の bindAttachments） */
   attachmentIds?: readonly string[];
+  /** 決定共有の1回の操作（#564）。あれば同じ batch で受付を書く（メンション・添付は付けない） */
+  decisionShare?: DecisionShareInsert;
 };
+
+/** 決定共有の受付の照合に使う事実（#564）。receipt は同じ送信者・同じ番号の受付が無ければ null */
+export type DecisionShareReceipt = {
+  /** 要求先の部屋の今の投稿資格（SQL で確かめられる事実だけ） */
+  postable: boolean;
+  receipt: {
+    messageId: string;
+    roomId: string;
+    createdAt: string;
+    bodyDigest: string;
+  } | null;
+};
+
+/** D1 から届いた受付の行。型の宣言を信じず、項目ごとに実行時に確かめる（#564） */
+type UncheckedReceiptRow = {
+  [K in keyof DecisionShareReceiptRow]?: unknown;
+};
+
+const RECEIPT_ROW_SHAPE_ERROR = "決定共有の受付の行の形が想定と違います";
+
+/**
+ * 受付の行を照合の事実にする。可否は数値の 0 か 1、受付の4項目はすべて null（受付なし）かすべて文字列（受付あり）だけを受け入れる。
+ * 部分的な null・型の違い・項目の欠落を「受付なし」と読むと、同じ操作を2件目として保存しうるため、内部エラーにして保存にも照合にも進めない。
+ */
+function toDecisionShareReceipt(
+  row: UncheckedReceiptRow | undefined,
+): DecisionShareReceipt {
+  if (row === undefined) throw new Error("決定共有の受付を読めませんでした");
+  const { postable, messageId, roomId, createdAt, bodyDigest } = row;
+  if (postable !== 0 && postable !== 1)
+    throw new Error(RECEIPT_ROW_SHAPE_ERROR);
+  const fields = [messageId, roomId, createdAt, bodyDigest];
+  if (fields.every((value) => value === null))
+    return { postable: postable === 1, receipt: null };
+  if (
+    typeof messageId !== "string" ||
+    typeof roomId !== "string" ||
+    typeof createdAt !== "string" ||
+    typeof bodyDigest !== "string"
+  )
+    throw new Error(RECEIPT_ROW_SHAPE_ERROR);
+  return {
+    postable: postable === 1,
+    receipt: { messageId, roomId, createdAt, bodyDigest },
+  };
+}
+
+/** 投稿できるチャンネルの条件（insertIfOrdered の ②〜⑤）。決定共有の受付の読み取りも同じ部品を使う（#564） */
+function channelPostable(roomId: string, senderId: string): SQL {
+  return sql`EXISTS (
+        SELECT 1 FROM channels c
+        WHERE c.room_id = ${roomId} AND c.deleted_at IS NULL
+          AND ${activeChannelMember(sql`c.room_id`, senderId)}
+          AND ${caseRoomOpen(sql`c.room_id`)}
+          AND ${announcementPostable({ purpose: sql`c.purpose`, departmentId: sql`c.department_id` }, senderId)}
+          AND ${departmentWritable(sql`c.department_id`)})`;
+}
 
 /** 通常の投稿への返信の件数（削除済みも数える）。messages_parent_message_id_id_idx で数える。1つの SELECT に入れるので、項目の数でクエリは増えない */
 const replyCountColumn =
@@ -581,13 +651,18 @@ export function createMessageRepository(db: Database) {
      */
     async insertIfOrdered(input: MessageInsert): Promise<number> {
       assertBodyOrAttachments(input.body, input.attachmentIds);
-      const postable = sql`EXISTS (
-        SELECT 1 FROM channels c
-        WHERE c.room_id = ${input.roomId} AND c.deleted_at IS NULL
-          AND ${activeChannelMember(sql`c.room_id`, input.senderId)}
-          AND ${caseRoomOpen(sql`c.room_id`)}
-          AND ${announcementPostable({ purpose: sql`c.purpose`, departmentId: sql`c.department_id` }, input.senderId)}
-          AND ${departmentWritable(sql`c.department_id`)})`;
+      const postable = channelPostable(input.roomId, input.senderId);
+      const share = input.decisionShare;
+      // 決定共有（#564）：案件の部屋で進行中、かつ同じ操作の受付がまだ無いときだけ挿入する
+      const shareCondition =
+        share === undefined
+          ? sql``
+          : sql`AND ${activeCaseRoom(sql`${input.roomId}`)} AND ${decisionShareUnclaimed(input.senderId, share.operationKey)}`;
+      const owned = {
+        messageId: input.id,
+        roomId: input.roomId,
+        senderId: input.senderId,
+      };
       const directPostable = sql`(
         EXISTS (SELECT 1 FROM conversation_members WHERE conversation_id = ${input.roomId} AND user_id = ${input.senderId})
         AND NOT EXISTS (SELECT 1 FROM conversation_members m JOIN users u ON u.id = m.user_id WHERE m.conversation_id = ${input.roomId} AND u.is_active = 0))`;
@@ -599,7 +674,7 @@ export function createMessageRepository(db: Database) {
               ${input.createdAt ?? sql`strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`},
               NULL, NULL, NULL, NULL
             WHERE NOT EXISTS (SELECT 1 FROM messages WHERE room_id = ${input.roomId} AND id >= ${input.id})
-              AND (${postable} OR ${directPostable})`),
+              AND (${postable} OR ${directPostable}) ${shareCondition}`),
           guardInsertedMessage(db, input.roomId),
           insertMessageMentions(db, {
             messageId: input.id,
@@ -619,6 +694,13 @@ export function createMessageRepository(db: Database) {
             threadParentId: null,
             attachmentIds: input.attachmentIds ?? [],
           }),
+          // 決定共有の受付と、そのガード（#564）。ガードは受付の挿入の直後（間に挟まない）
+          ...(share === undefined
+            ? []
+            : [
+                insertDecisionShareReceipt(db, { ...owned, share }),
+                guardDecisionShareReceipt(db, owned),
+              ]),
           // 検索の索引（#155）。ガードの後ろ・batch の末尾に置く（ガードは直前の文の changes() を見るため、間に挟まない）
           ...syncMessageIndexStatements(db, {
             messageId: input.id,
@@ -632,8 +714,27 @@ export function createMessageRepository(db: Database) {
         if (bindError instanceof AttachmentBindError) throw bindError;
         const translated = translateMessageInsertError(error);
         if (translated instanceof MessageInsertGuardError) return 0;
-        throw translated;
+        throw share === undefined
+          ? translated
+          : translateDecisionShareError(translated);
       }
+    },
+    /**
+     * 決定共有の受付の照合（#564）。要求先の部屋の今の投稿資格（channelPostable ＋ 案件が進行中）と、同じ送信者・同じ番号の受付を1つの SQL で読む。
+     * 書き込みはしない（再到着で先行の投稿を返すときに、本文・削除の状態・索引を変えないため）
+     */
+    async findDecisionShareReceipt(input: {
+      roomId: string;
+      senderId: string;
+      operationKey: string;
+    }): Promise<DecisionShareReceipt> {
+      const row = await db.get<UncheckedReceiptRow | undefined>(
+        readDecisionShareReceipt({
+          ...input,
+          channelPostable: channelPostable(input.roomId, input.senderId),
+        }),
+      );
+      return toDecisionShareReceipt(row);
     },
     /**
      * リアクションを付ける（条件は message-reactions.sql.ts の reactable・上限20種類・重複）。追加した行数（1 か 0）と、同じ batch で読んだ最新の集計を返す。

@@ -47,6 +47,7 @@
 | `frontend/src/features/messages/components/` | `RoomMessages`（一覧と入力欄を並べる。`roomId`・`canPost`・`joined`を受け取る）・`MessageList`（読み込み中・エラー・0件・ありの4つの状態。`role="log"`・`aria-live="polite"`）・`MessageComposer`（入力欄。React Hook Form＋Zod）【Issue #136で、`RoomMessages`に任意のprops（`notFoundText`・`emptyText`・`cannotPostText`・`retiredAuthorIds`・`onPosted`・`onPostError`）を足した。既定値はチャンネルの文言と動きのままで、DMは`features/dms`から渡す。`MessageList`は`emptyText`・`retiredAuthorIds`、`MessageComposer`は`onPosted`・`onPostError`を受ける】【Issue #238で、`MessageList`が`author.isActive`が偽の投稿者の表示名に「（退職者）」を、文字だけで併記するようにした（`isRetired`＝`!isActive`または`retiredAuthorIds`に含まれる）。退職者の名前にはボタン・リンクを付けない。下の「退職者の併記（Issue #238）」】【Issue #237で、`RoomMessages`に任意のprop`onLatestMessageIdChange`を足した。表示している最新のメッセージIDが変わったときに呼ぶ（0件・取得失敗では呼ばない）。渡さなければ既存の動きのまま。既読の送信は`features/unread`が行い、`messages`は`unread`を参照しない。[unread.md](unread.md)】 |【Issue #239：`RoomMessages`が`useSignedInUserId`で利用者IDを取り、`MessageComposer`の`key`を`<利用者ID>:<部屋ID>`にして渡す。`MessageComposer`は`useDraft`・`useLeaveGuard`で下書きの復元・保存と離脱の確認を行う。元の記述は残す】【Issue #134で、1件の表示を`MessageItem`に分け、本文を`MessageBody`（マークダウン）に替えた。`MessageList`・`RoomMessages`は`currentUserId`・`canModifyOwn`を受ける】
 | `frontend/src/features/messages/components/RoomMessages.tsx`（#243） | 任意の`renderAuthorProfileActions`を受け、`MessageList`へ渡す。渡す画面は`ChannelDetailView`だけ |
 | `frontend/src/features/messages/components/MessageList.tsx`（#243） | `renderAuthorProfileActions`を各`MessageItem`へ渡す。退職者かの判定は`retired-author.ts`の`isRetiredAuthor`で行う |
+| `frontend/src/features/messages/components/MessageList.tsx`・`MessageItem.tsx`（#561） | 任意の`renderAction`を受け、行の末尾に呼び出し側の操作を描く（スレッドの返信の「案件全体に共有」。削除済みの行でも呼ぶ）。`messages`の公開部分に`usePostMessage`と、型`RenderReplyAction`・`ThreadReplyActionContext`を足した（`features/cases`が使う）。詳細は[cases.md](cases.md) |
 | `frontend/src/features/messages/components/MessageItem.tsx`（#243） | 内部の`MessageAuthor`が、入口を渡され、退職者でない場合だけ`ProfileCardTrigger`を出す。入口を渡された画面では、行の頭を`div`で包む。詳細は下の「投稿者の名前からのプロフィールカード（Issue #243）」 |
 | `frontend/src/features/messages/describe-error.ts` | 通信の失敗を利用者向けの文にする。`features/channels/describe-error.ts`と**内容が重複している**（下の「未実施・未決定」） |
 | `frontend/src/components/TextAreaField.tsx` | 複数行の入力欄の共通部品（`TextField`と同じ作り）。素の`textarea`にクラスを書かない規則（ADR-0015）のために足した |
@@ -334,6 +335,10 @@ S-05のチャンネルのメッセージ一覧で、有効な投稿者の名前�
 - **SQLの最後の砦**：`insertIfOrdered`の`postable`、`reply-insert.sql.ts`、`message-modify.sql.ts`の`modifiable`、`message-reactions.sql.ts`の`reactable`に、`db/case-room.sql.ts`の`caseRoomOpen`（案件の部屋なら進行中、案件でない部屋は常に真）を足した。確認の後に案件が終了すると0行になり、0行のときの再判定（最初と同じ順）が409にする
 - `requirePostable`・`requireReplyable`は、操作の種類（投稿／アップロード）の引数を受け取る（409の文言を選ぶため）。部屋の情報は`findForViewer`の`caseId`・`caseStatus`から得る（問い合わせは増やしていない）
 - テスト：`backend/src/db/case-room.db.test.ts`・`backend/src/services/message.case-room.test.ts`・`message.case-room.interleave.test.ts`・`backend/src/routes/messages.case-room.test.ts`
+
+## 決定共有の1回の操作を1件にする（Issue #564）
+
+部屋への投稿（`POST /api/rooms/:roomId/messages`）の入力だけに、任意の `decisionShareKey`（決定共有の1回の操作の番号。UUID）を足した。番号の無い投稿・返信・編集の流れと応答は変えていない。番号付きの要求は案件の部屋だけで受け付け、`insertIfOrdered` の同じ batch に受付の挿入とそのガードを足す（ガードは直前の文の `changes()` を見るため、投稿のガードの直後と受付の挿入の直後に置き、索引の文は末尾のまま）。挿入が0件のときの再試行と上限（`MAX_ID_RETRIES`）は従来どおりで、番号付きは再試行の前に先行の保存を確かめる。判定の順・照合・失敗のときのふるまいは [cases.md の「#564 の設計」](cases.md) に書く。
 
 ## お知らせ専用チャンネルの直接削除と依頼（Issue #480・#481）
 

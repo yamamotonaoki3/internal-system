@@ -7,7 +7,7 @@
 // 書き込みは、本物の Repository（case-request.repository.ts の approve・case.repository.ts の editCase）と、実際の API（終了・再開・納期・参加者）で行う。
 // データは架空（testuser_casereq_・[UNIT_TEST]・@example.com）。
 import { env } from "cloudflare:workers";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { apiRequest } from "../../test/api-request";
 import { closePath, reopenPath } from "../../test/case-close-fixtures";
 import { caseEditSnapshot } from "../../test/case-edit-fixtures";
@@ -174,6 +174,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   try {
     await cleanupSearchIndex();
   } finally {
@@ -422,6 +423,8 @@ describe("#155 4-2 AC-1 I-3 件名を変えない経路（終了・再開・納�
   });
 
   it("#155 4-2 AC-1 I-3: 納期の変更・参加者の追加・参加者の削除の後も、件名の行は同じ行のままで、不一致は0件", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(CASEREQ_NOW));
     const before = await caseTitleIndexRowsOf(room.id);
     expect(
       (

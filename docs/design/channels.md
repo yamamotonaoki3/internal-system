@@ -121,6 +121,18 @@
 - 詳細画面（`ChannelDetailView`）は、404を「チャンネルが見つかりません」と表示する。参加ボタンの成功後は、一覧とサイドバーを取り直す
 - テストでは、サイドバーが一覧を取るため、MSWの既定の応答（`frontend/src/test/server.ts`）に`GET /api/channels`の空の一覧を足した
 
+### 「他部署」の欄（Issue #483。C-246）
+
+| ファイル | 役割 |
+| --- | --- |
+| `backend/src/routes/channels.ts`・`backend/src/db/channel.repository.ts` | `GET /api/channels`の任意の`section=otherDepartmentAnnouncements`。公開・未アーカイブのお知らせ専用のうち、有効な本人の所属部署と違う部署のものだけを返す（本人の条件はSQLの`EXISTS`で確かめ、所属のない人・無効な人には0件）。指定したときだけ`departmentIsActive`を返す。`departmentId`・`joined`との併用は422。指定しない一覧は変えない |
+| `frontend/src/features/channels/hooks/useOtherDepartmentAnnouncements.ts` | 欄の取得。クエリキーに本人と所属部署のIDを含め、異動・利用者の切り替えで前の部署の行を出さない。401では行を使わない。取得後に本人の所属部署になった行は落とす。先頭のページを読んだ後の改名で同じIDが後のページにも来たら、後に読んだ行だけをその位置に出す |
+| `frontend/src/features/channels/components/OtherDepartmentSection.tsx` | 見出し「他部署」、読み込み中・エラー（「もう一度読み込む」）・なし・続き。無効な部署は「（無効）」。未読の件数は参加中のものだけ。取り直しの途中は「さらに表示」を押せなくし、ボタンが止まる描画より先に届いたクリックでも、続き・続きの再試行は`cancelRefetch: false`で取り直しを取り消さない（既定では取り直しが取り消され、参加・無効化の反映が次の取り直しまで遅れるため） |
+| `frontend/src/features/channels/hooks/useJoinedChannels.ts` | 参加中の一覧。確認済みの本人の所属を受け取り、開いたまま異動で所属が替わったら取り直す（サーバーが前の部署の専用・お知らせから外すため、前の部署の行を「参加中」に残さない）。利用者の切り替えは`installUserSwitchGuard`が扱う。最初の取得の途中の異動でも前の所属の応答を使わないよう、進行中の取得を取り消してから取り直す。参加中の欄（`JoinedChannelsSection.tsx`）の「さらに表示」は、取り直しの途中なら続きを取らない（`cancelRefetch: false`） |
+| `frontend/src/features/channels/hooks/cancel-first-other-announcements.ts` | 参加（`useJoinChannel`）・部署の作成・改名・オーナー交代（`useDepartmentMutations`の`onSuccessWithChannels`）・部署の無効化（同`deactivate`）の成功の後、チャンネルのキーを取り直す前に、本人のこの欄の**最初の取得**（まだデータが無いもの）だけを取り消す。`invalidateQueries`は最初の取得に相乗りし、操作の前の応答が最新として残るため（新しい部署のお知らせ・新しい名前・全体管理者が自分をオーナーにしたときの自動参加による未読・「（無効）」が出ない）。取得中のほかのクエリは取り消さない。キーは`channelKeys.otherAnnouncementsOf(userId)` |
+
+欄の並びと、参加中の欄からの除外は、`ChannelSidebarSections.tsx`が受け持つ（[channel-folders.md](channel-folders.md)）。
+
 ## チャンネルへの招待（Issue #135・#132の残り。EP-2-12・S-12）
 
 参加者が有効な社員をチャンネルに追加する。招待の表は作らず、`channel_members`の行と監査ログ`channel.invite`で記録する（C-175）。確定と同時に参加者になり、`201`で`channelId`・`userId`・`joinedAt`を返す。migrationはない。
@@ -254,7 +266,7 @@
 | 操作 | 文の順 |
 | --- | --- |
 | 名前・説明の変更 | 前提の確認 → 監査（`channel.update`） → チャンネルのUPDATE（変えた行を返す） |
-| アーカイブ | 前提の確認 → 監査（`channel.archive`） → 通知（宛先の人数分） → アーカイブの記録のINSERT → チャンネルのUPDATE（`deleted_at`・`deleted_by`・版+1） |
+| アーカイブ | 前提の確認 → 監査（`channel.archive`） → 通知（宛先の人数分） → アーカイブの記録のINSERT → 入力中の行を終了にするUPDATE（`channel_composers`。#501 PR-B1 で追加） → チャンネルのUPDATE（`deleted_at`・`deleted_by`・版+1） |
 | 復元 | 前提の確認 → 監査（`channel.restore`） → 通知 → 開いている記録を閉じるUPDATE → チャンネルのUPDATE（`deleted_at`・`deleted_by`をNULLに、版+1） |
 
 - **前提の確認**は、`channels.version`を「条件が成り立てばそのまま、崩れていればNULL」にするUPDATE（`project-rules.md`の`assertStatement`と同じ方式）。NOT NULL違反でbatch全体が取り消される。条件は、判定のうちDBの行で決まるもの：チャンネルがある・版が送られた版と同じ・状態と種類（名前の変更は通常、説明だけなら案件以外。アーカイブ・復元は通常で、未アーカイブ／アーカイブ済み）・**操作者が有効で管理できる人（`channelManagerSql`）**。アーカイブ・復元は、さらに**通知の宛先の集合が読んだものと同じこと**（人数と、読んだ宛先に含まれる人数の両方。宛先のIDはJSONの値1つで渡し、`json_each`で展開する。C-181 (11)）、復元は**読んだ記録が開いていること**。再認証は時刻がセッションの値でDBの行でないため入れない
@@ -764,3 +776,121 @@ EP-2-40 は `GET /api/admin/deleted-items` を使う（C-242）。認証、ク�
 - `useAdminChannelCheck`：アーカイブ・復元・編集の書き込みが `403`・`404` になったら、セッションを確かめてから1件の取得（EP-2-43）で対象を確かめる。`404` ならその対象だけを閉じる
 - `useMissingChannelWatch`：ダイアログの対象や完了の文のチャンネルの行が、取り直した一覧から消えたら、1回だけ確かめる
 - S-39 から開くダイアログには、守りの中止の合図と書き込みの印（`meta`）を渡す。S-05・S-38 からは渡さないので、動きは変わらない
+
+## アーカイブの確認の書き込み中の人数（Issue #501 の確認画面。C-239）
+
+確認画面（`ChannelArchiveDialog`）が、書き込み中の人数を受け取り、操作する人に「待つ」「そのまま進む」を選ばせる部分。人数を数える仕組み（在席の記録・API・保持の秒数）と、書き込み中の人への呼びかけは、まだ作っていない。方式もこの節では決めない（[画面の要件](../requirements/screens.md) の C-239 の追記では「未決定」）。
+
+### いまの状態（両入口は未接続）
+
+S-05 の「⋯」（`ChannelManageMenu`）と S-39（`pages/ChannelManagePage.tsx`）は、どちらも `composers` と `subscribeComposers` を渡していない。そのため人数の案内は出ず、これまでどおり「アーカイブ」→ 再認証 → 送信で確定する。利用者に見える変化は、説明文だけ（誰も投稿できなくなる、これまで見られた人は引き続き読め検索できる、書きかけの文は送信できないがコピーできるよう画面に残る、と伝える）。
+
+### 確認画面が受け取る形
+
+| Props | 形 | 使い方 |
+| --- | --- | --- |
+| `composers?` | `ArchiveComposerCount`。`channelId`、`status`（`loading`・`error`・`success`）、`success` だけ `count`、`loading` 以外は `seq` と `fetchedAt`、すべて `issuedSeq` | 描画用の値。一度でも受け取ったら、後で渡されなくなっても未接続には戻さない |
+| `subscribeComposers?` | `ArchiveComposerSubscribe`。受け手を登録し、解除の関数を返す | 受信した時点で、描画を待たずに同期に知らせる入口。効果は `subscribeComposers` だけに依存する。対象のチャンネルが替わると部品を作り直す（`key={channelId}`）ので、閉じたときと替えたときに解除される |
+
+- 受け取るのは人数と取得の状態だけ。誰が何を書いているかは受け取れない形にした
+- 順は、チャンネルごとに増える要求番号で決める。`seq` はその結果を返した要求、`issuedSeq` はその時点で最後に発行した要求。時刻では、同じミリ秒、逆順の到着、待つ前に出した要求の遅着を区別できない。`fetchedAt` は判定に使わない
+- 古い要求の遅着と同じ番号の2回目は捨てる（`absorb`）。情報が欠けた（渡されない・ほかのチャンネルの結果）ときは、その時点の番号を覚え、欠落の前の要求の結果では0人と知らせない（`markGap`・`isLatestZero`）
+
+### 画面の動き
+
+| 状態 | 案内 | ボタン |
+| --- | --- | --- |
+| 正常な1人以上 | 「書き込み中の人がN人います」 | 「待つ」「そのまま進む」「キャンセル」 |
+| 初回の取得中（まだ結果がない）・取得失敗 | 「書き込み中の人数を確認しています」「書き込み中の人数を確認できませんでした」。0人とは言わない | 同上 |
+| 0人が出た後（待っていない）の次の取得中 | なし。出ていた0人のまま | 「アーカイブ」「キャンセル」。押した確定は、出ていた0人の番号で守る |
+| 「待つ」の後 | 「書き終わるのを待っています」 | 「そのまま進む」「キャンセル」 |
+| 「待つ」の後に発行した要求の、最新の正常な0人 | 「書き込み中の人が0人になりました。確定するときは『アーカイブ』を押してください」（`role="status"`）。自動では送らない | 「アーカイブ」「キャンセル」 |
+| 最初から正常な0人（待っていない） | なし | 「アーカイブ」「キャンセル」 |
+| 送る前に止めた後 | 「書き込みを始めた人がいるため、アーカイブを止めました。もう一度選んでください」。選び直す（「待つ」「アーカイブ」「そのまま進む」）まで、0人に戻っても出す | 人数に応じて上のとおり |
+
+「そのまま進む」と「アーカイブ」は、どちらも同じ `confirm()`（理由の検査 → 再認証 → 送信）を通る。
+
+### 送る前の確定を止める
+
+0人の表示で「アーカイブ」として押した確定は、送る前に入力が始まったら止める。待った後の0人、止めた後にもう一度出た0人、最初からの0人、次の人数を取得している最中に押した場合のどれも同じで、番号は画面に出ていた0人の結果の要求番号。「そのまま進む」の確定、人数の取得につながっていないときの確定、送り始めた確定は止めない。
+
+- 未送信の確定は、参照（`useRef`）に持つ。`begin` で入れ、送る直前（`onSend` から呼ぶ `sent`）で外す。描画の途中では読み書きしない
+- 判定：受信と描画のどちらも `inputResumed`（今回届いた結果が、同じチャンネルの正常な1人以上で、押した0人の番号より新しいか）で決める。比べるのは押した0人の番号だけで、表示用に残した結果とは比べない。番号が逆順に届いても（新しい失敗や0人の後に、押した0人より新しい1人が遅れて届いても）判定は変わらない
+- 受信：購読の受け手は、上の判定が真なら、その場で失効させる（失効の集合に入れ、再認証を中止し、参照から外す。`expireHeld`）
+- 押す前に受信済み：受け手は正常な1人以上の最も新しい番号を控える。`begin` は、それが0人の番号より新しければ確定を始めず、止めた案内を出す。再認証が要らない状態でも要求は出ない
+- 描画：購読を渡さない呼び出し元のため、描画で届いた `composers` でも、同じ判定で検知する（表示は要求番号の新しい結果を保つが、失効は届いた結果そのもので決める）。失効と中止は描画の確定の時点（`useLayoutEffect`）で参照を確かめて行い、もう参照にない（送り始めた）確定なら止めた案内を出さない
+- 送る直前：`useArchiveChannel` の `mutationFn` は、再認証を終えて送り始める直前に `onSend` を呼ぶ。確認画面は失効した確定なら例外を投げて送らない。中止の合図が効かない場合の守り
+- 「待つ」の基準：「待つ」を押した時点の番号は、表示で知った発行番号と、購読で知った最大の発行番号（取得中を含む）の大きい方。描画の前に「待つ」を押しても、待つより前に出した要求の0人では知らせない
+- ボタン：「待つ」「そのまま進む」「アーカイブ」は操作ごとに `key` を分ける。押している途中（空白キーやマウスを離す前）に人数が変わっても、同じボタン要素を別の操作に使い回さないので、離した操作が別の操作にならない。替わった後のボタンへはフォーカスを移さない。フォーカスしていたボタンが消えるとフォーカスは文書の本体へ移り、次の Tab は消えた位置の次のボタン（ダイアログの中）へ進む
+
+### 失敗したときの動き
+
+- 人数の取得の失敗は0人にしない。「確認できませんでした」と出し、「待つ」「そのまま進む」を選ばせる
+- 確定の後に人数を確かめられなくなった（取得中・取得失敗だけを受けた）ときは、止めずにそのまま送る（決定済み）。止めるのは、押した0人より新しい要求の正常な1人以上を受けたときだけ
+- 人数の取得をやり直す操作は、まだない。人数を取る処理をつなぐときに、確認画面へ渡す形を決める
+- 書き込みの再開で止めた確定の失敗は、止めた案内で知らせる。`onError` の先頭で `archive.reset()` し、選び直した後にも失敗の文として残さない。押す前に止めた（確定を始めない）ときも、前の確定の失敗を `archive.reset()` で消す
+- 再認証の取りやめ・期限切れ、409（詳細を取り直す）、403・404（`onForbidden`）、通信の失敗は、これまでどおりの文と処理（上の「画面（S-05の『⋯』メニュー）」）
+
+### 試験の場所
+
+- 部品：`frontend/src/features/channels/components/ChannelManageDialogs.test.tsx` の describe「アーカイブの確認の書き込み中の人数」と、入れ子の「受信した時点での失効（購読 subscribeComposers）」。再認証の到達と応答を差し替えた処理で数え、mutation の終わりと要求の件数で確かめる
+- E2E：既存の3本で、人数を渡さない入口の動きが変わらないことを確かめる。S-05 の確認画面からの従来の確定は `e2e/channel-archive.spec.ts`、開いている参加者の画面が読むだけに変わることは `channel-archive-open.spec.ts`（アーカイブは API で行う）、アーカイブ後の読み取りは `channel-archive-read.spec.ts`。S-39 の確認画面からの確定（行の「⋯」→「アーカイブ」→ 理由 → 再認証 → 完了の文）は `e2e/channel-management.spec.ts`。人数の表示を通す E2E は、両入口をつなぐときに足す
+
+## 書き込み中の人数（#501 PR-B1）
+
+アーカイブの確認の画面に、チャンネルで書きかけを持っている人の数だけを出すための、サーバー側の記録と取得（C-249、[ADR-0052](../adr/0052-record-composers-with-short-lived-rows.md)）。画面（10秒ごとの報告と人数の表示）は PR-C、呼びかけ・一覧の印・監査は PR-B2 で入る。
+
+### ファイルと役割
+
+| ファイル | 役割 |
+| --- | --- |
+| `backend/db/schema.ts` の `channelComposers`、migration 0046 | 表 `channel_composers`。タブごとに1行（主キー `channel_id`・`user_id`・`tab_id`）、`seq`・`state`・`reported_at_ms`。外部キーはどちらも CASCADE |
+| `backend/src/db/channel-composer.sql.ts` | 資格の部品 `composerEligibleSql`（報告できる人）・`composerManagerSql`（人数を見られる人）、報告の2文 `composerReportStatements`、資格の読み直し `composerEligibleQuery`、人数の1文 `composerCountQuery` |
+| `backend/src/db/channel-composer.repository.ts` | `report`（2文目の変更行数を返す）・`isEligible`・`count`（NULL は管理の資格がない）。結果は Zod で検証する。時計を持たない |
+| `backend/src/services/channel-composer.service.ts` | 定数 `COMPOSER_HOLD_MS`（30秒）・`STALE_ROW_RETENTION_MS`（10分）。時計を1回だけ読み、下限を作って渡す |
+| `backend/src/services/channel-manage.service.ts` | `assertManageable`（版の照合より前の判定）・`assertArchivable`・`reassertArchivable` |
+| `backend/src/db/channel-manage.sql.ts` の `channelArchiveStatements` | アーカイブの batch で、入力中の行を `ended` にする文 |
+| `backend/src/routes/channel-composers.ts` | `PUT /api/channels/:channelId/composing`（EP-2-47）・`GET /api/channels/:channelId/composers`（EP-2-48）。`tabId` は UUID と確かめた後に小文字にそろえて Service に渡す（同じ UUID の大文字・小文字は同じタブとして扱う。大文字も 422 にしない。主キーは文字列で比べるため）。`index.ts` で `channelRoutes()` の後に組み込む |
+
+依存の向きは `channel-composer.sql.ts` → `channel-manage.sql.ts`（`channelManagerSql`）・`channel-member.sql.ts`・`department-writable.sql.ts`・`channel-purge.sql.ts`。`channel-manage.sql.ts` は新しいファイルを参照しない（アーカイブの文は表の定義だけを使う）。
+
+### 判定の順
+
+| 主体 | 報告（EP-2-47） | 人数（EP-2-48） |
+| --- | --- | --- |
+| 存在しない ID・読めない非公開 | `200 { tracked: false }` | 404（同じ文言） |
+| 読めるが管理できない一般社員 | 参加者なら `true`、未参加なら `false` | 403（`authorize` が拒否を監査に残す） |
+| 未参加の非公開で、範囲内の管理者 | `false` | 200 |
+| 管理できるが、通常以外・アーカイブ済み | `false` | 409。削除中は `reason: "deleting"` |
+
+- 報告の資格（`composerEligibleSql`）：通常のチャンネルで、アーカイブ・削除中でなく、本人が有効な参加者で、部署が有効（会社直属を含む）。`requirePostable` は使わない（お知らせ専用の投稿権限を見るため欄ごとに資格が食い違い、10秒ごとの読み取りも増えるため）
+- 人数の資格（`composerManagerSql`）：通常のチャンネルで、アーカイブ・削除中でなく、既存のアーカイブと同じ `channelManagerSql`（部署の有効性は見ない）
+- 人数の Service の順：`assertArchivable`（404 → 403 → 種類・状態 409。再認証と版は求めない）→ 集計。集計が NULL なら `reassertArchivable`（401 を先に）で理由を読み直し、どれにも当たらなければ例外（0 にしない）
+- 報告の Service：書き込みが0行のときだけ `isEligible` を読み直し、資格があれば `true`（同じ番号・古い番号。統括の判断 T3）
+- `tracked: true` は「この報告の資格があり、報告を続けてよい」の意味で、今回の報告を採用した保証ではない。書き込みの時点ではアーカイブ済みで0行になり、読み直しの前に復元された場合も `true` を返す。端末は `true` なら報告を続け、`false` ならそのチャンネルへの報告をやめるので、ここで `false` を返すと、復元の後も書いている人が数えられないままになる。`true` なら次の報告（10秒後）で正しく数えられる
+- 人数の監査：取得に成功した時は監査を残さない（状態を変えない）。権限の拒否（403）は `authorize` が監査（運用ログ）に残し、隠す 404 は残さない（範囲外の人への拒否を記録に出さない）
+
+### 報告の2文と人数の1文
+
+- 1文目（掃除）：そのチャンネルの `reported_at_ms <= now − 10分` の行を消す。報告の資格がある時だけ（資格のない人の要求で、ほかの人の行を消さない）
+- 2文目（書き込み）：資格がある時だけ `INSERT … SELECT … ON CONFLICT DO UPDATE … WHERE excluded.seq > channel_composers.seq`。同じ番号・古い番号では書かず、期限を延ばさない。終了の報告も、行がなければ終了の行として入れる（後から届いた古い入力中を番号で断る）
+- 人数：`SELECT CASE WHEN <人数の資格> THEN (SELECT COUNT(DISTINCT k.user_id) … ) END`。数えるのは、最後に採用した状態が `state = 'composing'`・採用から30秒未満（`reported_at_ms > now − 30秒`。30,000ミリ秒ちょうどは数えない）・操作者本人以外・数える時点で報告の資格がある人。空白・改行だけの入力と、変更していない編集は入力中に含めない。サーバーは本文を受け取らないので、その判定は端末が行う
+- 2つの文はどちらも、主キーの自動の索引（`sqlite_autoindex_channel_composers_1`）で `channel_id` から探す。索引は足さない
+
+### アーカイブ・削除との関係
+
+- アーカイブの batch の最後のチャンネルの UPDATE の前に、そのチャンネルの入力中の行を `ended` にする文を置く（後ろだと `deleted_at IS NULL` が偽になる）。取り消された batch では何も変わらない。行を消さずに番号を残すので、復元の後に遅れて届いた、保存した番号以下の報告を断れる
+- 物理削除（`purgeFinalStatements`）と `cleanup.sql` は変えない。外部キーの CASCADE で一緒に消える
+- 残る場面（仕組みを足さない）は ADR-0052 に書いた
+
+### 時刻
+
+時刻はアプリの時計のミリ秒（整数の列）。Service が1回の操作で `now()` を1回だけ呼び、同じ値から下限（`staleBeforeMs`・`countedAfterMs`）を作って Repository に渡す。DAO は Service の定数を参照しない。端末の10秒とサーバーの30秒は変わる理由が違うので、`shared/` には置かない。
+
+### テストの場所
+
+- DB：`backend/src/db/channel-composer.db.test.ts`（30秒の両側・番号・資格・掃除・実行計画）、`channel-composer.archive.db.test.ts`（アーカイブ・復元・物理削除・`cleanup.sql`）、`channel-composers.schema.db.test.ts`（表の形）
+- Service：`backend/src/services/channel-composer.service.test.ts`
+- ルート：`backend/src/routes/channel-composers.test.ts`
+- 仕様書：`backend/src/openapi.channel-composers.test.ts`、`openapi.test.ts`
+- ミューテーションの全体実行（#160）の対象に、`channel-composer.service.ts`・`channel-composer.repository.ts`・`channel-composer.sql.ts` を足す

@@ -31,6 +31,10 @@ import {
   withMessages,
   type MessageRepository,
 } from "../db/message.repository";
+import {
+  DecisionShareReceiptConflictError,
+  type DecisionShareInsert,
+} from "../db/decision-share-receipt.sql";
 import { withRoleAssignments } from "../db/role-assignment.repository";
 import { AppError, CHANNEL_DELETED_MESSAGE } from "../lib/app-error";
 import { canReadChannel, canViewChannel } from "../lib/channel-rules";
@@ -72,6 +76,22 @@ export type ReplyCreated = MessageCreated & { parentMessageId: string };
 
 /** IDの作り直しの上限（最初の1回に加えて） */
 const MAX_ID_RETRIES = 3;
+
+const BUSY_MESSAGE = "混み合っています。しばらくしてからもう一度お試しください";
+/** 決定共有の同じ番号で、部屋か本文が違う（#564）。先行の投稿の情報は含めない */
+const DECISION_SHARE_CONFLICT_MESSAGE =
+  "この共有は受け付けられませんでした。確認画面を開き直してから、もう一度共有してください";
+
+/** 決定共有の本文の要約（#564）。初回に受け付けた本文と照合するため、SHA-256 の16進で残す（本文そのものは受付に持たない） */
+async function decisionShareDigest(body: string): Promise<string> {
+  const hash = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(body),
+  );
+  return [...new Uint8Array(hash)]
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+}
 
 const NOT_FOUND_MESSAGE = "チャンネルが見つかりません";
 
@@ -742,6 +762,104 @@ export function createMessageService(
     );
   }
 
+  /**
+   * 決定共有の受付の照合（#564）。呼ぶ前に requirePostable(要求先) が通っていること。書き込みはしない。
+   * 受付の読み取りで要求先の資格が無い（判定との食い違い）ときは、判定をやり直し（拒否ならその応答）、1回だけ読み直す。
+   * 読み直しでも資格が無ければ、通常の投稿資格の判定を最後に行い、拒否ならその応答。それも通るときだけ 503（照合が安定しない）。
+   * 資格があれば：受付なし → null（保存へ）。同じ部屋・初回と同じ本文 → 先行の投稿。部屋か本文が違う → 409。
+   * 拒否・409・503 には、受付の有無・番号・先行の投稿の情報を含めない。先行の投稿の部屋の今の資格は見ない（要求先だけで判定する）。
+   */
+  async function matchDecisionShare(
+    actor: MessageActor,
+    roomId: string,
+    share: DecisionShareInsert,
+  ): Promise<MessageCreated | null> {
+    const read = () =>
+      repository.findDecisionShareReceipt({
+        roomId,
+        senderId: actor.userId,
+        operationKey: share.operationKey,
+      });
+    let found = await read();
+    if (!found.postable) {
+      await requirePostable(roomId, actor, "post");
+      found = await read();
+      if (!found.postable) {
+        await requirePostable(roomId, actor, "post");
+        createLogger({ traceId: actor.traceId, userId: actor.userId }).warn(
+          "決定共有の受付の照合で、要求先の投稿資格が確かめられなかった",
+          { roomId },
+        );
+        throw new AppError("SERVICE_UNAVAILABLE", BUSY_MESSAGE);
+      }
+    }
+    const { receipt } = found;
+    if (receipt === null) return null;
+    if (receipt.roomId !== roomId || receipt.bodyDigest !== share.bodyDigest)
+      throw new AppError("CONFLICT", DECISION_SHARE_CONFLICT_MESSAGE);
+    createLogger({ traceId: actor.traceId, userId: actor.userId }).info(
+      "決定共有の同じ操作の再到着に、先行の投稿を返した",
+      { roomId, messageId: receipt.messageId },
+    );
+    return { id: receipt.messageId, roomId, createdAt: receipt.createdAt };
+  }
+
+  /** 決定共有の番号があれば、要求先が案件の部屋かを確かめ（投稿資格の判定の後。違えば 422）、本文の要約と組にする（#564） */
+  async function startDecisionShare(
+    roomId: string,
+    body: string,
+    caseRoom: boolean,
+    decisionShareKey: string | undefined,
+  ): Promise<DecisionShareInsert | undefined> {
+    if (decisionShareKey === undefined) return undefined;
+    if (!caseRoom)
+      throw new AppError(
+        "VALIDATION_ERROR",
+        "決定共有は案件の部屋にだけ送れます",
+        { fields: ["decisionShareKey"] },
+      );
+    return {
+      operationKey: decisionShareKey,
+      bodyDigest: await decisionShareDigest(body),
+    };
+  }
+
+  /** 挿入が0件・受付の競合の後：要求先の投稿資格を確かめ直し（拒否はその応答）、決定共有なら先行の保存を照合する */
+  async function recheckAfterMiss(
+    actor: MessageActor,
+    roomId: string,
+    share: DecisionShareInsert | undefined,
+  ): Promise<MessageCreated | null> {
+    await requirePostable(roomId, actor, "post");
+    return share === undefined
+      ? null
+      : matchDecisionShare(actor, roomId, share);
+  }
+
+  /**
+   * 投稿の保存。決定共有で受付の複合の一意の違反（同じ操作の別の要求が先に保存した）なら、照合して先行の投稿を返す。
+   * 受付が無ければ挿入し直さず、元の違反をそのまま伝える（500）。ほかのエラーは変えずに伝える
+   */
+  async function insertOrMatchShare(
+    insert: () => Promise<number>,
+    actor: MessageActor,
+    roomId: string,
+    share: DecisionShareInsert | undefined,
+  ): Promise<number | MessageCreated> {
+    try {
+      return await insert();
+    } catch (error) {
+      if (
+        share === undefined ||
+        !(error instanceof DecisionShareReceiptConflictError)
+      )
+        throw error;
+      const prior = await recheckAfterMiss(actor, roomId, share);
+      if (prior !== null) return prior;
+      throw error.cause;
+    }
+  }
+
   /** 書き込みを行い、添付の結び付けが合わなければ原因に合う応答にする */
   async function insertWithAttachments(
     insert: () => Promise<number>,
@@ -1007,19 +1125,32 @@ export function createMessageService(
         "返信のIDの作り直しが上限を超えた",
         { roomId },
       );
-      throw new AppError(
-        "SERVICE_UNAVAILABLE",
-        "混み合っています。しばらくしてからもう一度お試しください",
-      );
+      throw new AppError("SERVICE_UNAVAILABLE", BUSY_MESSAGE);
     },
+    /**
+     * 部屋への投稿。decisionShareKey があれば決定共有の1回の操作（#564）として扱う：
+     * 判定はいつも要求先の今の投稿資格が先（拒否は通常の投稿と同じ応答）→ 案件の部屋でなければ 422 → 受付の照合（matchDecisionShare）。
+     * 受付が無ければ投稿と受付を同じ batch で書く。挿入が0件・受付の競合のときは、資格を確かめ直してから受付を照合する。
+     */
     async post(
       actor: MessageActor,
       roomId: string,
       body: string,
       mentions: readonly Mention[] = [],
       attachmentIds: readonly string[] = [],
+      decisionShareKey?: string,
     ): Promise<MessageCreated> {
-      await requirePostable(roomId, actor, "post");
+      const { caseRoom } = await requirePostable(roomId, actor, "post");
+      const share = await startDecisionShare(
+        roomId,
+        body,
+        caseRoom,
+        decisionShareKey,
+      );
+      if (share !== undefined) {
+        const prior = await matchDecisionShare(actor, roomId, share);
+        if (prior !== null) return prior;
+      }
       await validateMentions(body, mentions);
       const displayName = await repository.findDisplayName(actor.userId);
       if (displayName === null)
@@ -1028,25 +1159,35 @@ export function createMessageService(
       for (let retry = 0; ; retry += 1) {
         // 作り直したIDの投稿が、直前の投稿より過去の時刻にならないよう、試行のたびに取り直す
         const createdAt = new Date().toISOString();
-        const inserted = await insertWithAttachments(
+        const inserted = await insertOrMatchShare(
           () =>
-            repository.insertIfOrdered({
-              id,
-              roomId,
-              senderId: actor.userId,
-              senderDisplayName: displayName,
-              body: toStoredBody(body),
-              createdAt,
-              mentions,
+            insertWithAttachments(
+              () =>
+                repository.insertIfOrdered({
+                  id,
+                  roomId,
+                  senderId: actor.userId,
+                  senderDisplayName: displayName,
+                  body: toStoredBody(body),
+                  createdAt,
+                  mentions,
+                  attachmentIds,
+                  decisionShare: share,
+                }),
+              actor,
+              { roomId, threadParentId: null },
               attachmentIds,
-            }),
+            ),
           actor,
-          { roomId, threadParentId: null },
-          attachmentIds,
+          roomId,
+          share,
         );
+        if (typeof inserted !== "number") return inserted;
         if (inserted > 0) return { id, roomId, createdAt };
-        // 状態が崩れていれば 404／403／409 になる（上限に達した最後の挿入の後も確かめ、503 に隠さない）。崩れていなければ、IDが部屋の最大以下だった
-        await requirePostable(roomId, actor, "post");
+        // 状態が崩れていれば 404／403／409 になる（上限に達した最後の挿入の後も確かめ、503 に隠さない）。崩れていなければ、IDが部屋の最大以下だった。
+        // 決定共有は、同じ操作の別の要求が先に保存していないかも確かめる（最後の回も、503 の前に確かめる）
+        const prior = await recheckAfterMiss(actor, roomId, share);
+        if (prior !== null) return prior;
         if (retry >= MAX_ID_RETRIES) break;
         const max = await repository.maxId(roomId);
         id = max === null ? newUlid() : ulidAfter(max);
@@ -1055,10 +1196,7 @@ export function createMessageService(
         "メッセージのIDの作り直しが上限を超えた",
         { roomId },
       );
-      throw new AppError(
-        "SERVICE_UNAVAILABLE",
-        "混み合っています。しばらくしてからもう一度お試しください",
-      );
+      throw new AppError("SERVICE_UNAVAILABLE", BUSY_MESSAGE);
     },
   };
 }

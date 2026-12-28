@@ -17,6 +17,7 @@ import { useQueryNavigationOpener } from "../../leave-guard";
 import {
   ThreadReplies,
   type AttachmentPublicationConfig,
+  type RenderReplyAction,
 } from "../../messages";
 import { threadKeys } from "../api/query-keys";
 import { describeError } from "../describe-error";
@@ -41,6 +42,8 @@ type ThreadPaneProps = {
   onDeleted?: () => void;
   /** 案件のスレッドの返信の入力欄で、添付ごとに公開範囲を選ばせる設定 */
   publication?: AttachmentPublicationConfig;
+  /** 返信の行ごとに足す操作（#561。案件の「案件全体に共有」） */
+  renderReplyAction?: RenderReplyAction;
   notice?: ReactNode;
   closeOnAccessLoss?: boolean;
 };
@@ -55,6 +58,7 @@ function OpenThreadPane({
   onReplied,
   onDeleted,
   publication,
+  renderReplyAction,
   notice,
   closeOnAccessLoss,
   openerRef,
@@ -151,6 +155,7 @@ function OpenThreadPane({
         onConfirmedDenial={closeOnAccessLoss ? forgetSummaryRow : undefined}
         onAccessLost={closeOnAccessLoss ? closeAfterAccessLoss : undefined}
         publication={publication}
+        renderReplyAction={renderReplyAction}
         // 自分の返信で、スレッド一覧（件数・並び）をすぐ取り直す
         onReplied={() => {
           void queryClient.invalidateQueries({ queryKey: threadKeys.all });

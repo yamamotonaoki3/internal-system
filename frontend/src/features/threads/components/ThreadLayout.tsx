@@ -1,7 +1,10 @@
 // スレッドを開ける画面（チャンネル・DM）の枠。スレッドを開いているときは、本体（children）の隣（スマートフォンでは全画面）に ThreadPane を出す。
 // 開いているスレッドは URL の ?thread= が持つ（useThreadParam）。本体の側は、スレッドを開く操作（open）だけを useThreadParam から受け取る。
 import type { ReactNode } from "react";
-import type { AttachmentPublicationConfig } from "../../messages";
+import type {
+  AttachmentPublicationConfig,
+  RenderReplyAction,
+} from "../../messages";
 import { useThreadParam } from "../hooks/useThreadParam";
 import { ThreadPane } from "./ThreadPane";
 
@@ -21,6 +24,8 @@ type ThreadLayoutProps = {
   onDeleted?: () => void;
   /** 案件のスレッドの返信の入力欄で、添付ごとに公開範囲を選ばせる設定 */
   publication?: AttachmentPublicationConfig;
+  /** 返信の行ごとに足す操作（#561。案件の「案件全体に共有」） */
+  renderReplyAction?: RenderReplyAction;
   threadNotice?: ReactNode;
   children: ReactNode;
 };
@@ -34,6 +39,7 @@ export function ThreadLayout({
   onReplied,
   onDeleted,
   publication,
+  renderReplyAction,
   threadNotice,
   children,
 }: ThreadLayoutProps) {
@@ -53,6 +59,7 @@ export function ThreadLayout({
           onReplied={onReplied}
           onDeleted={onDeleted}
           publication={publication}
+          renderReplyAction={renderReplyAction}
           notice={threadNotice}
         />
       )}

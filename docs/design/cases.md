@@ -1735,6 +1735,133 @@ S-17 を開いたまま、ほかの参加者に外された人の画面が、開
 - Issue #402（関係 #323）：参加者の削除の確認に、書きかけが消える注意の文を出す（147-B の「画面」）。決定記録[C-214](../requirements/decision-register.md)、運用の手引きは[access-loss-guide.md](../operations/access-loss-guide.md)
 - 関連する設計：[case-requests.md](case-requests.md)、[app-shell.md](app-shell.md)、[notifications.md](notifications.md)、[channels.md](channels.md)、[audit-logs.md](audit-logs.md)
 
+## #561 の設計（スレッドの決定事項を案件全体へ共有する）
+
+要件は [5-2 AC-10〜AC-15](../requirements/05-case.md)、決定記録 [C-247](../requirements/decision-register.md)、画面 S-07（S-17・S-35 から開く）。**サーバー・DB・API は変えていない**（既存の部屋への投稿 EP-1-02 を使う）。【[C-248](../requirements/decision-register.md)（#564）により追記：決定共有の1回の操作が複数回届いても投稿を1件にするため、保存の範囲だけを変えた（画面・API・サーバー・保存）。下の「#564 の設計」。元の記述は残す】
+
+### 使う人の操作と結果
+
+1. 案件の画面（S-17）か、スレッド一覧（S-35）で、案件のスレッドを開く。参加中で進行中の案件なら、未削除の返信の行に「案件全体に共有」が出る（本人の返信とほかの参加者の返信）。
+2. 押すと確認画面「決定事項を案件全体に共有」。共有先「{案件番号}　{件名}」は文字だけで、変えられない。決定文の初期値は返信の本文で、編集できる（添付だけの返信は空で始まり、入力するまで送れない）。残りの文字数（見出し・リンクを含む）と注意書きを出す。
+3. 「共有する」で、案件のやり取りに、本人の名前の通常の投稿が1件増える。本文は「**【決定事項】**」・決定文（引用）・「元のスレッドを開く」のリンク。成功すると確認画面を閉じ、返信の行に「案件全体に共有しました」。
+4. スレッドに加わっていない参加者には、通常の投稿と同じ未読として届く。リンクを押すと新しいタブで案件の画面のそのスレッドが開き、対象の返信が示される（非参加者には概要だけで、スレッドは「見つかりません」）。
+
+### ファイルと役割
+
+| ファイル | 役割 |
+| --- | --- |
+| `frontend/src/features/cases/decision-share.ts` | 純関数。`decisionShareThreadUrl`（`<origin>/cases/<案件ID>?thread=<親ID>&reply=<返信ID>`）・`buildDecisionShareBody`（見出し・引用・リンク）・`decisionShareProblem`（空白だけ・組み立てた本文の 4,000 UTF-16 単位の超過） |
+| `frontend/src/features/cases/components/CaseDecisionShare.tsx` | `renderCaseDecisionShare`（`caseId` がなければ何も出さない）・`renderClosedCaseDecisionShare`（S-17 の概要で終了と分かったとき。`writable` を偽にして渡す）→ `CaseDecisionShare`（ボタンと成功の表示。開いた時点の利用者・案件・部屋・返信・本文・リンク・確かめの番号・利用者の世代を `ShareSession` に固定）→ `DecisionShareDialog`（確認画面。`dialogHost` が求めた先に `createPortal` で出す）。判定は `isShareLost`・`shareBlockedReason`・`lossVerdict`・`startOfAnswer`、確かめは `useSettleShareLoss`・`useRecheckWhenBlocked`、中止の表示は `ShareLostNotice`、送信は `useShareSubmit`（`usePostMessage` を使う） |
+| `frontend/src/features/cases/hooks/useCases.ts`（`useDecisionShareCheck`・`DecisionShareCheckError`）・`api/query-keys.ts`（`caseKeys.decisionShareCheck`） | 確認画面の送る前の確かめ。画面の概要（`caseKeys.summary`）とキャッシュを分け、開くたびに別のキーで取る（自動で再試行しない）。取得を始める直前の値（利用者の世代・参加の期間）を、答え（`{ summary, start }`）と失敗（`DecisionShareCheckError` の `start`）の両方と組にする |
+| `frontend/src/features/cases/case-access-loss-monitor.ts`（`stillCurrent` を公開） | 確認画面が、答えを取りに行った時点の世代・期間のままかを、確定に渡す前に見分けるために使う |
+| `frontend/src/features/messages/components/ThreadReplies.tsx` | 任意の `renderReplyAction` を受け、返信の行ごとに `{ reply, parentMessageId, roomId, caseId, writable }` を渡す（`replyActionRenderer`）。`writable` は編集・削除と同じ「参加中で部屋に書き込める（アーカイブを確かめた後は偽）」 |
+| `frontend/src/features/messages/components/MessageList.tsx`・`MessageItem.tsx` | `renderAction` を行の末尾に描く。削除済みの行でも呼ぶ（開いている確認画面を、呼び出し側が「削除された」に切り替えられるように） |
+| `frontend/src/features/threads/components/ThreadPane.tsx`・`ThreadLayout.tsx` | `renderReplyAction` を通すだけ |
+| `frontend/src/features/cases/components/CaseConversation.tsx`・`frontend/src/pages/ThreadsPage.tsx` | `renderCaseDecisionShare` を渡す（S-17・S-35）。S-17 は、概要で終了（`closed`）なら `renderClosedCaseDecisionShare` を渡す |
+
+`messages` は `cases` を参照しない（`cases` が `messages` を参照するため、逆にすると循環する）。案件に固有の判断（概要の確かめ・文言）は `cases` に置き、`messages` は「行に操作を足す口」だけを持つ。
+
+### 判定と失敗のときのふるまい
+
+- **出す条件**：`caseId` があり、`writable` が真、返信が未削除で、返信の部屋がスレッドの部屋と同じ。表示の制御だけで、認可はサーバーの投稿の判定（参加者・進行中・部署が有効・利用者の一致）が行う。
+- **共有先の確かめ**：確認画面を開くたびに、案件の概要を、画面の概要とは別のキャッシュ（`useDecisionShareCheck`。キーに利用者の ID と開いた番号）で取る。**最新の確かめが成功していて、取り直しの途中でもないときだけ**送れる。取得に失敗したら「共有先の案件を確かめられませんでした」と「確かめ直す」を出す（画面の概要は失敗にしないので、S-17 の入力中の内容・添付の選択は消えない。画面に古い概要があっても送れない）。参加者で、`channelId` がスレッドの部屋と同じときだけ、共有先と決定文を出す。違う・403・404 なら隠して「この案件に投稿できなくなったため、共有を中止しました」。終了なら「終了した案件のため、共有できません」で送れない。
+- **確かめで資格の喪失と分かったとき**：非参加（`lost`）・404（`notFound`）・403（`forbidden`）は、既存の確定の入口 `settleVerifiedCaseAccess`（`case-access-loss-monitor.ts`）に、答えごとに1回だけ渡す。渡す文脈の世代・期間は、その答えを取りに行った時点の値（応答の後の値ではない）。答えを待つ間に参加者に戻った（期間が進んだ）・利用者が替わったなら、古い答えとして確定に渡さず、「確かめている間に参加の状態が変わりました。確かめ直してください」と「確かめ直す」を出す（新しい下書きを古い答えで消さない）。この部屋のスレッドのキャッシュとスレッド一覧の行を片付け、読み込み直しを求める（待つ間は `AccessLossBoundary` が画面全体を隠す）。非参加・404 では合図と下書きの消去も既存のとおり。5xx・通信の失敗は喪失と決めない（「確かめ直す」だけ）。
+- **確認中に書き込めなくなったとき**：返信の取得の答え（`roomWritable`）、または S-17 の概要の終了で `writable` が偽になったら、その時点で「この案件のやり取りに今は投稿できないため、共有できません」を出して送れなくし、確かめを取り直す（終了と分かれば、終了の文に替わる）。入口のボタンも消える。
+- **本文の行**：決定文は CRLF・LF・CR のどれでも行に分け、各行を引用にする（Markdown は CR だけでも行を分けるため。分けないと、引用の外に出た行がリンクを飲み込みうる）。
+- **確認画面の出し先**：返信一覧は新着を読み上げる領域（`role="log"`・`aria-live="polite"`）のため、確認画面は、押したボタンを囲む読み上げの領域のうち一番外側のものの親に出す（`dialogHost`。入力ごとの残りの文字数を新着として読み上げさせない）。`document.body` には出さない：資格の喪失の読み込み直し・ページの復元（bfcache）の確かめの間に画面を隠す境界（`AccessLossBoundary`）の包みの外に出て、共有先・決定文が隠れなくなるため。
+- **送信**：本文を組み立てて、部屋への投稿を1回だけ送る（メンション・添付なし）。送信中は「共有する」「キャンセル」を押せず、`ref` でも2回目を止める。`retry` は使わない。
+- **失敗**：応答なし（`status: 0`）・5xx・形の分からない失敗は成否不明として「共有できたか確認できませんでした。案件のやり取りで投稿されたかを確かめてから、必要ならもう一度共有してください」を出し、部屋の一覧を取り直す。409 はサーバーの文を出して送れなくし、確かめ・スレッドを取り直す。403・404 は上の「隠す」に切り替え、確かめ・スレッドを取り直す（確かめの答えで、上の資格の喪失の確定に進む）。そのほか（422 など）は文を出し、決定文を直して押し直せる。
+- **切り替え**：スレッド・利用者が替わると `ThreadReplies` が部品ごと作り直す（確認画面も消える）。`CaseDecisionShare` も利用者の ID の食い違いで確認画面を閉じる。送信は `X-Expected-User-Id`（C-209）でも守られる。確認中に元の返信が削除済みと分かったら（スレッドのキャッシュに削除が載ったら）「元の返信が削除されたため、共有できません」で送れない。元の返信の編集は決定文に反映しない（開いた時点の本文を使う）。
+- **下書き**：返信の入力欄の下書きには触れない。決定文を変えたまま離れようとすると `useLeaveGuard` が確認する。
+
+### 採用した案と、検討した別案
+
+- **採用**：画面で本文を組み立て、既存の部屋への投稿で送る。権限・未読・上限・通知を既存の投稿にそろえられ、サーバー・DB・API の変更が要らない。
+- **別案（不採用）**：共有専用の API（元の返信の所属・削除をサーバーで確かめられる）。API・権限の判定・OpenAPI を増やすため見送り。決定文の全部をエスケープする案（返信の書式が失われる）。原文のまま転記する案（承認済みの画面案と違う）。
+
+### 制約・既知の限界
+
+- リンクは絶対 URL（本文の Markdown は絶対 URL の http/https だけをリンクにし、新しいタブで開く。ADR-0026）。投稿した時点の配信元（origin）が本文に残るため、配信のドメインが変わると古い共有のリンクは移らない。
+- 決定文は引用（`>`）で出る。決定文の中の Markdown は、許可された範囲（ADR-0026）で引用の中に整形される。
+- 元の返信の削除は、スレッドのキャッシュに載ったときだけ分かる（取り足しは「最後の ID 以降」のため、既存の返信の削除は開き直すまで届かないことがある）。送信の後の投稿は独立していて、元の返信の削除・編集とは結び付かない。
+- 二重押下の `ref` の守りは、単体テストでは単独で検出できない（1回目の押下の同期の再描画でボタンが押せなくなるため。二重の守り）。
+
+### テストの場所（#561）
+
+- 純関数：`frontend/src/features/cases/decision-share.test.ts`。表示（特殊な Markdown でも壊れない）：`decision-share.markdown.test.tsx`
+- 部品：`frontend/src/features/cases/case-decision-share.test.tsx`（出す条件・確認画面・送信・失敗・確認中の変化・確かめの失敗と確かめ直し・資格の喪失の確定・古い答えの見分け・利用者の交代・読み上げの領域の外）、`case-decision-share.cover.test.tsx`（境界の包みの内側に出て、ページを離れると一緒に隠れる）
+- 配線：`frontend/src/pages/CaseDetailPage.decision-share.test.tsx`（概要で先に分かった終了・確かめの失敗でも画面と書きかけが残る）・`ThreadsPage.decision-share.test.tsx`（S-35 から送信まで・資格の喪失で一覧の行を片付ける・確認中に別の案件のスレッドへ移る）
+- E2E：`e2e/case-decision-share.spec.ts`（シードは `e2e/seeds/case-decision-share.sql`・後始末は `case-decision-share-cleanup.sql`）
+
+## #564 の設計（決定共有の1回の操作を1件にする）
+
+要件は [5-2 AC-12・AC-14 の C-248 の注記](../requirements/05-case.md)、決定記録 [C-248](../requirements/decision-register.md)（C-247 の保存の範囲だけを置き換える）、API EP-1-02（`postMessage` の入力 `RoomMessageCreate`）。**migration あり（0045。表 `decision_share_receipts` の追加だけ。既存の表・行は変えない）**。コードは書き写さず、ファイル名・関数名で指す。
+
+### 使う人の操作と結果
+
+1. 確認画面の「共有する」を1回押すと、その押下に操作の番号（UUID）が1つ付き、案件のやり取りに投稿が1件増える（#561 と同じ見え方）。
+2. 初回の保存の後に応答だけが失われ、同じ要求が通信の途中で再び届いても、投稿は増えない（2回目の応答は初回と同じ ID・部屋・時刻）。同時に届いても1件。ほかの参加者の未読・検索の索引・通知・元のスレッドの返信の件数も1回分のまま。
+3. 成否不明の案内の後に本人が押し直す・確認画面を開き直して共有すると、新しい番号の別の操作になり、本文が同じでも投稿が1件増える（#561 と同じ）。
+4. 通常の入力欄の投稿・返信・編集は番号を送らず、従来どおり。
+
+### ファイルと役割
+
+| ファイル | 役割 |
+| --- | --- |
+| `backend/db/schema.ts`（`decisionShareReceipts`）・`backend/db/migrations/0045_add_decision_share_receipts.sql` | 受付の表。主キー（`sender_id`, `operation_key`）、`message_id` は一意で `messages` を参照し、投稿の物理削除で一緒に消える。`body_digest` は初回の本文の SHA-256（本文そのものは持たない） |
+| `shared/message-rules.ts`（`DECISION_SHARE_KEY_PATTERN`・`decisionShareKeySchema`） | 番号の形（UUID）。サーバーの入力検証と API 仕様書の pattern は同じ規則 |
+| `backend/src/routes/messages.ts`（`roomPostSchema`） | 部屋への投稿の入力だけに任意の `decisionShareKey`。番号付きのメンション・添付は、それぞれ省略か空の配列だけ（1件以上なら 422）。返信は `postSchema`、編集は `editSchema` のまま（番号を付けると 422） |
+| `backend/src/services/message.service.ts`（`post`・`matchDecisionShare`・`decisionShareDigest`） | 判定の順と照合（下）。番号の無い投稿は従来の流れのまま |
+| `backend/src/db/message.repository.ts`（`insertIfOrdered`・`findDecisionShareReceipt`・`channelPostable`） | 番号付きの保存の batch と、受付の読み取り。投稿できるチャンネルの条件（`channelPostable`）は保存と読み取りで同じ部品。読んだ行の形は `toDecisionShareReceipt` が実行時に確かめる（下の「失敗のときのふるまい」） |
+| `backend/src/db/decision-share-receipt.sql.ts` | 受付の挿入・受付のガード・読み取りの SQL、`translateDecisionShareError`（`DecisionShareReceiptConflictError`・`DecisionShareReceiptGuardError`） |
+| `frontend/src/features/messages/api/message-api.ts`（`postMessage`）・`hooks/usePostMessage.ts`（`PostMessageInput.decisionShareKey`） | 番号があるときだけ要求に足す（部屋への投稿だけ。返信には送らない） |
+| `frontend/src/features/cases/components/CaseDecisionShare.tsx`（`useShareSubmit`） | 送信中の守り（`sending` の ref）を通った押下ごとに `crypto.randomUUID()` で番号を1つ作る |
+| `docs/api/openapi.json`（`RoomMessageCreate`・`postMessage`） | 投稿の入力だけに任意の番号。番号を付けたときだけ `mentions`・`attachmentIds` を省略か空の配列に限る条件は `dependentSchemas`（`maxItems: 0`。`attachmentIds` の要素の ULID の pattern は、ID の位置の番人（#289）に合わせて同じものを書く）で表す。`postReply`・`updateMessage` は `MessageCreate` のまま |
+
+### 処理の流れ（番号付きの要求）
+
+判定の順は、共通の確かめ → 入力の検証 → 要求先の今の投稿資格（2）→ 受付の照合（4）。C-248 の「いつも先」は、2 が 4 より先であることを指す。
+
+1. ルートの前の共通の確かめ（401・送信元の 403・利用者の不一致の 409）と入力の検証（422）は、番号の無い投稿と同じ。番号の形の誤りと、番号付きでメンション・添付が1件以上ある入力も、ここで 422（投稿資格の判定より先。省略と空の配列は通す）。
+2. `requirePostable`（要求先の部屋）：拒否なら番号の無い投稿と同じ 404・403・409。
+3. 要求先が案件の部屋でなければ 422（DM・通常のチャンネル。投稿できる人にだけ出る）。
+4. `matchDecisionShare`：要求先の今の投稿資格（`channelPostable` ＋ 案件が進行中）と、同じ送信者・同じ番号の受付を1つの SQL で読む。読んだ行は、可否が数値の 0 か 1、受付の4項目（投稿の ID・部屋・時刻・本文の要約）がすべて null かすべて文字列のときだけ使う。
+   - 資格が SQL で偽（判定との食い違い）なら、`requirePostable` をやり直し（拒否ならその応答）、1回だけ読み直す。読み直しで真なら続ける。まだ偽なら `requirePostable` を最後にもう一度行い、拒否ならその応答（503 にしない）。それも通るときだけ 503（照合できない。WARN「決定共有の受付の照合で、要求先の投稿資格が確かめられなかった」）。
+   - 受付なし → 保存へ。同じ部屋・初回と同じ本文の要約 → 先行の投稿の `{ id, roomId, createdAt }` で 201（書き込みはしない。INFO を1行。本文・番号は出さない）。部屋か本文が違う → 409（先行の投稿の情報を含めない）。先行の投稿の部屋の今の資格は見ない。
+5. 保存の batch（`insertIfOrdered`）：投稿の挿入（従来の条件 ＋ 案件の部屋で進行中 ＋ 受付がまだ無い）→ 投稿のガード → メンション・通知・添付（番号付きは空）→ 受付の挿入（今回の投稿の行があるときだけ）→ 受付のガード → 検索の索引。どれかが失敗すれば全体が取り消される。
+6. 挿入が0件なら、`requirePostable` → `matchDecisionShare` をしてから、従来どおり ID を作り直して再試行する（最後の回も、503 の前に確かめる）。上限を超えたら従来と同じ 503。
+7. 受付の複合の一意（`sender_id`, `operation_key`）の違反だけを `DecisionShareReceiptConflictError` にし、`requirePostable` → `matchDecisionShare` で照合する。受付が無ければ挿入し直さず、元の違反のまま 500。
+
+### 失敗のときのふるまい
+
+- 受付のガード（`messages.sender_display_name` の NOT NULL）が失敗すると、`DecisionShareReceiptGuardError` で 500。投稿・受付・メンション・通知・索引は残らない。
+- 部屋が保存の直前に物理的に消えたときは、投稿・受付とも0件で、`requirePostable` が通常の 404 にする（ガードは0行の更新で止まらない）。
+- 受付の単独の一意（`message_id`）・`messages` の主キーの衝突・未知のエラーは、受付の競合として扱わず、そのまま上へ（500）。
+- 受付を読んだ行の形が崩れている（項目の欠落・一部だけ null・型の違い・可否が 0 と 1 以外）ときは、`toDecisionShareReceipt` が Error を投げて 500。受付なしとして保存せず、再試行・先行の投稿としての応答・受付の情報の返却もしない（受付なしと読むと、同じ操作が2件目として保存されうるため）。
+- 拒否（401・403・404・409・422・503）の応答には、受付の有無・番号・先行の投稿の情報を含めない。
+- 画面は #561 のまま：応答なし・5xx は成否不明の案内（自動で再送しない）、409 はサーバーの文を出して送れなくする。
+
+### 採用した案と、検討した別案
+
+- **採用**：既存の部屋への投稿に、決定共有の送信だけが任意の番号を付け、受付の表で同じ操作を1件にまとめる（投稿と同じ batch で書く）。
+- **別案（不採用）**：`X-Request-Id` の流用（追跡用で、全部の書き込みに及び通常の投稿へ広がる）、本文の一致の時間の窓（正当な別の投稿を消す）、共有専用の新しい API（エンドポイントが増える）、受付の期限切れ（遅い到着が新しい投稿になる。受付は投稿と同じ寿命）。
+- **受付の表の外部キー**：`message_id` だけが `messages` を参照する（削除で連動）。`sender_id` は同じ文で投稿の行から写すため、`users` への外部キーは重ねない（投稿の送信者が既に `users` を参照する。連動付きで重ねると、将来 `users` を作り直す移行で受付が全部消え、表を消す順によっては連動の削除で親の表が無いエラーになる）。
+
+### 制約・既知の限界
+
+- 照合は送信者ごとに閉じる（ほかの人の番号・投稿の有無は分からない）。
+- ロールの権限（`perm.case.post`）は SQL では確かめない。判定と保存の間の権限の変化は、通常の投稿と同じ扱い。
+- 503（照合できない）は、資格が数ミリ秒の間に揺れるときだけ起きる。
+- デプロイの前から開いていた画面は番号を送らないため、重複は防げない（読み込み直せば新しい画面）。前の版のサーバーに戻すと、新しい画面からの番号付きの要求は厳格な入力検証で 422（保存なし）。表は残しても前の版は使わない。表の削除は別のデプロイで行う（行うかは別途）。
+- 将来 `messages` を作り直す移行では、表を消すときの連動で受付も消える（その後の再到着は新しい投稿になりうる）。
+
+### テストの場所（#564）
+
+- API の定義：`backend/src/openapi.decision-share.test.ts`。D1 の前提（架空の表）：`backend/src/db/decision-share-receipt.premise.db.test.ts`。表の一生・移行：`decision-share-receipt.lifecycle.db.test.ts`
+- 保存の振る舞い：`backend/src/routes/messages.decision-share-once.test.ts`（補助は `backend/test/decision-share-fixtures.ts`）
+- 画面：`frontend/src/features/cases/case-decision-share.once.test.tsx`・`frontend/src/pages/decision-share-once.pages.test.tsx`
+- E2E：`e2e/case-decision-share-once.spec.ts`（シードは `e2e/seeds/case-decision-share-once.sql`・`-remove.sql`、後始末は `-cleanup.sql`）
+
 ## 151-b の設計（案件のアーカイブ。Issue #151。C-245。EP-5-21）
 
 - **範囲**：アーカイブ（`POST /api/cases/:caseId/delete`）だけ。復元・案件管理（S-40）・アーカイブの一覧の案件・アーカイブ中の閲覧の許可・物理削除は 151-c 以降。マイグレーションはない。

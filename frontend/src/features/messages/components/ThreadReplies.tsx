@@ -2,6 +2,8 @@
 // 4つの状態：読み込み中・取得に失敗（404 は「スレッドが見つかりません」）・0件・あり。
 // 返信できない理由（replyBlockedReason）があるときは、入力欄の代わりに案内を出す。表示の制御だけで、認可は投稿のときにサーバーが行う。
 // 親は表示だけ（編集・削除は出さない）。自分の返信の編集・削除は、参加していて（joined）部屋に書き込めるとき（roomWritable）だけ出す。返信できない理由（replyBlockedReason）には頼らない（優先順で部屋の理由が隠れるため）。
+// renderReplyAction は、返信の行ごとに呼び出し側の操作を足す（#561。案件の「案件全体に共有」は features/cases が出し分ける）。
+// 書き込めるか（writable）は、編集・削除と同じ「参加中で部屋に書き込める（アーカイブを確かめた後は偽）」を渡す。
 import { useQueryClient } from "@tanstack/react-query";
 import {
   useCallback,
@@ -11,6 +13,7 @@ import {
   useState,
   useSyncExternalStore,
   type ComponentProps,
+  type ReactNode,
 } from "react";
 import { flushSync } from "react-dom";
 import { Alert } from "../../../components/Alert";
@@ -25,6 +28,7 @@ import {
   type ReplyBlockedReason,
 } from "../../../../../shared/message-rules";
 import { useSignedInUserId } from "../../auth";
+import type { RoomMessage } from "../api/message-api";
 import { describeError, isApiError } from "../describe-error";
 import {
   useThreadReplies,
@@ -54,6 +58,22 @@ const BLOCKED_TEXT = {
     "相手のアカウントが無効になっているため、返信できません",
 } as const satisfies Record<ReplyBlockedReason, string>;
 
+/** 返信の行に足す操作へ渡す情報（#561） */
+export type ThreadReplyActionContext = {
+  reply: RoomMessage;
+  parentMessageId: string;
+  /** スレッドの部屋（親の部屋。応答の値） */
+  roomId: string;
+  /** スレッドの部屋の案件の ID（通常のチャンネル・DM は null） */
+  caseId: string | null;
+  /** 参加中で、部屋に書き込める（アーカイブを確かめた後は偽） */
+  writable: boolean;
+};
+
+export type RenderReplyAction = (
+  context: ThreadReplyActionContext,
+) => ReactNode;
+
 type ThreadRepliesProps = {
   parentMessageId: string;
   targetReplyId?: string;
@@ -76,6 +96,8 @@ type ThreadRepliesProps = {
   onRoomArchived?: () => void;
   /** 案件のスレッド（応答の caseRoom が真）の入力欄で、添付ごとに公開範囲を選ばせる設定 */
   publication?: AttachmentPublicationConfig;
+  /** 返信の行ごとに足す操作（#561） */
+  renderReplyAction?: RenderReplyAction;
 };
 
 function ReplyArea({
@@ -309,6 +331,7 @@ function ThreadContent({
   onReplied,
   onDeleted,
   publication,
+  renderReplyAction,
   userId,
   roomArchived = false,
   onRoomArchived,
@@ -353,6 +376,7 @@ function ThreadContent({
           retiredAuthorIds={retiredAuthorIds}
           userId={userId}
           onDeleted={onDeleted}
+          renderReplyAction={renderReplyAction}
         />
         <ThreadReplyComposer
           key={`${userId ?? "anonymous"}:${roomId ?? ""}:${parentMessageId}`}
@@ -474,9 +498,14 @@ function ThreadPosts({
   retiredAuthorIds,
   userId,
   onDeleted,
+  renderReplyAction,
 }: Pick<
   ThreadRepliesProps,
-  "parentMessageId" | "targetReplyId" | "onTargetSettled" | "onDeleted"
+  | "parentMessageId"
+  | "targetReplyId"
+  | "onTargetSettled"
+  | "onDeleted"
+  | "renderReplyAction"
 > & {
   data: ThreadRepliesData | undefined;
   hidePosts: boolean;
@@ -492,6 +521,12 @@ function ThreadPosts({
   // 自分の返信の編集・削除は、参加していて、部屋に書き込めるときだけ。入力欄の可否（reason）とは別に決める
   const canModifyOwn = data?.joined === true && data.roomWritable;
   // リアクションの付け外しも同じ条件（親が削除済みでも、書き込める部屋なら未削除の返信には付けられる）
+  const renderAction = replyActionRenderer(
+    renderReplyAction,
+    data,
+    parentMessageId,
+    canModifyOwn,
+  );
   return (
     <>
       {(parent !== undefined || openIds.includes(parentMessageId)) && (
@@ -542,9 +577,28 @@ function ThreadPosts({
         pickerOpenId={pickerOpenId}
         onPickerOpenIdChange={setPickerOpenId}
         onDeleted={onDeleted}
+        renderAction={renderAction}
       />
     </>
   );
+}
+
+/** 返信の行ごとの操作に、スレッドの部屋・案件・書き込めるかを添える（#561） */
+function replyActionRenderer(
+  renderReplyAction: RenderReplyAction | undefined,
+  data: ThreadRepliesData | undefined,
+  parentMessageId: string,
+  writable: boolean,
+): ((reply: RoomMessage) => ReactNode) | undefined {
+  if (renderReplyAction === undefined || data === undefined) return undefined;
+  return (reply) =>
+    renderReplyAction({
+      reply,
+      parentMessageId,
+      roomId: data.parent.roomId,
+      caseId: data.caseId,
+      writable,
+    });
 }
 
 function OlderRepliesControls({

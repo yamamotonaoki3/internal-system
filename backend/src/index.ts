@@ -19,6 +19,7 @@ import { authRoutes } from "./routes/auth";
 import { caseRequestRoutes } from "./routes/case-requests";
 import { caseTodoRoutes } from "./routes/case-todos";
 import { caseRoutes } from "./routes/cases";
+import { channelComposerRoutes } from "./routes/channel-composers";
 import { channelRequestRoutes } from "./routes/channel-requests";
 import { channelRoutes } from "./routes/channels";
 import {
@@ -94,6 +95,8 @@ export const app = createApp({
       app: adminRetirementRequestRoutes(),
     },
     { path: "/api/channels", app: channelRoutes() },
+    // #501 PR-B1：書き込み中の報告と人数（EP-2-47・EP-2-48）
+    { path: "/api/channels", app: channelComposerRoutes() },
     { path: "/api/dms", app: dmRoutes() },
     { path: "/api/rooms", app: messageRoutes() },
     { path: "/api/rooms", app: roomAttachmentRoutes() },

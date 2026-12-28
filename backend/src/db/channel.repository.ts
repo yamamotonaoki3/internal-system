@@ -44,6 +44,8 @@ export type ChannelListOptions = {
   cursor?: CursorPayload;
   departmentId?: string;
   joined?: boolean;
+  /** 指定すると、本人の所属とは別の部署の公開のお知らせだけにする（#483） */
+  section?: "otherDepartmentAnnouncements";
 };
 
 export type ChannelListItem = {
@@ -55,6 +57,8 @@ export type ChannelListItem = {
   /** 会社直属（全社連絡など）は null */
   departmentName: string | null;
   joined: boolean;
+  /** section を指定した一覧だけに付く */
+  departmentIsActive?: boolean;
 };
 
 export type ChannelDetailRow = {
@@ -237,6 +241,17 @@ export function createChannelRepository(db: Database) {
           : options.joined
             ? isNotNull(channelMembers.userId)
             : isNull(channelMembers.userId);
+      const otherAnnouncements =
+        options.section === "otherDepartmentAnnouncements";
+      // 認証の確認の後に無効化・異動が確定しても漏らさないよう、本人の有効性と所属は、一覧を読むこの文で正の条件として照合する
+      const otherAnnouncementFilter = otherAnnouncements
+        ? and(
+            eq(channels.purpose, "announcement"),
+            eq(channels.visibility, "public"),
+            sql`EXISTS (SELECT 1 FROM users u WHERE u.id = ${viewerId} AND u.is_active = 1
+              AND u.department_id IS NOT NULL AND u.department_id <> ${channels.departmentId})`,
+          )
+        : undefined;
       const rows = await db
         .select({
           roomId: channels.roomId,
@@ -245,6 +260,7 @@ export function createChannelRepository(db: Database) {
           visibility: channels.visibility,
           departmentId: channels.departmentId,
           departmentName: departments.name,
+          departmentIsActive: departments.isActive,
           joined: sql<boolean>`${channelMembers.userId} IS NOT NULL`.mapWith(
             Boolean,
           ),
@@ -267,6 +283,7 @@ export function createChannelRepository(db: Database) {
               ? undefined
               : eq(channels.departmentId, options.departmentId),
             joinedFilter,
+            otherAnnouncementFilter,
             options.cursor === undefined
               ? undefined
               : afterCursor(
@@ -287,6 +304,9 @@ export function createChannelRepository(db: Database) {
         departmentId: row.departmentId,
         departmentName: row.departmentName,
         joined: row.joined,
+        ...(otherAnnouncements
+          ? { departmentIsActive: row.departmentIsActive === true }
+          : {}),
       }));
       return { items, nextCursor: page.nextCursor };
     },

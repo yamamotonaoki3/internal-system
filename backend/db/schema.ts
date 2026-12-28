@@ -876,6 +876,26 @@ export const messageChangeRequests = sqliteTable(
   ],
 );
 
+// 決定共有の受付（#564）。共有の1回の操作の番号（operation_key）と、その操作で保存した投稿を1対1で結ぶ。
+// 同じ送信者・同じ番号の要求が再び届いたら、新しい投稿を作らずこの行の投稿を返す。投稿と同じ寿命にするため、投稿の物理削除で一緒に消える（期限は設けない）。
+// sender_id は投稿の行の送信者を写したもの（受付の挿入は投稿の行から作る）。投稿の送信者が users を参照するため、ここでは users への外部キーを重ねて張らない
+// （利用者の行は投稿が残る間は消せず、投稿を消せば受付も消える。重ねると、表を消す順によっては連動の削除で親の表が無いエラーになる）。
+// body_digest は初回に受け付けた本文の SHA-256（16進）。編集の後も初回の本文で照合する。
+export const decisionShareReceipts = sqliteTable(
+  "decision_share_receipts",
+  {
+    senderId: text("sender_id").notNull(),
+    operationKey: text("operation_key").notNull(),
+    messageId: text("message_id")
+      .notNull()
+      .unique()
+      .references(() => messages.id, { onDelete: "cascade" }),
+    bodyDigest: text("body_digest").notNull(),
+    createdAt: text("created_at").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.senderId, t.operationKey] })],
+);
+
 export const PENDING_EMERGENCY_DELETION_INDEX =
   "emergency_deletion_requests_pending_unique";
 export const emergencyDeletionRequests = sqliteTable(
@@ -1318,6 +1338,33 @@ export const channelArchiveEvents = sqliteTable(
     index("channel_archive_events_channel_id_archived_at_idx").on(
       t.channelId,
       t.archivedAt,
+    ),
+  ],
+);
+
+// 書き込み中の報告（#501。C-249・ADR-0052）。端末のタブ（ページを開くたびの UUID）ごとに1行で、最後に採用した報告の番号・状態・時刻を持つ。
+// 本文・欄の種類・氏名は持たない。古い行は報告の書き込みの機会に消す（10分）。アーカイブでは消さずに ended にする（番号の守りを残すため）。
+// 外部キーを CASCADE にして、チャンネルの物理削除と利用者の削除（cleanup.sql）で一緒に消す。人数・掃除は channel_id で絞るので、主キーの索引で足りる
+export const channelComposers = sqliteTable(
+  "channel_composers",
+  {
+    channelId: text("channel_id")
+      .notNull()
+      .references(() => channels.roomId, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    tabId: text("tab_id").notNull(),
+    seq: integer("seq").notNull(),
+    state: text("state", { enum: ["composing", "ended"] }).notNull(),
+    reportedAtMs: integer("reported_at_ms").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.channelId, t.userId, t.tabId] }),
+    check("channel_composers_seq_check", sql`${t.seq} >= 1`),
+    check(
+      "channel_composers_state_check",
+      sql`${t.state} in ('composing', 'ended')`,
     ),
   ],
 );

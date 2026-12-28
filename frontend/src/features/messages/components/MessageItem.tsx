@@ -5,6 +5,7 @@
 // 本文のない投稿（添付だけ。API の body が空文字。#270）は、本文の段を出さない。
 // 添付（#140）は本文の下に出す。削除済みには出さない。自分の投稿（canModify）の添付には、1件ずつの削除を付ける（#270）。
 // 呼び出し側が renderAuthorProfileActions を渡したときだけ、有効な投稿者の名前からカードを開く（#243。チャンネルだけ）。カードは div を含むため、そのときは行の頭を p ではなく div で包む。
+// renderAction は、行の末尾に呼び出し側の操作を足す（#561。スレッドの返信の「案件全体に共有」）。削除済みの行でも呼ぶ（開いている確認画面を、呼び出し側が止められるように）。
 import { useState, type ReactNode, type Ref } from "react";
 import { Button } from "../../../components/Button";
 import { ProfileCardTrigger } from "../../profile";
@@ -44,6 +45,8 @@ type MessageItemProps = {
   showMissingSourceNotice?: boolean;
   target?: boolean;
   targetRef?: Ref<HTMLLIElement>;
+  /** 行の末尾に足す、呼び出し側の操作（#561）。出すかどうかは呼び出し側が決める */
+  renderAction?: (message: RoomMessage) => ReactNode;
 } & (
   | { message: RoomMessage; detailMessageId?: never }
   | { message?: undefined; detailMessageId: string }
@@ -258,7 +261,11 @@ function MessageItemActions({
   onOpenThread,
   onEdit,
   onDeleted,
-}: Pick<MessageItemProps, "canModify" | "onOpenThread" | "onDeleted"> & {
+  renderAction,
+}: Pick<
+  MessageItemProps,
+  "canModify" | "onOpenThread" | "onDeleted" | "renderAction"
+> & {
   message: RoomMessage;
   target: AnnouncementActionTarget;
   editing: boolean;
@@ -285,6 +292,7 @@ function MessageItemActions({
           onDeleted={onDeleted}
         />
       )}
+      {renderAction?.(message)}
     </>
   );
 }
@@ -306,6 +314,7 @@ export function MessageItem({
   showMissingSourceNotice,
   target,
   targetRef,
+  renderAction,
 }: MessageItemProps) {
   const [localPickerOpen, setLocalPickerOpen] = useState(false);
   const { editor, open } = useMessageEditor({
@@ -372,6 +381,7 @@ export function MessageItem({
           onOpenThread={onOpenThread}
           onEdit={() => open(message)}
           onDeleted={onDeleted}
+          renderAction={renderAction}
         />
       )}
     </li>

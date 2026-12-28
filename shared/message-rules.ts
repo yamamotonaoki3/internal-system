@@ -91,6 +91,17 @@ export const messageContentMaybeBlankSchema = z
 
 export type MessageContent = z.infer<typeof messageContentSchema>;
 
+/**
+ * 決定共有の1回の操作の番号（#564。部屋への投稿の decisionShareKey）の形。画面が「共有する」の押下ごとに crypto.randomUUID() で作る。
+ * UUID の形（版は問わない）だけを受け付ける。サーバーの入力検証と API 仕様書（RoomMessageCreate）の pattern は同じ規則
+ */
+export const DECISION_SHARE_KEY_PATTERN =
+  /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+
+export const decisionShareKeySchema = z
+  .string()
+  .regex(DECISION_SHARE_KEY_PATTERN);
+
 export type ChannelPurpose =
   "normal" | "department" | "announcement" | "company_general" | "case";
 

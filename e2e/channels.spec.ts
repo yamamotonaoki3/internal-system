@@ -150,10 +150,37 @@ test("#200 AC-1〜AC-4: 管理者が発行 → 発行した社員でログイン
     await expect(
       mainMenu.getByRole("link", { name: roomLinkName(DEV) }),
     ).toBeVisible();
-    // 参加していないチャンネルは、サイドバーに出ない
+    // #483 AC-1・AC-2: 他部署のお知らせは、参加していなくても「他部署」の欄に1件だけ出る。自部署のお知らせは出ない
+    const others = mainMenu.getByText("他部署", { exact: true }).locator("..");
+    const otherLink = others.getByRole("link", {
+      name: roomLinkName(DEV_ANNOUNCEMENT),
+    });
+    const anyLink = mainMenu.getByRole("link", {
+      name: roomLinkName(DEV_ANNOUNCEMENT),
+    });
+    await expect(otherLink).toBeVisible();
+    await expect(anyLink).toHaveCount(1);
     await expect(
-      mainMenu.getByRole("link", { name: roomLinkName(DEV_ANNOUNCEMENT) }),
+      others.getByRole("link", { name: roomLinkName(SALES_ANNOUNCEMENT) }),
     ).toHaveCount(0);
+
+    // 参加せずに開ける。参加した後も、再読み込みなしで二重には出ない
+    await otherLink.click();
+    await expect(
+      main.getByRole("heading", { name: DEV_ANNOUNCEMENT, exact: true }),
+    ).toBeVisible();
+    const joinAnnouncement = issued.page.waitForResponse(
+      (r) =>
+        r.request().method() === "POST" &&
+        /^\/api\/channels\/[^/]+\/join$/.test(new URL(r.url()).pathname),
+    );
+    await main.getByRole("button", { name: "参加する", exact: true }).click();
+    expect((await joinAnnouncement).status()).toBe(200);
+    await expect(
+      main.getByRole("button", { name: "参加する", exact: true }),
+    ).toHaveCount(0);
+    await expect(otherLink).toBeVisible();
+    await expect(anyLink).toHaveCount(1);
   } finally {
     await issued.context.close();
   }

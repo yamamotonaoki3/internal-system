@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>案件スレッドの決定事項を案件全体に共有（#561 単独見本）</title>
+    <!-- #561 の画面の動きだけを再現する単独の見本。通信・保存はせず、再読み込みで初期状態に戻る。データはすべて架空。 -->
+    <style>
+      body { font-family: system-ui, sans-serif; margin: 0; background: #f4f5f7; color: #1f2328; }
+      main { display: flex; flex-wrap: wrap; gap: 16px; padding: 16px; max-width: 1100px; margin: 0 auto; }
+      section { background: #fff; border-radius: 8px; padding: 16px; flex: 1 1 320px; min-width: 0; }
+      h1 { font-size: 1.2rem; margin: 16px; }
+      h2 { font-size: 1.05rem; margin-top: 0; }
+      ul { list-style: none; padding: 0; margin: 0; }
+      li { border-bottom: 1px solid #e3e5e8; padding: 8px 0; }
+      .meta { font-size: 0.85rem; color: #57606a; }
+      .unread { background: #fff7d6; }
+      blockquote { border-left: 4px solid #c9ced6; margin: 4px 0; padding-left: 8px; }
+      button { min-height: 40px; padding: 0 12px; border-radius: 6px; border: 1px solid #8c959f; background: #fff; cursor: pointer; }
+      button.primary { background: #0b5cad; color: #fff; border-color: #0b5cad; }
+      button:disabled { background: #e3e5e8; color: #8c959f; cursor: not-allowed; }
+      dialog { max-width: 520px; width: calc(100% - 32px); border: none; border-radius: 8px; }
+      dialog::backdrop { background: rgb(0 0 0 / 40%); }
+      textarea { width: 100%; min-height: 96px; box-sizing: border-box; }
+      .hint { font-size: 0.8rem; color: #57606a; }
+      .error { color: #b42318; font-size: 0.9rem; }
+      .status { color: #116329; }
+      .controls { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 16px; }
+    </style>
+  </head>
+  <body>
+    <h1>案件 MNT-261222-0001　排水ポンプ更新（架空）</h1>
+    <div class="controls" aria-label="見本の切り替え">
+      <button type="button" id="as-approver">承認者の画面で見る（スレッドに加わっていない参加者）</button>
+      <button type="button" id="close-case">次に確認画面を開いた3秒後に、別の人が案件を終了する</button>
+      <button type="button" id="fail-next">次の送信を通信の失敗にする</button>
+    </div>
+    <p class="hint" id="viewer-note" role="status"></p>
+    <main>
+      <section aria-labelledby="room-title">
+        <h2 id="room-title">やり取り</h2>
+        <ul id="room"></ul>
+      </section>
+      <section aria-labelledby="thread-title">
+        <h2 id="thread-title">スレッド</h2>
+        <ul id="thread"></ul>
+      </section>
+    </main>
+
+    <dialog id="share" aria-labelledby="share-title">
+      <h2 id="share-title">決定事項を案件全体に共有</h2>
+      <p class="meta">共有先</p>
+      <p><strong id="destination"></strong></p>
+      <p class="hint">共有先は元の案件に決まっていて、変更できません</p>
+      <label for="decision"><strong>決定文</strong></label>
+      <textarea id="decision"></textarea>
+      <p class="hint" id="remaining"></p>
+      <p class="error" id="problem"></p>
+      <p>あなたの名前で、この案件のやり取りに新しく投稿します。元の返信を後から編集・削除しても、共有した内容は変わりません。添付ファイル・リアクション・メンションの通知は引き継ぎません。</p>
+      <p class="error" id="failure" role="alert"></p>
+      <button type="button" class="primary" id="submit">共有する</button>
+      <button type="button" id="cancel">キャンセル</button>
+    </dialog>
+
+    <script>
+      "use strict";
+      // 架空のデータ（実在の人物・会社ではない）
+      const CASE = { number: "MNT-261222-0001", title: "排水ポンプ更新", closed: false };
+      const MAX = 4000;
+      const room = [
+        { id: "m1", author: "青木（架空）", body: "見積書の初版です。「撤去一式」の範囲を返信してください", replies: 1, unread: false },
+      ];
+      const thread = [
+        { id: "r1", author: "石井（架空）", body: "取り外しと搬出を含みます。処分は別見積もりです" },
+      ];
+      const SHARER = "青木（架空）";
+      let viewer = SHARER;
+      let failNext = false;
+      let opened = null;
+      let sending = false;
+      let closeWhileOpen = false;
+
+      const $ = (id) => document.getElementById(id);
+      function threadUrl(replyId) {
+        return `${location.origin}/cases/CASE-ID?thread=m1&reply=${replyId}`;
+      }
+      function buildBody(decision, url) {
+        const quoted = decision.split(/\r\n|\r|\n/).map((line) => (line === "" ? ">" : `> ${line}`)).join("\n");
+        return `**【決定事項】**\n\n${quoted}\n\n[元のスレッドを開く](${url})`;
+      }
+      function problemOf(decision, url) {
+        if (decision.trim() === "") return "決定文を入力してください";
+        if (buildBody(decision, url).length > MAX) return "見出しとリンクを含めて4000文字以内にしてください";
+        return "";
+      }
+      function text(tag, value, className) {
+        const node = document.createElement(tag);
+        node.textContent = value;
+        if (className) node.className = className;
+        return node;
+      }
+      function renderRoom() {
+        const list = $("room");
+        list.replaceChildren();
+        for (const message of room) {
+          const li = document.createElement("li");
+          if (message.unread && viewer !== message.author) li.className = "unread";
+          li.append(text("p", message.author, "meta"));
+          if (message.decision) {
+            li.append(text("p", "【決定事項】"));
+            li.append(text("blockquote", message.decision));
+            const link = document.createElement("a");
+            link.href = "#thread";
+            link.textContent = "元のスレッドを開く";
+            link.addEventListener("click", () => $("thread-title").focus());
+            li.append(link);
+          } else {
+            li.append(text("p", message.body));
+            if (message.replies > 0) li.append(text("p", `返信 ${message.replies} 件`, "meta"));
+          }
+          list.append(li);
+        }
+      }
+      function renderThread() {
+        const list = $("thread");
+        list.replaceChildren();
+        for (const reply of thread) {
+          const li = document.createElement("li");
+          li.append(text("p", reply.author, "meta"), text("p", reply.body));
+          // 承認者の画面は、共有を読むだけの見本（共有の操作は、共有する人の画面だけに出す）
+          if (!CASE.closed && viewer === SHARER) {
+            const button = text("button", "案件全体に共有");
+            button.type = "button";
+            button.setAttribute("aria-label", `${reply.author}の返信を案件全体に共有`);
+            button.addEventListener("click", () => open(reply));
+            li.append(button);
+          }
+          if (reply.shared) li.append(text("p", "案件全体に共有しました", "status"));
+          list.append(li);
+        }
+      }
+      function refreshDialog() {
+        const decision = $("decision").value;
+        const url = threadUrl(opened.id);
+        const problem = problemOf(decision, url);
+        $("remaining").textContent = `投稿は「【決定事項】」・決定文・「元のスレッドを開く」のリンクの順になります。見出しとリンクを含めて残り${MAX - buildBody(decision, url).length}文字`;
+        $("problem").textContent = problem;
+        if (CASE.closed) $("failure").textContent = "終了した案件のため、共有できません";
+        $("submit").disabled = sending || problem !== "" || CASE.closed;
+        $("cancel").disabled = sending;
+      }
+      function open(reply) {
+        opened = reply;
+        $("destination").textContent = `${CASE.number}　${CASE.title}`;
+        $("decision").value = reply.body;
+        $("failure").textContent = "";
+        refreshDialog();
+        $("share").showModal();
+        if (closeWhileOpen) {
+          closeWhileOpen = false;
+          setTimeout(() => {
+            CASE.closed = true;
+            renderThread();
+            if ($("share").open) refreshDialog();
+          }, 3000);
+        }
+      }
+      $("decision").addEventListener("input", refreshDialog);
+      $("cancel").addEventListener("click", () => $("share").close());
+      $("share").addEventListener("cancel", (event) => {
+        if (sending) event.preventDefault();
+      });
+      $("submit").addEventListener("click", () => {
+        if (sending || CASE.closed) return;
+        sending = true;
+        refreshDialog();
+        setTimeout(() => {
+          sending = false;
+          if (failNext) {
+            failNext = false;
+            $("failure").textContent = "共有できたか確認できませんでした。案件のやり取りで投稿されたかを確かめてから、必要ならもう一度共有してください";
+            refreshDialog();
+            return;
+          }
+          room.push({ id: `m${room.length + 1}`, author: SHARER, decision: $("decision").value, unread: true });
+          opened.shared = true;
+          $("share").close();
+          renderRoom();
+          renderThread();
+        }, 600);
+      });
+      $("as-approver").addEventListener("click", () => {
+        viewer = "森（架空）";
+        if ($("share").open) $("share").close();
+        $("as-approver").disabled = true;
+        $("viewer-note").textContent = "承認者（森・架空）の画面です。閲覧だけで、共有の操作は出しません";
+        renderRoom();
+        renderThread();
+      });
+      $("close-case").addEventListener("click", () => {
+        closeWhileOpen = true;
+      });
+      $("fail-next").addEventListener("click", () => {
+        failNext = true;
+      });
+      $("thread-title").tabIndex = -1;
+      renderRoom();
+      renderThread();
+    </script>
+  </body>
+</html>

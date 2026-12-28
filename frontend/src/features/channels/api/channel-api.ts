@@ -112,6 +112,24 @@ export async function fetchChannels(
   return channelPageSchema.parse(response.data);
 }
 
+const otherAnnouncementPageSchema = z.object({
+  items: z.array(channelItemSchema.extend({ departmentIsActive: z.boolean() })),
+  nextCursor: z.string().nullable(),
+});
+export type OtherAnnouncementPage = z.infer<typeof otherAnnouncementPageSchema>;
+
+/** 本人の所属とは別の部署のお知らせ専用チャンネル（サイドバーの「他部署」。#483） */
+export async function fetchOtherDepartmentAnnouncements(
+  cursor: string | undefined,
+  signal: AbortSignal,
+): Promise<OtherAnnouncementPage> {
+  const response = await apiClient.get("/channels", {
+    params: { section: "otherDepartmentAnnouncements", cursor },
+    signal,
+  });
+  return otherAnnouncementPageSchema.parse(response.data);
+}
+
 export async function fetchChannel(
   channelId: string,
   signal?: AbortSignal,
