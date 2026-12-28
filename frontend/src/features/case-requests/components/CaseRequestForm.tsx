@@ -2,6 +2,7 @@
 // 件名と取引先が入って入力が止まったら類似件名を確かめ、似ていれば警告を出す（送信は止めない。5-3 AC-14）。
 // 所属がなく全体管理者でもない社員には申請できない旨を出し、送らせない（サーバーも 403 にする）。
 // 説明だけを下書きとして保存し（C-120）、送信が成功したら消す。失敗したら残す。
+// ただし応答を待つ間に説明を変えていたら、成功してもほかの欄だけを空に戻し、説明は「変更あり」で残して消さない（#556 決まり2）。
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useState } from "react";
 import {
@@ -207,6 +208,8 @@ export function CaseRequestForm({
     reset,
     setError,
     setFocus,
+    getValues,
+    setValue,
     formState: { defaultValues, dirtyFields, errors, isSubmitting },
   } = useForm<CaseRequestFormValues>({
     resolver: zodResolver(caseRequestFormSchema),
@@ -251,8 +254,12 @@ export function CaseRequestForm({
       applyServerError(error, setError, setCandidateError);
       return;
     }
-    draft.discard();
+    // このフォームの最後の説明。「修正して再申請」でフォームが作り直された後に届いた応答でも、このフォームの値を読む
+    const latestDescription = getValues("description");
     reset(blankValues(""));
+    if (latestDescription === values.description) draft.discard();
+    // 待つ間に書き足した説明だけを入れ直す。基準は空の新規の申請なので、離れる前に確認が出る
+    else setValue("description", latestDescription, { shouldDirty: true });
     setCandidates([]);
     setBaselineCandidateIds(new Set());
     setResubmitOf(null);
