@@ -2,6 +2,8 @@
 // 書き換えるのは、取得できている（available）この案件そのものと、この部屋のメッセージ・ファイルだけ。
 // 取得できない項目（削除済み・見られない）と、チャンネル・DM の項目は、そのまま残す。
 // 取得が失敗した一覧を初期化するときも、ほかの Query は巻き込まない。データは架空（[UNIT_TEST]）。
+// 本人の整理スペースは、同じ対象を1件までしか持たない（C-72）ため、1つの一覧の項目は対象ごとに別の ID にする。
+// 期待は、呼び出しの前に、投入するものとは別のオブジェクトとして作る（投入したものの中身が書き換えられても、期待は変わらない）。
 import { QueryClient } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { PersonalItem } from "../../../../../shared/personal-space-rules";
@@ -14,6 +16,9 @@ const CHANNEL = "01JTESTCHAN551000000000001";
 const DM_ROOM = "01JTESTDM55100000000000001";
 const MESSAGE = "01JTESTMSG5510000000000001";
 const ATTACHMENT = "01JTESTATCH551000000000001";
+// 取得できない（表示の内容・移動先なし）メッセージとファイル。この部屋のものかは、サーバーの応答からは分からない
+const UNAVAILABLE_MESSAGE = "01JTESTMSG5510000000000002";
+const UNAVAILABLE_ATTACHMENT = "01JTESTATCH551000000000002";
 // キーは本番の関数を使わず、リテラルで独立に書く（["personal-space", "items", 利用者, フォルダ, ページ数]）
 const ITEMS_KEY = ["personal-space", "items", USER, "none", 1];
 const UNRELATED_KEY = ["test-551-unrelated"];
@@ -31,7 +36,10 @@ const caseItem = (n: number): PersonalItem => ({
   targetId: CASE,
   targetType: "case",
   sourceStatus: "available",
-  display: { caseNumber: "C-0551", title: "[UNIT_TEST]551アーカイブする案件" },
+  display: {
+    caseNumber: "QZA-261229-0551",
+    title: "[UNIT_TEST]551アーカイブする案件",
+  },
   destination: { caseId: CASE },
 });
 
@@ -130,32 +138,49 @@ afterEach(() => {
 const itemsNow = () => client.getQueryData<Page>(ITEMS_KEY)?.items;
 
 describe("#151 アーカイブの確定で、整理スペースのこの案件・この部屋の項目だけを隠す", () => {
-  it("#151: 取得できない項目（削除済みの案件・見られないメッセージとファイル）は、状態を書き換えずに残す", async () => {
+  it("#151: 取得できる案件は隠し、取得できない項目（見られないメッセージ・削除済みのファイル）は、状態を書き換えずに残す", async () => {
     const items = [
       caseItem(1),
-      unavailableItem(2, "case", CASE, "deleted"),
-      unavailableItem(3, "message", MESSAGE, "inaccessible"),
-      unavailableItem(4, "file", ATTACHMENT, "deleted"),
+      unavailableItem(2, "message", UNAVAILABLE_MESSAGE, "inaccessible"),
+      unavailableItem(3, "file", UNAVAILABLE_ATTACHMENT, "deleted"),
     ];
     client.setQueryData<Page>(ITEMS_KEY, { items, hasMore: false });
+    const expected = [
+      archived(caseItem(1)),
+      unavailableItem(2, "message", UNAVAILABLE_MESSAGE, "inaccessible"),
+      unavailableItem(3, "file", UNAVAILABLE_ATTACHMENT, "deleted"),
+    ];
 
     await forgetArchivedCase(client, USER, CASE, ROOM);
 
-    expect(itemsNow()).toEqual([archived(items[0]!), ...items.slice(1)]);
+    expect(itemsNow()).toEqual(expected);
+  });
+
+  it("#151: 削除済みのこの案件の項目は、状態を書き換えずに残す", async () => {
+    client.setQueryData<Page>(ITEMS_KEY, {
+      items: [unavailableItem(1, "case", CASE, "deleted")],
+      hasMore: false,
+    });
+    const expected = [unavailableItem(1, "case", CASE, "deleted")];
+
+    await forgetArchivedCase(client, USER, CASE, ROOM);
+
+    expect(itemsNow()).toEqual(expected);
   });
 
   it("#151: この部屋のメッセージ・ファイルは隠し、チャンネル・DM の項目は表示の内容ごと残す", async () => {
     const items = [messageItem(1), fileItem(2), channelItem(3), dmItem(4)];
     client.setQueryData<Page>(ITEMS_KEY, { items, hasMore: false });
+    const expected = [
+      archived(messageItem(1)),
+      archived(fileItem(2)),
+      channelItem(3),
+      dmItem(4),
+    ];
 
     await forgetArchivedCase(client, USER, CASE, ROOM);
 
-    expect(itemsNow()).toEqual([
-      archived(items[0]!),
-      archived(items[1]!),
-      items[2],
-      items[3],
-    ]);
+    expect(itemsNow()).toEqual(expected);
   });
 
   it("#151: 取り直しが失敗した一覧は初期の状態に戻すが、関係のない Query のデータは残す", async () => {

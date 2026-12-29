@@ -1,6 +1,7 @@
 // #151：S-17 で、詳細の取得が失敗している（部屋の ID が詳細から分からない）うちにアーカイブしても、
 // 概要が示す参加者の部屋で後片付けをする。整理スペースに、その部屋のメッセージ・ファイルの内容を残さない。
-// API は MSW。データはすべて架空（[UNIT_TEST]）。
+// API は MSW。データはすべて架空（[UNIT_TEST]）。項目は対象ごとに別の ID にし（同じ対象は1件まで。C-72）、
+// 期待は、操作の前に、投入するものとは別のオブジェクトとして作る。
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -21,15 +22,20 @@ const N = 553;
 const USER = { ...TEST_USER, id: "01JTESTMEMBER5510000000A01" };
 const OTHER_ROOM = "01JTESTRM55100000000000002";
 const MESSAGE = "01JTESTMSG5510000000000001";
+const OTHER_ROOM_MESSAGE = "01JTESTMSG5510000000000002";
 const DIALOG = /をアーカイブしますか/;
 // キーは本番の関数を使わず、リテラルで独立に書く（["personal-space", "items", 利用者, フォルダ, ページ数]）
 const ITEMS_KEY = ["personal-space", "items", USER.id, "none", 1];
 
 type Page = { items: PersonalItem[]; hasMore: boolean };
 
-const messageItem = (n: number, roomId: string): PersonalItem => ({
+const messageItem = (
+  n: number,
+  roomId: string,
+  messageId: string,
+): PersonalItem => ({
   itemId: `01JTESTPERS55100000000000${n}`,
-  targetId: MESSAGE,
+  targetId: messageId,
   folderId: null,
   registeredAt: "2026-12-29T00:00:00.000Z",
   targetType: "message",
@@ -47,7 +53,7 @@ const messageItem = (n: number, roomId: string): PersonalItem => ({
   destination: {
     roomId,
     roomKind: "case",
-    messageId: MESSAGE,
+    messageId,
     parentMessageId: null,
   },
 });
@@ -111,8 +117,24 @@ describe("#151 詳細が取れていないうちのアーカイブの後片付�
   it("#151: 詳細の取得が失敗していても、概要の部屋のメッセージを整理スペースから隠し、ほかの部屋のものは残す", async () => {
     const { posts } = world();
     const { client, user } = renderScreen();
-    const items = [messageItem(1, caseRoomId(N)), messageItem(2, OTHER_ROOM)];
+    const items = [
+      messageItem(1, caseRoomId(N), MESSAGE),
+      messageItem(2, OTHER_ROOM, OTHER_ROOM_MESSAGE),
+    ];
     client.setQueryData<Page>(ITEMS_KEY, { items, hasMore: false });
+    const expected = [
+      {
+        itemId: "01JTESTPERS551000000000001",
+        targetId: MESSAGE,
+        folderId: null,
+        registeredAt: "2026-12-29T00:00:00.000Z",
+        targetType: "message",
+        sourceStatus: "archived",
+        display: null,
+        destination: null,
+      },
+      messageItem(2, OTHER_ROOM, OTHER_ROOM_MESSAGE),
+    ];
     await screen.findByText("[UNIT_TEST]詳細の取得の失敗");
 
     await chooseCaseMenuItem(user, "アーカイブ");
@@ -124,19 +146,7 @@ describe("#151 詳細が取れていないうちのアーカイブの後片付�
 
     expect(posts).toHaveLength(1);
     await waitFor(() =>
-      expect(client.getQueryData<Page>(ITEMS_KEY)?.items).toEqual([
-        {
-          itemId: items[0]!.itemId,
-          targetId: MESSAGE,
-          folderId: null,
-          registeredAt: items[0]!.registeredAt,
-          targetType: "message",
-          sourceStatus: "archived",
-          display: null,
-          destination: null,
-        },
-        items[1],
-      ]),
+      expect(client.getQueryData<Page>(ITEMS_KEY)?.items).toEqual(expected),
     );
   });
 });

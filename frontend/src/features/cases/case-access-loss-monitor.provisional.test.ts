@@ -89,23 +89,28 @@ let client: QueryClient;
 let uninstall: () => void;
 let clock: { now: number };
 let reported: ReturnType<typeof vi.fn>;
-/** この試験が、標準の報告の回数と対象を確かめた（確かめていない試験は、後始末で0件を確かめる） */
-let reportsChecked: boolean;
+/** この試験で起きてよい標準の報告の回数（例外を入れた試験だけが指定する。後始末で、最後の回数を照らす） */
+let expectedReports: number;
+/** 読み込み直しの保留ごとの解除（後始末で、すべての保留が解けるまで待つ） */
+let releases: ReturnType<typeof vi.fn>[];
 /** 差し替えた直接の確かめの、呼ばれた順の答え口（失敗させる口も） */
 let verifications: ((verdict: CaseAccessVerdict) => void)[];
 let verificationFailures: ((error: unknown) => void)[];
 
 /** 例外を入れた試験だけが、標準の報告の回数を指定する */
 function expectReported(times: number) {
-  reportsChecked = true;
+  expectedReports = times;
   expect(reported).toHaveBeenCalledTimes(times);
 }
 
 const present = (keys: string[]) =>
   keys.filter((key) => window.localStorage.getItem(key) !== null);
 const announced = () => FakeBroadcastChannel.sent(CHANNEL);
+/** どの下書きも、本文ごと残っている（キーだけを残して本文を空にする・書き換える退行も見分ける） */
 const draftsAllKept = () =>
-  present([...ROOM_DRAFTS, OTHER_ROOM_DRAFT]).length === ROOM_DRAFTS.length + 1;
+  [...ROOM_DRAFTS, OTHER_ROOM_DRAFT].every(
+    (key) => draftBody(key) === DRAFT_BODY,
+  );
 
 const DRAFT_BODY = "[UNIT_TEST]5521書きかけ";
 const REWRITTEN_BODY = "[UNIT_TEST]5521消えた後に書き直した下書き";
@@ -275,7 +280,7 @@ function expectNothingErased() {
 beforeEach(() => {
   vi.stubGlobal("BroadcastChannel", FakeBroadcastChannel);
   reported = vi.fn();
-  reportsChecked = false;
+  expectedReports = 0;
   vi.stubGlobal("reportError", reported);
   FakeBroadcastChannel.clearSent();
   window.localStorage.clear();
@@ -298,7 +303,12 @@ beforeEach(() => {
   vi.mocked(withdrawAccessLoss).mockReset();
   vi.mocked(noteDraftsRemain).mockReset();
   vi.mocked(holdAccessLossReload).mockReset();
-  vi.mocked(holdAccessLossReload).mockReturnValue(() => undefined);
+  releases = [];
+  vi.mocked(holdAccessLossReload).mockImplementation(() => {
+    const release = vi.fn();
+    releases.push(release);
+    return release;
+  });
   // 下書きは、どの喪失の根拠よりも前に書かれている
   saveDrafts();
   client = new QueryClient({
@@ -309,15 +319,22 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  // 予期しない標準の報告は0件
-  if (!reportsChecked) expect(reported).not.toHaveBeenCalled();
-  // 途中で期待が外れた試験でも、保留中の直接の確かめを解いてから片付ける（解いた後の答えは何もしない種類）
-  for (const answer of verifications) answer("switched");
-  await settleTasks();
-  uninstall();
-  client.clear();
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
+  try {
+    // 途中で期待が外れた試験でも、保留中の直接の確かめを解き（解いた後の答えは何もしない種類）、
+    // 確かめ直しが持った読み込み直しの保留がすべて解けるまで待ってから、最後の標準の報告の回数を照らす
+    for (const answer of verifications) answer("switched");
+    await vi.waitFor(() =>
+      expect(
+        releases.filter((release) => release.mock.calls.length === 0),
+      ).toEqual([]),
+    );
+    expect(reported).toHaveBeenCalledTimes(expectedReports);
+  } finally {
+    uninstall();
+    client.clear();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
 });
 
 describe("#551 アーカイブは喪失として扱わない（見張り）", () => {

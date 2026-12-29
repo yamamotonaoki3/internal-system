@@ -15,6 +15,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  holdAccessLossReload,
   noteDraftsRemain,
   requestAccessLossReload,
   withdrawAccessLoss,
@@ -113,6 +114,8 @@ let summaryCalls: ((outcome: Outcome) => void)[];
 let verifications: ((verdict: CaseAccessVerdict) => void)[];
 let onLost: ReturnType<typeof vi.fn<() => void>>;
 let reported: ReturnType<typeof vi.fn>;
+/** 読み込み直しの保留ごとの解除（後始末で、すべての保留が解けるまで待つ） */
+let releases: ReturnType<typeof vi.fn>[];
 
 const present = (keys: string[]) =>
   keys.filter((key) => window.localStorage.getItem(key) !== null);
@@ -359,6 +362,13 @@ beforeEach(() => {
   vi.mocked(requestAccessLossReload).mockClear();
   vi.mocked(noteDraftsRemain).mockClear();
   vi.mocked(withdrawAccessLoss).mockClear();
+  releases = [];
+  vi.mocked(holdAccessLossReload).mockReset();
+  vi.mocked(holdAccessLossReload).mockImplementation(() => {
+    const release = vi.fn();
+    releases.push(release);
+    return release;
+  });
   client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   });
@@ -374,16 +384,24 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  // 予期しない標準の報告は0件
-  expect(reported).not.toHaveBeenCalled();
-  // 途中で期待が外れた試験でも、保留中の直接の確かめ・概要の取得を解いてから片付ける（解いた後の答えは何もしない種類・参加者）
-  for (const answer of verifications) answer("switched");
-  for (const answer of summaryCalls) answer({ data: caseSummary(N) });
-  await settleTasks();
-  client.clear();
-  vi.unstubAllGlobals();
-  vi.stubGlobal("BroadcastChannel", FakeBroadcastChannel);
-  vi.restoreAllMocks();
+  try {
+    // 途中で期待が外れた試験でも、保留中の直接の確かめ・概要の取得を解き（解いた後の答えは何もしない種類・参加者）、
+    // 取得が終わり、確かめ直しが持った読み込み直しの保留がすべて解けるまで待ってから、予期しない標準の報告が0件かを照らす
+    for (const answer of verifications) answer("switched");
+    for (const answer of summaryCalls) answer({ data: caseSummary(N) });
+    await vi.waitFor(() => {
+      expect(client.isFetching()).toBe(0);
+      expect(
+        releases.filter((release) => release.mock.calls.length === 0),
+      ).toEqual([]);
+    });
+    expect(reported).not.toHaveBeenCalled();
+  } finally {
+    client.clear();
+    vi.unstubAllGlobals();
+    vi.stubGlobal("BroadcastChannel", FakeBroadcastChannel);
+    vi.restoreAllMocks();
+  }
 });
 
 describe("#551 開いている画面の確かめがアーカイブを返す", () => {
@@ -667,7 +685,7 @@ describe("#551 確かめの答えの前に画面を離れた", () => {
     ["確かめられない", serverError, 2, 0],
     ["対照：参加者のまま", { data: caseSummary(N) }, 1, 1],
   ] as const)(
-    "#551: 確かめられない答えの後に再試行を押し、その応答を待つ間にいまのログインでの確かめ直しが始まり、画面を離れた後の再試行の答えが%sなら、確かめ直しの参加者の答えで取り下げるかを分ける",
+    "#551: フックの単体の確かめ：確かめられない答えの後にフックの再試行を呼び、その応答を待つ間にいまのログインでの確かめ直しが始まり、画面を離れた後の再試行の答えが%sなら、確かめ直しの参加者の答えで取り下げるかを分ける",
     async (_label, retryAnswer, rechecks, withdrawn) => {
       saveDrafts();
       primeContent();
@@ -675,7 +693,8 @@ describe("#551 確かめの答えの前に画面を離れた", () => {
       await settleTasks();
       const index = await denyTodos();
       await answerSummary(index, serverError);
-      // 確かめられない：利用者が押せる再試行が出る
+      // 確かめられない：フックは unverified を返す。ここでは再試行の関数を直接呼ぶ単体の確かめで、
+      // 画面に再試行が出て押せる条件（本人の操作の結果を待たせ、入口が動いていない間）は pages/CaseArchive.realEntry.test.tsx が受け持つ
       expect(view.result.current.unverified).toBe(true);
 
       act(() => view.result.current.retry());
