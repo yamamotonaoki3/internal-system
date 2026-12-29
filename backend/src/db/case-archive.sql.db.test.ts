@@ -269,3 +269,47 @@ describe("#151 AC-2 B-2 判定の材料（findArchiveFacts）", () => {
     ).toBeNull();
   });
 });
+
+// #551（151-b）変異検査1回目の見逃しの補い（case-archive.repository.ts 56・92 行）。
+describe("#551 B-2 判定の材料の purging と、案件の行が無いときの専用のエラー", () => {
+  it("#551 B-2: 物理削除の最中（アーカイブ中で、削除の受付が完了していない）の部屋は、purging が真（物理削除の最中は管理の資格を持つ人にだけ見える、の材料）", async () => {
+    await archiveCaseRoom(cw.open.roomId, cw.w.admin.id);
+    await env.DB.prepare(
+      "INSERT INTO channel_purges (room_id, request_id, visibility, requested_by, requested_at, completed_at, lease_until, lease_token, last_attempted_at, guard_room_id, guard_archived_at) VALUES (?, ?, 'private', ?, ?, NULL, NULL, NULL, NULL, NULL, NULL)",
+    )
+      .bind(
+        cw.open.roomId,
+        newUlid(),
+        cw.w.admin.id,
+        "2026-12-29T01:00:00.000Z",
+      )
+      .run();
+    try {
+      const facts = (actorId: string) =>
+        withCaseArchives(env, (r) => r.findArchiveFacts(cw.open.id, actorId));
+      expect(await facts(cw.w.ownerS.id)).toMatchObject({
+        archived: true,
+        purging: true,
+        canManage: true,
+      });
+      expect(await facts(cw.w.memberS1.id)).toMatchObject({
+        purging: true,
+        isParticipant: true,
+        canManage: false,
+      });
+    } finally {
+      await env.DB.prepare("DELETE FROM channel_purges WHERE room_id = ?")
+        .bind(cw.open.roomId)
+        .run();
+    }
+  });
+
+  it("#551 B-2: 読む前に案件の行が無い（消えた）ときは、CaseStateChangedError（型の誤りの 500 にしない）で、どれも残らない", async () => {
+    const missing = cw.open.id.replace(/.$/, "Z");
+    const before = await archiveSnapshot();
+    await expect(
+      archive(missing, cw.w.ownerS.id, { recipientIds: [] }),
+    ).rejects.toBeInstanceOf(CaseStateChangedError);
+    expect(await archiveSnapshot()).toEqual(before);
+  });
+});

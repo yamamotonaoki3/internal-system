@@ -100,4 +100,20 @@ describe("#151 B-19 案件のアーカイブの通知", () => {
     await user.click(within(row).getByRole("button"));
     await waitFor(() => expect(currentPath()).toBe(`/cases/${CASE_ID}`));
   });
+
+  // #551 変異検査1回目の見逃し（NotificationList.tsx 33 行）：アーカイブの通知は、部屋の状態（roomArchived）によらず常にアーカイブの扱い。
+  // いまは案件を元に戻す機能が無いが、元に戻した後（roomArchived が偽）でも、過去のアーカイブの通知から案件へは移さず、案内を出す
+  it("#551 B-19: 元に戻した案件（roomArchived が偽）の case.archived も、「（アーカイブされました）」を付け、押すと移らずに「この案件はアーカイブされました」を出す", async () => {
+    const items = [aware(4, "case.archived", { roomArchived: false })];
+    const world = respondNotifications({ items });
+    const { user } = renderList();
+    const row = await itemOf("参加している案件がアーカイブされました");
+    expect(row.textContent).toContain("（アーカイブされました）");
+    await user.click(
+      within(row).getByRole("button", { name: /アーカイブされました/ }),
+    );
+    expect(await screen.findByText(NOTE)).toBeDefined();
+    expect(currentPath()).toBe("/notifications");
+    await waitFor(() => expect(world.readPosts).toEqual([items[0]?.id]));
+  });
 });
