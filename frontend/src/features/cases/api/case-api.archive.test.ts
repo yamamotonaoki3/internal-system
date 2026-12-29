@@ -1,11 +1,13 @@
-// #551（151-b）変異検査1回目の見逃しの補い：案件のアーカイブ（EP-5-21）の archiveCase が、応答の形（id・archivedAt）を確かめること。
+// #551（151-b）変異検査で残った変異を捉える：案件のアーカイブ（EP-5-21）の archiveCase が、応答の形（id・archivedAt）を確かめること。
 // 期待値は EP-5-21 の応答（{ id, archivedAt }）から決める。形の合わない応答を成功として扱わない。API は MSW。データは架空（[UNIT_TEST]）。
 import { http, HttpResponse } from "msw";
 import { describe, expect, it } from "vitest";
+import { ZodError } from "zod";
+import { caseId } from "../../../test/case-handlers";
 import { server } from "../../../test/server";
 import { archiveCase } from "./case-api";
 
-const CASE_ID = "01JTESTCASEARCHAPICASE0001";
+const CASE_ID = caseId(551);
 const ARCHIVED_AT = "2026-12-29T00:00:00.000Z";
 
 function respondArchive(body: Record<string, unknown>) {
@@ -37,13 +39,24 @@ describe("#551 EP-5-21 archiveCase の応答の形", () => {
   });
 
   it.each([
-    ["archivedAt が無い", { id: CASE_ID }],
-    ["id が無い", { archivedAt: ARCHIVED_AT }],
+    ["archivedAt が無い", { id: CASE_ID }, "archivedAt"],
+    ["id が無い", { archivedAt: ARCHIVED_AT }, "id"],
   ])(
-    "#551 AC-2: 応答に%s（形が合わない）ときは、成功として扱わない",
-    async (_label, body) => {
-      respondArchive(body);
-      await expect(archiveCase(CASE_ID, {})).rejects.toBeDefined();
+    "#551 AC-2: 応答に%s（形が合わない）ときは、成功として扱わない（応答の検証の誤りで、欠けた項目を指す）",
+    async (_label, body, missing) => {
+      const posts = respondArchive(body);
+      const error = await archiveCase(CASE_ID, {}).then(
+        () => null,
+        (reason: unknown) => reason,
+      );
+      // 理由なしの送信は1回だけ届いている（送る前の失敗・通信の失敗と区別する）
+      expect(posts).toEqual([
+        { path: `/api/cases/${CASE_ID}/delete`, body: {} },
+      ]);
+      expect(error).toBeInstanceOf(ZodError);
+      expect((error as ZodError).issues.map((issue) => issue.path)).toEqual([
+        [missing],
+      ]);
     },
   );
 });

@@ -270,7 +270,7 @@ describe("#151 AC-2 B-2 判定の材料（findArchiveFacts）", () => {
   });
 });
 
-// #551（151-b）変異検査1回目の見逃しの補い（case-archive.repository.ts 56・92 行）。
+// #551（151-b）変異検査で残った変異を捉える（case-archive.repository.ts 56・92 行）。
 describe("#551 B-2 判定の材料の purging と、案件の行が無いときの専用のエラー", () => {
   it("#551 B-2: 物理削除の最中（アーカイブ中で、削除の受付が完了していない）の部屋は、purging が真（物理削除の最中は管理の資格を持つ人にだけ見える、の材料）", async () => {
     await archiveCaseRoom(cw.open.roomId, cw.w.admin.id);

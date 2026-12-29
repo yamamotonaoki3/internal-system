@@ -101,7 +101,7 @@ describe("#151 B-19 案件のアーカイブの通知", () => {
     await waitFor(() => expect(currentPath()).toBe(`/cases/${CASE_ID}`));
   });
 
-  // #551 変異検査1回目の見逃し（NotificationList.tsx 33 行）：アーカイブの通知は、部屋の状態（roomArchived）によらず常にアーカイブの扱い。
+  // #551 変異検査で残った変異（NotificationList.tsx 33 行）：アーカイブの通知は、部屋の状態（roomArchived）によらず常にアーカイブの扱い。
   // いまは案件を元に戻す機能が無いが、元に戻した後（roomArchived が偽）でも、過去のアーカイブの通知から案件へは移さず、案内を出す
   it("#551 B-19: 元に戻した案件（roomArchived が偽）の case.archived も、「（アーカイブされました）」を付け、押すと移らずに「この案件はアーカイブされました」を出す", async () => {
     const items = [aware(4, "case.archived", { roomArchived: false })];

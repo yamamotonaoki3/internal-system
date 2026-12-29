@@ -203,7 +203,7 @@ describe("#143 重大3（コードレビュー1回目）表示の後にアーカ
   });
 });
 
-// #551（151-b）変異検査1回目の見逃し（NotificationList.tsx 32 行）：channel.archived は、部屋の状態（roomArchived）によらず常にアーカイブの扱い（冒頭の説明のとおり）。
+// #551（151-b）変異検査で残った変異（NotificationList.tsx 32 行）：channel.archived は、部屋の状態（roomArchived）によらず常にアーカイブの扱い（冒頭の説明のとおり）。
 describe("#551 復元された後のチャンネルの、過去のアーカイブの通知", () => {
   it("#551 a-AC-5: 復元された（roomArchived が偽）チャンネルの channel.archived も、「（アーカイブされました）」を付け、押すと移らずに「このチャンネルはアーカイブされました」を出す", async () => {
     const items: ArchiveAware[] = [
