@@ -1,15 +1,15 @@
-// #551（151-b）変異検査1回目の見逃しの補い：案件のアーカイブの通知（case.archived）の文言（notification-views.ts の対応表）。
+// #551（151-b）変異検査で残った変異を捉える：案件のアーカイブの通知（case.archived）の文言（notification-views.ts の対応表）。
 // 期待値は notifications.case-archive.test.tsx の冒頭（「参加している案件がアーカイブされました（理由：…）」）と、チャンネルのアーカイブの通知（D-5）と同じ形から決める：
-//   理由が無い（null）ときは「（理由：…）」を付けない。移動先は無い（開いたときの表示は NotificationList が出す）。データは架空。
+//   理由が無い（null）ときは「（理由：…）」を付けない。移動先は無い（開いたときの表示は NotificationList が出す）。データは架空（ID は ULID の形）。
 import { describe, expect, it } from "vitest";
 import { describeNotification } from "./notification-views";
 
 const item = (reason: string | null) => ({
-  id: "01JTESTCASEARCHNOTIFITEM01",
+  id: "01JTESTCASEARCHNTF00000001",
   kind: "case.archived",
-  roomId: "01JTESTCASEARCHNOTIFROOM01",
+  roomId: "01JTESTCASEARCHRM000000001",
   messageId: null,
-  targetId: "01JTESTCASEARCHNOTIFEVENT1",
+  targetId: "01JTESTCASEARCHEVT00000001",
   createdAt: "2026-12-29T00:00:00.000Z",
   readAt: null,
   reason,

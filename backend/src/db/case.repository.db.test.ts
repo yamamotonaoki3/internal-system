@@ -549,7 +549,7 @@ describe("#149 AC-1 5-1 AC-2・R-78・C-182 Q7 概要・一覧の進捗（progre
   });
 });
 
-// #551（151-b）変異検査1回目の範囲外の見逃しの補い（case.repository.ts 967 行の canEditDueDate）。
+// #551（151-b）変異検査で残った変異（今回変えていない行）を捉える（case.repository.ts 967 行の canEditDueDate）。
 // 期日を編集できるのは、進行中の案件の有効な参加者か管理の資格のある人（routes/cases.participants.test.ts の冒頭の契約）。Repository の値で確かめる。
 describe("#551 概要の canEditDueDate（期日の編集の資格）", () => {
   const canEditDueDateOf = async (actorId: string, n: number) => {

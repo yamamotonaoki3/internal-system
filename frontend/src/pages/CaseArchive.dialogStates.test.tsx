@@ -1,6 +1,5 @@
-// #551（151-b）変異検査1回目の見逃しの補い：S-17 のアーカイブの確認（CaseArchiveDialog）の、Esc・エラーの出し分け・開いた直後の表示。
-// API は MSW。データはすべて架空（[UNIT_TEST]）。期待値は CaseArchiveDialog.tsx の冒頭の説明（送信中は二重に送らせない、422 は fields の項目の欄に出す）と、
-// 変異検査の記録（handoff の claude-551-変異検査-20261229.md 第1.6節）の試験の案から決める：
+// #551（151-b）変異検査で残った変異を捉える：S-17 のアーカイブの確認（CaseArchiveDialog。EP-5-21）の、Esc・エラーの出し分け・開いた直後の表示。
+// API は MSW。データはすべて架空（[UNIT_TEST]）。期待値は CaseArchiveDialog.tsx の冒頭の説明（送信中は二重に送らせない、422 は fields の項目の欄に出す）から決める：
 //   - Esc（dialog の cancel）：既定の動き（閉じる）は止めたうえで、送る前は閉じる（onClose）。送信中は閉じない
 //   - 422 でも fields が無い・理由以外を指すときは、理由の欄ではなく、外のアラート（role=alert）に出す
 //   - 開いた直後・送る前は、アラートも、理由の欄のエラー（aria-invalid）も出さない
@@ -83,6 +82,24 @@ async function openArchive(user: ReturnType<typeof renderPage>["user"]) {
 const reasonBox = (dialog: HTMLElement) =>
   within(dialog).getByRole("textbox", { name: /理由/ });
 
+/** 理由を入れる（user.type は「[」をキーの指定として読むため、貼り付けで入れる） */
+async function enterReason(
+  user: ReturnType<typeof renderPage>["user"],
+  dialog: HTMLElement,
+) {
+  await user.click(reasonBox(dialog));
+  await user.paste(REASON);
+  expect((reasonBox(dialog) as HTMLTextAreaElement).value).toBe(REASON);
+}
+
+/** 理由の欄にエラーが出ていない（aria-invalid は無いか false。上限のエラーの文も無い） */
+function expectReasonFieldValid(dialog: HTMLElement) {
+  expect([null, "false"]).toContain(
+    reasonBox(dialog).getAttribute("aria-invalid"),
+  );
+  expect(within(dialog).queryByText(LIMIT_ERROR)).toBeNull();
+}
+
 /** Esc を押したときに dialog に届く cancel を送る。既定の動きが止められたかを返す */
 function pressEscape(dialog: HTMLElement): boolean {
   const cancel = new Event("cancel", { cancelable: true });
@@ -112,21 +129,26 @@ describe("#551 S-17 のアーカイブの確認：Esc（cancel）", () => {
     const { posts } = world(CONFLICT, gate);
     const { user } = renderPage();
     const dialog = await openArchive(user);
-    await user.type(reasonBox(dialog), REASON);
-    await user.click(
-      within(dialog).getByRole("button", { name: "アーカイブ" }),
-    );
-    await waitFor(() => expect(posts).toHaveLength(1));
-    // 送信中（応答を止めている間）。キャンセルのボタンも押せない
-    expect(
-      within(dialog).getByRole<HTMLButtonElement>("button", {
-        name: "キャンセル",
-      }).disabled,
-    ).toBe(true);
-    expect(pressEscape(dialog)).toBe(true);
-    expect(screen.getByRole("dialog", { name: DIALOG })).toBe(dialog);
-
-    release();
+    await enterReason(user, dialog);
+    try {
+      await user.click(
+        within(dialog).getByRole("button", { name: "アーカイブ" }),
+      );
+      // 送信中（応答を止めている間）。送ったのは1回で、キャンセルのボタンも押せない
+      await waitFor(() => {
+        expect(posts).toEqual([{ reason: REASON }]);
+        expect(
+          within(dialog).getByRole<HTMLButtonElement>("button", {
+            name: "キャンセル",
+          }).disabled,
+        ).toBe(true);
+      });
+      expect(pressEscape(dialog)).toBe(true);
+      expect(screen.getByRole("dialog", { name: DIALOG })).toBe(dialog);
+    } finally {
+      // 途中で落ちても、止めた応答を必ず返す（MSW の処理を待たせたままにしない）
+      release();
+    }
     expect(
       await within(dialog).findByText("この案件はすでにアーカイブされています"),
     ).toBeTruthy();
@@ -145,7 +167,7 @@ describe("#551 S-17 のアーカイブの確認：エラーの出し分け", () 
   ] as const)(
     "#551 AC-2: 422 で%sときは、外のアラート（role=alert）に出し、理由の欄にはエラーを出さない",
     async (_label, fields) => {
-      world({
+      const { posts } = world({
         status: 422,
         body: {
           code: "VALIDATION_ERROR",
@@ -155,13 +177,14 @@ describe("#551 S-17 のアーカイブの確認：エラーの出し分け", () 
       });
       const { user } = renderPage();
       const dialog = await openArchive(user);
-      await user.type(reasonBox(dialog), REASON);
+      await enterReason(user, dialog);
       await user.click(
         within(dialog).getByRole("button", { name: "アーカイブ" }),
       );
-      expect(await within(dialog).findByRole("alert")).toBeTruthy();
-      expect(reasonBox(dialog).getAttribute("aria-invalid")).toBeNull();
-      expect(within(dialog).queryByText(LIMIT_ERROR)).toBeNull();
+      const alert = await within(dialog).findByRole("alert");
+      expect(alert.textContent).toContain("入力内容を確認してください");
+      expect(posts).toEqual([{ reason: REASON }]);
+      expectReasonFieldValid(dialog);
       expect(screen.getByRole("dialog", { name: DIALOG })).toBe(dialog);
     },
   );
@@ -171,13 +194,11 @@ describe("#551 S-17 のアーカイブの確認：エラーの出し分け", () 
     const { user } = renderPage();
     const dialog = await openArchive(user);
     expect(within(dialog).queryByRole("alert")).toBeNull();
-    expect(reasonBox(dialog).getAttribute("aria-invalid")).toBeNull();
-    expect(within(dialog).queryByText(LIMIT_ERROR)).toBeNull();
+    expectReasonFieldValid(dialog);
 
-    await user.type(reasonBox(dialog), REASON);
+    await enterReason(user, dialog);
     expect(within(dialog).queryByRole("alert")).toBeNull();
-    expect(reasonBox(dialog).getAttribute("aria-invalid")).toBeNull();
-    expect(within(dialog).queryByText(LIMIT_ERROR)).toBeNull();
+    expectReasonFieldValid(dialog);
     expect(posts).toEqual([]);
   });
 });
