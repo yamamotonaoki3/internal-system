@@ -1,10 +1,11 @@
-// #551（151-b の仕上げ。変異検査2回目の見逃し A1・A3・A4）：アクセスを失ったときの見張りが、消してはいけない場面で下書きを消さず、
-// 消すべき場面で取り下げ・決着を落とさないことを、見張りの公開関数だけを通して固定する。
-//   A1：アーカイブは喪失ではない（#151。C-245(3)）。画面の外の確かめ・いまのログインでの確かめ直しが archived を返したら、
-//       読み込み直し・合図・下書きの消去をせず、画面の外ではアーカイブの片付け（中身と一覧の行を取り除く）だけをする。
-//   A3：2つ以上前の参加の期間で始めた取得の非参加は、いまの期間の喪失として使わない（受理した参加の証明より後に始めていても）。
-//   A4：受理した参加の証明の後に届いた、いまのログインと見分けられない非参加（暫定の喪失）は、消さず・合図せず・旧方式の
-//       「残っている」の印も付けず、後のいまのログインの参加者の取得で、その案件の分だけ取り下げる。
+// #551（151-b の仕上げ）：アクセスを失ったときの見張りが、消してはいけない場面で下書きを消さず、
+// 消すべき場面で取り下げ・決着を落とさないことを、見張りの公開関数だけを通して固定する（資格の喪失は C-207・C-208・C-210、
+// アーカイブは 5-1 AC-22・C-245 D-2・D-3）。
+//   アーカイブは喪失ではない。画面の外の確かめ・いまのログインでの確かめ直しが archived を返したら、
+//   読み込み直し・合図・下書きの消去をせず、画面の外ではアーカイブの片付け（中身と一覧の行を取り除く）だけをする。
+//   2つ以上前の参加の期間で始めた取得の非参加は、いまの期間の喪失として使わない（受理した参加の証明より後に始めていても）。
+//   受理した参加の証明の後に届いた、いまのログインと見分けられない非参加（暫定の喪失）は、消さず・合図せず・旧方式の
+//   「残っている」の印も付けず、後のいまのログインの参加者の取得で、その案件の分だけ取り下げる。
 // 取得の番号は、見張りを入れた QueryClient で概要を実際に取得し、見張りが控えた開始の組から読む（番号を手で決めない）。
 // 概要の直接の確かめ（verifyBySummaryFetch）だけを差し替え、答える順を手で決める。合図はチャンネルの送信、消去は保存先の残り、
 // 取り下げ・残っている印・読み込み直しの要求は入口の差し替えへの呼び出しで数える。データはすべて架空（[UNIT_TEST]・テスト用の利用者）。
@@ -55,7 +56,9 @@ vi.mock("../access-loss/reload-after-access-loss", async (importOriginal) => ({
 }));
 
 const N = 5521;
-const USER = TEST_USER.id;
+// 利用者 ID は API の形式（Crockford の Base32 の26文字）に合う架空の値。セッション・キー・投稿者をこの利用者にそろえる
+const MEMBER = { ...TEST_USER, id: "01JTESTMEMBER5521000000001" };
+const USER = MEMBER.id;
 const CASE = caseIdOf(N);
 const ROOM = caseRoomId(N);
 const OTHER_ROOM = caseRoomId(N + 1);
@@ -70,7 +73,7 @@ const DETAIL_KEY = ["cases", "detail", USER, CASE];
 const JOINED_LIST_KEY = ["cases", "list", USER, "joined", "active"];
 const THREAD_KEY = ["messages", "thread", PARENT];
 const SESSION = {
-  user: TEST_USER,
+  user: MEMBER,
   permissions: [],
   mustChangePassword: false,
   reauthenticatedAt: null,
@@ -86,9 +89,17 @@ let client: QueryClient;
 let uninstall: () => void;
 let clock: { now: number };
 let reported: ReturnType<typeof vi.fn>;
+/** この試験が、標準の報告の回数と対象を確かめた（確かめていない試験は、後始末で0件を確かめる） */
+let reportsChecked: boolean;
 /** 差し替えた直接の確かめの、呼ばれた順の答え口（失敗させる口も） */
 let verifications: ((verdict: CaseAccessVerdict) => void)[];
 let verificationFailures: ((error: unknown) => void)[];
+
+/** 例外を入れた試験だけが、標準の報告の回数を指定する */
+function expectReported(times: number) {
+  reportsChecked = true;
+  expect(reported).toHaveBeenCalledTimes(times);
+}
 
 const present = (keys: string[]) =>
   keys.filter((key) => window.localStorage.getItem(key) !== null);
@@ -96,15 +107,44 @@ const announced = () => FakeBroadcastChannel.sent(CHANNEL);
 const draftsAllKept = () =>
   present([...ROOM_DRAFTS, OTHER_ROOM_DRAFT]).length === ROOM_DRAFTS.length + 1;
 
+const DRAFT_BODY = "[UNIT_TEST]5521書きかけ";
+const REWRITTEN_BODY = "[UNIT_TEST]5521消えた後に書き直した下書き";
+const draftBody = (key: string) => {
+  const stored = window.localStorage.getItem(key);
+  return stored === null ? null : (JSON.parse(stored) as { body: string }).body;
+};
+
 function saveDrafts() {
   for (const key of [...ROOM_DRAFTS, OTHER_ROOM_DRAFT])
     window.localStorage.setItem(
       key,
-      JSON.stringify({
-        body: "[UNIT_TEST]5521書きかけ",
-        updatedAt: Date.now(),
-      }),
+      JSON.stringify({ body: DRAFT_BODY, updatedAt: Date.now() }),
     );
+}
+
+/** その利用者・案件への合図を1回だけ送り、その案件の部屋の下書きだけを消した（別の部屋の下書きは本文ごと残る） */
+function expectErasedOnce() {
+  expect(announced()).toEqual([{ v: 1, userId: USER, caseId: CASE }]);
+  expect(present(ROOM_DRAFTS)).toEqual([]);
+  expect(draftBody(OTHER_ROOM_DRAFT)).toBe(DRAFT_BODY);
+}
+
+/** 消えた後に、その部屋の下書きを書き直す（この後に始めた取得の根拠より前の時刻。二度目の消去があれば消える） */
+function rewriteRoomDrafts() {
+  for (const key of ROOM_DRAFTS)
+    window.localStorage.setItem(
+      key,
+      JSON.stringify({ body: REWRITTEN_BODY, updatedAt: Date.now() }),
+    );
+}
+
+/** 同じ参加の期間の二度目の消去・合図がない */
+function expectRewrittenKept() {
+  expect(ROOM_DRAFTS.map(draftBody)).toEqual(
+    ROOM_DRAFTS.map(() => REWRITTEN_BODY),
+  );
+  expect(draftBody(OTHER_ROOM_DRAFT)).toBe(DRAFT_BODY);
+  expect(announced()).toHaveLength(1);
 }
 
 /** 別のタブで同じ利用者がログインし直した（同じ端末の保存先の世代の書き換え） */
@@ -199,6 +239,13 @@ function lossContext(evidence: LossEvidence, period: number) {
   };
 }
 
+/** 前のログインの非参加（根拠 started）で、いまのログインの確かめ直しを始める */
+function recheckFrom(started: ReturnType<typeof lossContext>) {
+  loginAgainInOtherTab();
+  confirmCaseAccessLossOnce(client, started);
+  expect(verifyBySummaryFetch).toHaveBeenCalledTimes(1);
+}
+
 /** 画面が参加者の答えを受けたときと同じ順：取得の通知を先に、描いたときだけ参加者に戻ったことを伝える */
 function deliverParticipant(evidence: LossEvidence, drawn: boolean) {
   noteParticipantAnswer(client, USER, CASE, evidence);
@@ -228,6 +275,7 @@ function expectNothingErased() {
 beforeEach(() => {
   vi.stubGlobal("BroadcastChannel", FakeBroadcastChannel);
   reported = vi.fn();
+  reportsChecked = false;
   vi.stubGlobal("reportError", reported);
   FakeBroadcastChannel.clearSent();
   window.localStorage.clear();
@@ -260,27 +308,41 @@ beforeEach(() => {
   uninstall = installCaseAccessLossMonitor(client);
 });
 
-afterEach(() => {
+afterEach(async () => {
+  // 予期しない標準の報告は0件
+  if (!reportsChecked) expect(reported).not.toHaveBeenCalled();
+  // 途中で期待が外れた試験でも、保留中の直接の確かめを解いてから片付ける（解いた後の答えは何もしない種類）
+  for (const answer of verifications) answer("switched");
+  await settleTasks();
   uninstall();
   client.clear();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
-describe("#551 A1 アーカイブは喪失として扱わない（見張り）", () => {
-  it("#551 A1: 画面の外で返信の 404 を確かめてアーカイブと分かったら、中身と一覧の行だけを取り除き、読み込み直し・合図・下書きの消去をしない", async () => {
+describe("#551 アーカイブは喪失として扱わない（見張り）", () => {
+  it("#551: 画面の外で返信の 404 を確かめてアーカイブと分かったら、中身と一覧の行だけを取り除き、読み込み直し・合図・下書きの消去をしない", async () => {
     client.setQueryData(DETAIL_KEY, caseDetail(N));
     client.setQueryData(JOINED_LIST_KEY, {
       pages: [{ items: [caseSummary(N)], nextCursor: null }],
       pageParams: [undefined],
     });
-    const parent = message(1, { id: PARENT, roomId: ROOM, replyCount: 1 });
+    const parent = message(1, {
+      id: PARENT,
+      roomId: ROOM,
+      replyCount: 1,
+      author: { id: USER, displayName: MEMBER.displayName },
+    });
     await client.fetchQuery({
       queryKey: THREAD_KEY,
       queryFn: () =>
         Promise.resolve({
           parent,
-          replies: [reply(parent, 1)],
+          replies: [
+            reply(parent, 1, {
+              author: { id: USER, displayName: MEMBER.displayName },
+            }),
+          ],
           replyBlockedReason: null,
           joined: true,
           roomWritable: true,
@@ -289,8 +351,8 @@ describe("#551 A1 アーカイブは喪失として扱わない（見張り）",
         }),
     });
     // 返信の取り直しが 404（直前の成功のデータは Query に残る）→ 画面の外の確かめが始まる
-    await client
-      .fetchQuery({
+    await expect(
+      client.fetchQuery({
         queryKey: THREAD_KEY,
         queryFn: () =>
           Promise.reject({
@@ -299,8 +361,8 @@ describe("#551 A1 アーカイブは喪失として扱わない（見張り）",
             message: "[UNIT_TEST]5521返信の 404",
           }),
         staleTime: 0,
-      })
-      .catch(() => undefined);
+      }),
+    ).rejects.toMatchObject({ status: 404, code: "NOT_FOUND" });
     await vi.waitFor(() =>
       expect(verifyBySummaryFetch).toHaveBeenCalledTimes(1),
     );
@@ -325,7 +387,7 @@ describe("#551 A1 アーカイブは喪失として扱わない（見張り）",
   });
 
   it.each(["archived", "switched"] as const)(
-    "#551 A1: 別のログインと見分けた後のいまのログインでの確かめ直しが %s を返したら、合図・下書きの消去・取り下げをしない",
+    "#551: 別のログインと見分けた後のいまのログインでの確かめ直しが %s を返したら、合図・下書きの消去・取り下げをしない",
     async (verdict) => {
       const period = currentLossPeriod(client, USER, CASE);
       const loss = await fetchSummary("outsider");
@@ -344,8 +406,8 @@ describe("#551 A1 アーカイブは喪失として扱わない（見張り）",
   );
 });
 
-describe("#551 A3 古い参加の期間の非参加で消さない", () => {
-  it("#551 A3: 2つ前の参加の期間で始めた取得の非参加は、2回の参加の証明より後に始めたものでも、合図・下書きの消去・確かめ直しをしない", async () => {
+describe("#551 古い参加の期間の非参加で消さない", () => {
+  it("#551: 2つ前の参加の期間で始めた取得の非参加は、2回の参加の証明より後に始めたものでも、合図・下書きの消去・確かめ直しをしない", async () => {
     // 2つの参加者の取得 → 喪失の取得の順に始め、答えは参加者の2つ（それぞれ参加の期間を進める）→ 喪失の順に届く
     const first = await fetchSummary("participant");
     const second = await fetchSummary("participant");
@@ -369,8 +431,8 @@ describe("#551 A3 古い参加の期間の非参加で消さない", () => {
   });
 });
 
-describe("#551 A4 受理した参加の証明の後の、見分けられない喪失（暫定の喪失）", () => {
-  it("#551 A4: 世代を読めない取得の非参加は消さず・合図せず・残っている印も付けず、後のいまのログインの参加者の取得でその案件だけを1回取り下げる", async () => {
+describe("#551 受理した参加の証明の後の、見分けられない喪失（暫定の喪失）", () => {
+  it("#551: 世代を読めない取得の非参加は消さず・合図せず・残っている印も付けず、後のいまのログインの参加者の取得でその案件だけを1回取り下げる", async () => {
     const period = await acceptRejoin();
     const loss = await fetchSummaryWithUnreadableLogin("outsider");
 
@@ -395,7 +457,7 @@ describe("#551 A4 受理した参加の証明の後の、見分けられない�
     ["先に始めた喪失の答えが先に届く", "earlierFirst"],
     ["後に始めた喪失の答えが先に届く", "laterFirst"],
   ] as const)(
-    "#551 A4: 2つの暫定の喪失の間に始めた参加者の取得では取り下げず、両方より後に始めた取得で1回だけ取り下げる（%s）",
+    "#551: 2つの暫定の喪失の間に始めた参加者の取得では取り下げず、両方より後に始めた取得で1回だけ取り下げる（%s）",
     async (_label, order) => {
       const period = await acceptRejoin();
       const earlier = await fetchSummaryWithUnreadableLogin("outsider");
@@ -424,7 +486,7 @@ describe("#551 A4 受理した参加の証明の後の、見分けられない�
     },
   );
 
-  it("#551 A4: 照らし合わせでログインの世代の読み取りが想定外の例外になったら、報告して暫定の喪失として残し、後の参加者の取得で取り下げる", async () => {
+  it("#551: 照らし合わせでログインの世代の読み取りが想定外の例外になったら、報告して暫定の喪失として残し、後の参加者の取得で取り下げる", async () => {
     const period = await acceptRejoin();
     const loss = await fetchSummary("outsider");
     const failure = new Error("[UNIT_TEST]5521世代の読み取りの失敗");
@@ -437,7 +499,7 @@ describe("#551 A4 受理した参加の証明の後の、見分けられない�
     expect(broken.thrown()).toBe(1);
     await settleTasks();
 
-    expect(reported).toHaveBeenCalledTimes(1);
+    expectReported(1);
     expect(reported).toHaveBeenCalledWith(failure);
     expectNothingErased();
     expect(withdrawAccessLoss).not.toHaveBeenCalled();
@@ -449,10 +511,10 @@ describe("#551 A4 受理した参加の証明の後の、見分けられない�
     expect(withdrawAccessLoss).toHaveBeenCalledTimes(1);
     expect(withdrawAccessLoss).toHaveBeenCalledWith(USER, CASE);
     expectNothingErased();
-    expect(reported).toHaveBeenCalledTimes(1);
+    expectReported(1);
   });
 
-  it("#551 A4 対照: 同じ参加の期間の喪失で世代の読み取りが想定外の例外になったら、その例外を呼び出し元へ伝え、合図・消去をしない", async () => {
+  it("#551 対照: 同じ参加の期間の喪失で世代の読み取りが想定外の例外になったら、その例外を呼び出し元へ伝え、合図・消去をしない", async () => {
     const period = currentLossPeriod(client, USER, CASE);
     const loss = await fetchSummary("outsider");
     const failure = new Error("[UNIT_TEST]5521世代の読み取りの失敗");
@@ -470,7 +532,7 @@ describe("#551 A4 受理した参加の証明の後の、見分けられない�
     expect(withdrawAccessLoss).not.toHaveBeenCalled();
   });
 
-  it("#551 A4: いまのログインでの確かめ直しの最中に届いた暫定の喪失は、確かめ直しの参加者の答えで取り下げず、もう一度確かめ直し、確かめられなくても残っている印を付けない", async () => {
+  it("#551: いまのログインでの確かめ直しの最中に届いた暫定の喪失は、確かめ直しの参加者の答えで取り下げず、もう一度確かめ直し、確かめられなくても残っている印を付けない", async () => {
     await acceptRejoin();
     const period = currentLossPeriod(client, USER, CASE);
     const changed = await fetchSummary("outsider");
@@ -496,7 +558,7 @@ describe("#551 A4 受理した参加の証明の後の、見分けられない�
     expect(reported).not.toHaveBeenCalled();
   });
 
-  it("#551 A4: 暫定の喪失を残した後の、別のログインの喪失の確かめ直しが確かめられなくても、残っている印を付けず、後の参加者の取得で取り下げる", async () => {
+  it("#551: 暫定の喪失を残した後の、別のログインの喪失の確かめ直しが確かめられなくても、残っている印を付けず、後の参加者の取得で取り下げる", async () => {
     const period = await acceptRejoin();
     const provisional = await fetchSummaryWithUnreadableLogin("outsider");
     confirmCaseAccessLossOnce(client, lossContext(provisional, period));
@@ -528,7 +590,7 @@ describe("#551 A4 受理した参加の証明の後の、見分けられない�
     ["証明の後の別のログインの喪失（暫定）", true, 1],
     ["対照：同じ期間の別のログインの喪失", false, 0],
   ] as const)(
-    "#551 A4: 確かめ直しを始めるときにログインの世代を控えられなかったら、報告し、消さずに確かめ直しを始めない。後の参加者の取得で取り下げるのは暫定の喪失だけ（%s）",
+    "#551: 確かめ直しを始めるときにログインの世代を控えられなかったら、報告し、消さずに確かめ直しを始めない。後の参加者の取得で取り下げるのは暫定の喪失だけ（%s）",
     async (_label, carried, withdrawn) => {
       const period = carried
         ? await acceptRejoin()
@@ -547,7 +609,7 @@ describe("#551 A4 受理した参加の証明の後の、見分けられない�
       await settleTasks();
 
       expect(verifyBySummaryFetch).not.toHaveBeenCalled();
-      expect(reported).toHaveBeenCalledTimes(1);
+      expectReported(1);
       expect(reported).toHaveBeenCalledWith(failure);
       expectNothingErased();
 
@@ -562,7 +624,7 @@ describe("#551 A4 受理した参加の証明の後の、見分けられない�
     },
   );
 
-  it("#551 A4: 暫定の喪失の確かめ直しの参加者の答えを照らすときに世代の読み取りが想定外の例外になったら、報告して取り下げず、後の参加者の取得で取り下げる", async () => {
+  it("#551: 暫定の喪失の確かめ直しの参加者の答えを照らすときに世代の読み取りが想定外の例外になったら、報告して取り下げず、後の参加者の取得で取り下げる", async () => {
     const period = await acceptRejoin();
     const loss = await fetchSummary("outsider");
     loginAgainInOtherTab();
@@ -579,7 +641,7 @@ describe("#551 A4 受理した参加の証明の後の、見分けられない�
     }
     expect(broken.thrown()).toBe(1);
 
-    expect(reported).toHaveBeenCalledTimes(1);
+    expectReported(1);
     expect(reported).toHaveBeenCalledWith(failure);
     expect(withdrawAccessLoss).not.toHaveBeenCalled();
     expectNothingErased();
@@ -594,7 +656,7 @@ describe("#551 A4 受理した参加の証明の後の、見分けられない�
   });
 });
 
-describe("#551 A8 いまのログインでの確かめ直しの答えの扱い", () => {
+describe("#551 いまのログインでの確かめ直しの答えの扱い", () => {
   /** 前のログインの非参加から、いまのログインで確かめ直しを始める（carried：受理した参加の証明の後に届いた、前の期間の待ちの答え） */
   async function startRecheck({ carried }: { carried: boolean }) {
     const period = carried
@@ -606,7 +668,7 @@ describe("#551 A8 いまのログインでの確かめ直しの答えの扱い",
     expect(verifyBySummaryFetch).toHaveBeenCalledTimes(1);
   }
 
-  it("#551 A8: 確かめ直しの最中に別の根拠の非参加が届いたら、確かめ直しが確かめられなくても残っている印を付けず、もう一度確かめ直して、その非参加で1回だけ合図・消去する", async () => {
+  it("#551: 確かめ直しの最中に別の根拠の非参加が届いたら、確かめ直しが確かめられなくても残っている印を付けず、もう一度確かめ直して、その非参加で1回だけ合図・消去する", async () => {
     await startRecheck({ carried: false });
     const independent = await fetchSummary("outsider");
     confirmCaseAccessLossOnce(
@@ -625,14 +687,24 @@ describe("#551 A8 いまのログインでの確かめ直しの答えの扱い",
     answerVerification(1, "lost");
     await settleTasks();
 
-    expect(announced()).toHaveLength(1);
-    expect(present(ROOM_DRAFTS)).toEqual([]);
-    expect(present([OTHER_ROOM_DRAFT])).toEqual([OTHER_ROOM_DRAFT]);
+    expectErasedOnce();
     expect(noteDraftsRemain).not.toHaveBeenCalled();
+
+    // 消えた後に書き直した下書きは、同じ参加の期間の後の取得の非参加で、もう一度は消さない
+    rewriteRoomDrafts();
+    const later = await fetchSummary("outsider");
+    confirmCaseAccessLossOnce(
+      client,
+      lossContext(later, currentLossPeriod(client, USER, CASE)),
+    );
+    await settleTasks();
+
+    expectRewrittenKept();
+    expect(verifyBySummaryFetch).toHaveBeenCalledTimes(2);
     expect(reported).not.toHaveBeenCalled();
   });
 
-  it("#551 A8: 確かめ直しの最中に後に始めた参加者の取得の答えが届き、確かめ直しが確かめられないで終わったら、未決のまま残し、後の参加者の取得でその案件だけを取り下げる", async () => {
+  it("#551: 確かめ直しの最中に後に始めた参加者の取得の答えが届き、確かめ直しが確かめられないで終わったら、未決のまま残し、後の参加者の取得でその案件だけを取り下げる", async () => {
     await startRecheck({ carried: false });
     const during = await fetchSummary("participant");
     deliverParticipant(during, false);
@@ -667,7 +739,7 @@ describe("#551 A8 いまのログインでの確かめ直しの答えの扱い",
       true,
     ],
   ] as const)(
-    "#551 A8: 確かめ直しが参加者と受理された後に、その最中に始めた取得の非参加が届く（%s）",
+    "#551: 確かめ直しが参加者と受理された後に、その最中に始めた取得の非参加が届く（%s）",
     async (_label, carried, rechecks, erased) => {
       await startRecheck({ carried });
       const overlapping = await fetchSummary("outsider");
@@ -685,14 +757,23 @@ describe("#551 A8 いまのログインでの確かめ直しの答えの扱い",
       expect(verifyBySummaryFetch).toHaveBeenCalledTimes(rechecks);
       expect(announced()).toHaveLength(erased ? 1 : 0);
       expect(present(ROOM_DRAFTS)).toEqual(erased ? [] : ROOM_DRAFTS);
-      expect(present([OTHER_ROOM_DRAFT])).toEqual([OTHER_ROOM_DRAFT]);
+      expect(draftBody(OTHER_ROOM_DRAFT)).toBe(DRAFT_BODY);
+      expect(noteDraftsRemain).not.toHaveBeenCalled();
+
+      if (!erased) {
+        // もう一度の確かめ直しが、いまのログインで非参加と答えたら、そこで1回だけ合図・消去する
+        answerVerification(1, "lost");
+        await settleTasks();
+      }
+      expectErasedOnce();
+      expect(withdrawAccessLoss).toHaveBeenCalledTimes(1);
       expect(noteDraftsRemain).not.toHaveBeenCalled();
       expect(reported).not.toHaveBeenCalled();
     },
   );
 
   it.each(["participant", "lost"] as const)(
-    "#551 A8: 受理した参加の証明の後の確かめ直しの間に、またログインし直したら（答えは %s）、誰の答えか見分けられないので未決のまま残し、残っている印を付けず、後のいまのログインの参加者の取得で取り下げる",
+    "#551: 受理した参加の証明の後の確かめ直しの間に、またログインし直したら（答えは %s）、誰の答えか見分けられないので未決のまま残し、残っている印を付けず、後のいまのログインの参加者の取得で取り下げる",
     async (verdict) => {
       await startRecheck({ carried: true });
       window.localStorage.setItem(GENERATION_KEY, `${NEW_LOGIN}-again`);
@@ -724,7 +805,7 @@ describe("#551 A8 いまのログインでの確かめ直しの答えの扱い",
     ],
     ["対照：失敗の前に参加者に戻った：何も知らせない", "rejoined", 0, 1],
   ] as const)(
-    "#551 A8: 確かめ直しの取得が失敗したら、消さずに報告する（%s）",
+    "#551: 確かめ直しの取得が失敗したら、消さずに報告する（%s）",
     async (_label, kind, remains, withdrawn) => {
       await startRecheck({ carried: kind === "carried" });
       if (kind === "rejoined") {
@@ -737,7 +818,7 @@ describe("#551 A8 いまのログインでの確かめ直しの答えの扱い",
       verificationFailures[0]?.(failure);
       await settleTasks();
 
-      expect(reported).toHaveBeenCalledTimes(1);
+      expectReported(1);
       expect(reported).toHaveBeenCalledWith(failure);
       expect(noteDraftsRemain).toHaveBeenCalledTimes(remains);
       if (remains > 0) expect(noteDraftsRemain).toHaveBeenCalledWith(USER);
@@ -758,14 +839,7 @@ describe("#551 A8 いまのログインでの確かめ直しの答えの扱い",
   );
 });
 
-describe("#551 A5 確かめ直しの最中に届いた根拠の見分けと、開始の順", () => {
-  /** 前のログインの非参加（根拠 started）で、いまのログインの確かめ直しを始める */
-  function recheckFrom(started: ReturnType<typeof lossContext>) {
-    loginAgainInOtherTab();
-    confirmCaseAccessLossOnce(client, started);
-    expect(verifyBySummaryFetch).toHaveBeenCalledTimes(1);
-  }
-
+describe("#551 確かめ直しの最中に届いた根拠の見分けと、開始の順", () => {
   it.each([
     [
       "番号のある根拠の後に、同じ時刻・同じ世代の番号の無い根拠（同じ根拠）",
@@ -796,7 +870,7 @@ describe("#551 A5 確かめ直しの最中に届いた根拠の見分けと、�
       false,
     ],
   ] as const)(
-    "#551 A5: %s：同じ根拠は合流させて確かめ直しを1回で決め、別の根拠ならもう一度確かめ直す",
+    "#551: %s：同じ根拠は合流させて確かめ直しを1回で決め、別の根拠ならもう一度確かめ直す",
     async (_label, first, second, secondLogin, merged) => {
       const period = currentLossPeriod(client, USER, CASE);
       const loss = await fetchSummary("outsider");
@@ -835,7 +909,7 @@ describe("#551 A5 確かめ直しの最中に届いた根拠の見分けと、�
     },
   );
 
-  it("#551 A5: 確かめ直しの最中に、受理した参加の証明と重なる前の期間の非参加が合流したら、もう一度の確かめ直しが確かめられなくても残っている印を付けず、後の参加者の取得で取り下げる", async () => {
+  it("#551: 確かめ直しの最中に、受理した参加の証明と重なる前の期間の非参加が合流したら、もう一度の確かめ直しが確かめられなくても残っている印を付けず、後の参加者の取得で取り下げる", async () => {
     const proof = await fetchSummary("participant");
     // 証明の後・期間の更新の前に始めた取得の非参加（受理と重なる）
     const overlapping = await fetchSummary("outsider");
@@ -867,7 +941,7 @@ describe("#551 A5 確かめ直しの最中に届いた根拠の見分けと、�
     expect(reported).not.toHaveBeenCalled();
   });
 
-  it("#551 A5: 同じ期間の確かめ直しの参加者の答えを照らすときに世代の読み取りが想定外の例外になったら、取り下げず・残っている印も付けずに報告する", async () => {
+  it("#551: 同じ期間の確かめ直しの参加者の答えを照らすときに世代の読み取りが想定外の例外になったら、取り下げず・残っている印も付けずに報告する", async () => {
     const loss = await fetchSummary("outsider");
     recheckFrom(lossContext(loss, currentLossPeriod(client, USER, CASE)));
     const failure = new Error("[UNIT_TEST]5521照らし合わせの失敗");
@@ -879,13 +953,13 @@ describe("#551 A5 確かめ直しの最中に届いた根拠の見分けと、�
       broken.restore();
     }
 
-    expect(reported).toHaveBeenCalledTimes(1);
+    expectReported(1);
     expect(reported).toHaveBeenCalledWith(failure);
     expect(withdrawAccessLoss).not.toHaveBeenCalled();
     expectNothingErased();
   });
 
-  it("#551 A5: 参加の証明より後に始め、期間の更新の後に描かれた取得の非参加は、確かめ直さずに1回だけ合図・消去する", async () => {
+  it("#551: 参加の証明より後に始め、期間の更新の後に描かれた取得の非参加は、確かめ直さずに1回だけ合図・消去する", async () => {
     const proof = await fetchSummary("participant");
     const loss = await fetchSummary("outsider");
     deliverParticipant(proof, true);
@@ -897,13 +971,22 @@ describe("#551 A5 確かめ直しの最中に届いた根拠の見分けと、�
     await settleTasks();
 
     expect(verifyBySummaryFetch).not.toHaveBeenCalled();
-    expect(announced()).toHaveLength(1);
-    expect(present(ROOM_DRAFTS)).toEqual([]);
-    expect(present([OTHER_ROOM_DRAFT])).toEqual([OTHER_ROOM_DRAFT]);
+    expectErasedOnce();
+    expect(noteDraftsRemain).not.toHaveBeenCalled();
+
+    // 消えた後に書き直した下書きは、同じ参加の期間の後の取得の非参加で、もう一度は消さない
+    rewriteRoomDrafts();
+    const after = await fetchSummary("outsider");
+    confirmCaseAccessLossOnce(
+      client,
+      lossContext(after, currentLossPeriod(client, USER, CASE)),
+    );
+    await settleTasks();
+    expectRewrittenKept();
     expect(noteDraftsRemain).not.toHaveBeenCalled();
   });
 
-  it("#551 A5: 受理した参加の証明の後の確かめ直しが参加者と受理された後に始めた取得の非参加は、確かめ直さずに1回だけ合図・消去する", async () => {
+  it("#551: 受理した参加の証明の後の確かめ直しが参加者と受理された後に始めた取得の非参加は、確かめ直さずに1回だけ合図・消去する", async () => {
     const period = await acceptRejoin();
     const loss = await fetchSummary("outsider");
     recheckFrom(lossContext(loss, period));
@@ -919,13 +1002,22 @@ describe("#551 A5 確かめ直しの最中に届いた根拠の見分けと、�
     await settleTasks();
 
     expect(verifyBySummaryFetch).toHaveBeenCalledTimes(1);
-    expect(announced()).toHaveLength(1);
-    expect(present(ROOM_DRAFTS)).toEqual([]);
-    expect(present([OTHER_ROOM_DRAFT])).toEqual([OTHER_ROOM_DRAFT]);
+    expectErasedOnce();
+    expect(noteDraftsRemain).not.toHaveBeenCalled();
+
+    // 消えた後に書き直した下書きは、同じ参加の期間の後の取得の非参加で、もう一度は消さない
+    rewriteRoomDrafts();
+    const after = await fetchSummary("outsider");
+    confirmCaseAccessLossOnce(
+      client,
+      lossContext(after, currentLossPeriod(client, USER, CASE)),
+    );
+    await settleTasks();
+    expectRewrittenKept();
     expect(noteDraftsRemain).not.toHaveBeenCalled();
   });
 
-  it("#551 A5: 番号をたどれない根拠の確かめ直しの最中に、それより後の時刻に始めた参加者の取得を描いたら、その案件だけを取り下げ、確かめ直しの古い答えでは消さない", async () => {
+  it("#551: 番号をたどれない根拠の確かめ直しの最中に、それより後の時刻に始めた参加者の取得を描いたら、その案件だけを取り下げ、確かめ直しの古い答えでは消さない", async () => {
     const period = currentLossPeriod(client, USER, CASE);
     const loss = await fetchSummary("outsider");
     recheckFrom({ ...lossContext(loss, period), evidenceId: undefined });
@@ -942,7 +1034,7 @@ describe("#551 A5 確かめ直しの最中に届いた根拠の見分けと、�
     expectNothingErased();
   });
 
-  it("#551 A5: 確かめ直しの最中に、参加者の取得より後に始めた非参加が合流していたら、その参加者を描いても取り下げない", async () => {
+  it("#551: 確かめ直しの最中に、参加者の取得より後に始めた非参加が合流していたら、その参加者を描いても取り下げない", async () => {
     const period = currentLossPeriod(client, USER, CASE);
     const loss = await fetchSummary("outsider");
     recheckFrom(lossContext(loss, period));
@@ -954,10 +1046,24 @@ describe("#551 A5 確かめ直しの最中に届いた根拠の見分けと、�
     expect(withdrawAccessLoss).not.toHaveBeenCalled();
     expect(currentLossPeriod(client, USER, CASE)).toBe(period);
     expectNothingErased();
+
+    // 確かめ直しの参加者の答えでも取り下げず、合流した後の非参加をもう一度確かめ直す
+    answerVerification(0, "participant");
+    await settleTasks();
+    expect(verifyBySummaryFetch).toHaveBeenCalledTimes(2);
+    expect(withdrawAccessLoss).not.toHaveBeenCalled();
+    expectNothingErased();
+
+    // もう一度の確かめ直しが非参加なら、1回だけ合図・消去し、古い参加者の答えで期間を進めない
+    answerVerification(1, "lost");
+    await settleTasks();
+    expectErasedOnce();
+    expect(withdrawAccessLoss).not.toHaveBeenCalled();
+    expect(currentLossPeriod(client, USER, CASE)).toBe(period);
   });
 });
 
-describe("#551 A6・A7 参加者に戻ったときの、暫定の喪失の決着と参加の期間", () => {
+describe("#551 参加者に戻ったときの、暫定の喪失の決着と参加の期間", () => {
   /** 受理した参加の証明の後に、世代を読めない取得の非参加を暫定の喪失として残す */
   async function leaveProvisional() {
     const period = await acceptRejoin();
@@ -967,7 +1073,7 @@ describe("#551 A6・A7 参加者に戻ったときの、暫定の喪失の決着
     expectNothingErased();
   }
 
-  it("#551 A6: 同じ期間の確かめ直しが参加者と受理された後に、参加者を描いても、もう一度は取り下げない", async () => {
+  it("#551: 同じ期間の確かめ直しが参加者と受理された後に、参加者を描いても、もう一度は取り下げない", async () => {
     const period = currentLossPeriod(client, USER, CASE);
     const loss = await fetchSummary("outsider");
     loginAgainInOtherTab();
@@ -987,14 +1093,14 @@ describe("#551 A6・A7 参加者に戻ったときの、暫定の喪失の決着
     expectNothingErased();
   });
 
-  it("#551 A6: いまのログインで確かめ直して合図・消去を済ませた喪失は、後に参加者を描いても取り下げない", async () => {
+  it("#551: いまのログインで確かめ直して合図・消去を済ませた喪失は、後に参加者を描いても取り下げない", async () => {
     const period = currentLossPeriod(client, USER, CASE);
     const loss = await fetchSummary("outsider");
     loginAgainInOtherTab();
     confirmCaseAccessLossOnce(client, lossContext(loss, period));
     answerVerification(0, "lost");
     await settleTasks();
-    expect(announced()).toHaveLength(1);
+    expectErasedOnce();
 
     const rejoin = await fetchSummary("participant");
     deliverParticipant(rejoin, true);
@@ -1004,7 +1110,7 @@ describe("#551 A6・A7 参加者に戻ったときの、暫定の喪失の決着
     expect(currentLossPeriod(client, USER, CASE)).toBe(period + 1);
   });
 
-  it("#551 A6: 暫定の喪失より前に始めた参加者を描いたら、取り下げずに参加の期間を進めて暫定の喪失を持ち越し、後の参加者の取得で1回だけ取り下げる", async () => {
+  it("#551: 暫定の喪失より前に始めた参加者を描いたら、取り下げずに参加の期間を進めて暫定の喪失を持ち越し、後の参加者の取得で1回だけ取り下げる", async () => {
     const before = await fetchSummary("participant");
     await leaveProvisional();
     const period = currentLossPeriod(client, USER, CASE);
@@ -1028,7 +1134,7 @@ describe("#551 A6・A7 参加者に戻ったときの、暫定の喪失の決着
     ["後の参加者の取得を描く", "draw"],
     ["画面の外の確かめで参加者と分かる", "outside"],
   ] as const)(
-    "#551 A6・A7: 暫定の喪失を後の参加者で取り下げたら、その後の参加者の答えでは、もう一度は取り下げない（%s）",
+    "#551: 暫定の喪失を後の参加者で取り下げたら、その後の参加者の答えでは、もう一度は取り下げない（%s）",
     async (_label, mode) => {
       await leaveProvisional();
       const later = await fetchSummary("participant");
@@ -1049,7 +1155,7 @@ describe("#551 A6・A7 参加者に戻ったときの、暫定の喪失の決着
     },
   );
 
-  it("#551 A7: 暫定の喪失を取り下げて参加の期間を進めた後の、別のログインの喪失の確かめ直しが確かめられなければ、残っている可能性を知らせる", async () => {
+  it("#551: 暫定の喪失を取り下げて参加の期間を進めた後の、別のログインの喪失の確かめ直しが確かめられなければ、残っている可能性を知らせる", async () => {
     await leaveProvisional();
     const later = await fetchSummary("participant");
     deliverParticipant(later, false);
@@ -1071,7 +1177,7 @@ describe("#551 A6・A7 参加者に戻ったときの、暫定の喪失の決着
     expect(draftsAllKept()).toBe(true);
   });
 
-  it("#551 A6: 暫定の喪失を取り下げる参加者の世代の読み取りが想定外の例外になったら、報告して取り下げず、後の参加者の取得で取り下げる", async () => {
+  it("#551: 暫定の喪失を取り下げる参加者の世代の読み取りが想定外の例外になったら、報告して取り下げず、後の参加者の取得で取り下げる", async () => {
     await leaveProvisional();
     const later = await fetchSummary("participant");
     const failure = new Error(
@@ -1084,7 +1190,7 @@ describe("#551 A6・A7 参加者に戻ったときの、暫定の喪失の決着
       broken.restore();
     }
 
-    expect(reported).toHaveBeenCalledTimes(1);
+    expectReported(1);
     expect(reported).toHaveBeenCalledWith(failure);
     expect(withdrawAccessLoss).not.toHaveBeenCalled();
 
@@ -1096,7 +1202,7 @@ describe("#551 A6・A7 参加者に戻ったときの、暫定の喪失の決着
     expectNothingErased();
   });
 
-  it("#551 A6: 前の参加の期間に確かめられなかった拒否は、いまの期間の確かめ直しに合流させない（確かめ直しの参加者の答えで取り下げる）", async () => {
+  it("#551: 前の参加の期間に確かめられなかった拒否は、いまの期間の確かめ直しに合流させない（確かめ直しの参加者の答えで取り下げる）", async () => {
     const periodAtDenial = currentLossPeriod(client, USER, CASE);
     const denial = await fetchSummary("outsider");
     await acceptRejoin();
@@ -1114,5 +1220,152 @@ describe("#551 A6・A7 参加者に戻ったときの、暫定の喪失の決着
     expect(verifyBySummaryFetch).toHaveBeenCalledTimes(1);
     expect(withdrawAccessLoss).toHaveBeenCalledTimes(1);
     expectNothingErased();
+  });
+});
+
+describe("#551 根拠の見分けの境目（番号の無い根拠・前の確かめ直しの根拠・合図の後の暫定の喪失）", () => {
+  /** 指定の時刻に取得を始める（時計を戻しても取得が起きるよう、前の答えを古い扱いにする） */
+  async function fetchSummaryStartingAt(
+    answer: "participant" | "outsider",
+    startAt: number,
+  ): Promise<LossEvidence> {
+    clock.now = startAt - 1_000;
+    client
+      .getQueryCache()
+      .find({ queryKey: SUMMARY_KEY, exact: true })
+      ?.invalidate();
+    const evidence = await fetchSummary(answer);
+    expect(evidence.since).toBe(startAt);
+    return evidence;
+  }
+
+  it.each([
+    ["喪失と同じ時刻", 0],
+    ["時計が戻った", -1_000],
+  ] as const)(
+    "#551: 番号の無い喪失の根拠の確かめ直しの最中に、確かめ直しより後に始めた参加者を描いても、時刻が後と言えなければ（%s）取り下げず期間も進めず、合流した非参加の確かめ直しの参加者の答えで1回だけ取り下げる",
+    async (_label, offset) => {
+      const period = currentLossPeriod(client, USER, CASE);
+      const loss = await fetchSummary("outsider");
+      recheckFrom({ ...lossContext(loss, period), evidenceId: undefined });
+      const rejoin = await fetchSummaryStartingAt(
+        "participant",
+        loss.since + offset,
+      );
+      deliverParticipant(rejoin, true);
+
+      expect(withdrawAccessLoss).not.toHaveBeenCalled();
+      expect(currentLossPeriod(client, USER, CASE)).toBe(period);
+      expectNothingErased();
+
+      // 確かめ直しの答えの前に、後に始めた別の非参加が届く：合流して、確かめ直しの参加者の答えでは決めず、もう一度確かめ直す
+      const newer = await fetchSummary("outsider");
+      confirmCaseAccessLossOnce(client, lossContext(newer, period));
+      expectNothingErased();
+      answerVerification(0, "participant");
+      await settleTasks();
+      expect(verifyBySummaryFetch).toHaveBeenCalledTimes(2);
+      expect(withdrawAccessLoss).not.toHaveBeenCalled();
+
+      answerVerification(1, "participant");
+      await settleTasks();
+
+      expect(withdrawAccessLoss).toHaveBeenCalledTimes(1);
+      expect(withdrawAccessLoss).toHaveBeenCalledWith(USER, CASE);
+      expect(currentLossPeriod(client, USER, CASE)).toBe(period + 1);
+      expectNothingErased();
+    },
+  );
+
+  it("#551 対照: 番号の無い喪失の根拠の確かめ直しの最中に、喪失より後の時刻に始めた参加者を描いたら、すぐにその案件だけを1回取り下げて期間を進める", async () => {
+    const period = currentLossPeriod(client, USER, CASE);
+    const loss = await fetchSummary("outsider");
+    recheckFrom({ ...lossContext(loss, period), evidenceId: undefined });
+    const rejoin = await fetchSummaryStartingAt(
+      "participant",
+      loss.since + 1_000,
+    );
+    deliverParticipant(rejoin, true);
+
+    expect(withdrawAccessLoss).toHaveBeenCalledTimes(1);
+    expect(withdrawAccessLoss).toHaveBeenCalledWith(USER, CASE);
+    expect(currentLossPeriod(client, USER, CASE)).toBe(period + 1);
+
+    // 期間を進めた後の、確かめ直しの古い答えでは消さない
+    answerVerification(0, "lost");
+    await settleTasks();
+    expectNothingErased();
+  });
+
+  it("#551: 前の確かめ直しが未決を残さず終わった後に暫定の喪失を残したら、その根拠で決め直し、後のいまのログインの参加者で1回取り下げ、参加より前に始めた同じ期間の拒否では消さない", async () => {
+    const beforeProof = await acceptRejoin();
+    const period = currentLossPeriod(client, USER, CASE);
+    const earlier = await fetchSummary("outsider");
+    const provisional = await fetchSummaryWithUnreadableLogin("outsider");
+    loginAgainInOtherTab();
+    const beforeParticipant = await fetchSummary("outsider");
+    const participant = await fetchSummary("participant");
+
+    // 前のログインの非参加を、いまのログインで確かめ直す → 確かめられない（同じ期間なので、残っている可能性を知らせる）
+    confirmCaseAccessLossOnce(client, lossContext(earlier, period));
+    expect(verifyBySummaryFetch).toHaveBeenCalledTimes(1);
+    answerVerification(0, "unverified");
+    await settleTasks();
+    expect(noteDraftsRemain).toHaveBeenCalledTimes(1);
+    expect(noteDraftsRemain).toHaveBeenCalledWith(USER);
+
+    // 期間の更新の前に設けた待ちで、世代を読めない取得の非参加が届く（暫定の喪失）
+    confirmCaseAccessLossOnce(client, lossContext(provisional, beforeProof));
+    await settleTasks();
+    expect(withdrawAccessLoss).not.toHaveBeenCalled();
+
+    // 暫定の喪失より後に始めた、いまのログインの参加者の取得の通知だけで、その案件の分を1回取り下げ、期間を進める
+    deliverParticipant(participant, false);
+    expect(withdrawAccessLoss).toHaveBeenCalledTimes(1);
+    expect(withdrawAccessLoss).toHaveBeenCalledWith(USER, CASE);
+    expect(currentLossPeriod(client, USER, CASE)).toBe(period + 1);
+
+    // 参加者の取得より前に始めた、前の期間の拒否は使わない（確かめ直し・合図・消去をしない）
+    confirmCaseAccessLossOnce(client, lossContext(beforeParticipant, period));
+    await settleTasks();
+    expect(verifyBySummaryFetch).toHaveBeenCalledTimes(1);
+    expect(announced()).toHaveLength(0);
+    expect(draftsAllKept()).toBe(true);
+    expect(noteDraftsRemain).toHaveBeenCalledTimes(1);
+    expect(requestAccessLossReload).not.toHaveBeenCalled();
+  });
+
+  it("#551: 部屋が分からず合図だけを済ませた喪失の後に、別のログインの根拠で確かめ直している最中に、前の期間の待ちから世代を読めない拒否が届いても合流させず、確かめ直しを1回で終える", async () => {
+    const beforeProof = await acceptRejoin();
+    const period = currentLossPeriod(client, USER, CASE);
+    const changed = await fetchSummary("outsider");
+    const provisional = await fetchSummaryWithUnreadableLogin("outsider");
+    loginAgainInOtherTab();
+    const announcedLoss = await fetchSummary("outsider");
+
+    // いまのログインの喪失：部屋が分からないので、合図だけを済ませる（下書きは消さない）
+    confirmCaseAccessLossOnce(client, {
+      ...lossContext(announcedLoss, period),
+      roomId: null,
+    });
+    await settleTasks();
+    expect(announced()).toEqual([{ v: 1, userId: USER, caseId: CASE }]);
+    expect(draftsAllKept()).toBe(true);
+
+    // 部屋が分かる、前のログインの根拠：いまのログインで確かめ直す
+    confirmCaseAccessLossOnce(client, lossContext(changed, period));
+    expect(verifyBySummaryFetch).toHaveBeenCalledTimes(1);
+    // 合図を済ませた喪失の後の暫定の喪失は、確かめ直しに合流させない
+    confirmCaseAccessLossOnce(client, lossContext(provisional, beforeProof));
+    answerVerification(0, "unverified");
+    await settleTasks();
+
+    expect(verifyBySummaryFetch).toHaveBeenCalledTimes(1);
+    expect(announced()).toHaveLength(1);
+    expect(draftsAllKept()).toBe(true);
+    // 確かめられず、下書きを消していないので、残っている可能性を1回だけ知らせる
+    expect(noteDraftsRemain).toHaveBeenCalledTimes(1);
+    expect(noteDraftsRemain).toHaveBeenCalledWith(USER);
+    expect(withdrawAccessLoss).not.toHaveBeenCalled();
   });
 });

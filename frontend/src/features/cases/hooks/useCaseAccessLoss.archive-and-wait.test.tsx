@@ -1,13 +1,13 @@
-// #551（151-b の仕上げ。変異検査2回目の見逃し A1・A2・A3・A4・A9・A10・A11）：S-17 の喪失の見張り（useCaseAccessLoss）が、
-// 消してはいけない場面で下書きを消さず、消すべき場面で次の独立した取得の答えを見落とさないことを、画面の結果
-// （アーカイブの印・ダイアログを閉じる onLost・中身のキャッシュ・下書きの残り・合図・読み込み直しの要求）で固定する。
-//   A1・A2：アーカイブは喪失ではない（#151。C-245(3)）。確かめが archived を返したら、中身と一覧の行を取り除き、ダイアログを閉じて
-//           「アーカイブされました」を出す。部屋の ID は詳細 → 概要 → 最後に分かった部屋の順で決める。読み込み直し・合図・下書きの消去はしない。
-//   A3：表示の保護だけの非参加の後の待ち（次の独立した取得の答え）は、別の利用者に替わった後・古い参加の期間の答えでは確定しない。
-//   A4・A9：待ちは、確かめられない答え・使わない古い答えでは消えず、暫定の喪失で残したら、次の参加の期間でも次の取得の答えを受ける。
-//   A10：確かめの答えの前に画面を離れたとき、参加者のままなら読み込み直さない。確かめられない答えは、進行中のいまのログインでの
-//        確かめ直しの競合として合流させる（参加者の答えで取り下げず、もう一度確かめ直す）。
-//   A11：参加者として見始めたときのログインの世代は、参加者の描き直しで取り直さない（別のタブのログインし直しの後の喪失で、新しいセッションの下書きを消さない）。
+// #551（151-b の仕上げ）：S-17 の喪失の見張り（useCaseAccessLoss）が、消してはいけない場面で下書きを消さず、消すべき場面で
+// 次の独立した取得の答えを見落とさないことを、画面の結果（アーカイブの印・ダイアログを閉じる onLost・中身のキャッシュ・下書きの残り・
+// 合図・読み込み直しの要求）で固定する（資格の喪失は C-207・C-208・C-210、アーカイブは 5-1 AC-22・C-245 D-2・D-3）。
+//   アーカイブは喪失ではない。確かめが archived を返したら、中身と一覧の行を取り除き、ダイアログを閉じて
+//   「アーカイブされました」を出す。部屋の ID は詳細 → 概要 → 最後に分かった部屋の順で決める。読み込み直し・合図・下書きの消去はしない。
+//   表示の保護だけの非参加の後の待ち（次の独立した取得の答え）は、別の利用者に替わった後・古い参加の期間の答えでは確定しない。
+//   待ちは、確かめられない答え・使わない古い答えでは消えず、暫定の喪失で残したら、次の参加の期間でも次の取得の答えを受ける。
+//   確かめの答えの前に画面を離れたとき、参加者のままなら読み込み直さない。確かめられない答えは、進行中のいまのログインでの
+//   確かめ直しの競合として合流させる（参加者の答えで取り下げず、もう一度確かめ直す）。
+//   参加者として見始めたときのログインの世代は、参加者の描き直しで取り直さない（別のタブのログインし直しの後の喪失で、新しいセッションの下書きを消さない）。
 // 概要の取得は Query の既定の queryFn で、答える順を手で決める。画面の外の直接の確かめ（verifyBySummaryFetch）だけを差し替える。
 // キーは本番の関数を使わず、リテラルで独立に書く。データはすべて架空（[UNIT_TEST]・テスト用の利用者）。
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -29,6 +29,8 @@ import {
 } from "../../../test/case-handlers";
 import { FakeBroadcastChannel } from "../../../test/fake-broadcast-channel";
 import {
+  confirmCaseAccessLossOnce,
+  currentLossPeriod,
   evidenceAtSummaryFetch,
   startCaseParticipationPeriod,
   type LossEvidence,
@@ -55,8 +57,10 @@ vi.mock(
 );
 
 const N = 5522;
-const USER = TEST_USER.id;
-const OTHER_USER = "01JTESTUSER552200000000AW2";
+// 利用者 ID は API の形式（Crockford の Base32 の26文字）に合う架空の値。セッション・キーをこの利用者にそろえる
+const MEMBER = { ...TEST_USER, id: "01JTESTMEMBER5522000000001" };
+const USER = MEMBER.id;
+const OTHER_USER = "01JTESTMEMBER5522000000002";
 const CASE = caseIdOf(N);
 const ROOM = caseRoomId(N);
 const OTHER_ROOM = caseRoomId(N + 1);
@@ -75,7 +79,7 @@ const ROOM_MESSAGES_KEY = ["messages", "room", ROOM];
 const THREAD_KEY = ["messages", "thread", PARENT];
 const OTHER_THREAD_KEY = ["messages", "thread", OTHER_PARENT];
 const SESSION = {
-  user: TEST_USER,
+  user: MEMBER,
   permissions: [],
   mustChangePassword: false,
   reauthenticatedAt: null,
@@ -113,8 +117,17 @@ let reported: ReturnType<typeof vi.fn>;
 const present = (keys: string[]) =>
   keys.filter((key) => window.localStorage.getItem(key) !== null);
 const announced = () => FakeBroadcastChannel.sent(CHANNEL);
+const DRAFT_BODY = "[UNIT_TEST]5522書きかけ";
+const REWRITTEN_BODY = "[UNIT_TEST]5522消えた後に書き直した下書き";
+const draftBody = (key: string) => {
+  const stored = window.localStorage.getItem(key);
+  return stored === null ? null : (JSON.parse(stored) as { body: string }).body;
+};
+/** どの下書きも、本文ごと残っている */
 const draftsAllKept = () =>
-  present([...ROOM_DRAFTS, OTHER_ROOM_DRAFT]).length === ROOM_DRAFTS.length + 1;
+  [...ROOM_DRAFTS, OTHER_ROOM_DRAFT].every(
+    (key) => draftBody(key) === DRAFT_BODY,
+  );
 const reloads = () => vi.mocked(requestAccessLossReload).mock.calls.length;
 
 /** 下書きは、どの喪失の根拠よりも前に書かれている（futureDated なら、どの根拠よりも後に書かれている） */
@@ -123,9 +136,30 @@ function saveDrafts({ futureDated = false }: { futureDated?: boolean } = {}) {
     window.localStorage.setItem(
       key,
       JSON.stringify({
-        body: "[UNIT_TEST]5522書きかけ",
+        body: DRAFT_BODY,
         updatedAt: Date.now() + (futureDated ? 3_600_000 : -3_600_000),
       }),
+    );
+}
+
+/** その利用者・案件の喪失を入口へ求め（回数は reloadRequests）、合図を1回だけ送り、その案件の部屋の下書きだけを消した（別の部屋の下書きは本文ごと残る） */
+function expectErasedOnce(reloadRequests = 1) {
+  expect(requestAccessLossReload).toHaveBeenCalledTimes(reloadRequests);
+  expect(requestAccessLossReload).toHaveBeenCalledWith(
+    client,
+    expect.objectContaining({ ownerId: USER, reason: "lost", caseId: CASE }),
+  );
+  expect(announced()).toEqual([{ v: 1, userId: USER, caseId: CASE }]);
+  expect(present(ROOM_DRAFTS)).toEqual([]);
+  expect(draftBody(OTHER_ROOM_DRAFT)).toBe(DRAFT_BODY);
+}
+
+/** 消えた後に、その部屋の下書きを書き直す（この後に始めた取得の根拠より前の時刻。二度目の消去があれば消える） */
+function rewriteRoomDrafts() {
+  for (const key of ROOM_DRAFTS)
+    window.localStorage.setItem(
+      key,
+      JSON.stringify({ body: REWRITTEN_BODY, updatedAt: Date.now() - 1_000 }),
     );
 }
 
@@ -202,14 +236,18 @@ function answerVerification(index: number, verdict: CaseAccessVerdict) {
   answer(verdict);
 }
 
-/** 概要を取得する（答えは answerSummary で返す）。取得を始めた時点の開始の組を返す */
+/**
+ * 概要を取得する（答えは answerSummary で返す）。取得を始めた時点の開始の組と、取得の結果を返す。
+ * 結果は成功・失敗のどちらも捨てずに受け取り、呼ぶ側が答えた内容と照らす（意図しない拒否を成功扱いにしない）
+ */
 function startSummaryFetch(): {
-  done: Promise<unknown>;
+  done: Promise<Outcome>;
   evidence: LossEvidence | null;
 } {
-  const done = client
-    .fetchQuery({ queryKey: SUMMARY_KEY, staleTime: 0 })
-    .catch(() => undefined);
+  const done = client.fetchQuery({ queryKey: SUMMARY_KEY, staleTime: 0 }).then(
+    (data): Outcome => ({ data }),
+    (error: unknown): Outcome => ({ error }),
+  );
   const query = client
     .getQueryCache()
     .find({ queryKey: SUMMARY_KEY, exact: true });
@@ -224,7 +262,7 @@ async function fetchSummary(outcome: Outcome): Promise<LossEvidence> {
   const index = summaryCalls.length;
   const { done, evidence } = startSummaryFetch();
   await answerSummary(index, outcome);
-  await done;
+  expect(await done).toEqual(outcome);
   if (evidence?.id === undefined)
     throw new Error("[UNIT_TEST]見張りが取得の開始を控えていない");
   return evidence;
@@ -234,13 +272,13 @@ async function fetchSummary(outcome: Outcome): Promise<LossEvidence> {
 async function denyTodos() {
   const before = summaryCalls.length;
   await act(async () => {
-    await client
-      .fetchQuery({
+    await expect(
+      client.fetchQuery({
         queryKey: TODOS_KEY,
         queryFn: () => Promise.reject(forbidden),
         staleTime: 0,
-      })
-      .catch(() => undefined);
+      }),
+    ).rejects.toBe(forbidden);
   });
   await waitFor(() => expect(summaryCalls.length).toBe(before + 1));
   return before;
@@ -267,6 +305,26 @@ async function drawManualOutsider(
   expect(reloads()).toBe(0);
   expect(announced()).toHaveLength(0);
   expect(draftsAllKept()).toBe(true);
+}
+
+/**
+ * 別のタブでログインし直した後に、前のログインで始めた取得の非参加の確定が、この画面とは別の経路（画面の外の確かめなど）から届き、
+ * いまのログインで確かめ直しを始める（その答えは answerVerification で返す）
+ */
+function startRecheckFromOtherLogin() {
+  const before = vi.mocked(verifyBySummaryFetch).mock.calls.length;
+  const period = currentLossPeriod(client, USER, CASE);
+  window.localStorage.setItem(GENERATION_KEY, NEW_LOGIN);
+  confirmCaseAccessLossOnce(client, {
+    userId: USER,
+    caseId: CASE,
+    roomId: ROOM,
+    period,
+    login: OLD_LOGIN,
+    since: Date.now() - 60_000,
+    evidenceId: undefined,
+  });
+  expect(verifyBySummaryFetch).toHaveBeenCalledTimes(before + 1);
 }
 
 /** 参加者として開いた画面（概要は手で書いた参加者） */
@@ -315,14 +373,20 @@ beforeEach(() => {
   });
 });
 
-afterEach(() => {
+afterEach(async () => {
+  // 予期しない標準の報告は0件
+  expect(reported).not.toHaveBeenCalled();
+  // 途中で期待が外れた試験でも、保留中の直接の確かめ・概要の取得を解いてから片付ける（解いた後の答えは何もしない種類・参加者）
+  for (const answer of verifications) answer("switched");
+  for (const answer of summaryCalls) answer({ data: caseSummary(N) });
+  await settleTasks();
   client.clear();
   vi.unstubAllGlobals();
   vi.stubGlobal("BroadcastChannel", FakeBroadcastChannel);
   vi.restoreAllMocks();
 });
 
-describe("#551 A1・A2 開いている画面の確かめがアーカイブを返す", () => {
+describe("#551 開いている画面の確かめがアーカイブを返す", () => {
   it.each([
     ["詳細の部屋の ID", { roomId: ROOM }, null],
     [
@@ -336,7 +400,7 @@ describe("#551 A1・A2 開いている画面の確かめがアーカイブを返
       { roomId: null, participantRoomId: null },
     ],
   ] as const)(
-    "#551 A1・A2: 中身・その部屋のスレッド・一覧の行を取り除き、ダイアログを閉じてアーカイブの印を出す。読み込み直し・合図・下書きの消去をしない（%s）",
+    "#551: 中身・その部屋のスレッド・一覧の行を取り除き、ダイアログを閉じてアーカイブの印を出す。読み込み直し・合図・下書きの消去をしない（%s）",
     async (_label, first, later) => {
       saveDrafts();
       primeContent();
@@ -367,7 +431,7 @@ describe("#551 A1・A2 開いている画面の確かめがアーカイブを返
     },
   );
 
-  it("#551 A1・A2: 確かめの答えの前に画面を離れていたら、アーカイブの片付けだけをして、離れた画面のダイアログには触れない", async () => {
+  it("#551: 確かめの答えの前に画面を離れていたら、アーカイブの片付けだけをして、離れた画面のダイアログには触れない", async () => {
     saveDrafts();
     primeContent();
     const view = openAsParticipant();
@@ -386,7 +450,7 @@ describe("#551 A1・A2 開いている画面の確かめがアーカイブを返
     expect(draftsAllKept()).toBe(true);
   });
 
-  it("#551 A1・A2: 概要が archived を返して描き直したとき、詳細も概要の部屋も無くても、最後に分かった部屋の中身と一覧の行を取り除き、読み込み直し・合図・下書きの消去をしない", async () => {
+  it("#551: 概要が archived を返して描き直したとき、詳細も概要の部屋も無くても、最後に分かった部屋の中身と一覧の行を取り除き、読み込み直し・合図・下書きの消去をしない", async () => {
     saveDrafts();
     primeContent();
     const view = openAsParticipant();
@@ -413,7 +477,7 @@ describe("#551 A1・A2 開いている画面の確かめがアーカイブを返
     expect(draftsAllKept()).toBe(true);
   });
 
-  it("#551 A2: 詳細も概要の部屋も無くなった画面でも、最後に分かった部屋のメッセージの拒否を受け、確かめの答えでダイアログを閉じる", async () => {
+  it("#551: 詳細も概要の部屋も無くなった画面でも、最後に分かった部屋のメッセージの拒否を受け、確かめの答えでダイアログを閉じる", async () => {
     saveDrafts();
     primeContent();
     const view = openAsParticipant();
@@ -427,13 +491,13 @@ describe("#551 A1・A2 開いている画面の確かめがアーカイブを返
     await settleTasks();
     const before = summaryCalls.length;
     await act(async () => {
-      await client
-        .fetchQuery({
+      await expect(
+        client.fetchQuery({
           queryKey: ROOM_MESSAGES_KEY,
           queryFn: () => Promise.reject(forbidden),
           staleTime: 0,
-        })
-        .catch(() => undefined);
+        }),
+      ).rejects.toBe(forbidden);
     });
     // 部屋の拒否は、この画面の確かめ（概要の取り直し）で扱う（画面の外の直接の確かめにしない）
     await waitFor(() => expect(summaryCalls.length).toBe(before + 1));
@@ -446,8 +510,8 @@ describe("#551 A1・A2 開いている画面の確かめがアーカイブを返
   });
 });
 
-describe("#551 A1・A3・A9 表示の保護だけの非参加の後の、次の独立した取得の答え", () => {
-  it("#551 A1: 次の取得の答えがアーカイブなら、読み込み直し・合図・下書きの消去をしない", async () => {
+describe("#551 表示の保護だけの非参加の後の、次の独立した取得の答え", () => {
+  it("#551: 次の取得の答えがアーカイブなら、読み込み直し・合図・下書きの消去をしない", async () => {
     saveDrafts();
     const view = openAsParticipant();
     await settleTasks();
@@ -460,24 +524,40 @@ describe("#551 A1・A3・A9 表示の保護だけの非参加の後の、次の�
     expect(draftsAllKept()).toBe(true);
   });
 
-  it("#551 A3: 別の利用者に替わった後に届いた前の利用者の非参加では、確定しない", async () => {
+  it("#551: 前の利用者で始めた取得の非参加が、取得中に別の利用者に替わった後に届いても、確定しない（どちらの利用者の下書きも残す）", async () => {
     saveDrafts();
+    const otherUserDraft = `internal-system:draft:v1:${OTHER_USER}:room:${ROOM}`;
+    const otherUserBody = "[UNIT_TEST]5522替わった後の利用者の書きかけ";
+    window.localStorage.setItem(
+      otherUserDraft,
+      JSON.stringify({
+        body: otherUserBody,
+        updatedAt: Date.now() - 3_600_000,
+      }),
+    );
     const view = openAsParticipant();
     await settleTasks();
     await drawManualOutsider(view);
+
+    // 前の利用者のまま取得を始め、始まったことを確かめてから利用者を替え、その後に前の取得の答えを返す
+    const index = summaryCalls.length;
+    const { done, evidence } = startSummaryFetch();
+    await waitFor(() => expect(summaryCalls.length).toBe(index + 1));
+    expect(evidence?.id).toEqual(expect.any(Number));
     client.setQueryData(["auth", "session"], {
       ...SESSION,
-      user: { ...TEST_USER, id: OTHER_USER },
+      user: { ...MEMBER, id: OTHER_USER },
     });
-
-    await fetchSummary({ data: outsiderSummary(N) });
+    await answerSummary(index, { data: outsiderSummary(N) });
+    expect(await done).toEqual({ data: outsiderSummary(N) });
 
     expect(reloads()).toBe(0);
     expect(announced()).toHaveLength(0);
     expect(draftsAllKept()).toBe(true);
+    expect(draftBody(otherUserDraft)).toBe(otherUserBody);
   });
 
-  it("#551 A3: 待ちを設けた後に参加の期間が進み、その証明より後と言えない取得の非参加では、確定しない", async () => {
+  it("#551: 待ちを設けた後に参加の期間が進み、その証明より後と言えない取得の非参加では、確定しない", async () => {
     saveDrafts();
     const view = openAsParticipant();
     await settleTasks();
@@ -492,7 +572,7 @@ describe("#551 A1・A3・A9 表示の保護だけの非参加の後の、次の�
     expect(draftsAllKept()).toBe(true);
   });
 
-  it("#551 A9: 確かめられない答えでは待ちを消さず、次の取得の非参加で1回だけ確定する（入口・合図・その部屋の下書きの消去）", async () => {
+  it("#551: 確かめられない答えでは待ちを消さず、次の取得の非参加で1回だけ確定する（入口・合図・その部屋の下書きの消去）", async () => {
     saveDrafts();
     const view = openAsParticipant();
     await settleTasks();
@@ -504,18 +584,20 @@ describe("#551 A1・A3・A9 表示の保護だけの非参加の後の、次の�
 
     await fetchSummary({ data: outsiderSummary(N) });
 
-    expect(reloads()).toBe(1);
-    expect(announced()).toHaveLength(1);
-    expect(present(ROOM_DRAFTS)).toEqual([]);
-    expect(present([OTHER_ROOM_DRAFT])).toEqual([OTHER_ROOM_DRAFT]);
+    expectErasedOnce();
 
-    // 確定した後の取得の非参加は、もう一度は受けない
+    // 確定した後の取得の非参加は、もう一度は受けない（消えた後に書き直した下書きを、同じ参加の期間で二度目に消さない）
+    rewriteRoomDrafts();
     await fetchSummary({ data: outsiderSummary(N) });
     expect(reloads()).toBe(1);
     expect(announced()).toHaveLength(1);
+    expect(ROOM_DRAFTS.map(draftBody)).toEqual(
+      ROOM_DRAFTS.map(() => REWRITTEN_BODY),
+    );
+    expect(draftBody(OTHER_ROOM_DRAFT)).toBe(DRAFT_BODY);
   });
 
-  it("#551 A4・A9: 世代を読めない取得の非参加を暫定の喪失として残したら、次の参加の期間でも次の取得の非参加を受け、1回だけ合図・消去する", async () => {
+  it("#551: 世代を読めない取得の非参加を暫定の喪失として残したら、次の参加の期間でも次の取得の非参加を受け、1回だけ合図・消去する", async () => {
     saveDrafts();
     const view = openAsParticipant();
     await settleTasks();
@@ -545,7 +627,7 @@ describe("#551 A1・A3・A9 表示の保護だけの非参加の後の、次の�
     spy.mockRestore();
     expect(denied).toBe(1);
     await answerSummary(index, { data: outsiderSummary(N) });
-    await provisional.done;
+    expect(await provisional.done).toEqual({ data: outsiderSummary(N) });
 
     // 暫定の喪失：消さず・合図せず・残っている印も付けない
     expect(announced()).toHaveLength(0);
@@ -557,16 +639,14 @@ describe("#551 A1・A3・A9 表示の保護だけの非参加の後の、次の�
 
     await fetchSummary({ data: outsiderSummary(N) });
 
-    expect(announced()).toHaveLength(1);
-    expect(present(ROOM_DRAFTS)).toEqual([]);
-    expect(present([OTHER_ROOM_DRAFT])).toEqual([OTHER_ROOM_DRAFT]);
+    // 入口へは、暫定の喪失のときと確定のときの2回求める（暫定の喪失も読み込み直しは行う）
+    expectErasedOnce(2);
     expect(noteDraftsRemain).not.toHaveBeenCalled();
-    expect(reported).not.toHaveBeenCalled();
   });
 });
 
-describe("#551 A10 確かめの答えの前に画面を離れた", () => {
-  it("#551 A10: 参加者のままなら、読み込み直さず、何も取り除かない", async () => {
+describe("#551 確かめの答えの前に画面を離れた", () => {
+  it("#551: 参加者のままなら、読み込み直さず、何も取り除かない", async () => {
     saveDrafts();
     primeContent();
     const view = openAsParticipant();
@@ -587,20 +667,21 @@ describe("#551 A10 確かめの答えの前に画面を離れた", () => {
     ["確かめられない", serverError, 2, 0],
     ["対照：参加者のまま", { data: caseSummary(N) }, 1, 1],
   ] as const)(
-    "#551 A10: いまのログインでの確かめ直しの最中に、離れた画面の再試行の答えが%sなら、確かめ直しの参加者の答えで取り下げるかを分ける",
+    "#551: 確かめられない答えの後に再試行を押し、その応答を待つ間にいまのログインでの確かめ直しが始まり、画面を離れた後の再試行の答えが%sなら、確かめ直しの参加者の答えで取り下げるかを分ける",
     async (_label, retryAnswer, rechecks, withdrawn) => {
-      // 根拠より後に書かれた下書きがあるので、非参加の確定の前に、いまのログインで確かめ直す
-      saveDrafts({ futureDated: true });
+      saveDrafts();
       primeContent();
       const view = openAsParticipant();
       await settleTasks();
       const index = await denyTodos();
-      await answerSummary(index, { data: outsiderSummary(N) });
-      expect(verifyBySummaryFetch).toHaveBeenCalledTimes(1);
+      await answerSummary(index, serverError);
+      // 確かめられない：利用者が押せる再試行が出る
+      expect(view.result.current.unverified).toBe(true);
 
-      // 再試行を押してから画面を離れ、その答えが届く
       act(() => view.result.current.retry());
       await waitFor(() => expect(summaryCalls.length).toBe(index + 2));
+      // 再試行の応答を待つ間に、別の経路の根拠から、いまのログインで確かめ直しが始まる
+      startRecheckFromOtherLogin();
       view.unmount();
       await answerSummary(index + 1, retryAnswer);
 
@@ -611,18 +692,58 @@ describe("#551 A10 確かめの答えの前に画面を離れた", () => {
       expect(withdrawAccessLoss).toHaveBeenCalledTimes(withdrawn);
       expect(announced()).toHaveLength(0);
       expect(draftsAllKept()).toBe(true);
+
+      if (rechecks === 2) {
+        // もう一度の確かめ直しが参加者なら、そこで1回だけ取り下げる
+        answerVerification(1, "participant");
+        await settleTasks();
+        expect(withdrawAccessLoss).toHaveBeenCalledTimes(1);
+      }
+      expect(withdrawAccessLoss).toHaveBeenCalledWith(USER, CASE);
+      expect(announced()).toHaveLength(0);
+      expect(draftsAllKept()).toBe(true);
+    },
+  );
+
+  it.each([
+    ["画面を離れた後に届く", true],
+    ["開いている画面に届く", false],
+  ] as const)(
+    "#551: いまのログインでの確かめ直しの最中の確かめられない答え（%s）は、取得の開始の組のまま競合として控え、その後に始めたいまのログインの参加者を描いたら、確かめ直しの答えの前に1回だけ取り下げる",
+    async (_label, leave) => {
+      saveDrafts();
+      primeContent();
+      const view = openAsParticipant();
+      await settleTasks();
+      startRecheckFromOtherLogin();
+      const index = await denyTodos();
+      if (leave) view.unmount();
+      await answerSummary(index, serverError);
+      expect(withdrawAccessLoss).not.toHaveBeenCalled();
+
+      // 確かめられない答えの取得より後に始めた、いまのログインの参加者の取得を描く
+      const rejoin = await fetchSummary({ data: caseSummary(N) });
+      startCaseParticipationPeriod(client, USER, CASE, rejoin);
+
+      expect(withdrawAccessLoss).toHaveBeenCalledTimes(1);
+      expect(withdrawAccessLoss).toHaveBeenCalledWith(USER, CASE);
+
+      // 期間を進めた後の、確かめ直しの古い答えでは消さない
+      answerVerification(0, "lost");
+      await settleTasks();
+      expect(withdrawAccessLoss).toHaveBeenCalledTimes(1);
+      expect(announced()).toHaveLength(0);
+      expect(draftsAllKept()).toBe(true);
     },
   );
 });
 
-describe("#551 A11 参加者として見始めたときのログインの世代", () => {
-  it("#551 A11: 参加者の描き直しで世代を取り直さない：別のタブのログインし直しの後に、たどれない取得の非参加を描いても、いまのログインで確かめ直すまで消さない", async () => {
+describe("#551 参加者として見始めたときのログインの世代", () => {
+  it("#551: 参加者の描き直しで世代を取り直さない：別のタブのログインし直しの後に、たどれない取得の非参加を描いても、いまのログインで確かめ直すまで消さない", async () => {
     saveDrafts();
     // 見張りを入れる前に始めた取得（開始の組をたどれない）
     const index = summaryCalls.length;
-    const untraced = client
-      .fetchQuery({ queryKey: SUMMARY_KEY, staleTime: 0 })
-      .catch(() => undefined);
+    const untraced = client.fetchQuery({ queryKey: SUMMARY_KEY, staleTime: 0 });
     await waitFor(() => expect(summaryCalls.length).toBe(index + 1));
     client.setQueryData(SUMMARY_KEY, caseSummary(N));
     const view = render({
@@ -647,7 +768,7 @@ describe("#551 A11 参加者として見始めたときのログインの世代"
     await settleTasks();
 
     await answerSummary(index, { data: outsiderSummary(N) });
-    await untraced;
+    await expect(untraced).resolves.toEqual(outsiderSummary(N));
     view.rerender({
       isParticipant: false,
       outsider: true,
@@ -658,6 +779,14 @@ describe("#551 A11 参加者として見始めたときのログインの世代"
 
     // 前のログインの根拠：合図・消去の前に、いまのログインで確かめ直す
     expect(verifyBySummaryFetch).toHaveBeenCalledTimes(1);
+    expect(announced()).toHaveLength(0);
+    expect(draftsAllKept()).toBe(true);
+
+    // 確かめ直しがいまのログインで参加者と答えたら、その案件の知らせだけを取り下げ、何も消さない
+    answerVerification(0, "participant");
+    await settleTasks();
+    expect(withdrawAccessLoss).toHaveBeenCalledTimes(1);
+    expect(withdrawAccessLoss).toHaveBeenCalledWith(USER, CASE);
     expect(announced()).toHaveLength(0);
     expect(draftsAllKept()).toBe(true);
   });
