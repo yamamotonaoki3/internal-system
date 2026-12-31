@@ -1,5 +1,7 @@
-// Controller（ルート）：書き込み中の報告（EP-2-47 PUT /api/channels/:channelId/composing）と人数（EP-2-48 GET /api/channels/:channelId/composers）（#501。C-249）。
-// 入力の形の確認（422）と応答だけを行い、報告の資格・人数を見てよいかの判定は Service が行う。応答は { tracked }・{ count } だけを組む（誰が・何をは返さない）。
+// Controller（ルート）：書き込み中の報告（EP-2-47 PUT /api/channels/:channelId/composing）と人数（EP-2-48 GET /api/channels/:channelId/composers）（#501。C-249）、
+// アーカイブ前の呼びかけ（EP-2-49 PUT /api/channels/:channelId/close-call。#501 PR-B2）。
+// 入力の形の確認（422）と応答だけを行い、報告の資格・人数を見てよいか・呼びかけてよいかの判定は Service が行う。
+// 応答は { tracked }・{ count }・{ calling } だけを組む（誰が・何をは返さない）。
 // 認証・送信元の確認（PUT は originCheck）・no-store は app.ts が /api/* に一括で適用する。GET は状態を変えない。
 import { Hono, type Context } from "hono";
 import { z } from "zod";
@@ -21,6 +23,14 @@ const reportBodySchema = z
     tabId: z.uuid().transform((tabId) => tabId.toLowerCase()),
     seq: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
     state: z.enum(["composing", "ended"]),
+  })
+  .strict();
+
+// waitId は「待つ」を押すたびに端末が作る UUID（待機1回の区切り）。tabId と同じく小文字にそろえて保存する
+const closeCallBodySchema = z
+  .object({
+    waitId: z.uuid().transform((waitId) => waitId.toLowerCase()),
+    active: z.boolean(),
   })
   .strict();
 
@@ -56,6 +66,19 @@ export function channelComposerRoutes() {
           service.count(actor, c.req.valid("param").channelId),
         );
         return c.json({ count });
+      },
+    )
+    .put(
+      "/:channelId/close-call",
+      validate("param", idParamSchema),
+      validate("json", closeCallBodySchema),
+      async (c) => {
+        const actor = actorOf(c);
+        const body = c.req.valid("json");
+        const { calling } = await withChannelComposerService(c.env, (service) =>
+          service.setCloseCall(actor, c.req.valid("param").channelId, body),
+        );
+        return c.json({ calling });
       },
     );
 }

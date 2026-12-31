@@ -156,6 +156,8 @@ const NON_ULID_ID_NAMES: Record<string, string> = {
   traceId: "追跡用の ID",
   // #501：書き込み中の報告で、端末がページを開くたびに作る UUID（形は openapi.channel-composers.test.ts の B1-O1 が確かめる）で、ULID ではない
   tabId: "端末のタブごとの UUID",
+  // #501 PR-B2：アーカイブ前の呼びかけで、「待つ」を押すたびに端末が作る UUID（形は openapi.channel-close-call.test.ts の C-O1 が確かめる）で、ULID ではない
+  waitId: "「待つ」を押すたびに端末が作る UUID",
 };
 // 実装が ULID の形を検証せず、長さだけを検証するパスのパラメータ（形式の違う ID も存在しない ID と同じく 404 にするため）。
 // 仕様が実装と一致するよう pattern を付けない。対象は「パス」と「パラメータ名」の組で、スキーマのプロパティは外さない
@@ -1916,8 +1918,8 @@ describe("#298 AC-9 API の仕様書：利用者の食い違い（SESSION_USER_M
     ).toContain("X-Expected-User-Id");
   });
 
-  it("#298 AC-9・#418 2-7 AC-1・#420 2-8 AC-4・#221 AC-1・#141 AC-6・#127 AC-1・#481 AC-1・#482 AC-2・#498 AC-1・#154・#501 AC-4: 全148操作に 409 があり、SESSION_USER_MISMATCH を説明している", () => {
-    expect(operations).toHaveLength(148);
+  it("#298 AC-9・#418 2-7 AC-1・#420 2-8 AC-4・#221 AC-1・#141 AC-6・#127 AC-1・#481 AC-1・#482 AC-2・#498 AC-1・#154・#501 AC-4: 全149操作に 409 があり、SESSION_USER_MISMATCH を説明している", () => {
+    expect(operations).toHaveLength(149);
     const missing = operations
       .filter(({ name }) => !text409(name).includes("SESSION_USER_MISMATCH"))
       .map(({ name }) => name);

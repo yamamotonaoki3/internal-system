@@ -5,17 +5,7 @@ import {
   syncAttachmentIndexStatements,
   syncMessageIndexStatements,
 } from "./search-index.sql";
-import {
-  and,
-  asc,
-  desc,
-  eq,
-  isNull,
-  ne,
-  sql,
-  type SQL,
-  type SQLWrapper,
-} from "drizzle-orm";
+import { and, asc, desc, eq, isNull, ne, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import {
   channels as channelTable,
@@ -41,6 +31,7 @@ import {
 } from "./message-mentions.sql";
 import { isUlid } from "../lib/ulid";
 import { createChannelRepository } from "./channel.repository";
+import { closeCallVisibleSql } from "./channel-close-call.sql";
 import { withDatabase, type Database } from "./database";
 import { departmentWritable } from "./department-writable.sql";
 import { assertBodyOrAttachments, fromStoredBody } from "./message-body";
@@ -279,10 +270,14 @@ export function createMessageRepository(db: Database) {
   const profiles = createProfileRepository(db);
   const partnerMember = alias(conversationMembers, "partner_member");
   // 部屋の読み取り資格・状態とページを同じ batch で読み、拒否と正常な空のページを区別する。
-  const roomReadState = (roomId: SQLWrapper, viewerId: string) =>
+  // closeCall（アーカイブ前の呼びかけの印。#501 PR-B2）も同じ文の1列で読み、問い合わせを増やさない。nowMs は印の期限を比べる時刻
+  const roomReadState = (roomId: SQL, viewerId: string, nowMs: number) =>
     db
       .select({
         archived: sql<boolean>`${channelTable.deletedAt} IS NOT NULL`.mapWith(
+          Boolean,
+        ),
+        closeCall: closeCallVisibleSql(roomId, viewerId, nowMs).mapWith(
           Boolean,
         ),
       })
@@ -470,16 +465,20 @@ export function createMessageRepository(db: Database) {
         .limit(1);
       return rows[0]?.id ?? null;
     },
-    /** 新しい順。nextCursor は古い側の続き。viewerId は reactedByMe を決める見ている人（必須） */
+    /**
+     * 新しい順。nextCursor は古い側の続き。viewerId は reactedByMe を決める見ている人（必須）。
+     * nowMs は呼びかけの印の期限を比べる時刻（一覧4関数で同じ）。本番の Service は必ず時計の値を渡し、省略は既存の呼び出しの互換のためだけ
+     */
     async listLatest(
       roomId: string,
       limit: number,
       cursor: CursorPayload | undefined,
       viewerId: string,
+      nowMs: number = Date.now(),
     ) {
       const targetRoom = sql`${roomId}`;
       const [readState, rows] = await db.batch([
-        roomReadState(targetRoom, viewerId),
+        roomReadState(targetRoom, viewerId, nowMs),
         selectWithAuthor()
           .where(
             and(
@@ -522,10 +521,11 @@ export function createMessageRepository(db: Database) {
       after: string,
       limit: number,
       viewerId: string,
+      nowMs: number = Date.now(),
     ) {
       const targetRoom = sql`${roomId}`;
       const [readState, rows] = await db.batch([
-        roomReadState(targetRoom, viewerId),
+        roomReadState(targetRoom, viewerId, nowMs),
         selectWithAuthor()
           .where(
             and(
@@ -562,10 +562,11 @@ export function createMessageRepository(db: Database) {
       limit: number,
       cursor: CursorPayload | undefined,
       viewerId: string,
+      nowMs: number = Date.now(),
     ) {
       const targetRoom = parentRoomOf(parentMessageId);
       const [readState, rows] = await db.batch([
-        roomReadState(targetRoom, viewerId),
+        roomReadState(targetRoom, viewerId, nowMs),
         selectReplyWithAuthor()
           .where(
             and(
@@ -607,10 +608,11 @@ export function createMessageRepository(db: Database) {
       after: string,
       limit: number,
       viewerId: string,
+      nowMs: number = Date.now(),
     ) {
       const targetRoom = parentRoomOf(parentMessageId);
       const [readState, rows] = await db.batch([
-        roomReadState(targetRoom, viewerId),
+        roomReadState(targetRoom, viewerId, nowMs),
         selectReplyWithAuthor()
           .where(
             and(
