@@ -20,8 +20,20 @@ const CASE_TITLE = "[E2E_TEST]参加者管理の案件";
 const CASE_DESCRIPTION = "[E2E_TEST]参加者だけが見られる参加者管理の説明";
 const OWNER_NAME = "E2E参加者管理のオーナー";
 const NEWCOMER_NAME = "E2E参加者管理の追加対象";
-/** 納期（日本時間の今日より後の、十分先の日付） */
-const NEW_DUE_DATE = "2027-01-15";
+const DAY_MS = 24 * 60 * 60 * 1000;
+const JST_OFFSET_MS = 9 * 60 * 60 * 1000;
+/** 納期を日本時間の実行日から何日先にするか。実行中に日付が変わっても、サーバーの「今日より前」の判定に掛からない余裕 */
+const DUE_DATE_MARGIN_DAYS = 30;
+
+/**
+ * 日本時間の実行日から marginDays 日先の日付（YYYY-MM-DD）。固定の日付は時が経つと過去になり落ちるため、実行時に決める。
+ * 期待値を本番の判定から作らないよう、shared の jstDateOf は使わない（日本時間は夏時間がなく、9時間ずらして日を足せばよい）
+ */
+function jstDateAfterDays(nowMs: number, marginDays: number): string {
+  return new Date(nowMs + JST_OFFSET_MS + marginDays * DAY_MS)
+    .toISOString()
+    .slice(0, 10);
+}
 
 function seedFile(
   file: "case-participants.sql" | "case-participants-cleanup.sql",
@@ -153,6 +165,9 @@ test("#147 5-1 AC-3・AC-7・Q8: 参加者が社員を追加すると、追加�
 test("#147 5-1 AC-17: 参加者が「納期を変更」で納期を設定すると、S-17 のヘッダーに出る", async ({
   page,
 }) => {
+  // 試験の始めに1度だけ決め、入力・表示・再読み込みの確認で同じ値を使う（途中で日付が変わっても揺れない）。
+  // 初めの納期は未定（シード）なので、この値は必ず初めの値と違う
+  const NEW_DUE_DATE = jstDateAfterDays(Date.now(), DUE_DATE_MARGIN_DAYS);
   await page.setViewportSize({ width: 1280, height: 800 });
   await login(page, "e2euser_casepart_owner");
   await page.goto(`/cases/${CASE_ID}`);
@@ -168,5 +183,12 @@ test("#147 5-1 AC-17: 参加者が「納期を変更」で納期を設定する�
   await dialog.getByLabel("納期", { exact: true }).fill(NEW_DUE_DATE);
   await dialog.getByRole("button", { name: "保存する", exact: true }).click();
   await expect(dialog).toHaveCount(0);
+  await expect(header).toContainText(NEW_DUE_DATE);
+
+  // 再読み込みしても、保存した納期が出る
+  await page.reload();
+  await expect(
+    main.getByRole("heading", { level: 1, name: CASE_TITLE }),
+  ).toBeVisible();
   await expect(header).toContainText(NEW_DUE_DATE);
 });
