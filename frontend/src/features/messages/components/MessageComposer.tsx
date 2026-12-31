@@ -1,7 +1,8 @@
 // メッセージの入力欄。Enter は改行、Ctrl+Enter（Mac は Cmd+Enter）か「送信」ボタンで送る。
 // 送信中（投稿と一覧の取り直しが終わるまで）は「送信」を押せない。成功したら入力欄を空にする。
 // 書きかけの本文は端末に下書きとして保存し（features/drafts）、入力欄を作り直すと復元する。送信に成功したら消す。
-// 復元した値（なければ空）から変わっているあいだは、画面を離れる前に確認を出す（features/leave-guard）。
+// ただし応答を待つ間に本文か宛先を変えていたら、成功しても空にせず消さない（#556 決まり2。書き足しを残す本人の決定）。
+// 基準（最初は復元した値、なければ空。送信の成功の後は空）から変わっているあいだは、画面を離れる前に確認を出す（features/leave-guard）。
 // 添付（#140）は選んだ順に送信前の一覧に持ち、送信時に1件ずつアップロードしてから投稿する。送信中は「送信を取り消す」で取り消せる。
 // 失敗・取り消しでは投稿せず、一覧と本文を残す。添付は下書きに保存しない。
 // parentMessageId を渡すと、そのスレッドへの返信の入力欄になる（名前は「返信」、下書きはスレッドごと）。部屋が替わっても、同じ部屋の別のスレッドへ替わっても、使う側が key で作り直す。
@@ -57,6 +58,22 @@ type PendingAttachment = { file: File; visibility: PublicationVisibility };
 /** 読むだけに切り替わって打ち切った送信の、取り消しの理由 */
 const STOPPED_BY_LOCK = "locked";
 
+/** 宛先が同じか（利用者と、本文の中の始まり・終わりの組が、同じ順に並ぶ） */
+function sameMentions(a: readonly Mention[], b: readonly Mention[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every((mention, index) => {
+      const other = b[index];
+      return (
+        other !== undefined &&
+        mention.userId === other.userId &&
+        mention.start === other.start &&
+        mention.end === other.end
+      );
+    })
+  );
+}
+
 /** 失敗の HTTP ステータス（読み取り専用の欄で、アーカイブによる拒否を言い分ける） */
 function errorStatus(error: unknown): string | undefined {
   return isApiError(error) ? String(error.status) : undefined;
@@ -80,6 +97,10 @@ export function MessageComposer({
       : threadDraftScope(roomId, parentMessageId),
   );
   const [mentions, setMentions] = useState<Mention[]>(draft.initialMentions);
+  // 離れる前の確認で比べる相手。送信の成功で入力が残った後は、空と比べる
+  const [baselineBody, setBaselineBody] = useState(draft.initialBody);
+  // 入力のたびに本文と宛先を一緒に写す。送信の応答の時に、入力欄が作り直された後でも、この欄の最後の値と比べるため
+  const latest = useRef({ body: draft.initialBody, mentions });
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
   const files = attachments.map((attachment) => attachment.file);
   const [canceled, setCanceled] = useState(false);
@@ -105,7 +126,7 @@ export function MessageComposer({
   });
   const body = useWatch({ control, name: "body" });
   useLeaveGuard({
-    isDirty: !isBlankDraft(body) && body !== draft.initialBody,
+    isDirty: !isBlankDraft(body) && body !== baselineBody,
     onDiscard: draft.discard,
     // 読み取り専用の欄に替わった後は入力欄がないため、そちらへ戻す
     focus: () => {
@@ -115,7 +136,23 @@ export function MessageComposer({
     searchParam: parentMessageId == null ? undefined : "thread",
   });
 
+  /** 送信の成功の後始末。送った時のままなら空にして下書きを消し、待つ間に本文か宛先を変えていたら残す（#556 決まり2） */
+  const settlePosted = (sent: { body: string; mentions: Mention[] }) => {
+    setAttachments([]);
+    setBaselineBody("");
+    const unchanged =
+      latest.current.body === sent.body &&
+      sameMentions(latest.current.mentions, sent.mentions);
+    if (!unchanged) return;
+    // 復元した値に戻さず、空にする
+    reset({ body: "" });
+    setMentions([]);
+    latest.current = { body: "", mentions: [] };
+    draft.discard();
+  };
+
   const onSubmit = async (values: MessageFormValues) => {
+    const sent = { body: values.body, mentions };
     const controller = new AbortController();
     setUploadController(controller);
     setCanceled(false);
@@ -173,11 +210,7 @@ export function MessageComposer({
     } finally {
       setUploadController(null);
     }
-    // 復元した値に戻さず、空にする
-    reset({ body: "" });
-    setMentions([]);
-    setAttachments([]);
-    draft.discard();
+    settlePosted(sent);
     // 呼び出し側の後始末（一覧の取り直しなど）の失敗は、送信の失敗として表示しない。その場では受け止めず、外へ伝える（利用者の決定）
     onPosted?.();
   };
@@ -198,7 +231,8 @@ export function MessageComposer({
     return <LockedDraft ref={lockedDraftRef} body={body} errors={errors} />;
 
   return (
-    <form onSubmit={handleSubmit(onSubmit)} noValidate>
+    // handleSubmit は送信の操作の中で組む（onSubmit は応答の後に入力の最後の値を参照から読むため、描画の間には渡さない）
+    <form onSubmit={(event) => void handleSubmit(onSubmit)(event)} noValidate>
       {errors.root?.server?.message && (
         <Alert tone="error" role="alert">
           {errors.root.server.message}
@@ -216,6 +250,7 @@ export function MessageComposer({
             body={field.value}
             mentions={mentions}
             onChange={(nextBody, nextMentions) => {
+              latest.current = { body: nextBody, mentions: nextMentions };
               field.onChange(nextBody);
               setMentions(nextMentions);
               draft.save(nextBody, nextMentions);

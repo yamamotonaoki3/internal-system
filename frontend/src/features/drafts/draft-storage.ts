@@ -83,12 +83,18 @@ function collectKeys(storage: Storage, prefix: string): string[] {
   return keys;
 }
 
-export function readDraftContent(
+type DraftContent = { body: string; mentions: Mention[] };
+
+/**
+ * 中身と、保存されていた生の値（JSON の文字列そのもの）を一度で読む（#556。入力欄の控えの始まりにする）。
+ * 壊れた値・期限切れは消して null（控えは「無し」で始まる）
+ */
+export function readDraftEntry(
   storage: Storage,
   userId: string,
   scope: string,
   now: number,
-): { body: string; mentions: Mention[] } | null {
+): { raw: string; content: DraftContent } | null {
   return guard(() => {
     const key = draftKey(userId, scope);
     const raw = storage.getItem(key);
@@ -98,8 +104,20 @@ export function readDraftContent(
       storage.removeItem(key);
       return null;
     }
-    return { body: stored.body, mentions: stored.mentions ?? [] };
+    return {
+      raw,
+      content: { body: stored.body, mentions: stored.mentions ?? [] },
+    };
   });
+}
+
+export function readDraftContent(
+  storage: Storage,
+  userId: string,
+  scope: string,
+  now: number,
+): DraftContent | null {
+  return readDraftEntry(storage, userId, scope, now)?.content ?? null;
 }
 
 export function readDraft(
@@ -119,18 +137,34 @@ export function writeDraft(
   now: number,
   mentions: readonly Mention[] = [],
 ): void {
-  guard(() => {
-    const key = draftKey(userId, scope);
-    if (isBlankDraft(body)) {
-      storage.removeItem(key);
-      return;
-    }
+  if (isBlankDraft(body)) {
+    removeDraft(storage, userId, scope);
+    return;
+  }
+  writeDraftRaw(storage, userId, scope, body, now, mentions);
+}
+
+/**
+ * 空白でない本文を無条件に上書きし（D2 は今のまま）、書いた生の値を返す（#556。setItem が成功した時だけ戻る＝控えを替えてよい）。
+ * 空白だけの本文の扱い（消す）は呼び出し元が決める
+ */
+export function writeDraftRaw(
+  storage: Storage,
+  userId: string,
+  scope: string,
+  body: string,
+  now: number,
+  mentions: readonly Mention[] = [],
+): string {
+  return guard(() => {
     const stored: StoredDraft = {
       body,
       updatedAt: now,
       ...(mentions.length > 0 ? { mentions: [...mentions] } : {}),
     };
-    storage.setItem(key, JSON.stringify(stored));
+    const raw = JSON.stringify(stored);
+    storage.setItem(draftKey(userId, scope), raw);
+    return raw;
   });
 }
 
@@ -140,6 +174,34 @@ export function removeDraft(
   scope: string,
 ): void {
   guard(() => storage.removeItem(draftKey(userId, scope)));
+}
+
+/**
+ * 1つのキーを、消す直前に読み直し、控えた生の値と同じ時だけ消す（#556 決まり1）。無い同士も同じとみなして removeItem を呼ぶ。
+ * 消したら true、違う値（別のタブが後から保存した・既に無い）なら消さずに false。
+ * 読み取り・消去の保存先の例外は DraftStorageUnavailableError に変える（読めなければ消さない）。それ以外は投げ直す。
+ * 照合と消去をこの1か所に置くため、完全なキーを受ける。今は removeDraftIfUnchanged からだけ呼ぶ（#551 の消し方に使うことは前提にしない）
+ */
+function removeKeyIfUnchanged(
+  storage: Storage,
+  key: string,
+  expectedRaw: string | null,
+): boolean {
+  return guard(() => {
+    if (storage.getItem(key) !== expectedRaw) return false;
+    storage.removeItem(key);
+    return true;
+  });
+}
+
+/** 入力欄の下書き（利用者と scope で決まるキー）を、控えと同じ時だけ消す（#556 決まり1） */
+export function removeDraftIfUnchanged(
+  storage: Storage,
+  userId: string,
+  scope: string,
+  expectedRaw: string | null,
+): boolean {
+  return removeKeyIfUnchanged(storage, draftKey(userId, scope), expectedRaw);
 }
 
 export function removeUserDrafts(storage: Storage, userId: string): void {

@@ -291,7 +291,7 @@ describe("#143-b b-AC-1 アーカイブ・復元の完了の表示（F3）", () 
       name: `チャンネル「${adminChannelName(1)}」をアーカイブしますか`,
     });
     await user.click(
-      within(dialog).getByRole("button", { name: "アーカイブ" }),
+      await within(dialog).findByRole("button", { name: "アーカイブ" }),
     );
     await reauthenticate(user);
     expect(

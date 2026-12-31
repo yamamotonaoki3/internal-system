@@ -15,7 +15,9 @@ import {
   RouterProvider,
   Routes,
 } from "react-router";
+import { http } from "msw";
 import { beforeEach, describe, expect, it } from "vitest";
+import { holdResponse } from "../../test/leave-guard-harness";
 import {
   ROOM_ID,
   message,
@@ -23,6 +25,7 @@ import {
   respondReplies,
   OTHER_AUTHOR,
 } from "../../test/message-handlers";
+import { server } from "../../test/server";
 import { respondThreadReadOnly } from "../../test/thread-handlers";
 import {
   CurrentUrl,
@@ -357,5 +360,133 @@ describe("#137 AC-1 変更があるまま別の画面へ移ると確認が出る
     );
     expect(screen.queryByRole("dialog", { name: DIALOG_NAME })).toBeNull();
     await act(async () => {});
+  });
+});
+
+// #556（計画 第3版 第1節の D1・重大7、第5節「返信先の切り替えと書き足し」）：返信の欄でも、送信の成功で別のタブの書きかけを消さず、
+// 応答を待つ間に書き足した分を残す。別のタブの保存は、端末の値を直接書き換えて見立てる（スレッドの欄は1つの画面に1つのため）。
+// 応答を止める時は、その親への POST だけを止め、返したら状態つきの応答（respondReplies）へ回す。データは架空。
+function holdReplyPosts(parentId: string) {
+  const gate = holdResponse();
+  let started = 0;
+  server.use(
+    http.post("/api/messages/:messageId/replies", async ({ params }) => {
+      if (params.messageId !== parentId) return undefined;
+      started += 1;
+      await gate.promise;
+      return undefined;
+    }),
+  );
+  return { release: gate.resolve, started: () => started };
+}
+
+describe("#556 返信の欄：送信の成功で、別のタブの書きかけと書き足しを消さない", () => {
+  it("#556 D1（返信）: 送信に成功しても、後から別のタブが保存した返信の書きかけは端末に残る", async () => {
+    const { a } = worlds();
+    const { user } = renderInApp(<ParamPane />, {
+      path: `/channels/room?thread=${PARENT_A.id}`,
+    });
+    await ready();
+    await user.type(box(), "[[E2E_TEST]556送る返信");
+    putDraft(PARENT_A.id, "[E2E_TEST]556別のタブの返信");
+    await user.click(send());
+    await waitFor(() => expect(a.posts).toEqual(["[E2E_TEST]556送る返信"]));
+    await waitFor(() => expect(box().value).toBe(""));
+    expect(savedBody(PARENT_A.id)).toBe("[E2E_TEST]556別のタブの返信");
+  });
+
+  it("#556 重大7（返信）: 応答を待つ間に書き足して成功したら、入力欄にも端末にも送った部分と書き足しが残る", async () => {
+    const { a } = worlds();
+    const held = holdReplyPosts(PARENT_A.id);
+    const { user } = renderInApp(<ParamPane />, {
+      path: `/channels/room?thread=${PARENT_A.id}`,
+    });
+    await ready();
+    await user.type(box(), "[[E2E_TEST]556送る返信");
+    await user.click(send());
+    await waitFor(() => expect(held.started()).toBe(1));
+    await user.type(box(), "の書き足し");
+    held.release();
+    await waitFor(() => expect(a.posts).toEqual(["[E2E_TEST]556送る返信"]));
+    await waitFor(() =>
+      expect(
+        within(pane()).getByRole("button", { name: "送信" }),
+      ).toHaveProperty("disabled", false),
+    );
+    expect(box().value).toBe("[E2E_TEST]556送る返信の書き足し");
+    expect(savedBody(PARENT_A.id)).toBe("[E2E_TEST]556送る返信の書き足し");
+  });
+
+  it("#556 返信先の切り替え: A で送って待つ間に書き足し、B へ切り替えた後に A の応答が成功しても、A の書き足しは端末に残り、A に戻ると復元する", async () => {
+    const { a } = worlds();
+    const held = holdReplyPosts(PARENT_A.id);
+    const { user, client } = renderInApp(<ParamPane />, {
+      path: `/channels/room?thread=${PARENT_A.id}`,
+    });
+    await ready();
+    await user.type(box(), "[[E2E_TEST]556Aへ送る返信");
+    await user.click(send());
+    await waitFor(() => expect(held.started()).toBe(1));
+    await user.type(box(), "の書き足し");
+    await user.click(screen.getByRole("link", { name: "スレッドB" }));
+    await waitFor(() => expect(box().value).toBe(""));
+    await user.type(box(), "[[E2E_TEST]556Bの入力");
+    held.release();
+    await waitFor(() => expect(a.posts).toEqual(["[E2E_TEST]556Aへ送る返信"]));
+    // A の返信の送信の記録が成功で終わるのを待ち、成功の後の処理（mutateAsync の後ろ）まで流す。時間を決めて待つのではない
+    // （既読などほかの記録も成功するので、送った本文で絞る）
+    await waitFor(() =>
+      expect(
+        client
+          .getMutationCache()
+          .getAll()
+          .filter((mutation) => {
+            const sentInput = mutation.state.variables;
+            const sentBody =
+              typeof sentInput === "string"
+                ? sentInput
+                : typeof sentInput === "object" &&
+                    sentInput !== null &&
+                    "body" in sentInput
+                  ? sentInput.body
+                  : undefined;
+            return (
+              mutation.state.status === "success" &&
+              sentBody === "[E2E_TEST]556Aへ送る返信"
+            );
+          }),
+      ).toHaveLength(1),
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(savedBody(PARENT_A.id)).toBe("[E2E_TEST]556Aへ送る返信の書き足し");
+    expect(savedBody(PARENT_B.id)).toBe("[E2E_TEST]556Bの入力");
+    await user.click(screen.getByRole("link", { name: "スレッドA" }));
+    await waitFor(() =>
+      expect(box().value).toBe("[E2E_TEST]556Aへ送る返信の書き足し"),
+    );
+  });
+
+  it("#556 返信先の切り替え（対照）: A で送って書き足さずに B へ切り替え、A の応答が成功したら、A の下書きだけを消し、B の入力は残す（今と同じ）", async () => {
+    const { a } = worlds();
+    const held = holdReplyPosts(PARENT_A.id);
+    const { user } = renderInApp(<ParamPane />, {
+      path: `/channels/room?thread=${PARENT_A.id}`,
+    });
+    await ready();
+    await user.type(box(), "[[E2E_TEST]556Aへ送る返信");
+    await user.click(send());
+    await waitFor(() => expect(held.started()).toBe(1));
+    await user.click(screen.getByRole("link", { name: "スレッドB" }));
+    await waitFor(() => expect(box().value).toBe(""));
+    await user.type(box(), "[[E2E_TEST]556Bの入力");
+    held.release();
+    await waitFor(() => expect(a.posts).toEqual(["[E2E_TEST]556Aへ送る返信"]));
+    await waitFor(() =>
+      expect(window.localStorage.getItem(keyOf(PARENT_A.id))).toBeNull(),
+    );
+    expect(savedBody(PARENT_B.id)).toBe("[E2E_TEST]556Bの入力");
+    expect(box().value).toBe("[E2E_TEST]556Bの入力");
   });
 });
