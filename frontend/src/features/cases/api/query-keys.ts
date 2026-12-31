@@ -5,6 +5,9 @@ import type { CaseListScope, CaseStatus } from "./case-api";
 const caseTodoEventsPrefix = (userId: string, caseId: string) =>
   ["cases", "todoEvents", userId, caseId] as const;
 
+const decisionShareChecksPrefix = (userId: string, caseId: string) =>
+  ["cases", "decisionShareCheck", userId, caseId] as const;
+
 export const caseKeys = {
   all: ["cases"] as const,
   list: (userId: string, scope: CaseListScope, status: CaseStatus) =>
@@ -18,7 +21,10 @@ export const caseKeys = {
    * （確かめの失敗で画面の概要を失敗にしない・前に開いたときの答えを使わない）。all の下なので、参加者の変更などの後の取り直しにも含まれる
    */
   decisionShareCheck: (userId: string, caseId: string, opened: number) =>
-    ["cases", "decisionShareCheck", userId, caseId, opened] as const,
+    [...decisionShareChecksPrefix(userId, caseId), opened] as const,
+  /** その利用者・案件の、決定事項の共有の確かめのすべての回（前方一致で使う） */
+  decisionShareChecks: (userId: string, caseId: string) =>
+    decisionShareChecksPrefix(userId, caseId),
   /** 案件の TODO の一覧（#149）。all の下なので、参加者の変更などの後の取り直しにも含まれる */
   todos: (userId: string, caseId: string) =>
     ["cases", "todos", userId, caseId] as const,

@@ -30,6 +30,7 @@ import {
   runWriteBatch,
   type CaseStatus,
 } from "./case.repository";
+import { caseContentReadableBy, caseRoomNotArchived } from "./case-room.sql";
 import { eventIdsFreshSql } from "./case-todo-unassign.sql";
 import { activeChannelMember } from "./channel-member.sql";
 import { withDatabase, type Database } from "./database";
@@ -157,10 +158,14 @@ export type DeletedTodoPage = {
   nextCursor: string | null;
 };
 
+/** 外側の案件（cases）の部屋が、アーカイブ・物理削除の最中でないこと（#151。案件の行を読む文の WHERE に加える） */
+const liveRoomOfCases = () => caseRoomNotArchived(sql`${cases.channelId}`);
+
 /** 操作者が、案件（別名 vc）の有効な参加者であること（中身の読み取りの資格） */
 function visibleTo(caseId: string, viewerId: string): SQL {
   return sql`EXISTS (SELECT 1 FROM cases vc WHERE vc.id = ${caseId}
-    AND ${activeChannelMember(sql`vc.channel_id`, viewerId)})`;
+    AND ${activeChannelMember(sql`vc.channel_id`, viewerId)}
+    AND ${caseContentReadableBy(sql`vc.channel_id`)})`;
 }
 
 /** 案件（別名 k）の TODO（別名 t）で、extra を満たすものがあること */
@@ -361,7 +366,12 @@ export function createCaseTodoRepository(db: Database) {
         visible: sql<number>`CASE WHEN ${visible} THEN 1 ELSE 0 END`,
       })
       .from(cases)
-      .where(eq(cases.id, caseId))
+      .where(
+        and(
+          eq(cases.id, caseId),
+          caseContentReadableBy(sql`${cases.channelId}`),
+        ),
+      )
       .limit(1);
 
   const deleter = alias(users, "du");
@@ -622,7 +632,7 @@ export function createCaseTodoRepository(db: Database) {
             assigneeIsParticipant,
           })
           .from(cases)
-          .where(eq(cases.id, input.caseId))
+          .where(and(eq(cases.id, input.caseId), liveRoomOfCases()))
           .limit(1),
         itemRows(
           and(

@@ -145,6 +145,13 @@ export const NOTIFICATION_VIEWS: Readonly<
     label: "参加している案件が再開されました",
     to: caseLink,
   },
+  // 案件のアーカイブ（#151）。アーカイブ中の案件は開けないため、移動先なし（中身はアーカイブ画面から開く）
+  "case.archived": {
+    label: "参加している案件がアーカイブされました",
+    suffix: (item) =>
+      item.reason === null ? null : `（理由：${item.reason}）`,
+    to: () => null,
+  },
 };
 
 const GENERIC_LABEL = "通知";

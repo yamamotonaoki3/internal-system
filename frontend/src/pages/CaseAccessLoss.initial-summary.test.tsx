@@ -306,6 +306,7 @@ describe("#339 AC-2 決定2：部屋・スレッドの取得の実績がある�
       expect(atEntry[0]?.request).toEqual({
         ownerId: TEST_USER.id,
         reason: "lost",
+        caseId: CASE,
       });
       expect(announced()).toEqual([
         { v: 1, userId: TEST_USER.id, caseId: CASE },
@@ -494,6 +495,7 @@ describe("#339 AC-2 古い非参加の概要のキャッシュと、部屋・ス
       expect(atEntry[0]?.request).toEqual({
         ownerId: TEST_USER.id,
         reason: "lost",
+        caseId: CASE,
       });
       expect(atEntry[0]?.caseThreadCached).toBe(false);
       expect(atEntry[0]?.announced).toBe(0);
@@ -577,6 +579,7 @@ describe("#339 AC-2 実績が、チャンネルの詳細と、その部屋のメ
       expect(atEntry[0]?.request).toEqual({
         ownerId: TEST_USER.id,
         reason: "lost",
+        caseId: CASE,
       });
       expect(atEntry[0]?.announced).toBe(0);
       expect(atEntry[0]?.caseDrafts).toBe(CASE_DRAFTS.length);
@@ -588,4 +591,97 @@ describe("#339 AC-2 実績が、チャンネルの詳細と、その部屋のメ
       expect(window.localStorage.getItem(OTHER_USER_DRAFT)).not.toBeNull();
     },
   );
+});
+
+// #151 質問48・静的レビュー（78363700）重大1：実績がある初回の概要の取得を始めた後、応答の前に、別のタブで同じ利用者がログインし直した。
+// 古い応答（非参加・404）の確定は、取得を始めた時点のログインの世代と照らす（応答の後に控えた世代を、同じログインの証拠にしない）。
+// 別のログインと見分けたら、いまのログインで概要を確かめ直し、喪失が確定したときだけ消す。参加者なら、新しいセッションの下書きを残す。
+describe("#151 質問48 重大1：初回の概要の応答の前に、別のタブでログインし直した", () => {
+  const GENERATION_KEY = "internal-system:login-generation:v1";
+
+  type Recheck = "participant" | "notFound";
+  function respondInitialThenRecheck(opening: Opening, recheck: Recheck) {
+    respondCase(opening);
+    const initial = deferred();
+    onTestFinished(initial.release);
+    const calls = { count: 0 };
+    server.use(
+      http.get(`/api/cases/${CASE}`, async () => {
+        calls.count += 1;
+        if (calls.count === 1) {
+          await initial.promise;
+          return opening === "outsider"
+            ? HttpResponse.json(outsiderSummary(N))
+            : apiErrorResponse(404, "NOT_FOUND", CASE_TEXTS.notFound);
+        }
+        return recheck === "participant"
+          ? HttpResponse.json(caseSummary(N))
+          : apiErrorResponse(404, "NOT_FOUND", CASE_TEXTS.notFound);
+      }),
+    );
+    return { initial, calls };
+  }
+
+  it.each([
+    ["非参加", "outsider"],
+    ["404", "notFound"],
+  ] as const)(
+    "#151 重大1（初回が%s）: いまのログインの確かめ直しが参加者なら、ログインし直した後の部屋の投稿・返信の下書きを消さず、合図も送らない",
+    async (_label, opening) => {
+      window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+      const { initial, calls } = respondInitialThenRecheck(
+        opening,
+        "participant",
+      );
+      await openCase(async (primed) => {
+        await fetchedReplies(primed, CASE_PARENT, ROOM, CASE);
+      });
+      await waitFor(() => expect(calls.count).toBe(1));
+      window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-new");
+      initial.release();
+      await waitFor(() => expect(calls.count).toBeGreaterThanOrEqual(2));
+      await flushTasks(10);
+      expect(caseDraftsPresent()).toBe(CASE_DRAFTS.length);
+      expect(announced()).toHaveLength(0);
+      expect(window.localStorage.getItem(OTHER_DRAFT)).not.toBeNull();
+    },
+  );
+
+  it.each([
+    ["非参加", "outsider"],
+    ["404", "notFound"],
+  ] as const)(
+    "#151 重大1（初回が%s）: いまのログインの確かめ直しでも 404 なら、既存の保護どおり、その部屋の投稿・返信の下書きを消し、合図を1回送る",
+    async (_label, opening) => {
+      window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+      const { initial, calls } = respondInitialThenRecheck(opening, "notFound");
+      await openCase(async (primed) => {
+        await fetchedReplies(primed, CASE_PARENT, ROOM, CASE);
+      });
+      await waitFor(() => expect(calls.count).toBe(1));
+      window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-new");
+      initial.release();
+      await waitFor(() => expect(caseDraftsPresent()).toBe(0));
+      await flushTasks(10);
+      expect(announced()).toHaveLength(1);
+      expect(window.localStorage.getItem(OTHER_DRAFT)).not.toBeNull();
+    },
+  );
+
+  it("#151 重大1 対照: ログインし直していなければ、確かめ直さず、従来どおり消して合図を1回送る", async () => {
+    window.localStorage.setItem(GENERATION_KEY, "unit-test-generation-old");
+    const { initial, calls } = respondInitialThenRecheck(
+      "outsider",
+      "participant",
+    );
+    await openCase(async (primed) => {
+      await fetchedReplies(primed, CASE_PARENT, ROOM, CASE);
+    });
+    await waitFor(() => expect(calls.count).toBe(1));
+    initial.release();
+    await waitFor(() => expect(caseDraftsPresent()).toBe(0));
+    await flushTasks(10);
+    expect(announced()).toHaveLength(1);
+    expect(calls.count).toBe(1);
+  });
 });

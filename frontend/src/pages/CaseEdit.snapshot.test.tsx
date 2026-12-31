@@ -28,6 +28,7 @@ import {
   respondChoices,
   respondSimilar,
 } from "../test/case-request-handlers";
+import { chooseCaseMenuItem } from "../test/case-manage-menu";
 import { server } from "../test/server";
 import { CaseDetailPage } from "./CaseDetailPage";
 
@@ -134,11 +135,7 @@ function renderPage() {
 type Rendered = ReturnType<typeof renderPage>;
 
 async function openDialog(user: Rendered["user"]) {
-  const button = await screen.findByRole<HTMLButtonElement>("button", {
-    name: "内容を編集",
-  });
-  await waitFor(() => expect(button.disabled).toBe(false));
-  await user.click(button);
+  await chooseCaseMenuItem(user, "内容を編集");
   return screen.findByRole("dialog", { name: "案件の内容の編集" });
 }
 

@@ -258,3 +258,9 @@
 一覧と1件の既読の各行に `roomDeleted`（真偽）を返す。`channel_request.approved`・`channel.archived`・`channel.restored` の本人宛ての行で、同じ行に `channelDeletedForViewerSql` を当てた結果が真の場合だけ `true`。非公開から外された人の過去の通知は残るが、削除済みとは知らせない。削除の記録がある部屋の `roomArchived` は `false`。
 
 `NotificationList.tsx` は `roomDeleted` の行に「（削除済み）」を付け、押すと既読にして、移動せずに「このチャンネルは削除済みです」を出す。[削除済みの見せ方](channels.md)
+
+### 案件のアーカイブの通知（Issue #151の151-b。C-245）
+
+- **種類**：`case.archived`（`shared/notification-kinds.ts`。`containsRoomContent: false`）。宛先は、アーカイブ時点の有効な参加者から操作した本人を除く全員。作成は`case-archive.sql.ts`のアーカイブの`db.batch`の中で、チャンネルのアーカイブと同じ`archiveNotificationInsert`（`channel-manage.sql.ts`）を使う。条件は業務の更新・監査と同じ。
+- **一覧**：`notification.repository.ts`の`ROOM_ARCHIVED_KINDS`に`case.archived`を足し、`reason`の分岐を足した。すでに届いていた`case.closed`・`case.reopened`も、案件の部屋がアーカイブ中（削除中を除く）なら`roomArchived`を真にして返す。
+- **画面**：`notification-views.ts`は「参加している案件がアーカイブされました」を出し、理由があれば添える。押しても案件へは移らず（`to`は null）、`NotificationList.tsx`が「この案件はアーカイブされました」を出す。

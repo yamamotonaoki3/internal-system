@@ -1013,8 +1013,9 @@ describe("#342 AC-5・AC-6 U12 概要の 403 と、通信の失敗・5xx を分�
     answerCase(world, N_A, { kind: "status", status: 403, code: "FORBIDDEN" });
     restore();
     await waitForState("handedOff");
+    // #151 質問50：喪失の要求は案件を示す（確かめ直しで参加者と分かったら、その案件の知らせだけを取り下げるため）
     expect(vi.mocked(requestAccessLossReload).mock.calls).toEqual([
-      [client, { ownerId: USER, reason: "lost" }],
+      [client, { ownerId: USER, reason: "lost", caseId: ids[0] }],
     ]);
     expect(client.getQueryData(detailKey(N_A))).toBeUndefined();
     expect(
@@ -1046,12 +1047,12 @@ describe("#342 AC-5・AC-6 U12 概要の 403 と、通信の失敗・5xx を分�
   );
 
   it("#342 AC-5 U12: 概要が 404 なら notFound として確定の入口へ渡す（入口・合図・下書きの消去）。handedOff", async () => {
-    const { client, world } = arrangeDocument([N_A]);
+    const { client, world, ids } = arrangeDocument([N_A]);
     answerCase(world, N_A, { kind: "status", status: 404, code: "NOT_FOUND" });
     restore();
     await waitForState("handedOff");
     expect(vi.mocked(requestAccessLossReload).mock.calls).toEqual([
-      [client, { ownerId: USER, reason: "lost" }],
+      [client, { ownerId: USER, reason: "lost", caseId: ids[0] }],
     ]);
     await waitFor(() => expect(draftKept(N_A)).toBe(false));
     expect(announced()).toEqual([
@@ -1077,6 +1078,8 @@ describe("#342 AC-1 T1 新しい文書の守りの状態", () => {
         ...target,
         generation: 0,
         period: 0,
+        login: null,
+        since: 0,
       }),
       verifyCase: () =>
         Promise.resolve({ verdict: "participant", failureStatus: null }),

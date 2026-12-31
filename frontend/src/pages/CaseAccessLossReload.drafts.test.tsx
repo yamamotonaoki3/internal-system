@@ -229,3 +229,34 @@ describe("#340 AC-4・AC-5 消した後に書き戻さない・消せなかっ�
     }
   });
 });
+
+// #151 質問48（利用者の回答 A。2026-12-17）：再ログインの前後を見分けられない（ログインの世代を端末に保存できない）ときは、
+// 下書きを消さず、中身を隠して読み込み直し、読み込み直した後の知らせで「残っている可能性」を本文なしで伝える（#340 Q3 と同じ種類）。
+describe("#151 質問48 見分けられないときは、消さずに知らせる", () => {
+  it("#151 質問48: 世代を保存できない端末で喪失が確定しても、その部屋の投稿・返信の下書きを消さず、読み込み直す時点の知らせは lostDraftsRemain（種類だけで、利用者の ID・本文を含まない）", async () => {
+    const GENERATION_KEY = "internal-system:login-generation:v1";
+    const setItem = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+      this: Storage,
+      key: string,
+      value: string,
+    ) {
+      if (key === GENERATION_KEY)
+        throw new DOMException("[UNIT_TEST]340容量超過", "QuotaExceededError");
+      setItem.call(this, key, value);
+    });
+    // 世代を書けなかったことは、標準の報告に渡る（ここでは記録だけ）
+    vi.spyOn(globalThis, "reportError").mockImplementation(() => undefined);
+    const { postGate, atReload } = await loseWhilePosting();
+    expect(window.localStorage.getItem(ROOM_KEY)).toContain(DRAFT);
+    expect(window.localStorage.getItem(THREAD_KEY)).not.toBeNull();
+    postGate.release();
+    await waitFor(() => expect(reloadPage).toHaveBeenCalledTimes(1));
+    expect(atReload[0]?.notice).toEqual(["lostDraftsRemain"]);
+    expect(atReload[0]?.room).toContain(DRAFT);
+    for (const value of atReload[0]?.notice ?? []) {
+      expect(value).not.toContain(TEST_USER.id);
+      expect(value).not.toContain("[UNIT_TEST]");
+    }
+  });
+});

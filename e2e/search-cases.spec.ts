@@ -145,7 +145,8 @@ test("#155 4-2 AC-1 E-1: 再編集で件名を変えると、再読み込みせ�
     .click();
   await expect(page).toHaveURL(new RegExp(`/cases/${JOINED_ID}$`));
   const main = page.getByRole("main");
-  await main.getByRole("button", { name: "内容を編集", exact: true }).click();
+  await main.getByRole("button", { name: "案件の操作", exact: true }).click();
+  await page.getByRole("menuitem", { name: "内容を編集", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "案件の内容の編集" });
   const title = dialog.getByRole("textbox", { name: /件名/ });
   await title.fill(EDITED_TITLE);

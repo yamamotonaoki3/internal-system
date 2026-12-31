@@ -8,6 +8,11 @@
 // キーの形は "internal-system:draft:v1:<userId>:room:<roomId>"。期待値は本番の定義から作らず、下で独立に書く。データは架空。
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  renewLoginGeneration,
+  renewLoginGenerationIfPending,
+} from "../../auth/login-generation";
+import { setBeforeDraftWrite } from "../draft-storage";
 import { useDraft } from "./useDraft";
 
 const USER_A = "01JTESTUSER00000000000UA01";
@@ -459,5 +464,214 @@ describe("#556 変異検査の後の追加 復元できない時の宛先の初�
         end: MENTION_BODY.length,
       },
     ]);
+  });
+});
+
+// #551 main（#556 の後）の取り込みの確認 軽微1：入力欄（useDraft の save）は writeDraftRaw を直接呼ぶ。
+// 下書きを書く前の確かめ（setBeforeDraftWrite。本番は main.tsx が renewLoginGenerationIfPending を登録する）が、この経路でも働くことを確かめる。
+// 期待の出どころ：drafts.md「同じログインの証拠にしないもの」（前の世代を消せなかったログインは、次に下書きを書く直前に世代を書き直す。
+// 下書きの保存そのものは止めない）と、決まり1（C-250。控えを替えるのは setItem が成功した時だけ。保存先の例外は案内にして以後の本文を書かない。
+// 想定外の例外は投げ直す）。C-251 の消し方（資格の喪失・アーカイブ）はこの経路を通らない。
+// 「書く直前」を見るため、下書きのキーの setItem の時点の世代を控える（事後の世代だけでは、書いた後に確かめる順の誤りを見逃す）。
+// 世代の保存先のキーは本番の定数を使わず、下で独立に書く。データは架空（[UNIT_TEST]）。
+describe("#551 入力欄の経路の書く前の確かめ（useDraft → writeDraftRaw）", () => {
+  const GENERATION_KEY = "internal-system:login-generation:v1";
+  const OLD_GENERATION = "unit-test-generation-551-old";
+  const MENTION_TEXT = "@testuser_551";
+  const BODY = `${MENTION_TEXT} [UNIT_TEST]551新しいセッションの本文`;
+  const MENTIONS = [
+    {
+      userId: "01JTESTACCT000000000551M01",
+      start: 0,
+      end: MENTION_TEXT.length,
+    },
+  ];
+  const realGetItem = Storage.prototype.getItem;
+  const realSetItem = Storage.prototype.setItem;
+  const realRemoveItem = Storage.prototype.removeItem;
+  const refusal = () =>
+    new DOMException("[UNIT_TEST]551世代を消せない", "SecurityError");
+
+  afterEach(() => {
+    // 登録と保存先の差し替えを戻し、世代の更新待ちを解く（拒まれない renewLoginGeneration で解ける）。ほかの試験へ持ち越さない
+    setBeforeDraftWrite(null);
+    vi.restoreAllMocks();
+    renewLoginGeneration();
+  });
+
+  /** 世代を消す操作だけを拒めるようにし、下書きのキーを書いた時点の世代を控える */
+  function watchStorage() {
+    const state = {
+      refuseGenerationRemoval: false,
+      generationAtDraftWrite: [] as (string | null)[],
+    };
+    vi.spyOn(Storage.prototype, "removeItem").mockImplementation(function (
+      this: Storage,
+      key: string,
+    ) {
+      if (key === GENERATION_KEY && state.refuseGenerationRemoval)
+        throw refusal();
+      realRemoveItem.call(this, key);
+    });
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+      this: Storage,
+      key: string,
+      value: string,
+    ) {
+      if (key === keyOf(USER_A))
+        state.generationAtDraftWrite.push(
+          realGetItem.call(this, GENERATION_KEY),
+        );
+      realSetItem.call(this, key, value);
+    });
+    return state;
+  }
+
+  /** 前の世代を置き、ログインし直しで前の世代を消す操作だけを拒む（このタブは世代の更新待ちになる） */
+  function reloginKeepingOldGeneration(state: {
+    refuseGenerationRemoval: boolean;
+  }) {
+    realSetItem.call(window.localStorage, GENERATION_KEY, OLD_GENERATION);
+    state.refuseGenerationRemoval = true;
+    renewLoginGeneration();
+    expect(realGetItem.call(window.localStorage, GENERATION_KEY)).toBe(
+      OLD_GENERATION,
+    );
+  }
+
+  const generationNow = () =>
+    realGetItem.call(window.localStorage, GENERATION_KEY);
+  const storedRaw = () => realGetItem.call(window.localStorage, keyOf(USER_A));
+
+  it("#551 軽微1(1): 前の世代を消せなかった後に回復して入力すると、下書きのキーを書く時点で世代は既に書き換わり、確かめは書くたびに1回、本文と宛先を保存する。空白・破棄では確かめを呼ばない", () => {
+    const reported = vi
+      .spyOn(globalThis, "reportError")
+      .mockImplementation(() => undefined);
+    const state = watchStorage();
+    reloginKeepingOldGeneration(state);
+    expect(reported).toHaveBeenCalledTimes(1);
+    state.refuseGenerationRemoval = false;
+    const check = vi.fn(renewLoginGenerationIfPending);
+    setBeforeDraftWrite(check);
+    const { result } = renderDraft(USER_A);
+
+    act(() => result.current.save(BODY, MENTIONS));
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(state.generationAtDraftWrite).toHaveLength(1);
+    const renewed = state.generationAtDraftWrite[0];
+    expect(renewed).toMatch(/^[0-9a-f]{32}$/);
+    expect(renewed).not.toBe(OLD_GENERATION);
+    expect(JSON.parse(storedRaw() ?? "null")).toMatchObject({
+      body: BODY,
+      mentions: MENTIONS,
+    });
+    expect(result.current.unavailable).toBe(false);
+
+    // 空白だけの保存（消す操作）では確かめを呼ばない
+    act(() => result.current.save(" \n "));
+    expect(storedRaw()).toBeNull();
+    expect(check).toHaveBeenCalledTimes(1);
+
+    // 次の本文でも書く前に1回呼ぶ。更新待ちは解けているので、世代はもう変えない
+    act(() => result.current.save("[UNIT_TEST]551次の本文"));
+    expect(check).toHaveBeenCalledTimes(2);
+    expect(state.generationAtDraftWrite).toEqual([renewed, renewed]);
+
+    // 破棄（消す操作）でも確かめを呼ばない
+    act(() => result.current.discard());
+    expect(storedRaw()).toBeNull();
+    expect(check).toHaveBeenCalledTimes(2);
+    expect(generationNow()).toBe(renewed);
+    expect(reported).toHaveBeenCalledTimes(1);
+  });
+
+  it("#551 軽微1(2): 確かめが保存先の例外（SecurityError）を投げたら、下書きを書かず（端末は前の値のまま）、保存できない案内にし、確かめが戻っても開き直すまで次の本文を書かない。控えは前の値のままで、破棄すれば前の値を消す", () => {
+    const state = watchStorage();
+    const { result } = renderDraft(USER_A);
+    act(() => result.current.save("[UNIT_TEST]551A"));
+    expect(savedBody(USER_A)).toBe("[UNIT_TEST]551A");
+
+    setBeforeDraftWrite(() => {
+      throw refusal();
+    });
+    act(() => result.current.save("[UNIT_TEST]551B"));
+    expect(state.generationAtDraftWrite).toHaveLength(1);
+    expect(savedBody(USER_A)).toBe("[UNIT_TEST]551A");
+    expect(result.current.unavailable).toBe(true);
+
+    const check = vi.fn();
+    setBeforeDraftWrite(check);
+    act(() => result.current.save("[UNIT_TEST]551C"));
+    expect(check).not.toHaveBeenCalled();
+    expect(state.generationAtDraftWrite).toHaveLength(1);
+    expect(savedBody(USER_A)).toBe("[UNIT_TEST]551A");
+
+    act(() => result.current.discard());
+    expect(storedRaw()).toBeNull();
+  });
+
+  it("#551 軽微1(2) 組: 確かめの拒否で書けなかった後に別のタブが保存した値は、破棄で消さない（控えは書けた前の値のまま）", () => {
+    watchStorage();
+    const { result } = renderDraft(USER_A);
+    act(() => result.current.save("[UNIT_TEST]551A"));
+    setBeforeDraftWrite(() => {
+      throw refusal();
+    });
+    act(() => result.current.save("[UNIT_TEST]551B"));
+    expect(result.current.unavailable).toBe(true);
+    putDraft(USER_A, "[UNIT_TEST]551別のタブのC");
+    act(() => result.current.discard());
+    expect(savedBody(USER_A)).toBe("[UNIT_TEST]551別のタブのC");
+  });
+
+  it("#551 軽微1(2) 想定外: 確かめが想定外の例外を投げたら、受け止めずに呼び出し元へ投げ、下書きを書かず、案内にもしない（次の本文は書ける）", () => {
+    const state = watchStorage();
+    const { result } = renderDraft(USER_A);
+    act(() => result.current.save("[UNIT_TEST]551A"));
+    setBeforeDraftWrite(() => {
+      throw new TypeError("[UNIT_TEST]551想定外の確かめの失敗");
+    });
+    expect(() => result.current.save("[UNIT_TEST]551B")).toThrow(
+      "[UNIT_TEST]551想定外の確かめの失敗",
+    );
+    expect(state.generationAtDraftWrite).toHaveLength(1);
+    expect(savedBody(USER_A)).toBe("[UNIT_TEST]551A");
+    expect(result.current.unavailable).toBe(false);
+
+    setBeforeDraftWrite(null);
+    act(() => result.current.save("[UNIT_TEST]551C"));
+    expect(savedBody(USER_A)).toBe("[UNIT_TEST]551C");
+  });
+
+  it("#551 軽微1(3): 書く前の確かめでも前の世代をまだ消せないときは、失敗を報告したうえで本文を保存し（保存は止めない）、その本文は破棄で消せる。回復した後の入力で、書く前に世代を書き換える", () => {
+    const reported = vi
+      .spyOn(globalThis, "reportError")
+      .mockImplementation(() => undefined);
+    const state = watchStorage();
+    reloginKeepingOldGeneration(state);
+    expect(reported).toHaveBeenCalledTimes(1);
+    setBeforeDraftWrite(renewLoginGenerationIfPending);
+    const { result } = renderDraft(USER_A);
+
+    // 確かめの中の再試行も拒まれる：報告して、書き込みは進める
+    act(() => result.current.save("[UNIT_TEST]551まだ消せない間の本文"));
+    expect(reported).toHaveBeenCalledTimes(2);
+    expect(reported.mock.calls[1]?.[0]).toBeInstanceOf(DOMException);
+    expect(state.generationAtDraftWrite).toEqual([OLD_GENERATION]);
+    expect(savedBody(USER_A)).toBe("[UNIT_TEST]551まだ消せない間の本文");
+    expect(result.current.unavailable).toBe(false);
+
+    act(() => result.current.discard());
+    expect(storedRaw()).toBeNull();
+
+    // 回復した後の入力：書く前に世代を書き換える（更新待ちは残っていた）
+    state.refuseGenerationRemoval = false;
+    act(() => result.current.save("[UNIT_TEST]551回復した後の本文"));
+    expect(state.generationAtDraftWrite).toHaveLength(2);
+    const renewed = state.generationAtDraftWrite[1];
+    expect(renewed).toMatch(/^[0-9a-f]{32}$/);
+    expect(renewed).not.toBe(OLD_GENERATION);
+    expect(savedBody(USER_A)).toBe("[UNIT_TEST]551回復した後の本文");
+    expect(reported).toHaveBeenCalledTimes(2);
   });
 });

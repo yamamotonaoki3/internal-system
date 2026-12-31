@@ -40,6 +40,7 @@ import {
   subscribePageRestoreState,
 } from "../features/access-loss/page-restore-guard";
 import {
+  captureLoginGeneration,
   createSessionUserMismatchHandler,
   expectedUserIdFor,
   installDocumentUser,
@@ -159,6 +160,8 @@ export function installRestoreGuardLikeMain(
       roomId: target.roomId,
       generation: currentUserGeneration(client),
       period: currentLossPeriod(client, userId, target.caseId),
+      since: Date.now(),
+      login: captureLoginGeneration(),
     }),
     verifyCase: (caseId) =>
       verifyBySummaryFetch(caseId, { withFailureStatus: true }),

@@ -19,7 +19,7 @@ import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
 import { TextAreaField } from "../../../components/TextAreaField";
 import { MESSAGE_BODY_MAX_LENGTH } from "../../../../../shared/message-rules";
-import { useSignedInUserId } from "../../auth";
+import { captureLoginGeneration, useSignedInUserId } from "../../auth";
 import { useLeaveGuard } from "../../leave-guard";
 import {
   messageKeys,
@@ -74,8 +74,16 @@ type ShareSession = {
   host: HTMLElement | null;
 };
 
-/** 確かめを始めた時点の利用者の世代と参加の期間（答えと組にして、資格の喪失の確定に渡す） */
-type CheckStart = { generation: number; period: number };
+/**
+ * 確かめを始めた時点の利用者の世代と参加の期間（答えと組にして、資格の喪失の確定に渡す）。
+ * since・login は、確定が合図・下書きの消去の直前に照らす根拠の時刻とログインの世代（#151。別のタブでログインし直した後や、根拠より後の下書きを消さない）
+ */
+type CheckStart = {
+  generation: number;
+  period: number;
+  since: number;
+  login: string | null;
+};
 
 /** 確認画面を開くたびに進める番号（確かめのキャッシュを、前に開いたときと分ける） */
 let lastOpened = 0;
@@ -209,13 +217,25 @@ function startOfAnswer(check: ShareCheck): CheckStart | undefined {
   return check.status === "success" ? check.data.start : check.error?.start;
 }
 
-/** 共有先と決定文を出してよいか。確かめで、今も参加者で、同じ部屋の案件だと確かめられないときは出さない */
+/**
+ * 確かめが、案件の片付け（資格の喪失・アーカイブ。useCaseWrites の forgetDecisionShareChecks）で初期の状態に戻され、取り直されないままか。
+ * この確かめは画面を開くと必ず取りに行き、無効にもしないので、値も失敗もないまま通信していない状態になるのは片付けの後だけ（#551 レビュー1回目 軽微1）
+ */
+function isCheckForgotten(check: ShareCheck): boolean {
+  return check.status === "pending" && check.fetchStatus === "idle";
+}
+
+/**
+ * 共有先と決定文を出してよいか。確かめで、今も参加者で、同じ部屋の案件だと確かめられないときは出さない。
+ * 確かめが片付けで捨てられたときも、中止として扱う（喪失の確定は片付けた側が行うので、ここから新しい確定・取り直しはしない）
+ */
 function isShareLost(
   failure: Failure | null,
   check: ShareCheck,
   roomId: string,
 ): boolean {
   if (failure?.kind === "lost") return true;
+  if (isCheckForgotten(check)) return true;
   const denied = checkFailure(check);
   if (isApiError(denied) && [403, 404].includes(denied.status)) return true;
   const target = check.data?.summary;
@@ -295,7 +315,10 @@ function useSettleShareLoss(session: ShareSession, check: ShareCheck): boolean {
     // 同じ答え（同じ開始の値）を2回渡さない
     if (handled.current === start) return;
     handled.current = start ?? null;
-    settleVerifiedCaseAccess(queryClient, context, verdict);
+    // 確定は、本人のアーカイブの結果を待つときに Promise を返す（#151）。この画面は結果を使わないが、失敗は標準の報告へ渡す。
+    // 呼び出しの中で同期に出た例外は、ここで受け止めず、既存の境界に任せる
+    const settled = settleVerifiedCaseAccess(queryClient, context, verdict);
+    void Promise.resolve(settled).catch((error: unknown) => reportError(error));
   });
   return stale;
 }
@@ -449,6 +472,8 @@ function DecisionShareDialog({
     () => ({
       generation: currentUserGeneration(queryClient),
       period: currentLossPeriod(queryClient, session.userId, session.caseId),
+      since: Date.now(),
+      login: captureLoginGeneration(),
     }),
   );
   const share = useShareSubmit(session, check, onShared);

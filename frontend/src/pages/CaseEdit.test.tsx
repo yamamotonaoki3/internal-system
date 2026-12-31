@@ -39,6 +39,7 @@ import {
   respondChoices,
   respondSimilar,
 } from "../test/case-request-handlers";
+import { chooseCaseMenuItem, openCaseMenu } from "../test/case-manage-menu";
 import { server } from "../test/server";
 import { CaseDetailPage } from "./CaseDetailPage";
 
@@ -170,11 +171,7 @@ function renderPage() {
 type User = ReturnType<typeof renderPage>["user"];
 
 async function openDialog(user: User) {
-  const button = await screen.findByRole("button", { name: TEXTS.open });
-  await waitFor(() =>
-    expect((button as HTMLButtonElement).disabled).toBe(false),
-  );
-  await user.click(button);
+  await chooseCaseMenuItem(user, TEXTS.open);
   return screen.findByRole("dialog", { name: TEXTS.dialog });
 }
 
@@ -214,17 +211,23 @@ async function replaceTitle(user: User, dialog: HTMLElement, value: string) {
 describe("#150 150-C S-17「内容を編集」の出し分け（計画 4.6・Q2＝A）", () => {
   it("#150 AC-20: 有効な参加者には、進行中の案件で「納期を変更」と並んで出る", async () => {
     world();
-    renderPage();
-    const button = await screen.findByRole("button", { name: TEXTS.open });
+    const { user } = renderPage();
+    const trigger = await screen.findByRole("button", { name: "案件の操作" });
     const dues = screen.getByRole("button", { name: "納期を変更" });
-    expect(button.parentElement).toBe(dues.parentElement);
+    // 「⋯」のメニュー（項目に「内容を編集」）が「納期を変更」と同じ並びにある
+    expect(trigger.parentElement?.parentElement).toBe(dues.parentElement);
+    await openCaseMenu(user);
+    expect(
+      await screen.findByRole("menuitem", { name: TEXTS.open }),
+    ).toBeTruthy();
   });
 
   it("#150 C-122(3): 参加していない管理者（canManage）にも出る", async () => {
     world({ view: "manager" });
-    renderPage();
+    const { user } = renderPage();
+    await openCaseMenu(user);
     expect(
-      await screen.findByRole("button", { name: TEXTS.open }),
+      await screen.findByRole("menuitem", { name: TEXTS.open }),
     ).toBeTruthy();
   });
 
@@ -232,26 +235,28 @@ describe("#150 150-C S-17「内容を編集」の出し分け（計画 4.6・Q2�
     world({ view: "outsider" });
     renderPage();
     await screen.findByText("参加者だけが見られます（非公開）");
-    expect(screen.queryByRole("button", { name: TEXTS.open })).toBeNull();
+    // 出す項目がなければ「⋯」自体が出ない
+    expect(screen.queryByRole("button", { name: "案件の操作" })).toBeNull();
   });
 
   it("#150 C-122(4): 終了中の案件では、参加者にも出ない", async () => {
     world({ status: "closed" });
     renderPage();
     await screen.findByRole("button", { name: "案件を再開" });
-    expect(screen.queryByRole("button", { name: TEXTS.open })).toBeNull();
+    // 参加者（管理の資格なし）には出す項目がなく、「⋯」自体が出ない
+    expect(screen.queryByRole("button", { name: "案件の操作" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: TEXTS.open })).toBeNull();
   });
 
   it("#150 4.6・重大3: 参加者は、詳細が取れるまで「内容を編集」を押せない（基準を詳細の応答から作るため）", async () => {
     const hold = deferred();
     world({ holdDetail: hold.promise });
-    renderPage();
-    const button = await screen.findByRole<HTMLButtonElement>("button", {
-      name: TEXTS.open,
-    });
-    expect(button.disabled).toBe(true);
+    const { user } = renderPage();
+    await openCaseMenu(user);
+    const item = await screen.findByRole("menuitem", { name: TEXTS.open });
+    expect(item.getAttribute("aria-disabled")).toBe("true");
     hold.release();
-    await waitFor(() => expect(button.disabled).toBe(false));
+    await waitFor(() => expect(item.getAttribute("aria-disabled")).toBeNull());
   });
 });
 

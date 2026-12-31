@@ -575,7 +575,11 @@ function expectOrder(expected: Expected): void {
   if (expected.entry) {
     const [first] = atEntry;
     expect(entryCalls()[0]?.[0]).toBe(client);
-    expect(first?.request).toEqual({ ownerId: USER, reason: "lost" });
+    expect(first?.request).toEqual({
+      ownerId: USER,
+      reason: "lost",
+      caseId: CASE,
+    });
     if (expected.cleanup !== "none") {
       expect(first?.detailCached).toBe(false);
       expect(first?.caseThreadCached).toBe(false);
@@ -904,7 +908,11 @@ describe("#339 AC-1 合図の印と読み込み直しの印は別（C-208(9)）"
     expect(summary.calls).toEqual([CASE, CASE]);
     expect(announced()).toEqual([{ v: 1, userId: USER, caseId: CASE }]);
     expect(entryCalls()).toHaveLength(1);
-    expect(entryCalls()[0]?.[1]).toEqual({ ownerId: USER, reason: "lost" });
+    expect(entryCalls()[0]?.[1]).toEqual({
+      ownerId: USER,
+      reason: "lost",
+      caseId: CASE,
+    });
   });
 
   it("#339 AC-1: unverifiedの後に確定しても合図と下書き処理を行う：返信の 404 → 500（入口だけ）→ 新しい正常な取得で実績を得る → 404 → 非参加で、合図1回・下書きの消去（読み込み直しの印とは別）", async () => {
@@ -924,7 +932,7 @@ describe("#339 AC-1 合図の印と読み込み直しの印は別（C-208(9)）"
     expect(summary.calls).toEqual([CASE, CASE]);
     // 読み込み直しは入口が同じ持ち主の待機に合流する（呼び直しても、呼ばなくてもよい）。呼んだなら持ち主・理由は同じ
     for (const [, request] of entryCalls())
-      expect(request).toEqual({ ownerId: USER, reason: "lost" });
+      expect(request).toEqual({ ownerId: USER, reason: "lost", caseId: CASE });
   });
 
   it("#339 AC-1: unverifiedの後に確定しても合図と下書き処理を行う：参加者に戻った後の再びの喪失では、合図をもう一度送る。戻らないままの2回目の喪失では送らない", async () => {
@@ -1403,7 +1411,11 @@ describe("#339 AC-1 一覧からの確かめの途中に届いた、中身の拒
         otherRoomThreadKept: true,
       });
       expect(entryCalls()).toHaveLength(1);
-      expect(entryCalls()[0]?.[1]).toEqual({ ownerId: USER, reason: "lost" });
+      expect(entryCalls()[0]?.[1]).toEqual({
+        ownerId: USER,
+        reason: "lost",
+        caseId: CASE,
+      });
       expect(announced()).toEqual([]);
       expect(draftsKept()).toBe(true);
     },
@@ -2026,7 +2038,7 @@ describe("#339 AC-3 行の比較の元の扱い（T26・T28・T29・T32）", () 
     await controlDenial(summary);
     expect(summary.calls).toEqual([CASE_B]);
     expect(entryCalls().map(([, r]) => r)).toEqual([
-      { ownerId: USER, reason: "lost" },
+      { ownerId: USER, reason: "lost", caseId: CASE_B },
     ]);
     expect(reportError).not.toHaveBeenCalled();
   });

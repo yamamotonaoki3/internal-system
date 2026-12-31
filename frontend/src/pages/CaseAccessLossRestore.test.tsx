@@ -235,6 +235,7 @@ describe("#342 AC-2・AC-3・AC-5 V2 共通の確定・切り替えの入口へ�
       expect(requestAccessLossReload).toHaveBeenCalledWith(expect.anything(), {
         ownerId: USER,
         reason: "lost",
+        caseId: caseId(3432),
       }),
     );
     await waitFor(() =>
@@ -298,6 +299,7 @@ describe("#342 AC-2・AC-3・AC-5 V2 共通の確定・切り替えの入口へ�
       expect(requestAccessLossReload).toHaveBeenCalledWith(expect.anything(), {
         ownerId: USER,
         reason: "lost",
+        caseId: caseId(B),
       }),
     );
     await waitFor(() =>
@@ -363,6 +365,7 @@ describe("#342 AC-5・AC-6 V4 概要の 403 と、通信の失敗の違い", () 
       expect(requestAccessLossReload).toHaveBeenCalledWith(expect.anything(), {
         ownerId: USER,
         reason: "lost",
+        caseId: caseId(3439),
       }),
     );
     await afterLaterRoundTrip();

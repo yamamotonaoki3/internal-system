@@ -9,7 +9,9 @@ export {
   DraftStorageUnavailableError,
   openDraftStorage,
   purgeExpiredDraftsOnStartup,
+  hasRoomDraftsWrittenAfter,
   removeRoomDrafts,
   removeUserDrafts,
+  setBeforeDraftWrite,
 } from "./draft-storage";
 export { useDraft } from "./hooks/useDraft";

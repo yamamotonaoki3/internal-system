@@ -4,10 +4,13 @@ import {
   useMutation,
   useQueryClient,
   type InfiniteData,
+  type MutationFilters,
+  type Query,
   type QueryClient,
   type QueryFilters,
 } from "@tanstack/react-query";
 import type { PublicationVisibility } from "../../../../../shared/attachment-rules";
+import type { PersonalItem } from "../../../../../shared/personal-space-rules";
 import { setQueryDataUnlessBlocked } from "../../../lib/query-write-guard";
 import {
   announceCaseAccessLoss,
@@ -18,10 +21,12 @@ import { caseRequestKeys } from "../../case-requests/form-parts";
 import { channelKeys } from "../../channels";
 import {
   DraftStorageUnavailableError,
+  hasRoomDraftsWrittenAfter,
   openDraftStorage,
   removeRoomDrafts,
 } from "../../drafts";
-import { messageKeys } from "../../messages";
+import { messageKeys, messageMutationKeys } from "../../messages";
+import { personalSpaceKeys } from "../../personal-space";
 import { searchKeys } from "../../search/keys";
 import { threadKeys } from "../../threads";
 import { forgetUnreadCaseRows, unreadKeys } from "../../unread";
@@ -99,16 +104,26 @@ function stripUnreadCount(queryClient: QueryClient, roomId: string): void {
 
 /**
  * この案件の、完了した操作を MutationCache から取り除く（応答・変数に、TODO の題名・担当者の名前・説明などを含むため）。
- * 進行中の操作は取り消さず残す（ADR-0030）。ほかの案件の操作は残す
+ * 部屋が分かれば、その部屋の投稿・返信・決定事項の共有の記録（変数に本文を含む。#551）も、キーの完全な一致で同じに扱う。
+ * 部屋が分からないときは、投稿の記録を回収しない（どの部屋のものか決められず、全部の部屋を対象にしないため）。
+ * 進行中の操作は取り消さず残す（ADR-0030。成功の処理も最後まで行う）。ほかの案件・ほかの部屋の操作は残す
  */
-function forgetSettledMutations(queryClient: QueryClient, caseId: string) {
+function forgetSettledMutations(
+  queryClient: QueryClient,
+  caseId: string,
+  roomId: string | null,
+) {
   const mutationCache = queryClient.getMutationCache();
   const pending = new Set<unknown>();
-  for (const mutationKey of [
-    caseMutationKeys.todoWrite(caseId),
-    caseMutationKeys.write(caseId),
-  ])
-    for (const mutation of mutationCache.findAll({ mutationKey }))
+  const filters: MutationFilters[] = [
+    { mutationKey: caseMutationKeys.todoWrite(caseId) },
+    { mutationKey: caseMutationKeys.write(caseId) },
+    ...(roomId === null
+      ? []
+      : [{ mutationKey: messageMutationKeys.post(roomId), exact: true }]),
+  ];
+  for (const filter of filters)
+    for (const mutation of mutationCache.findAll(filter))
       if (mutation.state.status === "pending") pending.add(mutation);
       else mutationCache.remove(mutation);
   if (pending.size === 0) return;
@@ -128,8 +143,8 @@ function forgetSettledMutations(queryClient: QueryClient, caseId: string) {
 
 /**
  * 閲覧の資格を失った（または確かめられない）案件の中身のキャッシュを取り除く（進行中の取得も取り消す）：
- * 詳細・TODO・添付の一覧（外された人にファイル名を残さない）・TODO の履歴・削除済みの TODO と、この案件の完了した操作（MutationCache）。
- * 部屋が分かっていれば、その部屋のメッセージ・スレッド（threads の説明を参照）・
+ * 詳細・TODO・添付の一覧（外された人にファイル名を残さない）・TODO の履歴・削除済みの TODO・決定事項の共有の確かめと、この案件の完了した操作（MutationCache）。
+ * 部屋が分かっていれば、その部屋の投稿・返信・共有の完了した操作の記録、その部屋のメッセージ・スレッド（threads の説明を参照）・
  * メンションの候補とチャンネルの詳細（どちらも部屋の参加者の名前）も取り除き、自分のスレッドの一覧（親の本文）と未読の件数から、その部屋の分だけを除く。
  * 通知一覧の未読の行は、部屋が分からない場合も案件 ID で除く。
  * 開き直したとき、再取得の応答を待つ間に前の説明・参加者・やり取りを出さないため（コードレビュー1回目の重大1・#308 AC-2・#323）
@@ -160,11 +175,7 @@ export function forgetCaseContent(
             ? { queryKey: ["messages", "thread"] }
             : {
                 queryKey: ["messages", "thread"],
-                predicate: (query) =>
-                  (
-                    query.state.data as
-                      { parent?: { roomId?: unknown } } | undefined
-                  )?.parent?.roomId === roomId,
+                predicate: (query) => isRoomThread(query, roomId),
               },
           // 入力の文字ごとのキーなので、部屋までの前方一致
           { queryKey: messageKeys.roomMentionCandidates(roomId) },
@@ -181,7 +192,8 @@ export function forgetCaseContent(
   });
   cancelled.push(forgetSearchResults(queryClient, userId));
   cancelled.push(forgetUnreadCaseRows(queryClient, caseId));
-  forgetSettledMutations(queryClient, caseId);
+  cancelled.push(forgetDecisionShareChecks(queryClient, userId, caseId));
+  forgetSettledMutations(queryClient, caseId, roomId);
   if (roomId === null) return Promise.all(cancelled).then(() => undefined);
   stripUnreadCount(queryClient, roomId);
   // スレッドの一覧は、ほかの部屋の行を残すため取り除かない。取得の途中なら取り消す（後から届いた応答で、この部屋の行を書き戻させない）
@@ -190,6 +202,53 @@ export function forgetCaseContent(
     .then(() => stripThreadRows(queryClient, roomId));
   stripThreadRows(queryClient, roomId);
   return Promise.all([...cancelled, threadsCancelled]).then(() => undefined);
+}
+
+/**
+ * 決定事項の共有の確かめ（#561。開くたびの全部の回。案件の件名・番号を持つ）を捨てる（#551）。取得中は取り消し（後から届いた答えを書き戻させない）、
+ * 開いている確認画面の値も初期の状態に戻して知らせる（removeQueries だけでは、表示中の画面に件名・番号が残る）。
+ * 取り直さない：資格を失った・アーカイブされた案件の確かめを取り直すと、その 404 で確定の入口にもう一度渡るため。
+ * 失敗の答え（拒否・404 など）は件名・番号を出さず、確認画面がその答えで中止を伝えるので、状態を変えない（初期に戻すと案内が消える）
+ */
+function forgetDecisionShareChecks(
+  queryClient: QueryClient,
+  userId: string,
+  caseId: string,
+): Promise<void> {
+  const filters: QueryFilters = {
+    queryKey: caseKeys.decisionShareChecks(userId, caseId),
+  };
+  const cancelling = queryClient.cancelQueries(filters);
+  for (const query of queryClient.getQueryCache().findAll(filters))
+    if (query.state.status !== "error") query.reset();
+  queryClient.removeQueries({ ...filters, type: "inactive" });
+  return cancelling;
+}
+
+function isRoomThread(query: Query, roomId: string): boolean {
+  return (
+    (query.state.data as { parent?: { roomId?: unknown } } | undefined)?.parent
+      ?.roomId === roomId
+  );
+}
+
+/**
+ * 表示中の、この部屋のスレッドの返信を、進行中の取得ごと取り消して初期の状態に戻す（表示中の購読先に知らせ、前の本文を描かせない。表示中のものは取り直す）。
+ * 本人のアーカイブの記録がある案件で、見張りの片付け（forgetCaseContent。取り除く）より先に呼ぶ：取り除いた後では、成功の後片付け
+ * （resetArchivedRoomThreads）が対象を見つけられず、読み込み直しも行わないので、前の本文が画面に残るため（#151 静的レビュー K3）。取り消しの完了だけを待つ
+ */
+export function resetShownRoomThreads(
+  queryClient: QueryClient,
+  roomId: string,
+): Promise<void> {
+  const filters: QueryFilters = {
+    queryKey: messageKeys.allThreads(),
+    predicate: (query) =>
+      query.getObserversCount() > 0 && isRoomThread(query, roomId),
+  };
+  const cancelling = queryClient.cancelQueries(filters);
+  void queryClient.resetQueries(filters);
+  return cancelling;
 }
 
 /** キャッシュにある、この案件の部屋の ID（詳細、なければ概要から）。退出の後片付けで詳細が先に消えるので、その前に求めておく */
@@ -303,6 +362,8 @@ export function forgetCaseInLists(
   queryClient: QueryClient,
   userId: string,
   caseId: string,
+  /** "outsider"（既定）：すべての案件の行は非参加の形にする。"remove"：どの一覧からも行ごと外す（アーカイブ：件名・番号も残さない） */
+  mode: "outsider" | "remove" = "outsider",
 ): Promise<void> {
   const filters = caseListFilters(userId);
   // まだデータのない一覧は、取り消すと読み込み中のまま止まるので、表示中なら取り直す（取り消した古い応答は書き戻されない）
@@ -314,7 +375,8 @@ export function forgetCaseInLists(
     }),
   );
   for (const [queryKey] of queryClient.getQueriesData(filters)) {
-    const joined = queryKey[CASE_KEY_USER_ID_INDEX + 1] === "joined";
+    const joined =
+      mode === "remove" || queryKey[CASE_KEY_USER_ID_INDEX + 1] === "joined";
     queryClient.setQueryData<InfiniteData<CasePage>>(queryKey, (previous) =>
       previous === undefined
         ? undefined
@@ -335,6 +397,162 @@ export function forgetCaseInLists(
 }
 
 /**
+ * アーカイブされた部屋のスレッドの返信を、確定の前の本文ごと戻さない（#151 レビュー5回目 重大2・表K3）：
+ * データの部屋がこの部屋のもの（取得済み）と、まだデータが無く部屋が分からない取得の途中のものを、進行中の取得ごと取り消して初期の状態に戻す。
+ * 取り消した取得の応答（確定の前の本文）は書き戻されない。resetQueries は表示中の購読先にも知らせ、表示中のものは取り直す
+ * （removeQueries では、表示中の画面に前の本文が残る）。別の部屋の取得済みのスレッドには触れない。取り消しの完了だけを待つ
+ */
+function resetArchivedRoomThreads(
+  queryClient: QueryClient,
+  roomId: string | null,
+): Promise<void> {
+  if (roomId === null) return Promise.resolve();
+  const targets = new Set(
+    queryClient
+      .getQueryCache()
+      .findAll({ queryKey: messageKeys.allThreads() })
+      .filter((query) => {
+        const data = query.state.data as
+          { parent?: { roomId?: unknown } } | undefined;
+        return data === undefined
+          ? query.state.fetchStatus === "fetching"
+          : data.parent?.roomId === roomId;
+      }),
+  );
+  if (targets.size === 0) return Promise.resolve();
+  const filters: QueryFilters = {
+    queryKey: messageKeys.allThreads(),
+    predicate: (query) => targets.has(query),
+  };
+  const cancelling = queryClient.cancelQueries(filters);
+  void queryClient.resetQueries(filters);
+  return cancelling;
+}
+
+type PersonalItemPages = { items: PersonalItem[]; hasMore: boolean };
+
+/** 整理スペースの項目が、アーカイブされた案件そのもの、またはその部屋のメッセージ・ファイルか（取得済みで表示できる状態のものだけ） */
+function isArchivedPersonalItem(
+  item: PersonalItem,
+  caseId: string,
+  roomId: string | null,
+): boolean {
+  if (item.sourceStatus !== "available") return false;
+  if (item.targetType === "case") return item.destination.caseId === caseId;
+  if (item.targetType === "message" || item.targetType === "file")
+    return roomId !== null && item.destination.roomId === roomId;
+  return false;
+}
+
+/** サーバーがアーカイブされた部屋の項目に返すのと同じ形（表示の内容・移動先なし） */
+function asArchivedPersonalItem(item: PersonalItem): PersonalItem {
+  const { itemId, targetId, folderId, registeredAt, targetType } = item;
+  return {
+    itemId,
+    targetId,
+    folderId,
+    registeredAt,
+    targetType,
+    sourceStatus: "archived",
+    display: null,
+    destination: null,
+  };
+}
+
+/**
+ * 整理スペースに、アーカイブされた案件の件名・案件番号・リンクと、その部屋のメッセージ・ファイルの内容を残さない（#151 レビュー5回目 重大3・表K12）。
+ * 進行中の取得（確定の前の内容を返しうる）を取り消してから、取得済みの一覧の該当する項目をサーバーと同じ「アーカイブされた」形に書き換えて、
+ * 表示中の購読先に知らせる。取得が失敗した状態の一覧は、書き換えで成功に変えず、初期の状態に戻す。そのうえで、表示中のものはサーバーから取り直す。
+ * 別の案件・別の部屋の項目はそのまま残す
+ */
+function hideArchivedPersonalItems(
+  queryClient: QueryClient,
+  userId: string,
+  caseId: string,
+  roomId: string | null,
+): Promise<void> {
+  const filters: QueryFilters = {
+    queryKey: personalSpaceKeys.itemsAll(userId),
+  };
+  const cancelling = queryClient.cancelQueries(filters);
+  const failed: unknown[] = [];
+  for (const query of queryClient.getQueryCache().findAll(filters)) {
+    const data = query.state.data as PersonalItemPages | undefined;
+    if (
+      data === undefined ||
+      !data.items.some((item) => isArchivedPersonalItem(item, caseId, roomId))
+    )
+      continue;
+    // 取得が失敗した状態は、手書きで成功に変えない（Issue #431 の守りを通す。進行中の取得は上で取り消し済み）
+    const block = setQueryDataUnlessBlocked<PersonalItemPages>(
+      queryClient,
+      query.queryKey,
+      (previous) =>
+        previous && {
+          ...previous,
+          items: previous.items.map((item) =>
+            isArchivedPersonalItem(item, caseId, roomId)
+              ? asArchivedPersonalItem(item)
+              : item,
+          ),
+        },
+      { blockWhileFetching: false },
+    );
+    if (block !== null) failed.push(query);
+  }
+  if (failed.length > 0)
+    void queryClient.resetQueries({
+      ...filters,
+      predicate: (query) => failed.includes(query),
+    });
+  // 取り直しの完了は待たない（取り消しの完了だけを待つ。forgetCaseSummary と同じ）
+  void queryClient.invalidateQueries(filters);
+  return cancelling;
+}
+
+/**
+ * アーカイブされた案件（#151）の片付け：中身（forgetCaseContent。スレッドはこの部屋の分だけ）と、一覧の行（参加中・すべての案件の全ページから、件名・番号ごと同期で外す）。
+ * 資格を失ったのではないので、読み込み直し・下書きの消去はしない。概要は案内のために残す。呼び出し側は、部屋の ID を
+ * 詳細 → 概要の部屋 → 最後に分かった部屋の順で決めて渡す（分からなければ null）
+ */
+export function forgetArchivedCase(
+  queryClient: QueryClient,
+  userId: string,
+  caseId: string,
+  roomId: string | null,
+): Promise<void> {
+  // スレッドは、中身の片付けより先に扱う（中身の片付けは、部屋が分かるデータのあるスレッドを、購読先に知らせずに外すため）
+  const threadsReset = resetArchivedRoomThreads(queryClient, roomId);
+  return Promise.all([
+    threadsReset,
+    hideArchivedPersonalItems(queryClient, userId, caseId, roomId),
+    forgetCaseContent(queryClient, userId, caseId, roomId, "room"),
+    forgetCaseInLists(queryClient, userId, caseId, "remove"),
+  ]).then(() => undefined);
+}
+
+/**
+ * 案件の概要を、進行中の取得ごと取り消して、この呼び出しの中で捨てる（本人のアーカイブの成功。#151 レビュー2回目 S2・3回目 T1）。
+ * 取り消した取得の応答は書き戻されない。resetQueries でデータを消して、表示中の購読先にも知らせる
+ * （removeQueries では、表示中の画面に前の件名・案件番号が残る）。表示中の取り直しの完了は待たない（取り消しの完了だけを待つ）。
+ * 概要は、取得で本物の archived を受けた経路では案内のために残すので、forgetArchivedCase には入れない
+ */
+export function forgetCaseSummary(
+  queryClient: QueryClient,
+  userId: string,
+  caseId: string,
+): Promise<void> {
+  const filters: QueryFilters = {
+    queryKey: caseKeys.summary(userId, caseId),
+    exact: true,
+  };
+  const cancelling = queryClient.cancelQueries(filters);
+  // 取り直しの失敗（404）は、画面の側が扱う
+  void queryClient.resetQueries(filters);
+  return cancelling;
+}
+
+/**
  * 資格を失った案件の部屋の、持ち主の端末の下書き（部屋への投稿と、その部屋のスレッドの返信）を消す（#340・C-207）。
  * 下書きは取り直せないので、喪失が確定したときだけ呼ぶ（forgetCaseContent には入れない：確かめられない片付けからも呼ばれるため）。
  * 部屋の ID が分からないときは、何もしない。保存先を開けない・使えないときは、保存した後に使えなくなった可能性があるので failed。
@@ -343,15 +561,40 @@ export function forgetCaseInLists(
 export function forgetCaseRoomDrafts(
   userId: string,
   roomId: string | null,
-): "removed" | "failed" {
+  /** この時刻より後に書かれた下書きは残す（removeRoomDrafts。省くとすべて消す） */
+  writtenUpTo?: number,
+): "removed" | "kept" | "failed" {
   if (roomId === null) return "removed";
   const storage = openDraftStorage();
   if (storage === null) return "failed";
   try {
-    removeRoomDrafts(storage, userId, roomId);
-    return "removed";
+    return removeRoomDrafts(storage, userId, roomId, writtenUpTo) > 0
+      ? "kept"
+      : "removed";
   } catch (error) {
     if (error instanceof DraftStorageUnavailableError) return "failed";
+    throw error;
+  }
+}
+
+/**
+ * その部屋の持ち主の下書きに、その時刻より後に書かれたものがあるか（#151 再レビュー 重大2）。
+ * 保存先を開けない・使えないときは unreadable（「無い」にしない。#151 再レビュー 指摘2：一時的な拒否の後に回復すると、
+ * 後に書かれた下書きを見落としたまま消してしまうため）。ほかの例外は受け止めない
+ */
+export function caseRoomDraftsWrittenAfter(
+  userId: string,
+  roomId: string,
+  time: number,
+): "some" | "none" | "unreadable" {
+  const storage = openDraftStorage();
+  if (storage === null) return "unreadable";
+  try {
+    return hasRoomDraftsWrittenAfter(storage, userId, roomId, time)
+      ? "some"
+      : "none";
+  } catch (error) {
+    if (error instanceof DraftStorageUnavailableError) return "unreadable";
     throw error;
   }
 }

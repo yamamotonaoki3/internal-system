@@ -608,6 +608,8 @@ describe("#561 AC-6 確認のための最新の確かめ", () => {
         expect(requestAccessLossReload).toHaveBeenCalledWith(client, {
           ownerId: SELF.id,
           reason: "lost",
+          // 151-b：読み込み直しの要求に、喪失した案件を添える（case-access-loss-monitor.ts の requestLostReload）
+          caseId: CASE_ID,
         }),
       );
       expect(requestAccessLossReload).toHaveBeenCalledTimes(1);

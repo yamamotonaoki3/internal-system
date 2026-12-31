@@ -19,6 +19,7 @@ import {
   noteDraftsRemain,
   requestAccessLossReload,
 } from "../access-loss/reload-after-access-loss";
+import { captureLoginGeneration } from "../auth";
 import { TEST_USER } from "../../test/auth-handlers";
 import {
   caseDetail,
@@ -34,7 +35,7 @@ import {
 } from "../../test/read-policy-harness";
 import { server } from "../../test/server";
 import {
-  announceCaseAccessLossOnce,
+  confirmCaseAccessLossOnce,
   currentLossPeriod,
   currentUserGeneration,
   installCaseAccessLossMonitor,
@@ -142,6 +143,8 @@ function currentContext(roomId: string | null = ROOM): Context {
     roomId,
     generation: currentUserGeneration(client),
     period: currentLossPeriod(client, USER, CASE),
+    login: captureLoginGeneration(),
+    since: Date.now(),
   };
 }
 
@@ -237,12 +240,28 @@ describe("#342 AC-4 U8 participant：確かめの成功だけを返す", () => {
 
   it("#342 AC-4 U8: 参加者の確定は、合図・下書きの印を外さない（同じ期間で合図を送った後に confirmed でも、同じ期間の2回目の合図は送らない）", () => {
     const period = currentLossPeriod(client, USER, CASE);
-    announceCaseAccessLossOnce(client, USER, CASE, period);
+    // 部屋を渡さない：合図だけを行う（下書きの消去は、この試験の対象外）
+    confirmCaseAccessLossOnce(client, {
+      userId: USER,
+      caseId: CASE,
+      roomId: null,
+      period,
+      login: captureLoginGeneration(),
+      since: Date.now(),
+    });
     expect(announced()).toHaveLength(1);
     expect(
       settleVerifiedCaseAccess(client, currentContext(), "participant"),
     ).toBe("confirmed");
-    announceCaseAccessLossOnce(client, USER, CASE, period);
+    // 部屋を渡さない：合図だけを行う（下書きの消去は、この試験の対象外）
+    confirmCaseAccessLossOnce(client, {
+      userId: USER,
+      caseId: CASE,
+      roomId: null,
+      period,
+      login: captureLoginGeneration(),
+      since: Date.now(),
+    });
     expect(announced()).toHaveLength(1);
   });
 });
@@ -259,7 +278,7 @@ describe("#342 AC-5 U8 lost・notFound は共通の確定へ、forbidden は中�
       );
       expect(observeCleanup()).toEqual({ cleanup, otherRoomThreadKept: true });
       expect(entryCalls()).toEqual([
-        [client, { ownerId: USER, reason: "lost" }],
+        [client, { ownerId: USER, reason: "lost", caseId: CASE }],
       ]);
       expect(atEntry).toEqual([
         { detailCached: false, announced: 0, drafts: true },
@@ -280,7 +299,9 @@ describe("#342 AC-5 U8 lost・notFound は共通の確定へ、forbidden は中�
       cleanup: "content",
       otherRoomThreadKept: true,
     });
-    expect(entryCalls()).toEqual([[client, { ownerId: USER, reason: "lost" }]]);
+    expect(entryCalls()).toEqual([
+      [client, { ownerId: USER, reason: "lost", caseId: CASE }],
+    ]);
     expect(atEntry[0]?.detailCached).toBe(false);
     expect(announced()).toEqual([]);
     expect(caseDraftsPresent()).toBe(true);
@@ -424,7 +445,11 @@ describe("#391 AC-5 計画 8-1 見張り：覆いの間に始まった画面の�
     if (!refetch.rejected || refetch.error !== denied)
       throw new Error("[UNIT_TEST]391 準備の誤り：返信の 403 になっていません");
     await vi.waitFor(() => expect(entryCalls()).toHaveLength(1));
-    expect(entryCalls()[0]?.[1]).toEqual({ ownerId: USER, reason: "lost" });
+    expect(entryCalls()[0]?.[1]).toEqual({
+      ownerId: USER,
+      reason: "lost",
+      caseId: CASE,
+    });
     expect(summaryCalls).toBe(1);
     expect(announced()).toEqual([]);
     expect(caseDraftsPresent()).toBe(true);

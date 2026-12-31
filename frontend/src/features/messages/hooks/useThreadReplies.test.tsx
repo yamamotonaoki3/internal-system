@@ -487,6 +487,7 @@ describe("#339 AC-1 返信の caseId の保持と、その後の 404", () => {
     expect(vi.mocked(requestAccessLossReload).mock.calls[0]?.[1]).toEqual({
       ownerId: SESSION.user.id,
       reason: "lost",
+      caseId: CASE_ID,
     });
     await waitFor(() =>
       expect(

@@ -98,7 +98,10 @@ test("#150 5-1 AC-20・C-133(3)・C-122(3): A が件名・説明・取引先を�
     // ---- A：内容を編集する ----
     await page.goto(`/cases/${CASE_ID}`);
     const main = page.getByRole("main");
-    await main.getByRole("button", { name: "内容を編集", exact: true }).click();
+    await main.getByRole("button", { name: "案件の操作", exact: true }).click();
+    await page
+      .getByRole("menuitem", { name: "内容を編集", exact: true })
+      .click();
     const dialog = page.getByRole("dialog", { name: "案件の内容の編集" });
     await expect(dialog).toBeVisible();
     await dialog.getByRole("textbox", { name: /件名/ }).fill(NEW_TITLE);
@@ -143,7 +146,10 @@ test("#150 5-1 AC-20・C-133(3)・C-122(3): A が件名・説明・取引先を�
       NEW_TITLE,
     );
     await bMain
-      .getByRole("button", { name: "内容を編集", exact: true })
+      .getByRole("button", { name: "案件の操作", exact: true })
+      .click();
+    await ownerB.page
+      .getByRole("menuitem", { name: "内容を編集", exact: true })
       .click();
     const bDialog = ownerB.page.getByRole("dialog", {
       name: "案件の内容の編集",

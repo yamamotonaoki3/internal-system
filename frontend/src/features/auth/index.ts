@@ -10,6 +10,15 @@ export {
   isSameSession,
   type SessionSnapshot,
 } from "./session-snapshot";
+export {
+  captureLoginGeneration,
+  compareLoginGeneration,
+  isOtherLogin,
+  matchLoginGeneration,
+  readLoginGeneration,
+  renewLoginGeneration,
+  renewLoginGenerationIfPending,
+} from "./login-generation";
 export { useSession } from "./hooks/useSession";
 export { useReauth } from "./hooks/useReauth";
 export { useSignedInUserId } from "./hooks/useSignedInUserId";
