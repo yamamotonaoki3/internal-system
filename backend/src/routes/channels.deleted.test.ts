@@ -67,7 +67,11 @@ it.each(["deleting", "deleted"] as const)(
       [archivedPrivateRoom, outsider.token, missing],
       [testId("498NONE"), outsider.token, missing],
     ] as const) {
-      for (const path of reads(roomId)) {
+      // S-05 メンバー一覧（listChannelMembers。C-252）も、詳細と同じ相手にだけ削除を伝える
+      for (const path of [
+        ...reads(roomId),
+        `/api/channels/${roomId}/members`,
+      ]) {
         const response = await apiRequest("GET", path, { token });
         expect(response.status, path).toBe(404);
         expect(await response.json(), path).toEqual(body);

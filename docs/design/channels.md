@@ -668,7 +668,7 @@ Workers Paid では、応答後の継続は最大30秒、Cron は最大15分、D
 
 | 経路 | 伝える相手への応答 | ファイル |
 | --- | --- | --- |
-| 詳細（EP-2-06） | 404 `CHANNEL_DELETED`「このチャンネルは削除されました」 | `channel.service.ts` の `requireVisible`（`get` だけが伝える。書き込みの経路の 404 は変えない） |
+| 詳細（EP-2-06） | 404 `CHANNEL_DELETED`「このチャンネルは削除されました」 | `channel.service.ts` の `requireVisible`（読み取りの `get` と、S-05 メンバー一覧の `members` が伝える。書き込みの経路の 404 は変えない） |
 | メッセージの一覧 | 同上 | `message.service.ts` の `requireRoomReadable`（`list` が伝える） |
 | 通知の一覧・1件の既読 | `roomDeleted: true`（[通知の設計](notifications.md)） | `notification.repository.ts` の `archiveStatesFor` |
 | 整理スペースの一覧 | `sourceStatus: "deleted"`（[整理スペースの設計](personal-space.md)） | `personal-item.sql.ts` の `personalTargetStatusSql` |
@@ -894,3 +894,41 @@ S-05 の「⋯」（`ChannelManageMenu`）と S-39（`pages/ChannelManagePage.ts
 - ルート：`backend/src/routes/channel-composers.test.ts`
 - 仕様書：`backend/src/openapi.channel-composers.test.ts`、`openapi.test.ts`
 - ミューテーションの全体実行（#160）の対象に、`channel-composer.service.ts`・`channel-composer.repository.ts`・`channel-composer.sql.ts` を足す
+
+## S-05 メンバー一覧（listChannelMembers）
+
+チャンネルのメンバーを、一人ずつの状態とともに20人ずつ返すサーバー側（決定記録 C-252。Issue #585）。画面（S-05 のチャンネル名の横の「メンバー N人」のボタンと一覧）は後続の作業で作る。案件の参加者の状態はこの節に含めない。
+
+### ファイルと役割
+
+| ファイル | 役割 |
+| --- | --- |
+| `backend/src/routes/channels.ts` | `GET /api/channels/:channelId/members?cursor=`。受けるのは `cursor` だけ（`cursorQuerySchema` の `cursor` を使い、`limit` などほかの項目は 422）。件数は変えられない |
+| `backend/src/services/channel.service.ts` の `members` | 判定の順（下）と、cursor がこのチャンネルのものかの確認 |
+| `backend/src/db/channel.repository.ts` の `readMemberPage` | 人数（`countMemberRows`）と行（`memberPageRows`）を1つの `db.batch` で読む。どちらも `activeMemberRows` を条件にする |
+
+### 判定の順
+
+0. 共通の入力の形に合わない cursor（壊れた cursor）は、ルートの入力チェックで 422（`fields: ["cursor"]`）。部屋を読めるかより先
+1. 見てよいか：詳細（EP-2-06）と同じ `requireVisible(…, "read")`。見えない・存在しないは 404 NOT_FOUND、物理削除の確定を伝えてよい相手には 404 CHANNEL_DELETED。アーカイブ中も、公開と参加中の非公開は読める
+2. 名簿を読めるか：詳細の閲覧の条件に加えて、参加中であり、案件専用チャンネルでないこと。案件専用は、部屋の用途（`purpose = "case"`）か案件の行（`caseId`）のどちらかで判定する（案件の行が読めない部屋でも拒否する。一般のチャンネルの一覧と同じく用途で除く）。当たらなければ 404 NOT_FOUND（人数も名前も返さない。1 と同じ文）。詳細の判定は変えていない
+3. 名簿を読める場合に限り、cursor の v（チャンネルのID）がこのチャンネルと違えば 422（`fields: ["cursor"]`）。読めない場合は 1・2 の 404 が先。cursor の発行の記録は持たない（同じチャンネルの応答の `nextCursor` を渡すのは使い方の決まり）
+4. 人数と行を読む。人数が 0（参加の確認の後に、閲覧者が外れた・無効になった）なら、詳細と同じく `rejectRead` で 404 を返す。人数の SQL 自体が閲覧者の今の参加を条件にするので、確認の後の変更も読み取りで拒否される。読んだ後の変更まで遡る保証はない
+
+### 応答
+
+- `memberCount`：`activeMemberRows`（相手が有効、閲覧者が今も有効な参加者、部屋を読める）で数えた人数。閲覧者自身を含み、退職者（無効）を含めない。ページごとに数え直す
+- `items`：同じ条件の行を利用者ID順に最大20件（`MEMBERS_PREVIEW_LIMIT`）。各行は `id`・`displayName`・`status`（`kind`・`returnAt`）。状態は `users` の列をそのまま返す（DM の相手と同じ読み方。戻り予定を過ぎても種類は変えない。記録が無い人は既定の在席・`null`）。一言（`status_message`）は読まない
+- `nextCursor`：続きがあるときの cursor（`v` はチャンネルのID、`id` はそのページの最後の利用者ID）。次のページは `afterId(users.id, …)` でそれより後を読む。ページの間に参加・退出があっても重ならないが、読み終えた範囲に後から入った人は先頭から読み直すまで出ない（複数のページを通した固定の名簿の保証はない）
+
+### 作らないもの
+
+- レート制限：一覧・詳細・参加（EP-2-04〜06）と同じく、上限が X-8 で決まっていないため入れない
+- 新しい表・列・索引・`shared/` の定義（件数は `backend/src/lib/channel-rules.ts` の `MEMBERS_PREVIEW_LIMIT` を使う）
+
+### テストの場所
+
+- ルート（扱いの表・ページ・状態・案件の行の無い案件専用の部屋・404 と 422 の順・`limit` の 422）：`backend/src/routes/channels.members.test.ts`
+- 参加の確認の後に閲覧者が外れる・無効になる順番（本物の Repository を包んで挟む）：`backend/src/services/channel.service.members-interleave.test.ts`
+- 削除中・削除済みの 404：`backend/src/routes/channels.deleted.test.ts`（伝える相手の表に一覧の経路を足した）
+- 仕様書：`backend/src/openapi.channel-members.test.ts`、`openapi.test.ts`（操作の数）
