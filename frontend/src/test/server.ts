@@ -26,6 +26,12 @@ export const server = setupServer(
       canManage: false,
     }),
   ),
+  // #501 C1-確認（PR-C 計画 P29）：アーカイブの確認画面が開いた時と2秒ごとに書き込み中の人数（GET /api/channels/:channelId/composers）を取るため、
+  // 確認画面を開く既存のテストで「未処理の通信」にならないよう、0人を既定の応答にする。人数の取得そのものを確かめるテストは、個別の応答で要求の数と中身を確かめる。
+  // 書き込み中の報告（PUT）と呼びかけには既定の応答を置かない（予期しない通信は失敗のままにする）。
+  http.get("/api/channels/:channelId/composers", () =>
+    HttpResponse.json({ count: 0 }),
+  ),
   http.get("/api/rooms/:roomId/messages", () =>
     HttpResponse.json({ items: [], nextCursor: null, hasMore: false }),
   ),

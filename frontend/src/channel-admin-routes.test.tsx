@@ -221,7 +221,7 @@ describe("#143-b b-AC-1 完了の表示と、ほかの再取得の保留（F3 (c
       name: `チャンネル「${name}」をアーカイブしますか`,
     });
     await user.click(
-      within(dialog).getByRole("button", { name: "アーカイブ" }),
+      await within(dialog).findByRole("button", { name: "アーカイブ" }),
     );
     const reauth = await screen.findByRole("dialog", { name: "再認証" });
     await user.type(within(reauth).getByLabelText("パスワード"), TEST_PASSWORD);

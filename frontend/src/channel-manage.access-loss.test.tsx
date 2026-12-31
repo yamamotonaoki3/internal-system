@@ -109,7 +109,7 @@ async function openArchive(user: User) {
 }
 
 const archiveButton = (dialog: HTMLElement) =>
-  within(dialog).getByRole("button", { name: "アーカイブ" });
+  within(dialog).findByRole("button", { name: "アーカイブ" });
 
 async function openEdit(user: User) {
   await openAction(user, "名前・説明を編集");
@@ -129,7 +129,7 @@ const itemFor = (action: string) =>
 async function submitAction(user: User, action: string) {
   if (action === "アーカイブ") {
     const { dialog } = await openArchive(user);
-    await user.click(archiveButton(dialog));
+    await user.click(await archiveButton(dialog));
     return dialog;
   }
   if (action === "復元") {
@@ -184,7 +184,7 @@ describe("#506 AC-1 S-39 の画面全体の喪失", () => {
     const sent = respondManageWrites();
     const { user, client } = renderApp("/channel-management");
     const { dialog } = await openArchive(user);
-    await user.click(archiveButton(dialog));
+    await user.click(await archiveButton(dialog));
     await screen.findByRole("dialog", { name: "再認証" });
     session.permissions = [];
     await refetchSession(client);
@@ -217,7 +217,12 @@ describe("#506 AC-1 S-39 の画面全体の喪失", () => {
       const dialog = await screen.findByRole("dialog", {
         name: restoring ? /を復元しますか/ : /をアーカイブしますか/,
       });
-      await user.click(within(dialog).getByRole("button", { name: action }));
+      // 人数を待つアーカイブだけを待ち、復元は待たない（#501 コードレビュー1回目の軽微4：復元のボタンの出現の遅れを見逃さない）
+      await user.click(
+        restoring
+          ? within(dialog).getByRole("button", { name: action })
+          : await within(dialog).findByRole("button", { name: action }),
+      );
       const reauth = await screen.findByRole("dialog", { name: "再認証" });
       await user.type(
         within(reauth).getByLabelText("パスワード"),
@@ -260,7 +265,7 @@ describe("#506 AC-1 S-39 の画面全体の喪失", () => {
     respondManageWrites({ archive: forbidden });
     const { user, client } = renderApp("/channel-management");
     const { dialog } = await openArchive(user);
-    await user.click(archiveButton(dialog));
+    await user.click(await archiveButton(dialog));
     await expectHomeWithNotice(client);
   });
 });
@@ -278,7 +283,7 @@ describe("#506 AC-3 S-39 の資格も対象も残る拒否（C-220）", () => {
       if (action === "アーカイブ") {
         const { dialog, reason } = await openArchive(user);
         const count = before();
-        await user.click(archiveButton(dialog));
+        await user.click(await archiveButton(dialog));
         expect(
           (await within(dialog).findByRole("alert")).textContent,
         ).toContain("この操作を行う権限がありません");
@@ -586,7 +591,7 @@ describe("#506 AC-1 S-39 の完了の文の名前（F-29）", () => {
 
   async function archive(user: User) {
     const { dialog } = await openArchive(user);
-    await user.click(archiveButton(dialog));
+    await user.click(await archiveButton(dialog));
     await screen.findByText(done);
   }
 
@@ -720,7 +725,7 @@ describe("#506 AC-2 S-39 の遅れた応答と書き込みの片付け", () => {
     await act(async () => {
       await observer.mutate("[UNIT_TEST_506]S-05の書き込み");
     });
-    await user.click(archiveButton(dialog));
+    await user.click(await archiveButton(dialog));
     await waitFor(() => expect(sent.archives).toHaveLength(1));
     session.permissions = [];
     await refetchSession(client);

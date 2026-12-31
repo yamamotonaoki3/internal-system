@@ -3,14 +3,16 @@
 // キーボード：ボタンの Enter・Space で開き、↑↓で項目を移り、Esc で閉じてフォーカスをボタンに戻す。ダイアログを閉じたときもボタンに戻す。
 // S-39（#143-b）は onSelect を渡し、アーカイブ・復元のダイアログをページに持たせる（一覧の取り直しで行が消えても、完了の表示が出るように）。
 // onSelect がなければ（S-05）、これまでどおりメニューの中でダイアログを開く。
+// アーカイブの確認は、書き込み中の人数の取得につないで開く（#501）。人数の取得が拒否されたら、詳細を取り直す。
 import type { MutationMeta } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { Alert } from "../../../components/Alert";
 import { Button } from "../../../components/Button";
 import type { ChannelDetail } from "../api/channel-api";
-import { ChannelArchiveDialog } from "./ChannelArchiveDialog";
+import { useRefetchChannelDetail } from "../hooks/useManageChannel";
 import { ChannelEditDialog, type LatestChannel } from "./ChannelEditDialog";
 import { ChannelRestoreDialog } from "./ChannelRestoreDialog";
+import { ConnectedChannelArchiveDialog } from "./ConnectedChannelArchiveDialog";
 
 type OpenDialog = "edit" | "archive" | "restore" | null;
 
@@ -67,6 +69,7 @@ export function ChannelManageMenu(props: ChannelManageMenuProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [dialog, setDialog] = useState<OpenDialog>(null);
   const [saved, setSaved] = useState(false);
+  const refetchDetail = useRefetchChannelDetail(channel.id);
   // メニュー・ダイアログを閉じた後に、フォーカスを「⋯」へ戻す（閉じた後の描画で戻す）
   const returnFocusRef = useRef(false);
 
@@ -175,12 +178,15 @@ export function ChannelManageMenu(props: ChannelManageMenuProps) {
         />
       )}
       {dialog === "archive" && props.onSelect === undefined && (
-        <ChannelArchiveDialog
+        <ConnectedChannelArchiveDialog
           channelId={channel.id}
           channelName={channel.name}
           version={channel.version}
           onClose={closeDialog}
           onArchived={props.onArchived}
+          // 資格・対象・状態が変わった。詳細を取り直し、読むだけ・閲覧の拒否・操作の消去など今の表示へ切り替える
+          // （切り替われば、このメニューごと確認画面も外れる）。人数の取得は止まったまま、やり直しで取り直せる
+          onComposersDenied={() => void refetchDetail()}
         />
       )}
       {dialog === "restore" && props.onSelect === undefined && (
