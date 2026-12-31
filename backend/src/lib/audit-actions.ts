@@ -30,6 +30,7 @@ export const AUDIT_ACTIONS = [
   "channel.archive",
   "channel.restore",
   "channel.purge",
+  "channel.close_call",
   "channel_folder.create",
   "channel_folder.rename",
   "channel_folder.delete",

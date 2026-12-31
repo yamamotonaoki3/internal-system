@@ -801,9 +801,9 @@ describe("#500 コードレビュー2回目: 開いたままの管理の操作",
     );
     await view.user.click(screen.getByRole("menuitem", { name: "アーカイブ" }));
     await view.user.click(
-      within(
+      await within(
         screen.getByRole("dialog", { name: /アーカイブしますか/ }),
-      ).getByRole("button", { name: "アーカイブ" }),
+      ).findByRole("button", { name: "アーカイブ" }),
     );
     await submitReauthentication(view);
     await waitFor(() => expect(state.requested).toBe(true));

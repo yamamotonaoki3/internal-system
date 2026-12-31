@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import type { Page } from "@playwright/test";
 import { allowConsoleError, expect, test } from "./console-guard";
 import { allowSessionCheck401 } from "./session-console";
+import { closeTestPages } from "./support/close-test-pages";
 
 const CHANNEL = "/channels/01JTE2E0000000000048000003";
 const THREAD = CHANNEL + "?thread=01JTE2E0000000000048000010";
@@ -80,6 +81,11 @@ test.beforeEach(async () => {
   await seed(false);
 });
 
+// 画面の定期の取得と後始末の書き込みが重ならないよう、先に画面を閉じる（#486）。
+// 後始末は page に依存させずに別に登録し、画面の準備や閉じる操作が失敗しても動くようにする
+test.afterEach(async ({ page }) => {
+  await closeTestPages(page);
+});
 test.afterEach(cleanup);
 
 test("#480 7-2 AC-3・AC-8・AC-9・AC-10: 全体管理者が親と返信を直接削除し、投稿者は理由つきの通知を開ける", async ({

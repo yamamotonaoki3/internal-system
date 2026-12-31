@@ -1,6 +1,7 @@
 // S-39 チャンネル管理（#143-b。全体管理者は全件、部署のオーナーは自部署の範囲。表示の制御であり、認可はサーバーが毎回行う）。
 // 名前の部分一致と状態（すべて・使用中・アーカイブ中）で絞り込み、「検索」で確定する。並びは名前の順（サーバーが決める）。
 // アーカイブ・復元のダイアログと対象はページの状態に持ち、表の外に描画する（一覧の取り直しで行が消えても、完了の表示が出るように）。
+// アーカイブの確認は、書き込み中の人数の取得につないで開く（#501）。人数の取得の拒否は、資格・対象なら確かめ、状態の変化なら閉じて一覧を取り直す。
 // 物理削除は置かない（#143-c）。
 import { useState, type FormEvent } from "react";
 import { Alert } from "../components/Alert";
@@ -9,8 +10,8 @@ import { SelectField } from "../components/SelectField";
 import { TextField } from "../components/TextField";
 import {
   AdminChannelTable,
-  ChannelArchiveDialog,
   ChannelRestoreDialog,
+  ConnectedChannelArchiveDialog,
   describeError,
   isApiError,
   useAdminChannels,
@@ -127,13 +128,18 @@ export function ChannelManagePage() {
       </form>
       {listContent()}
       {target?.action === "archive" && (
-        <ChannelArchiveDialog
+        <ConnectedChannelArchiveDialog
           channelId={target.channel.id}
           channelName={target.channel.name}
           version={target.channel.version}
           onClose={manage.close}
           onArchived={() => manage.archived(target)}
           onForbidden={() => manage.forbidden(target.channel.id)}
+          onComposersDenied={(denial) =>
+            denial === "conflict"
+              ? manage.close()
+              : manage.forbidden(target.channel.id)
+          }
           abortSignal={target.signal}
           meta={manage.metaFor(target.channel.id)}
         />

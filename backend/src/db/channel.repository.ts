@@ -10,9 +10,15 @@ import {
 } from "../../db/schema";
 import { channelNameKey } from "../../../shared/department-rules";
 import type { ChannelVisibility } from "../lib/channel-rules";
-import { afterCursor, toPage, type CursorPayload } from "../lib/cursor";
+import {
+  afterCursor,
+  afterId,
+  toPage,
+  type CursorPayload,
+} from "../lib/cursor";
 import { isUlid } from "../lib/ulid";
 import type { ChannelPurpose } from "../../../shared/message-rules";
+import type { UserStatusKind } from "../../../shared/profile-rules";
 import { auditLogInsert } from "./audit-log.repository";
 import {
   activeChannelMember,
@@ -46,6 +52,19 @@ export type ChannelListOptions = {
   joined?: boolean;
   /** 指定すると、本人の所属とは別の部署の公開のお知らせだけにする（#483） */
   section?: "otherDepartmentAnnouncements";
+};
+
+/** S-05 メンバー一覧（listChannelMembers）の1行。状態は種類と戻り予定だけで、一言は読まない */
+export type ChannelMemberItem = {
+  id: string;
+  displayName: string;
+  status: { kind: UserStatusKind; returnAt: string | null };
+};
+
+export type ChannelMemberPage = {
+  memberCount: number;
+  items: ChannelMemberItem[];
+  nextCursor: string | null;
 };
 
 export type ChannelListItem = {
@@ -204,6 +223,32 @@ export function createChannelRepository(db: Database) {
       .from(channelMembers)
       .innerJoin(users, eq(users.id, channelMembers.userId))
       .where(activeMemberRows(roomId, viewerId));
+  // 一覧の行は人数と同じ条件（activeMemberRows）で読み、利用者ID順で afterUserId より後を limit + 1 件取る
+  const memberPageRows = (
+    roomId: string,
+    viewerId: string,
+    limit: number,
+    afterUserId: string | undefined,
+  ) =>
+    db
+      .select({
+        id: users.id,
+        displayName: users.displayName,
+        statusKind: users.statusKind,
+        statusReturnAt: users.statusReturnAt,
+      })
+      .from(channelMembers)
+      .innerJoin(users, eq(users.id, channelMembers.userId))
+      .where(
+        afterUserId === undefined
+          ? activeMemberRows(roomId, viewerId)
+          : and(
+              activeMemberRows(roomId, viewerId),
+              afterId(users.id, afterUserId),
+            ),
+      )
+      .orderBy(asc(users.id))
+      .limit(limit + 1);
   const memberPreviewRows = (roomId: string, limit: number, viewerId: string) =>
     db
       .select({ id: users.id, displayName: users.displayName })
@@ -378,6 +423,35 @@ export function createChannelRepository(db: Database) {
       const memberCount = counts[0]?.n ?? 0;
       // 数には閲覧者自身が含まれる。0 はこの取得時点で名簿の閲覧資格を失ったことを示す。
       return memberCount === 0 ? null : { memberCount, members };
+    },
+    /**
+     * S-05 メンバー一覧（listChannelMembers）の1ページ。人数と行を同じ batch・同じ条件で読む。
+     * 人数 0 は、この取得時点で名簿の閲覧資格を失ったことを示す（null）。cursor の v はチャンネルのID、id は最後の利用者ID。
+     */
+    async readMemberPage(
+      roomId: string,
+      viewerId: string,
+      options: { limit: number; afterUserId?: string },
+    ): Promise<ChannelMemberPage | null> {
+      const [counts, rows] = await db.batch([
+        countMemberRows(roomId, viewerId),
+        memberPageRows(roomId, viewerId, options.limit, options.afterUserId),
+      ]);
+      const memberCount = counts[0]?.n ?? 0;
+      if (memberCount === 0) return null;
+      const page = toPage(rows, options.limit, (row) => {
+        if (!isUlid(row.id)) throw new Error("利用者IDが不正です");
+        return { v: roomId, id: row.id };
+      });
+      return {
+        memberCount,
+        items: page.items.map((row) => ({
+          id: row.id,
+          displayName: row.displayName,
+          status: { kind: row.statusKind, returnAt: row.statusReturnAt },
+        })),
+        nextCursor: page.nextCursor,
+      };
     },
     // 招待の相手（#135）。社員が存在しなければ null。無効な社員の参加の行が残っている場合も joined を返す
     async findInvitee(

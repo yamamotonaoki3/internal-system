@@ -15,6 +15,8 @@ export default defineConfig({
     command: "npm run dev:test -- --port 5173 --strictPort",
     url: "http://localhost:5173/api/health",
     reuseExistingServer: false, // すでに動いているサーバーに、検証を向けない
+    // 開発サーバーの再起動・依存の最適化の記録（vite の標準出力）を、失敗の切り分けのために出力へ残す（#486）
+    stdout: "pipe",
     timeout: 120_000,
   },
 });

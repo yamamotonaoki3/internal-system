@@ -1369,6 +1369,28 @@ export const channelComposers = sqliteTable(
   ],
 );
 
+// アーカイブ前の呼びかけ（#501 PR-B2。C-239・C-249・ADR-0054）。「待つ」を押すたびに端末が作る wait_id ごとに1行（待機1回）。
+// expires_at_ms は、停止していない行では印を出す期限（最後に採用した開始・延長 + 30秒）、停止した行では停止の時刻（掃除の起点）。
+// 停止しても行は消さず10分残し、遅れて届いた同じ回の開始・延長を断る。索引は主キーだけ（印・掃除は channel_id で絞る）
+export const channelCloseCalls = sqliteTable(
+  "channel_close_calls",
+  {
+    channelId: text("channel_id")
+      .notNull()
+      .references(() => channels.roomId, { onDelete: "cascade" }),
+    calledBy: text("called_by")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    waitId: text("wait_id").notNull(),
+    expiresAtMs: integer("expires_at_ms").notNull(),
+    stopped: integer("stopped").notNull().default(0),
+  },
+  (t) => [
+    primaryKey({ columns: [t.channelId, t.calledBy, t.waitId] }),
+    check("channel_close_calls_stopped_check", sql`${t.stopped} in (0, 1)`),
+  ],
+);
+
 // 案件の TODO（#149）。削除は論理削除（5-4 AC-12・AC-13 が削除後の閲覧と復元を求めるため）。
 // recorded_assignee_* は担当した時点の人と表示名で、現在の担当が外れても残す（5-4 AC-6・C-74）。completed_assignee_* は完了した時の担当（AC-11）
 export const caseTodos = sqliteTable(

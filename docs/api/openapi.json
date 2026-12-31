@@ -3369,6 +3369,64 @@
         }
       }
     },
+    "/api/channels/{channelId}/members": {
+      "get": {
+        "operationId": "listChannelMembers",
+        "summary": "チャンネルのメンバーを状態つきで取得する（S-05 メンバー一覧。C-252）",
+        "description": "参加している社員だけが読める。メンバーを利用者ID順に20人ずつ、表示名と状態（種類と戻り予定）とともに返す。一言（ステータスメッセージ）は返さない。memberCount と items は同じ条件（有効な社員であり、閲覧者が今も参加してチャンネルを読める）で数えて読む。無効な社員（退職者）は含めず、閲覧者自身は含める。続きは、同じチャンネルの応答の nextCursor を cursor に渡して読む（使い方の決まり。発行の記録は持たない）。読める条件は、チャンネルの詳細（getChannel）の閲覧の条件に加えて、参加中であり、案件専用チャンネルでないこと（アーカイブ中も参加者は読める）。判定の順：共通の入力の形に合わない cursor は 422 → 名簿を読めない場合は 404 → 読める場合に限り、cursor のチャンネルIDがこのチャンネルと違えば 422。状態を変えない。",
+        "parameters": [
+          {
+            "name": "channelId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 1024
+            },
+            "description": "次ページのカーソル（同じチャンネルの応答の nextCursor）"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "メンバーの1ページ",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChannelMemberPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "404": {
+            "description": "未参加の公開チャンネル・非公開で未参加・案件専用チャンネル（参加者でも。部屋の用途が案件専用であるか、案件の行があるかのどちらかで判定する）・存在しないチャンネルは、区別せず NOT_FOUND「チャンネルが見つかりません」（人数も名前も返さない）。別のチャンネルの cursor を付けても、名簿を読めない場合はこの 404 が先。物理削除の確定を伝えてよい相手には、詳細と同じく CHANNEL_DELETED「このチャンネルは削除されました」。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "$ref": "#/components/responses/SessionUserMismatch"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          }
+        }
+      }
+    },
     "/api/channels/{channelId}/join": {
       "post": {
         "operationId": "joinChannel",
@@ -9361,6 +9419,82 @@
         }
       }
     },
+    "/api/channels/{channelId}/close-call": {
+      "put": {
+        "operationId": "setChannelCloseCall",
+        "summary": "アーカイブ前の呼びかけを開始・延長・停止する（EP-2-49。#501）",
+        "description": "アーカイブの確認の画面で、アーカイブできる人が「待つ」を押してから確定かキャンセルまでの間、チャンネルで書き込める参加者の一覧に印（closeCall）を出すための待機を伝える。端末は「待つ」を押すたびに新しい waitId（UUID。英字の大文字・小文字は同じ回として扱い、小文字にそろえて保存する）を作り、待っている間は同じ waitId で active: true を送り直す（延長）。印の期限は、最後に採用した開始・延長の時刻（サーバーの時計）から30秒（29,999ミリ秒まで出る）。同じ回の延長が前後して届いても、期限は保存済みと今回の大きい方を残す。止める時は同じ waitId で active: false を送る。停止した回は行を消さずに残し、同じ waitId の開始・延長を断る（calling: false）。資格があり、再照会まで別の更新・掃除が割り込まない場合、断るのは停止の時刻から599,999ミリ秒までで、600,000ミリ秒以上では新しい回として受け入れうる。端末は止めた回の waitId を使い直さない。開始より先に停止が届いた回は、停止済みとして記録する。判定の順はアーカイブと同じで、再認証と版は求めない：行がない・見えず管理もできない（404）→ 権限 perm.channel.delete（403）→ アーカイブできない種類・アーカイブ済み・削除中（409）。書き込みの時点で書けなかった（停止済みの回、または書き込みの時だけ管理できなかった）ときは、操作者が有効か（401）から同じ順で読み直し、通った時だけ回の行を読む。停止済みなら calling: false、そうでなければ 409（対象の回の停止を確かめられないので成功を返さず、再試行を促す。時刻ごとの例よりこの条件が優先する）。停止の再送は、資格があり、再照会まで別の更新・掃除が割り込まない場合、停止の時刻から599,999ミリ秒までは calling: false、600,000ミリ秒以上では、行が残っていれば自身の掃除で消えて 409、既に掃除で消えていれば停止済みの行を作り直して calling: false（くわしくは docs/design/channels.md）。アーカイブを確定すると、その部屋の未停止行すべて（期限切れを含む）が停止になる。呼びかけた人がオーナーを外された・無効化された・チャンネルの部署が変わって管理できなくなった時は、その人の回が、期限を待たずに次の一覧の応答から印の根拠に数えられなくなる。部屋の印は一覧の応答ごとに判定し、見ている人以外の、今も管理できる人の有効な待機が残れば、見ている人が今書き込める参加者で、自分が管理者として待っていない場合に出る（例：部署が変わっても、全体管理者の待機は残る）。監査は開始（detail { active: true }）と明示の停止（{ active: false }）だけを残し、延長・期限切れ・停止済みの回の再送は残さない。権限の拒否（403）は監査に残し、隠す 404 は残さない。待機の識別子・本文は監査に入れない。",
+        "parameters": [
+          {
+            "name": "channelId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChannelCloseCallRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "calling: true はその回が有効（印が出る条件を満たせば、ほかの人の一覧に出る）。calling: false は、その回がサーバーで停止済みであることを確かめた（停止の成功、または停止済みの回への再送・開始・延長）。資格があり、再照会まで別の更新・掃除が割り込まない場合、停止の時刻から599,999ミリ秒までは、同じ回の開始・延長を送っても calling: false のまま戻らない。600,000ミリ秒以上で届いた同じ回の開始・延長は新しい回として受け入れうるので、端末は停止した waitId を使い直さない",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChannelCloseCallResult"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "管理できない（FORBIDDEN。見える公開チャンネル・参加中の非公開のとき）、送信元（Origin）が許可されていない（FORBIDDEN_ORIGIN）、または初回パスワードのまま（PASSWORD_CHANGE_REQUIRED）。本文の code で分ける",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "存在しない・見えないうえに管理できないチャンネル（区別しない）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "アーカイブできない種類（通常のチャンネルでない）、すでにアーカイブ済み。削除中なら「削除中です」（reason: deleting）。書き込みが0行で、資格の読み直しは通ったが、対象の回の停止を確かめられない時は「ほかの操作と重なりました。もう一度お試しください」（CONFLICT。再試行を促す）。時刻ごとの例よりこの条件が優先する（書き込みと再照会の間に別の更新・掃除が割り込みうる）。例：書き込みの時だけ管理できなかった（開始・延長・停止とも。停止は書かれていない）、停止の時刻から600,000ミリ秒以上たった停止の再送で、その要求自身の掃除で行が消えた。停止が書かれず、その回の停止していない行が残る時は、その回の印は元の期限（最後に採用した開始・延長 + 30秒）まで出うる（その後に同じ回の開始・延長が採用されれば、その期限まで）。行が掃除で消えた 409 では、その回の印は出ない。加えて、画面の想定する利用者と Cookie のセッションの利用者が食い違うとき（要求ヘッダー X-Expected-User-Id。SESSION_USER_MISMATCH。共通の応答 SessionUserMismatch と同じ形で、Cache-Control: no-store）も 409 になる。種類・状態の 409 とは code で分ける",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          }
+        }
+      }
+    },
     "/api/admin/channels": {
       "get": {
         "operationId": "listAdminChannels",
@@ -13037,6 +13171,73 @@
           }
         }
       },
+      "ChannelMemberPage": {
+        "type": "object",
+        "required": [
+          "memberCount",
+          "items",
+          "nextCursor"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "memberCount": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "メンバーの人数（閲覧者自身を含み、無効な社員を含めない）"
+          },
+          "items": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "displayName",
+                "status"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                },
+                "displayName": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "object",
+                  "required": [
+                    "kind",
+                    "returnAt"
+                  ],
+                  "additionalProperties": false,
+                  "description": "状態（一言は含めない）。記録した値をそのまま返し、戻り予定を過ぎても種類は変えない",
+                  "properties": {
+                    "kind": {
+                      "$ref": "#/components/schemas/UserStatusKind"
+                    },
+                    "returnAt": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "format": "date-time",
+                      "description": "戻り予定（UTC）。無ければ null"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "続きがあるときのカーソル。無ければ null"
+          }
+        }
+      },
       "ChannelDetail": {
         "type": "object",
         "required": [
@@ -13968,6 +14169,11 @@
             "const": true,
             "description": "返信ページの取得時点でアーカイブ中のチャンネルなら真。使用中のチャンネルとDMでは省略し、アーカイブ中の既読要求を抑止するために使う"
           },
+          "closeCall": {
+            "type": "boolean",
+            "const": true,
+            "description": "ほかの管理者（今も管理できる人）がアーカイブの前に待っている（呼びかけ。EP-2-49。#501）なら真。付くのは、見ている人がそのチャンネルに今書き込める参加者で、見ている人自身に今も管理できる人としての有効な待機がない時だけで、それ以外は省略する（false は出さない）。応答を作った時点のサーバーの時刻で判定する。新着が0件の応答にも付く。表示の制御用で、認可には使わない"
+          },
           "joined": {
             "type": "boolean",
             "description": "今その部屋に参加しているか（チャンネルは参加中なら真、DM は当事者なら真。相手が無効でも真）。表示の制御だけで、認可は投稿（POST）で改めて行う"
@@ -14038,6 +14244,11 @@
             "type": "boolean",
             "const": true,
             "description": "返信ページの取得時点でアーカイブ中のチャンネルなら真。使用中のチャンネルとDMでは省略し、アーカイブ中の既読要求を抑止するために使う"
+          },
+          "closeCall": {
+            "type": "boolean",
+            "const": true,
+            "description": "ほかの管理者（今も管理できる人）がアーカイブの前に待っている（呼びかけ。EP-2-49。#501）なら真。付くのは、見ている人がそのチャンネルに今書き込める参加者で、見ている人自身に今も管理できる人としての有効な待機がない時だけで、それ以外は省略する（false は出さない）。応答を作った時点のサーバーの時刻で判定する。新着が0件の応答にも付く。表示の制御用で、認可には使わない"
           },
           "joined": {
             "type": "boolean",
@@ -14373,6 +14584,11 @@
             "type": "boolean",
             "const": true,
             "description": "一覧の取得時点でアーカイブ中のチャンネルなら真。使用中のチャンネルと DM では省略する。画面が詳細を取り直す合図に使う表示の制御用で、認可には使わない"
+          },
+          "closeCall": {
+            "type": "boolean",
+            "const": true,
+            "description": "ほかの管理者（今も管理できる人）がアーカイブの前に待っている（呼びかけ。EP-2-49。#501）なら真。付くのは、見ている人がそのチャンネルに今書き込める参加者で、見ている人自身に今も管理できる人としての有効な待機がない時だけで、それ以外は省略する（false は出さない）。応答を作った時点のサーバーの時刻で判定する。新着が0件の応答にも付く。表示の制御用で、認可には使わない"
           }
         }
       },
@@ -14397,6 +14613,11 @@
             "type": "boolean",
             "const": true,
             "description": "一覧の取得時点でアーカイブ中のチャンネルなら真。使用中のチャンネルと DM では省略する。画面が詳細を取り直す合図に使う表示の制御用で、認可には使わない"
+          },
+          "closeCall": {
+            "type": "boolean",
+            "const": true,
+            "description": "ほかの管理者（今も管理できる人）がアーカイブの前に待っている（呼びかけ。EP-2-49。#501）なら真。付くのは、見ている人がそのチャンネルに今書き込める参加者で、見ている人自身に今も管理できる人としての有効な待機がない時だけで、それ以外は省略する（false は出さない）。応答を作った時点のサーバーの時刻で判定する。新着が0件の応答にも付く。表示の制御用で、認可には使わない"
           }
         }
       },
@@ -18021,6 +18242,7 @@
               "channel.archive",
               "channel.restore",
               "channel.purge",
+              "channel.close_call",
               "status.proxy_set",
               "profile.display_name_change",
               "profile.avatar_change",
@@ -18161,6 +18383,7 @@
               "channel.archive",
               "channel.restore",
               "channel.purge",
+              "channel.close_call",
               "status.proxy_set",
               "profile.display_name_change",
               "profile.avatar_change",
@@ -18537,6 +18760,37 @@
           "count": {
             "type": "integer",
             "minimum": 0
+          }
+        }
+      },
+      "ChannelCloseCallRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "waitId",
+          "active"
+        ],
+        "properties": {
+          "waitId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "「待つ」を押すたびに端末が作る識別子（UUID）。待機1回を区切る。英字の大文字・小文字は同じ回として扱う（サーバーが小文字にそろえて保存する）"
+          },
+          "active": {
+            "type": "boolean",
+            "description": "true は開始・延長（待っている間は送り直す）、false は停止"
+          }
+        }
+      },
+      "ChannelCloseCallResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "calling"
+        ],
+        "properties": {
+          "calling": {
+            "type": "boolean"
           }
         }
       },

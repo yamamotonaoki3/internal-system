@@ -18,7 +18,11 @@ export {
   type AccessLossReloadRequest,
   type AccessLossReloadState,
 } from "./reload-after-access-loss";
-export { installPageRestoreGuard } from "./page-restore-guard";
+export {
+  getPageRestoreState,
+  installPageRestoreGuard,
+  subscribePageRestoreState,
+} from "./page-restore-guard";
 export {
   installPageRestoreReadPolicy,
   type PageRestoreReadPolicyOptions,

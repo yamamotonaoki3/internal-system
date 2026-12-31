@@ -154,6 +154,23 @@ async function openManager(user: ReturnType<typeof userEvent.setup>) {
   return screen.findByRole("dialog", { name: "参加者を管理" });
 }
 
+/**
+ * 退出で S-16 へ移った後、S-17 の画面が外れ終わるまで待つ（案件のキャッシュの購読が 0 になるまで）。
+ * S-16 の表示は、画面が外れるときの片付け（useParticipantWrites の後始末）より先に見えうる。その間は、表示中の部品が作り直した
+ * 印のない空の入れ物が残るため、表示だけを待って確かめると、片付けの早さで結果が変わる（#427）。購読の解除と片付けは同じ時点で行われる
+ */
+async function waitUntilCasePageLeft(client: QueryClient) {
+  await waitFor(() =>
+    expect(
+      client
+        .getQueryCache()
+        .findAll({ queryKey: ["cases"] })
+        .filter((query) => query.getObserversCount() > 0)
+        .map((query) => query.queryKey),
+    ).toEqual([]),
+  );
+}
+
 function rowOf(manager: HTMLElement, displayName: string) {
   const row = within(manager)
     .getAllByRole("listitem")
@@ -553,6 +570,7 @@ describe("#147 147-B 5-1 AC-3: 本人の退出", () => {
         body: undefined,
       },
     ]);
+    await waitUntilCasePageLeft(client);
     const cached = client.getQueryCache().findAll({ queryKey: ["cases"] });
     expect(cached.length).toBeGreaterThan(0);
     for (const query of cached)
@@ -628,6 +646,7 @@ describe("#149（149-A）計画 6.6 退出の後の TODO", () => {
     });
     await user.click(within(confirm).getByRole("button", { name: "退出する" }));
     expect(await screen.findByText("テスト用のS-16")).toBeTruthy();
+    await waitUntilCasePageLeft(client);
     expect(todoQueries()).toEqual([]);
   });
 });

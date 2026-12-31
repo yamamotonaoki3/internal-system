@@ -68,8 +68,8 @@ Issue #140（親：#133）。チャンネル・DMの投稿とスレッドの返�
 
 | ファイル | 役割 |
 | --- | --- |
-| `frontend/src/components/FileInput.tsx` | 共通のファイル選択欄。ラベルを結び付け、選んだ後に値を空に戻す（同じファイルを続けて選べる）。形式の確認は使う側が行う |
-| `components/AttachmentPicker.tsx` | 選択の窓口。選んだ直後に`validateAttachmentCandidate`で確かめ、受け付けたものだけを一覧に渡す。拒否したファイルは名前と理由を出す |
+| `frontend/src/components/FileInput.tsx` | 共通のファイル選択欄。ラベルを結び付け、選んだ後に値を空に戻す（同じファイルを続けて選べる）。形式の確認は使う側が行う【項目285：添付の窓口（`AttachmentPicker`）は使わなくなった。アバターの設定（`features/profile/AvatarSettings.tsx`）が使うため変えていない】 |
+| `components/AttachmentPicker.tsx` | 選択の窓口。選んだ直後に`validateAttachmentCandidate`で確かめ、受け付けたものだけを一覧に渡す。拒否したファイルは名前と理由を出す【項目285：見えるのは「ファイルを添付」のボタン（共通の`Button`の`secondary`。クリップの絵はSVGを直接書き、`aria-hidden`で読み上げに出さない）。ファイルの選択欄（`input type="file"`・複数選択）は`hidden`で隠し、ボタンから開く。選択欄にも同じ名前（`aria-label`）を付ける。選んだ後に値を空に戻す動きは`FileInput`から写した。入力欄の部品は1つなので、チャンネル・DM・案件・返信が同じになる。試験は`AttachmentPicker.test.tsx`】 |
 | `components/AttachmentList.tsx` | 送信前の一覧。元の名前・サイズ（MB）・取り消すボタン。サイズの整形は`format-size.ts`を使う |
 | `format-size.ts` | `formatAttachmentSize`。大きさをMB（10^6バイト・小数1桁）で整形する。送信前の一覧と、案件の添付の一覧（`features/cases`の`CaseAttachments.tsx`。`index.ts`経由）で同じ形にそろえるため、`AttachmentList.tsx`の中から移した（【#148の148-B-1】）。`index.ts`は`attachmentUrl`・`formatAttachmentSize`も公開する |
 | `components/MessageAttachments.tsx` | メッセージの添付の表示。画像は`<img>`、動画は`<video controls>`、そのほかはダウンロードのリンク。URLはIDから`attachmentUrl`で組み立てる【#270：任意のprops`owner`を受け取ったとき、各添付に「〈名前〉を削除」のボタンを付け、押すと`DeleteAttachmentDialog`を出す】 |
@@ -190,7 +190,7 @@ R2への`put`はD1の`batch`の外で行う。そのため、保存と登録が�
 
 ## 画面の流れ（S-05・S-06・S-07）
 
-1. 投稿欄・返信欄に「ファイルを添付」を出す（`AttachmentPicker`→`FileInput`。複数選択）。選んだ直後に`validateAttachmentCandidate`で確かめ、超えたファイルは名前と理由を出して一覧に入れない。
+1. 投稿欄・返信欄に「ファイルを添付」を出す（`AttachmentPicker`。複数選択。【項目285：ボタンで隠した選択欄を開く。`FileInput`は使わない】）。選んだ直後に`validateAttachmentCandidate`で確かめ、超えたファイルは名前と理由を出して一覧に入れない。
 2. 送信前の一覧（`AttachmentList`）に、元の名前・サイズ・取り消すボタンを出す。
 3. 送信すると、`usePostMessage`が1件ずつアップロードする。投稿欄は通常の投稿用、返信欄は返信用の入口（`AttachmentTarget`）。アップロードの要求だけ、個別の時間切れ（`ATTACHMENT_UPLOAD_TIMEOUT_MS`＝10分。共通の10秒では大きな添付が途中で切れるため）を設定する。
 4. 全部成功してから、`attachmentIds`を付けて投稿する。成功したら入力欄と一覧を空にし、一覧を取り直す。

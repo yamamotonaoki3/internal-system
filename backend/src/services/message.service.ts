@@ -1016,6 +1016,7 @@ export function createMessageService(
     },
     async list(actor: MessageActor, roomId: string, query: MessageListQuery) {
       await requireRoomReadable(roomId, actor, true);
+      const nowMs = now().getTime();
       const { readState, ...page } =
         "after" in query
           ? await repository.listAfter(
@@ -1023,18 +1024,22 @@ export function createMessageService(
               query.after,
               query.limit,
               actor.userId,
+              nowMs,
             )
           : await repository.listLatest(
               roomId,
               query.limit,
               query.cursor,
               actor.userId,
+              nowMs,
             );
       if (readState === null) return rejectRoom(roomId, actor, true);
-      // archived は、開いている画面が詳細を取り直す合図（表示の制御だけ。認可は各書き込みが改めて行う）
+      // archived は、開いている画面が詳細を取り直す合図。closeCall は、ほかの管理者がアーカイブの前に待っている印（#501 PR-B2）。
+      // どちらも表示の制御だけ（認可は各書き込みが改めて行う）で、偽のときは項目を出さない
       return {
         ...page,
         ...(readState.archived ? { archived: true as const } : {}),
+        ...(readState.closeCall ? { closeCall: true as const } : {}),
       };
     },
     async listReplies(
@@ -1046,6 +1051,7 @@ export function createMessageService(
       const parentItem = await repository.findItem(parentId, actor.userId);
       if (parentItem === null)
         throw new AppError("NOT_FOUND", NOT_FOUND_MESSAGE);
+      const nowMs = now().getTime();
       const { readState, ...page } =
         "after" in query
           ? await repository.listRepliesAfter(
@@ -1053,12 +1059,14 @@ export function createMessageService(
               query.after,
               query.limit,
               actor.userId,
+              nowMs,
             )
           : await repository.listRepliesLatest(
               parentId,
               query.limit,
               query.cursor,
               actor.userId,
+              nowMs,
             );
       if (readState === null)
         throw new AppError("NOT_FOUND", NOT_FOUND_MESSAGE);
@@ -1074,6 +1082,7 @@ export function createMessageService(
         joined: state.joined,
         roomWritable: state.roomWritable,
         ...(readState.archived ? { archived: true as const } : {}),
+        ...(readState.closeCall ? { closeCall: true as const } : {}),
         caseRoom: room.kind === "channel" && room.channel.caseId !== null,
         caseId: room.kind === "channel" ? room.channel.caseId : null,
         ...page,
