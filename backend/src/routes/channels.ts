@@ -1,4 +1,4 @@
-// Controller（ルート）：チャンネルの一覧・詳細・参加・招待・管理（名前・説明の変更、アーカイブ・復元。#143）（/api/channels）。
+// Controller（ルート）：チャンネルの一覧・詳細・メンバーの一覧（S-05 メンバー一覧 listChannelMembers。C-252）・参加・招待・管理（名前・説明の変更、アーカイブ・復元。#143）（/api/channels）。
 // 入力の形の確認（422）と応答だけを行い、見てよいか・参加してよいかの判定は Service が行う。
 // 認証と送信元の確認（originCheck）は app.ts が /api/* に一括で適用する（参加は POST のため、許可されていない Origin は 403）。
 import { Hono, type Context } from "hono";
@@ -66,6 +66,13 @@ const listSchema = cursorQuerySchema({ defaultLimit: PAGE_LIMIT.default })
     { path: ["section"] },
   );
 
+// S-05 メンバー一覧（listChannelMembers）は件数を変えられない（20人ずつ）。受けるのは cursor だけ
+const membersQuerySchema = cursorQuerySchema({
+  defaultLimit: PAGE_LIMIT.default,
+})
+  .pick({ cursor: true })
+  .strict();
+
 // 再認証の時刻は招待（#135）とアーカイブ・復元（#143）が使う
 function actorOf(c: Context<{ Bindings: Env }>): ChannelInviteActor {
   const principal = c.get("principal");
@@ -104,6 +111,19 @@ export function channelRoutes() {
       );
       return c.json(channel);
     })
+    .get(
+      "/:channelId/members",
+      validate("param", idParamSchema),
+      validate("query", membersQuerySchema),
+      async (c) => {
+        const actor = actorOf(c);
+        const { cursor } = c.req.valid("query");
+        const page = await withChannelService(c.env, (service) =>
+          service.members(actor, c.req.valid("param").channelId, cursor),
+        );
+        return c.json(page);
+      },
+    )
     .patch(
       "/:channelId",
       validate("param", idParamSchema),

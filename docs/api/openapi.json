@@ -3369,6 +3369,64 @@
         }
       }
     },
+    "/api/channels/{channelId}/members": {
+      "get": {
+        "operationId": "listChannelMembers",
+        "summary": "チャンネルのメンバーを状態つきで取得する（S-05 メンバー一覧。C-252）",
+        "description": "参加している社員だけが読める。メンバーを利用者ID順に20人ずつ、表示名と状態（種類と戻り予定）とともに返す。一言（ステータスメッセージ）は返さない。memberCount と items は同じ条件（有効な社員であり、閲覧者が今も参加してチャンネルを読める）で数えて読む。無効な社員（退職者）は含めず、閲覧者自身は含める。続きは、同じチャンネルの応答の nextCursor を cursor に渡して読む（使い方の決まり。発行の記録は持たない）。読める条件は、チャンネルの詳細（getChannel）の閲覧の条件に加えて、参加中であり、案件専用チャンネルでないこと（アーカイブ中も参加者は読める）。判定の順：共通の入力の形に合わない cursor は 422 → 名簿を読めない場合は 404 → 読める場合に限り、cursor のチャンネルIDがこのチャンネルと違えば 422。状態を変えない。",
+        "parameters": [
+          {
+            "name": "channelId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 1024
+            },
+            "description": "次ページのカーソル（同じチャンネルの応答の nextCursor）"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "メンバーの1ページ",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChannelMemberPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "404": {
+            "description": "未参加の公開チャンネル・非公開で未参加・案件専用チャンネル（参加者でも。部屋の用途が案件専用であるか、案件の行があるかのどちらかで判定する）・存在しないチャンネルは、区別せず NOT_FOUND「チャンネルが見つかりません」（人数も名前も返さない）。別のチャンネルの cursor を付けても、名簿を読めない場合はこの 404 が先。物理削除の確定を伝えてよい相手には、詳細と同じく CHANNEL_DELETED「このチャンネルは削除されました」。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "$ref": "#/components/responses/SessionUserMismatch"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          }
+        }
+      }
+    },
     "/api/channels/{channelId}/join": {
       "post": {
         "operationId": "joinChannel",
@@ -13026,6 +13084,73 @@
           },
           "displayName": {
             "type": "string"
+          }
+        }
+      },
+      "ChannelMemberPage": {
+        "type": "object",
+        "required": [
+          "memberCount",
+          "items",
+          "nextCursor"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "memberCount": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "メンバーの人数（閲覧者自身を含み、無効な社員を含めない）"
+          },
+          "items": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "displayName",
+                "status"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+                },
+                "displayName": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "object",
+                  "required": [
+                    "kind",
+                    "returnAt"
+                  ],
+                  "additionalProperties": false,
+                  "description": "状態（一言は含めない）。記録した値をそのまま返し、戻り予定を過ぎても種類は変えない",
+                  "properties": {
+                    "kind": {
+                      "$ref": "#/components/schemas/UserStatusKind"
+                    },
+                    "returnAt": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "format": "date-time",
+                      "description": "戻り予定（UTC）。無ければ null"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "続きがあるときのカーソル。無ければ null"
           }
         }
       },

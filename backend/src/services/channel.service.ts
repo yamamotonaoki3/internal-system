@@ -9,12 +9,15 @@
 //   → チャンネルの状態（案件・部署が無効は 409）→ 相手の有効性（存在しない・無効は同じ 404）→ 参加済み（409）→ 書き込み。
 //   書き込みが0行なら、招待者が有効か（401）→ 同じ順で読み直す（再認証はやり直さない）。どれにも当たらなければ例外（成功にしない）。
 //   参加済みの判定を最後にするので、招待者が見えなくなった場合に相手の参加状態は漏れない。
+// S-05 メンバー一覧（listChannelMembers。C-252）の判定の順：閲覧可否（詳細と同じ read の規則。404）→ 案件専用チャンネル（部屋の用途か案件の行）・未参加（404。人数も名前も返さない）
+//   → 別のチャンネルの cursor（422）→ 人数と行を同じ条件で読む（0人なら詳細と同じく読み直して 404）。
 import { canPostToChannel } from "../../../shared/message-rules";
 import {
   withChannels,
   type ChannelInvitee,
   type ChannelListOptions,
   type ChannelMember,
+  type ChannelMemberPage,
   type ChannelRepository,
   type ChannelViewRow,
 } from "../db/channel.repository";
@@ -23,6 +26,7 @@ import {
   type RoleAssignmentRepository,
 } from "../db/role-assignment.repository";
 import { AppError, CHANNEL_DELETED_MESSAGE } from "../lib/app-error";
+import type { CursorPayload } from "../lib/cursor";
 import {
   MEMBERS_PREVIEW_LIMIT,
   canInviteToChannel,
@@ -345,6 +349,31 @@ export function createChannelService(
           canPostAnnouncement: canPostByRole,
         });
       return { ...base, joined: true, canPost, ...memberPreview };
+    },
+    async members(
+      actor: ChannelActor,
+      roomId: string,
+      cursor?: CursorPayload,
+    ): Promise<ChannelMemberPage> {
+      const channel = await requireVisible(roomId, actor, "read");
+      // 案件専用チャンネルの参加者は案件の画面で扱う（案件の行が読めなくても、部屋の用途で拒否する）。
+      // 未参加の公開チャンネルにも人数・名前を返さない
+      if (
+        channel.purpose === "case" ||
+        channel.caseId !== null ||
+        channel.joinedAt === null
+      )
+        throw new AppError("NOT_FOUND", NOT_FOUND_MESSAGE);
+      if (cursor !== undefined && cursor.v !== roomId)
+        throw new AppError("VALIDATION_ERROR", "入力内容を確かめてください", {
+          fields: ["cursor"],
+        });
+      const page = await repository.readMemberPage(roomId, actor.userId, {
+        limit: MEMBERS_PREVIEW_LIMIT,
+        ...(cursor === undefined ? {} : { afterUserId: cursor.id }),
+      });
+      if (page === null) return rejectRead(roomId, actor);
+      return page;
     },
     async join(actor: ChannelActor, roomId: string): Promise<ChannelJoined> {
       const channel = await requireVisible(roomId, actor, "join");
