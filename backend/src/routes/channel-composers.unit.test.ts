@@ -10,6 +10,7 @@ import { channelComposerRoutes } from "./channel-composers";
 
 const CHANNEL = "01JTE5TCMPR0000000000XX501";
 const TAB = "3f2a9c4e-8b71-4d0a-9e6f-1c2b3a4d5e6f";
+const WAIT = "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f";
 
 function appWithoutPrincipal() {
   const app = new Hono<{ Bindings: Env }>();
@@ -48,6 +49,12 @@ describe("#501 AC-4 ルートの防御（principal が null）", () => {
       JSON.stringify({ tabId: TAB, seq: 1, state: "composing" }),
     ],
     ["GET", `/api/channels/${CHANNEL}/composers`, undefined],
+    // #501 PR-B2（C-U1）：アーカイブ前の呼びかけ（EP-2-49）も同じ防御を通る
+    [
+      "PUT",
+      `/api/channels/${CHANNEL}/close-call`,
+      JSON.stringify({ waitId: WAIT, active: true }),
+    ],
   ])(
     "#501 AC-4（認可）: %s %s は、principal が null のとき 401 UNAUTHENTICATED（決めた文言）を返し、Service に進まない",
     async (method, path, body) => {
