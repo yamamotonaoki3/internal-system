@@ -593,7 +593,7 @@ it("#498 2-6 AC-7（再レビュー5）: アーカイブの再認証中の閲覧
     await user.click(screen.getByRole("menuitem", { name: "アーカイブ" }));
     const dialog = screen.getByRole("dialog", { name: /アーカイブしますか/ });
     await user.click(
-      within(dialog).getByRole("button", { name: "アーカイブ" }),
+      await within(dialog).findByRole("button", { name: "アーカイブ" }),
     );
     const reauth = await screen.findByRole("dialog", { name: "再認証" });
     expect(within(reauth).getByRole("heading").textContent).toBe(
@@ -837,7 +837,7 @@ it.each(["一覧で完了を知らせる", "別の画面に移った利用者を
       await user.click(screen.getByRole("menuitem", { name: "アーカイブ" }));
       const dialog = screen.getByRole("dialog", { name: /アーカイブしますか/ });
       await user.click(
-        within(dialog).getByRole("button", { name: "アーカイブ" }),
+        await within(dialog).findByRole("button", { name: "アーカイブ" }),
       );
       await waitFor(() =>
         expect(spy).toHaveBeenCalledWith(

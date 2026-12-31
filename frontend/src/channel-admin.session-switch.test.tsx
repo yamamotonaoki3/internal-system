@@ -294,7 +294,7 @@ describe("#143-b レビュー1回目（重大1）: 利用者の切り替えと�
     const { client, user } = renderApp("/channel-management");
     const dialog = await openArchiveDialog(user);
     await user.click(
-      within(dialog).getByRole("button", { name: "アーカイブ" }),
+      await within(dialog).findByRole("button", { name: "アーカイブ" }),
     );
     await reauthenticate(user);
     expect(
