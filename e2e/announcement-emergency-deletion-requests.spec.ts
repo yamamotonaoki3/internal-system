@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import type { Page } from "@playwright/test";
 import { expect, test } from "./console-guard";
 import { allowSessionCheck401 } from "./session-console";
+import { closeTestPages } from "./support/close-test-pages";
 
 const channel = "/channels/01JTE2E0000000000048200003";
 const parentId = "01JTE2E0000000000048200010";
@@ -99,6 +100,11 @@ test.beforeEach(async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await cleanup();
   await applyFixture(false);
+});
+// 画面の定期の取得と後始末の書き込みが重ならないよう、先に画面を閉じる（#486）。
+// 後始末は page に依存させずに別に登録し、画面の準備や閉じる操作が失敗しても動くようにする
+test.afterEach(async ({ page }) => {
+  await closeTestPages(page);
 });
 test.afterEach(cleanup);
 
