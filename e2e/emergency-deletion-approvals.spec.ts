@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import type { Page } from "@playwright/test";
 import { expect, test } from "./console-guard";
 import { allowSessionCheck401 } from "./session-console";
+import { closeTestPages } from "./support/close-test-pages";
 
 const password = "TestPass123!";
 const ownHeading = "自分の緊急削除の申請";
@@ -88,6 +89,11 @@ test.beforeEach(async ({ page }) => {
   await cleanup();
   await prepare("announcement-moderation-482");
   await prepare("emergency-deletion-approvals");
+});
+// 画面の定期の取得と後始末の書き込みが重ならないよう、先に画面を閉じる（#486）。
+// 後始末は page に依存させずに別に登録し、画面の準備や閉じる操作が失敗しても動くようにする
+test.afterEach(async ({ page }) => {
+  await closeTestPages(page);
 });
 test.afterEach(cleanup);
 
