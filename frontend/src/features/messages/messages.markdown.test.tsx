@@ -101,8 +101,10 @@ describe("#134 AC-2（1-5 AC-3）一覧の本文の HTML・スクリプト", () 
       expect(log().querySelector(".markdown-body strong")).not.toBeNull(),
     );
     expect(
-      container.querySelector("script, img, iframe, svg, [onerror], [onload]"),
+      container.querySelector("script, img, iframe, [onerror], [onload]"),
     ).toBeNull();
+    // svg は入力欄の添付ボタンの絵に当たるため、本文が出る一覧の中に絞って確かめる
+    expect(log().querySelector("svg")).toBeNull();
     expect(within(log()).queryByRole("link")).toBeNull();
     const text = log().textContent ?? "";
     for (const payload of payloads) expect(text).toContain(payload);

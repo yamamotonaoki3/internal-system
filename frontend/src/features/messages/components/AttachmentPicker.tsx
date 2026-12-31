@@ -1,12 +1,15 @@
 // 添付の選択（#140）。選んだ直後に shared/attachment-rules の規則で確かめ、受け付けたものだけを onAdd に渡す。
 // 受け付けなかったファイルは、名前と理由を出す（一覧には入れない）。画面の確認はサーバーの検査の代わりではない。
-import { useState } from "react";
+// 項目285：見出しのように見えて押せると気づきにくかったため、見えるのはボタン（クリップの絵＋文字）にし、
+// ファイルの選択欄は隠してボタンから開く。本物の button なので、フォーカスの輪郭・Enter・Space・読み上げは標準のまま。
+// FileInput はアバターの設定も使うため変えず、選んだ後に値を空に戻す動きをここに写す。
+import { useRef, useState, type ChangeEvent } from "react";
 import {
   validateAttachmentCandidate,
   type AttachmentRejection,
 } from "../../../../../shared/attachment-rules";
 import { Alert } from "../../../components/Alert";
-import { FileInput } from "../../../components/FileInput";
+import { Button } from "../../../components/Button";
 
 const REJECTION_TEXT = {
   type: "この形式のファイルは添付できません",
@@ -28,6 +31,7 @@ export function AttachmentPicker({
   disabled,
   onAdd,
 }: AttachmentPickerProps) {
+  const inputRef = useRef<HTMLInputElement>(null);
   const [rejected, setRejected] = useState<
     { name: string; reason: AttachmentRejection }[]
   >([]);
@@ -44,6 +48,13 @@ export function AttachmentPicker({
     if (accepted.length > 0) onAdd(accepted);
   };
 
+  const handleChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const selected = Array.from(event.target.files ?? []);
+    // 同じファイルを続けて選び直せるようにする
+    event.target.value = "";
+    if (selected.length > 0) select(selected);
+  };
+
   return (
     <>
       {rejected.length > 0 && (
@@ -57,12 +68,40 @@ export function AttachmentPicker({
           </ul>
         </Alert>
       )}
-      <FileInput
-        label="ファイルを添付"
-        multiple
-        disabled={disabled}
-        onSelect={select}
-      />
+      <div className="mb-2">
+        <Button
+          variant="secondary"
+          disabled={disabled}
+          onClick={() => inputRef.current?.click()}
+        >
+          <span className="inline-flex items-center gap-2">
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 24 24"
+              width="20"
+              height="20"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M15 7v9a4 4 0 0 1-8 0V6a3 3 0 0 1 6 0v10a1.5 1.5 0 0 1-3 0V8" />
+            </svg>
+            ファイルを添付
+          </span>
+        </Button>
+        {/* 名前はボタンと同じにする（既存の試験と通し試験が、この名前で選択欄を探して選ぶ） */}
+        <input
+          ref={inputRef}
+          type="file"
+          multiple
+          hidden
+          aria-label="ファイルを添付"
+          disabled={disabled}
+          onChange={handleChange}
+        />
+      </div>
     </>
   );
 }

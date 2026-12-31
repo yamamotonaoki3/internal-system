@@ -1,12 +1,14 @@
 // チャンネルの管理（#143。名前・説明の変更、アーカイブ・復元）の書き込みの文。
 // 1つの db.batch の順：(0) 前提の確認 → (1) 監査 → (2) 通知・アーカイブの記録 → (3) チャンネルの UPDATE。
-// アーカイブだけは (2) の後・(3) の前に、書き込み中の報告（#501）の入力中の行を終了にする文を置く（後ろだと deleted_at IS NULL が偽になり何も変わらない）。
+// アーカイブだけは (2) の後・(3) の前に、書き込み中の報告（#501）の入力中の行を終了にする文と、アーカイブ前の呼びかけ（#501 PR-B2）の待機を停止にする文を置く
+// （後ろだと deleted_at IS NULL が偽になり何も変わらない）。
 // 前提の確認（#196 の方式）は channels.version を「そのままか NULL」にする UPDATE で、条件が崩れていれば NOT NULL 違反で batch 全体を取り消す。
 // 条件は Service の最初の判定のうち DB の行で決まるもの（状態・種類・操作者が有効・管理できる人・版・宛先の集合）をすべて含む。再認証は DB の行でないので入れない。
 // 監査・通知・記録の文にも同じ条件を付ける：チャンネルの行が消えた場合、先頭の UPDATE は0行で失敗しないため、それらだけが残るのを防ぐ。
 import { and, eq, isNull, sql, type SQL } from "drizzle-orm";
 import {
   channelArchiveEvents,
+  channelCloseCalls,
   channelComposers,
   channels,
   notifications,
@@ -21,9 +23,10 @@ import type { Database } from "./database";
 /**
  * 操作者が有効で、チャンネル（別名 c）を管理できる人であること：会社範囲の全体管理者か、チャンネルの部署のオーナー。
  * 会社直属（department_id が NULL）は全体管理者だけ。resolvePermissions の perm.channel.edit・perm.channel.delete と同じ規則を SQL で書いたもの（二重定義）。
- * 全組の一致は channel-manage.db.test.ts で固定している。部署の有効性は見ない（D-3）
+ * 全組の一致は channel-manage.db.test.ts で固定している。部署の有効性は見ない（D-3）。
+ * 操作者は値でも SQL の式（外側の表の列。#501 PR-B2 の呼びかけた人 k.called_by）でも渡せる。内側の別名は a・r
  */
-export function channelManagerSql(actorId: string): SQL {
+export function channelManagerSql(actorId: string | SQL): SQL {
   return sql`EXISTS (SELECT 1 FROM users a WHERE a.id = ${actorId} AND a.is_active = 1)
     AND EXISTS (SELECT 1 FROM user_role_assignments r
       WHERE r.user_id = ${actorId}
@@ -159,7 +162,7 @@ export function channelUpdateStatements(
   ] as const;
 }
 
-/** アーカイブ：前提の確認 → 監査 → 通知 → 記録 → 書き込み中を終了 → UPDATE（変えた行を返す） */
+/** アーカイブ：前提の確認 → 監査 → 通知 → 記録 → 書き込み中を終了 → 呼びかけを停止 → UPDATE（変えた行を返す） */
 export function channelArchiveStatements(
   db: Database,
   input: ChannelArchiveInput & { now: string },
@@ -195,6 +198,18 @@ export function channelArchiveStatements(
         and(
           eq(channelComposers.channelId, input.roomId),
           eq(channelComposers.state, "composing"),
+          condition,
+        ),
+      ),
+    // その部屋の未停止行すべて（期限切れを含む）を消さずに停止にし、期限の列に確定の時刻を入れる（C-239。停止と同じく確定から10分残し、復元の後に遅れて届いた同じ回の延長を断る。ADR-0054）。
+    // input.now は確定の時刻の ISO の文字列で、ミリ秒に直すだけ（時計は読まない）。停止済みの行は元の停止の時刻のまま。停止の監査は channel.archive に含める
+    db
+      .update(channelCloseCalls)
+      .set({ stopped: 1, expiresAtMs: Date.parse(input.now) })
+      .where(
+        and(
+          eq(channelCloseCalls.channelId, input.roomId),
+          eq(channelCloseCalls.stopped, 0),
           condition,
         ),
       ),

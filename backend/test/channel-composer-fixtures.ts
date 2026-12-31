@@ -6,6 +6,7 @@
 // 補助そのものの後始末も確かめられなくなるため。表がまだない（実装前）ときは、D1 の誤り（no such table）がそのまま上がる。
 // データは架空（testuser_・[UNIT_TEST]・@example.com）。接続先は vitest-pool-workers の一時 D1 だけ。
 import { env } from "cloudflare:workers";
+import { AUTH_TRACE_PREFIX } from "./auth-fixtures";
 import { TEST_TAG } from "./role-fixtures";
 
 export const COMPOSER_TABLE = "channel_composers";
@@ -181,4 +182,176 @@ export async function cleanupComposerRows(): Promise<number> {
     .first<{ n: number }>();
   if (row === null) throw new Error("書き込み中の行の残りを読めませんでした");
   return row.n;
+}
+
+// ==== #501 PR-B2（アーカイブ前の呼びかけ）：待機の行（channel_close_calls）の直接の読み書き・入力の組み立て・後始末 ====
+// 表の形は計画（claude-501-PR-B2呼びかけの計画-第4版 第2.1節）：
+//   channel_close_calls(channel_id → channels.room_id CASCADE, called_by → users.id CASCADE, wait_id,
+//     expires_at_ms, stopped in (0,1) DEFAULT 0)。主キー（channel_id, called_by, wait_id）。
+//   停止していない行の expires_at_ms は印の期限（開始・延長の時刻 + 30秒）、停止した行は停止の時刻（掃除の起点）。
+// 外部キーの親が2つ（channels・users）あるので、後始末は CASCADE に頼らず識別子で先に消す（計画 第4節の前書き）。
+
+export const CLOSE_CALL_TABLE = "channel_close_calls";
+export const CLOSE_CALL_ACTION = "channel.close_call";
+
+/** 最後に採用した開始・延長から印を出し続ける時間（計画 第2.3節・6.1：30秒。29,999 ミリ秒まで出る）。本番の定数から作らない */
+export const CLOSE_CALL_TTL_MS = 30_000;
+
+/** 「待つ」を押すたびに端末が作る識別子（UUID） */
+export const newWaitId = () => crypto.randomUUID();
+
+/** 監査ログの trace_id（cleanupAuthTestData・cleanupCloseCallRows がこの接頭辞で消す） */
+export const closeCallTraceId = () =>
+  `${AUTH_TRACE_PREFIX}close-call-${crypto.randomUUID()}`;
+
+export type CloseCallRow = {
+  channel_id: string;
+  called_by: string;
+  wait_id: string;
+  expires_at_ms: number;
+  stopped: number;
+};
+
+/**
+ * Repository に渡す開始・延長の入力（時刻は試験が決める）。期限は nowMs + 30秒、下限は nowMs − 10分。
+ * traceId は監査の trace_id（audit_logs.trace_id は NOT NULL。計画 2.8 に名前の記載がないため、アーカイブの入力と同じ名前にした）
+ */
+export function startCloseCallInput(input: {
+  channelId: string;
+  actorId: string;
+  waitId: string;
+  nowMs: number;
+  traceId?: string;
+}) {
+  return {
+    channelId: input.channelId,
+    actorId: input.actorId,
+    waitId: input.waitId,
+    traceId: input.traceId ?? closeCallTraceId(),
+    expiresAtMs: input.nowMs + CLOSE_CALL_TTL_MS,
+    staleBeforeMs: input.nowMs - RETENTION_MS,
+  };
+}
+
+/** Repository に渡す停止の入力（停止の時刻 nowMs と、下限 nowMs − 10分） */
+export function stopCloseCallInput(input: {
+  channelId: string;
+  actorId: string;
+  waitId: string;
+  nowMs: number;
+  traceId?: string;
+}) {
+  return {
+    channelId: input.channelId,
+    actorId: input.actorId,
+    waitId: input.waitId,
+    traceId: input.traceId ?? closeCallTraceId(),
+    nowMs: input.nowMs,
+    staleBeforeMs: input.nowMs - RETENTION_MS,
+  };
+}
+
+/** 待機の行を直接入れる（古い行・掃除の対象・停止済みの行を作る） */
+export async function insertCloseCallRow(row: CloseCallRow) {
+  await env.DB.prepare(
+    `INSERT INTO ${CLOSE_CALL_TABLE} (channel_id, called_by, wait_id, expires_at_ms, stopped) VALUES (?, ?, ?, ?, ?)`,
+  )
+    .bind(
+      row.channel_id,
+      row.called_by,
+      row.wait_id,
+      row.expires_at_ms,
+      row.stopped,
+    )
+    .run();
+}
+
+/** 1回の待機の行（なければ null） */
+export async function closeCallRow(
+  channelId: string,
+  calledBy: string,
+  waitId: string,
+): Promise<CloseCallRow | null> {
+  return env.DB.prepare(
+    `SELECT channel_id, called_by, wait_id, expires_at_ms, stopped FROM ${CLOSE_CALL_TABLE} WHERE channel_id = ? AND called_by = ? AND wait_id = ?`,
+  )
+    .bind(channelId, calledBy, waitId)
+    .first<CloseCallRow>();
+}
+
+/** そのチャンネルの待機の行（呼びかけた人・待機の識別子の順） */
+export async function closeCallRowsOf(
+  channelId: string,
+): Promise<CloseCallRow[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT channel_id, called_by, wait_id, expires_at_ms, stopped FROM ${CLOSE_CALL_TABLE} WHERE channel_id = ? ORDER BY called_by, wait_id`,
+  )
+    .bind(channelId)
+    .all<CloseCallRow>();
+  return results;
+}
+
+/** 待機の表の全体の行数 */
+export async function closeCallTotal(): Promise<number> {
+  const row = await env.DB.prepare(
+    `SELECT COUNT(*) AS n FROM ${CLOSE_CALL_TABLE}`,
+  ).first<{ n: number }>();
+  if (row === null) throw new Error("待機の行の件数を読めませんでした");
+  return row.n;
+}
+
+export type CloseCallAuditRow = {
+  actor_id: string | null;
+  action: string;
+  target_type: string;
+  target_id: string | null;
+  result: string;
+  trace_id: string;
+  detail: string | null;
+};
+
+/** そのチャンネルを対象にした呼びかけの監査（記録の順） */
+export async function closeCallAudits(
+  channelId: string,
+): Promise<CloseCallAuditRow[]> {
+  const { results } = await env.DB.prepare(
+    "SELECT actor_id, action, target_type, target_id, result, trace_id, detail FROM audit_logs WHERE action = ? AND target_id = ? ORDER BY occurred_at, id",
+  )
+    .bind(CLOSE_CALL_ACTION, channelId)
+    .all<CloseCallAuditRow>();
+  return results;
+}
+
+/**
+ * 呼びかけの監査（試験の trace_id か試験の利用者のもの）と、待機の行（試験のチャンネルか試験の利用者のもの）を消し、残りの件数を返す（どちらも 0 を確かめる）。
+ * 監査は actor_id に外部キーがないので、利用者を消す前（ほかの後始末の前）に呼ぶ。表がまだない（実装前）ときも、監査の後始末は先に行う。
+ */
+export async function cleanupCloseCallRows(): Promise<{
+  rows: number;
+  audits: number;
+}> {
+  const tagged = `${TEST_TAG}%`;
+  const auditWhere = `action = ?1 AND (trace_id LIKE ?2 OR actor_id IN (${TEST_USERS}))`;
+  await env.DB.prepare(`DELETE FROM audit_logs WHERE ${auditWhere}`)
+    .bind(CLOSE_CALL_ACTION, `${AUTH_TRACE_PREFIX}%`)
+    .run();
+  const audits = await env.DB.prepare(
+    `SELECT COUNT(*) AS n FROM audit_logs WHERE ${auditWhere}`,
+  )
+    .bind(CLOSE_CALL_ACTION, `${AUTH_TRACE_PREFIX}%`)
+    .first<{ n: number }>();
+  if (audits === null)
+    throw new Error("呼びかけの監査の残りを読めませんでした");
+  const where = `channel_id IN (SELECT room_id FROM channels WHERE department_id IN (SELECT id FROM departments WHERE name LIKE ?1) OR name LIKE ?1)
+    OR called_by IN (${TEST_USERS})`;
+  await env.DB.prepare(`DELETE FROM ${CLOSE_CALL_TABLE} WHERE ${where}`)
+    .bind(tagged)
+    .run();
+  const rows = await env.DB.prepare(
+    `SELECT COUNT(*) AS n FROM ${CLOSE_CALL_TABLE} WHERE ${where}`,
+  )
+    .bind(tagged)
+    .first<{ n: number }>();
+  if (rows === null) throw new Error("待機の行の残りを読めませんでした");
+  return { rows: rows.n, audits: audits.n };
 }

@@ -28,11 +28,11 @@ export function composerEligibleSql(
 
 /**
  * 人数を見られる人であること：既存のアーカイブと同じ管理の資格（channelManagerSql）で、通常のチャンネルが、アーカイブ・削除中でない。
- * 操作者は値だけ（B1）。部署の有効性は見ない（既存の管理の規則）
+ * チャンネル・操作者は値でも SQL の式（外側の表の列。#501 PR-B2 の印で呼びかけた人を確かめる）でも渡せる。部署の有効性は見ない（既存の管理の規則）
  */
 export function composerManagerSql(
   channelId: string | SQL,
-  actorId: string,
+  actorId: string | SQL,
 ): SQL {
   return sql`EXISTS (SELECT 1 FROM channels c
     WHERE c.room_id = ${channelId} AND c.purpose = 'normal' AND c.deleted_at IS NULL
