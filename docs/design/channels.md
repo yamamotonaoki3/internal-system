@@ -266,7 +266,7 @@
 | 操作 | 文の順 |
 | --- | --- |
 | 名前・説明の変更 | 前提の確認 → 監査（`channel.update`） → チャンネルのUPDATE（変えた行を返す） |
-| アーカイブ | 前提の確認 → 監査（`channel.archive`） → 通知（宛先の人数分） → アーカイブの記録のINSERT → 入力中の行を終了にするUPDATE（`channel_composers`。#501 PR-B1 で追加） → チャンネルのUPDATE（`deleted_at`・`deleted_by`・版+1） |
+| アーカイブ | 前提の確認 → 監査（`channel.archive`） → 通知（宛先の人数分） → アーカイブの記録のINSERT → 入力中の行を終了にするUPDATE（`channel_composers`。#501 PR-B1 で追加） → 呼びかけを停止にするUPDATE（`channel_close_calls`。#501 PR-B2 で追加） → チャンネルのUPDATE（`deleted_at`・`deleted_by`・版+1） |
 | 復元 | 前提の確認 → 監査（`channel.restore`） → 通知 → 開いている記録を閉じるUPDATE → チャンネルのUPDATE（`deleted_at`・`deleted_by`をNULLに、版+1） |
 
 - **前提の確認**は、`channels.version`を「条件が成り立てばそのまま、崩れていればNULL」にするUPDATE（`project-rules.md`の`assertStatement`と同じ方式）。NOT NULL違反でbatch全体が取り消される。条件は、判定のうちDBの行で決まるもの：チャンネルがある・版が送られた版と同じ・状態と種類（名前の変更は通常、説明だけなら案件以外。アーカイブ・復元は通常で、未アーカイブ／アーカイブ済み）・**操作者が有効で管理できる人（`channelManagerSql`）**。アーカイブ・復元は、さらに**通知の宛先の集合が読んだものと同じこと**（人数と、読んだ宛先に含まれる人数の両方。宛先のIDはJSONの値1つで渡し、`json_each`で展開する。C-181 (11)）、復元は**読んだ記録が開いていること**。再認証は時刻がセッションの値でDBの行でないため入れない
@@ -894,3 +894,80 @@ S-05 の「⋯」（`ChannelManageMenu`）と S-39（`pages/ChannelManagePage.ts
 - ルート：`backend/src/routes/channel-composers.test.ts`
 - 仕様書：`backend/src/openapi.channel-composers.test.ts`、`openapi.test.ts`
 - ミューテーションの全体実行（#160）の対象に、`channel-composer.service.ts`・`channel-composer.repository.ts`・`channel-composer.sql.ts` を足す
+
+## アーカイブ前の呼びかけ（#501 PR-B2）
+
+アーカイブの確認の画面で、アーカイブできる人が「待つ」を押してから確定かキャンセルまでの間、チャンネルで書き込める参加者の一覧に印を出すための、サーバー側の記録と印（C-239・C-249、[ADR-0054](../adr/0054-close-call-with-short-lived-wait-rows.md)）。画面（「待つ」の操作と印の表示）は PR-C で入る。
+
+### ファイルと役割
+
+| ファイル | 役割 |
+| --- | --- |
+| `backend/db/schema.ts` の `channelCloseCalls`、migration 0047 | 表 `channel_close_calls`。待機1回ごとに1行（主キー `channel_id`・`called_by`・`wait_id`）、`expires_at_ms`・`stopped`（0・1 の CHECK）。外部キーはどちらも CASCADE。索引は主キーだけ |
+| `backend/src/db/channel-close-call.sql.ts` | 開始・延長の3文 `closeCallStartStatements`、停止の3文 `closeCallStopStatements`、印の条件 `closeCallVisibleSql` |
+| `backend/src/db/channel-composer.repository.ts` | `startCloseCall`・`stopCloseCall`（書き込みの文が行を返したか）・`isCloseCallStopped`（本人のその部屋のその回が停止済みか。管理の条件は付けない） |
+| `backend/src/services/channel-composer.service.ts` | 定数 `CLOSE_CALL_TTL_MS`（30秒。`COMPOSER_HOLD_MS` と意味が違うので分ける）、`setCloseCall` |
+| `backend/src/db/channel-composer.sql.ts`・`channel-manage.sql.ts` | `composerManagerSql`・`channelManagerSql` の操作者を、値のほかに外側の列の式（`k.called_by`）でも受ける |
+| `backend/src/db/channel-manage.sql.ts` の `channelArchiveStatements` | アーカイブの batch で、その部屋の未停止行すべて（期限切れを含む）を停止にする文 |
+| `backend/src/db/message.repository.ts`・`backend/src/services/message.service.ts` | `roomReadState` の列 `closeCall`、一覧4関数の末尾の `nowMs`、応答の任意の `closeCall: true`（[messages.md](messages.md)・[threads.md](threads.md)） |
+| `backend/src/routes/channel-composers.ts` | `PUT /api/channels/:channelId/close-call`（EP-2-49）。`waitId` は UUID と確かめた後に小文字にそろえる。応答は `{ calling }` だけ |
+
+依存の向きは `message.repository.ts` → `channel-close-call.sql.ts` → `channel-composer.sql.ts` → `channel-manage.sql.ts`。`channel-manage.sql.ts` は新しいファイルを参照しない（アーカイブの文は表の定義だけを使う）。
+
+### 待機1回の区切りと応答
+
+- 端末が「待つ」を押すたびに新しい `waitId` を作る。待っている間は同じ `waitId` で `active: true` を送り直し（延長）、止める時は `active: false`
+- 判定の順は人数（EP-2-48）と同じ `assertArchivable`（404 → 403 → 種類・状態 409。再認証と版は求めない）。時計は1回だけ読み、期限（`now + 30秒`）と下限（`now − 10分`）を作って渡す
+- 書き込みが行を返せば、開始・延長は `{ calling: true }`、停止は `{ calling: false }`（読み直さない）
+- 0行は「停止済みの回」か「書き込みの時点で管理できなかった」。`reassertArchivable`（401 → 404 → 403 → 409）で読み直し、通った時だけ `isCloseCallStopped` を読む。停止済みなら `{ calling: false }`、違えば 409 `CONFLICT`「ほかの操作と重なりました。もう一度お試しください」（既存の `RETRY_CONFLICT_MESSAGE`）。普段の要求（行が返る場合）は読み取りが増えない
+- **409 の意味**：「書き込みが0行で、資格の読み直しを通ったが、その後の照会で対象の回の停止を確かめられなかった」。成功は返さず、再試行を促す。書き込みの batch と照会は別なので、間に別の要求の更新・掃除が割り込めば、下の時刻ごとの例と違う応答になる。その場合も、この条件で決まる。例：
+  - 書き込みの時だけ管理できなかった（開始・延長・停止とも）
+  - 停止の時刻から 600,000 ミリ秒以上たった停止の再送：書き込みは0行（停止済みの回は変えない）で、その後の掃除（停止の3文目。`expires_at_ms <= now − 10分`）がその行を消すので、照会で見つからない
+- **時刻ごとの例**（資格があり、再照会まで別の更新・掃除が割り込まない場合）
+  - 停止の再送：停止の時刻から 599,999 ミリ秒までは `{ calling: false }`。600,000 ミリ秒以上では、行がまだ残っていれば上のとおり 409。同じ部屋のほかの開始・停止の掃除で既に消えていれば、停止は行を作り直して `{ calling: false }` を返す（停止していない行がないので、停止の監査は増えない）
+  - 同じ回の開始・延長：停止の時刻から 599,999 ミリ秒までは断る（`{ calling: false }`）。開始・延長は掃除を先に行うので、600,000 ミリ秒以上では新しい回として受け入れ（`{ calling: true }`、開始の監査が1件増える）、印も出うる。端末は停止した `waitId` を使い直さないが、停止の前に送った要求の遅着は、この約束では避けられない（ADR-0054 の残る場面1）
+- **409 の後に印が出る期間**：書き込みの時だけ管理できなかった 409 では停止は書かれていないので、その回に停止していない行が残っていれば、その回の印は元の期限（最後に採用した開始・延長 + 30秒）まで出うる。ただし、その後に同じ回の開始・延長が採用された場合は、その期限まで出る（「元の期限まで」は、その後に採用されない場合に限る）。行が掃除で消えた 409 では、その回の印は出ない
+
+### 開始・延長の3文（掃除 → 監査 → 書き込み）
+
+- 1文目（掃除）：そのチャンネルの `expires_at_ms <= now − 10分` の行を消す。管理の資格がある時だけ
+- 2文目（監査）：掃除の後にこの回の行がなく、管理の資格がある時だけ `channel.close_call`（`detail` は `{ active: true }`）。延長・停止済みの回の再送では書かない
+- 3文目（書き込み）：資格がある時だけ `INSERT … SELECT … ON CONFLICT DO UPDATE SET expires_at_ms = max(保存済み, 今回) WHERE stopped = 0 RETURNING wait_id`。停止した回は延ばさない。期限は大きい方を残すので、時刻を読んだ順と書いた順が前後した延長でも期限は縮まない。停止していなければ期限が変わらなくても行を返す（0行は停止済みか資格なしだけ）
+- 監査と書き込みが同じ「掃除の後の行」を見るように、掃除を先に置く。掃除で消えた回への延長は、新しい回として開始の監査が1件増える
+
+### 停止の3文（監査 → 書き込み → 掃除）
+
+- 1文目（監査）：この回が停止していない行として在り、管理の資格がある時だけ `channel.close_call`（`{ active: false }`）
+- 2文目（書き込み）：資格がある時だけ、行を停止にして `expires_at_ms` に停止の時刻を入れ直す。行がなければ停止済みの行を作る（後から届く開始・延長を断るため）。停止済みの回は変えない（10分の起点を延ばさない）
+- 3文目（掃除）：開始と同じ。今止めた行は `expires_at_ms = now` なので消えない。開始が届かず停止だけが届く場合に、停止の行が増え続けないようにする
+- 停止が先に届いた回は、開始・停止のどちらの監査も残らない（サーバーではその回が一度も有効にならず、印も出ていない）
+
+### 印の条件（`closeCallVisibleSql`）
+
+- ほかの人の有効な待機（`stopped = 0` かつ `expires_at_ms > now`）があり、その人が今も管理できる（`composerManagerSql(k.channel_id, k.called_by)`）
+- 見ている人自身に、今も管理できる人としての有効な待機がない（待っている管理者には出さない。オーナーを外された人の待機は隠す理由にしない）
+- 見ている人が、今書き込める参加者（`composerEligibleSql`）
+- 呼びかけた人がオーナーを外された・無効化された・チャンネルの部署が変わって管理できなくなった時と、停止の時は、**その回**が期限を待たずに次の一覧の応答から印の根拠に数えられなくなる
+- **部屋の印**は一覧の応答ごとに判定する。見ている人以外の、今も管理できる人の有効な待機が1つも残らなければ消える。同じ管理者のほかの画面の待機や、ほかの管理者の待機が残れば、見ている人が今書き込める参加者で、自分が管理者として待っていない場合に出る（例：部署が A から B に変わると、元の部署だけのオーナーの回は外れるが、全体管理者の回は残る。管理できなくなった見る人の待機は、隠す理由にしない）。アーカイブの確定では、その部屋の未停止行すべて（期限切れを含む）が停止になるので、印は消える
+- 表示の制御だけで、認可には使わない
+- `roomReadState` の1列として同じ batch で読むので、一覧の問い合わせの数は増えない。印の2つの参照と掃除は、主キーの自動の索引（`sqlite_autoindex_channel_close_calls_1`）で `channel_id` から探す
+
+### アーカイブ・削除との関係
+
+- アーカイブの batch で、入力中を終了にする文の後・チャンネルの UPDATE の前に、その部屋の停止していない行すべて（期限切れの行、確定した人以外の行も含む。期限の条件は付けない）を停止にし、`expires_at_ms` に確定の時刻（`input.now` をミリ秒に直した値。時計は読まない）を入れる。停止済みの行は元の停止の時刻のまま。停止の監査は `channel.archive` に含め、`channel.close_call` は増やさない。取り消された batch では何も変わらない
+- 停止と同じく確定から10分残すので、復元の後に遅れて届いた同じ回の延長は断る（新しい回は通常どおり）
+- 物理削除（`purgeFinalStatements`）と `cleanup.sql` は変えない。外部キーの CASCADE で一緒に消える
+
+### 掃除と残る行
+
+- 掃除は、そのチャンネルの次の開始・停止の batch で行う（毎日の掃除はしない）。停止の時刻・期限から 600,000 ミリ秒ちょうどで対象になる
+- 残る行の数は、各チャンネルで最後に掃除した時点から遡って、停止していない回は直近10分30秒の開始・延長、停止した回は直近10分の停止の分で、固定の上限はない。同じ人の複数の回・停止済み・期限切れの行も残るので、行の数は待っている人の数だけでは決まらない
+- 残る場面（停止・期限から 600,000 ミリ秒以上たって届いた同じ回の開始・延長は新しい回として受け入れる、など）は ADR-0054 に書いた
+
+### テストの場所
+
+- DB：`backend/src/db/channel-close-call.db.test.ts`（表の形・30秒と10分の両側・延長の前後・停止が先・資格・監査・掃除・アーカイブ・CASCADE と `cleanup.sql`・部品の型・一覧4関数・実行計画）
+- Service：`backend/src/services/channel-close-call.service.test.ts`（0行の後の読み直しと 409、時刻の受け渡し、一覧の Service の時計）
+- ルート：`backend/src/routes/channel-close-call.test.ts`、`channel-composers.unit.test.ts`（`principal` が null）、`messages.close-call-flag.test.ts`（一覧の印）
+- 仕様書：`backend/src/openapi.channel-close-call.test.ts`、`openapi.test.ts`
+- ミューテーションの全体実行（#160）の対象に、`channel-close-call.sql.ts` を足す
