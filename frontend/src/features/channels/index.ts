@@ -15,6 +15,8 @@ export { OtherDepartmentSection } from "./components/OtherDepartmentSection";
 export { useOtherDepartmentAnnouncements } from "./hooks/useOtherDepartmentAnnouncements";
 // #143-b の S-39・S-38 が使う管理の部品
 export { ChannelArchiveDialog } from "./components/ChannelArchiveDialog";
+// #501：書き込み中の人数の取得につないだアーカイブの確認（S-05・S-39）
+export { ConnectedChannelArchiveDialog } from "./components/ConnectedChannelArchiveDialog";
 export { ChannelManageMenu } from "./components/ChannelManageMenu";
 export { ChannelRestoreDialog } from "./components/ChannelRestoreDialog";
 export { ChannelPurgeDialog } from "./components/ChannelPurgeDialog";

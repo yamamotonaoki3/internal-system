@@ -621,7 +621,7 @@ describe("#143 a-AC-2・a-AC-6 アーカイブのダイアログ", () => {
     await user.type(within(dialog).getByLabelText(/理由/), "統合のため");
     expect(world.reauths).toBe(0);
     await user.click(
-      within(dialog).getByRole("button", { name: "アーカイブ" }),
+      await within(dialog).findByRole("button", { name: "アーカイブ" }),
     );
     await reauthenticate(user);
     await waitFor(() =>
@@ -636,7 +636,7 @@ describe("#143 a-AC-2・a-AC-6 アーカイブのダイアログ", () => {
     const { user } = renderDetail();
     const dialog = await openArchive(user);
     await user.click(
-      within(dialog).getByRole("button", { name: "アーカイブ" }),
+      await within(dialog).findByRole("button", { name: "アーカイブ" }),
     );
     const reauth = await screen.findByRole("dialog", { name: "再認証" });
     await user.click(
@@ -659,7 +659,7 @@ describe("#143 a-AC-2・a-AC-6 アーカイブのダイアログ", () => {
     expect(dialog.textContent).toContain("495");
     fireEvent.change(reason, { target: { value: "あ".repeat(501) } });
     await user.click(
-      within(dialog).getByRole("button", { name: "アーカイブ" }),
+      await within(dialog).findByRole("button", { name: "アーカイブ" }),
     );
     await waitFor(() =>
       expect(reason.getAttribute("aria-invalid")).toBe("true"),
@@ -680,7 +680,7 @@ describe("#143 a-AC-2・a-AC-6 アーカイブのダイアログ", () => {
     const dialog = await openArchive(user);
     const before = world.detailRequests;
     await user.click(
-      within(dialog).getByRole("button", { name: "アーカイブ" }),
+      await within(dialog).findByRole("button", { name: "アーカイブ" }),
     );
     await reauthenticate(user);
     expect((await screen.findByRole("alert")).textContent).toContain(ALREADY);
@@ -704,7 +704,7 @@ describe("#143 a-AC-2・a-AC-6 アーカイブのダイアログ", () => {
     const before = world.detailRequests;
     const invalidate = vi.spyOn(client, "invalidateQueries");
     await user.click(
-      within(dialog).getByRole("button", { name: "アーカイブ" }),
+      await within(dialog).findByRole("button", { name: "アーカイブ" }),
     );
     await reauthenticate(user);
     expect((await screen.findByRole("alert")).textContent).toContain(
@@ -747,7 +747,9 @@ describe("#143 a-AC-2・a-AC-6 アーカイブのダイアログ", () => {
     });
     const { user } = renderDetail();
     const dialog = await openArchive(user);
-    const button = within(dialog).getByRole("button", { name: "アーカイブ" });
+    const button = await within(dialog).findByRole("button", {
+      name: "アーカイブ",
+    });
     await user.click(button);
     await reauthenticate(user);
     await waitFor(() => expect(world.archives).toHaveLength(1));
@@ -985,7 +987,7 @@ describe("#143-b b-AC-5（F10。C-181 (9) の見直し）成功の後に取り�
     // S-05 を開いたときの既読の送信も unread を取り直すため、操作を始めた後の呼び出しだけを数える
     const start = spy.mock.calls.length;
     await user.click(
-      within(dialog).getByRole("button", { name: "アーカイブ" }),
+      await within(dialog).findByRole("button", { name: "アーカイブ" }),
     );
     await reauthenticate(user);
     await waitFor(() => expect(currentPath()).toBe("/channels"));

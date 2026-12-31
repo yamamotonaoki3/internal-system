@@ -209,6 +209,8 @@ describe("アーカイブの確認の書き込み中の人数（#501 AC-2・本�
     options: {
       abortSignal?: AbortSignal;
       subscribeComposers?: ArchiveComposerSubscribe;
+      /** #501 C1-確認（T14）：人数の取得のやり直しを求める口。渡さなければ、やり直しのボタンを出さない */
+      onRetryComposers?: () => void;
     } = {},
   ) {
     const onClose = vi.fn();
@@ -1100,6 +1102,115 @@ describe("アーカイブの確認の書き込み中の人数（#501 AC-2・本�
     expect(text).toContain("コピー");
   });
 
+  // #501 C1-確認（PR-C 計画 4.3・T14。PR #568 の指摘5）：人数の取得のやり直し。取得の失敗のときだけ「もう一度読み込む」を出す。
+  // 押すと onRetryComposers を1回呼ぶ。やり直しの取得中（発行済みの番号が、最後の結果より新しい間）は押せない。
+  // 押しても、理由・待機の境界・止めた案内を消さない。取得中・失敗を0人として扱わない（既存の決まりのまま）
+  describe("#501 C1-確認 T14 人数の取得のやり直し", () => {
+    const RETRY = "もう一度読み込む";
+    /** やり直しのボタン。無ければ、その場で失敗にする（押せないまま進まない） */
+    const retryButton = () => screen.getByRole("button", { name: RETRY });
+    const UNKNOWN = "書き込み中の人数を確認できませんでした";
+    const loading = (issuedSeq: number) =>
+      ({ channelId: channel.id, status: "loading", issuedSeq }) as const;
+    const failedAt = (seq: number) => failed({ seq, issuedSeq: seq });
+    const zeroAt = (seq: number) =>
+      success(0, fresh(), { seq, issuedSeq: seq });
+
+    it("#501 T14: 初回の取得中は「確認しています」だけで、やり直しのボタンも確定の「アーカイブ」も出さない", () => {
+      const onRetryComposers = vi.fn();
+      const { button } = archiveWithComposers(loading(1), {
+        onRetryComposers,
+      });
+      expect(screen.getByRole("dialog").textContent).toContain(
+        "書き込み中の人数を確認しています",
+      );
+      expect(button(RETRY)).toBeNull();
+      expect(button("アーカイブ")).toBeNull();
+    });
+
+    it("#501 T14: 初回の取得の失敗では、確認できなかった文と「もう一度読み込む」を出す。押すとやり直しを1回求め、送らない", async () => {
+      const sent = respondManageWrites();
+      const onRetryComposers = vi.fn();
+      const { user, button } = archiveWithComposers(failedAt(1), {
+        onRetryComposers,
+      });
+      expect(screen.getByRole("alert").textContent).toContain(UNKNOWN);
+      expect(button("アーカイブ")).toBeNull();
+      expect(button("待つ")).not.toBeNull();
+      expect(button("そのまま進む")).not.toBeNull();
+      await user.click(retryButton());
+      expect(onRetryComposers).toHaveBeenCalledTimes(1);
+      expect(sent.archives).toHaveLength(0);
+      expect(sent.reauths).toBe(0);
+    });
+
+    it("#501 T14: やり直しの取得中は押せず、理由を消さない。新しい要求の0人が届けば、やり直しのボタンを消して通常の「アーカイブ」に戻る", async () => {
+      const onRetryComposers = vi.fn();
+      const { user, button, setComposers } = archiveWithComposers(failedAt(1), {
+        onRetryComposers,
+      });
+      const reason = screen.getByLabelText("理由（任意）");
+      await user.click(reason);
+      await user.paste("[E2E_TEST]理由501");
+      await user.click(retryButton());
+      setComposers(loading(2));
+      expect(retryButton()).toHaveProperty("disabled", true);
+      await user.click(retryButton());
+      expect(onRetryComposers).toHaveBeenCalledTimes(1);
+      setComposers(zeroAt(2));
+      await waitFor(() => expect(button(RETRY)).toBeNull());
+      expect(button("アーカイブ")).not.toBeNull();
+      expect(screen.queryByText(UNKNOWN)).toBeNull();
+      expect((reason as HTMLTextAreaElement).value).toBe("[E2E_TEST]理由501");
+    });
+
+    it("#501 T14: やり直しがまた失敗すれば、もう一度押せる", async () => {
+      const onRetryComposers = vi.fn();
+      const { user, setComposers } = archiveWithComposers(failedAt(1), {
+        onRetryComposers,
+      });
+      await user.click(retryButton());
+      setComposers(loading(2));
+      setComposers(failedAt(2));
+      expect(retryButton()).toHaveProperty("disabled", false);
+      await user.click(retryButton());
+      expect(onRetryComposers).toHaveBeenCalledTimes(2);
+    });
+
+    it("#501 T14: 待っている間の失敗でもやり直せ、待機を保つ。やり直しの後の新しい0人でだけ「0人になりました」を出し、押すまで送らない", async () => {
+      const sent = respondManageWrites();
+      const onRetryComposers = vi.fn();
+      const { user, button, setComposers, onArchived } = archiveWithComposers(
+        success(1, fresh(), { seq: 1, issuedSeq: 1 }),
+        { onRetryComposers },
+      );
+      await user.click(button("待つ")!);
+      setComposers(failedAt(2));
+      expect(screen.getByRole("dialog").textContent).toContain("待っています");
+      await user.click(retryButton());
+      expect(onRetryComposers).toHaveBeenCalledTimes(1);
+      setComposers(loading(3));
+      expect(screen.getByRole("dialog").textContent).toContain("待っています");
+      expect(screen.queryByRole("status")).toBeNull();
+      expect(button("アーカイブ")).toBeNull();
+      setComposers(zeroAt(3));
+      expect((await screen.findByRole("status")).textContent).toContain(
+        "0人になりました",
+      );
+      expect(button(RETRY)).toBeNull();
+      expect(sent.archives).toHaveLength(0);
+      await user.click(button("アーカイブ")!);
+      await waitFor(() => expect(onArchived).toHaveBeenCalledTimes(1));
+      expect(sent.archives).toHaveLength(1);
+    });
+
+    it("#501 T14（未接続の挙動を変えない）: やり直しの口を渡さなければ、失敗でもボタンを出さない", () => {
+      const { button } = archiveWithComposers(failedAt(1));
+      expect(screen.getByRole("alert").textContent).toContain(UNKNOWN);
+      expect(button(RETRY)).toBeNull();
+    });
+  });
+
   // #501 段1（計画書 第4節）：再入力は、描画を待たずに、人数の取得結果を受信した時点で旧操作を失効させる。
   // 購読の emit は描画用の composers を変えない。描画を確定させてから認証を解くと、描画の途中の検知だけでも止まり、受信の時点の失効を確かめられないため
   describe("#501 段1 受信した時点での失効（購読 subscribeComposers）", () => {
@@ -1602,6 +1713,8 @@ describe("アーカイブの確認の書き込み中の人数（#501 AC-2・本�
       const abort = vi
         .spyOn(AbortController.prototype, "abort")
         .mockImplementation(() => undefined);
+      // 途中で失敗しても、差し替えを次の試験に残さない（PR #568 の2回目の軽微。finally の復元はそのまま）
+      onTestFinished(() => abort.mockRestore());
       let status: "success" | "error";
       try {
         const settled = nextSettled(client);
@@ -1837,6 +1950,8 @@ describe("アーカイブの確認の書き込み中の人数（#501 AC-2・本�
       const abort = vi
         .spyOn(AbortController.prototype, "abort")
         .mockImplementation(() => undefined);
+      // 途中で失敗しても、差し替えを次の試験に残さない（PR #568 の2回目の軽微。finally の復元はそのまま）
+      onTestFinished(() => abort.mockRestore());
       let status: "success" | "error";
       try {
         const settled = nextSettled(client);

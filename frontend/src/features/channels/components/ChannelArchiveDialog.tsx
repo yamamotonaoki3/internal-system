@@ -2,9 +2,11 @@
 // 理由は任意で 500 文字まで（V-48。規則は shared/channel-name-rules.ts）。「アーカイブ」→ 再認証（S-26）→ 送る。
 // 409（ほかの操作が先に確定した）は文を出して、詳細を取り直す。
 // #501（C-239）：書き込み中の人がいれば人数を出し、「待つ」か「そのまま進む」を選ばせる。待って0人になっても自動では送らず、
-// 操作した人が「アーカイブ」で確定する（本人回答 2026-12-24）。人数の取得は呼び出し元が渡し、未接続なら従来どおり確定する。
+// 操作した人が「アーカイブ」で確定する（本人回答 2026-12-24）。人数の取得は呼び出し元が渡し（S-05・S-39 は
+// ConnectedChannelArchiveDialog が GET /api/channels/:channelId/composers につなぐ）、渡さなければ従来どおり確定する。
 // 0人の表示で「アーカイブ」として押した確定は、送る前に入力が始まったら止めて選び直させる（本人回答 2026-12-24 19時台・
 // 2026-12-26。待った後・止めた後・最初からの0人のどれも同じ）。「そのまま進む」と未接続のときの確定、送り始めた確定は止めない。
+// 送る直前の確認（beforeSend）を渡されたら、再認証の後に人数を取り直してから送る。取得の失敗のときは「もう一度読み込む」でやり直せる。
 import type { MutationMeta } from "@tanstack/react-query";
 import {
   useEffect,
@@ -29,7 +31,7 @@ import {
 import { isConflictError } from "../../../services/api-client";
 
 /**
- * 書き込み中の人数の取得状態（#501）。在席の記録と API は未決定のため、画面が受け取る形だけを決める。
+ * 書き込み中の人数の取得状態（#501）。取得は呼び出し元（hooks/useArchiveComposers.ts）が行い、この画面は受け取る形だけを決める。
  * 人数以外（誰が・何を書いているか）は受け取らない。
  * 要求の順は、チャンネルごとに増える要求番号で伝える。issuedSeq はその時点で最後に発行した要求、
  * seq はその結果を返した要求。時刻では同じミリ秒・逆順の到着・待つ前に出した要求の遅着を区別できないため、
@@ -78,6 +80,25 @@ type DialogProps = {
   composers?: ArchiveComposerCount;
   /** 受信した時点の購読。渡さなければ、再入力は描画で届いた composers だけで検知する */
   subscribeComposers?: ArchiveComposerSubscribe;
+  /** 人数の取得のやり直し。渡したときだけ、取得の失敗に「もう一度読み込む」を出す */
+  onRetryComposers?: () => void;
+  /**
+   * 確定を押した（再認証の前）。人数の取得の側が、この確定の間に起きた拒否・本人の変化・画面の保護を控える。
+   * 鍵は押した回の中止の合図（commitSend・onSendFailed で同じ確定を指す）
+   */
+  onConfirmStart?: (key: AbortSignal) => void;
+  /**
+   * 再認証の後、送る直前の確認（人数の取り直し）。結果は購読で届き、再入力なら送る前に止める。
+   * 失敗すれば送らず、失敗の文を出す。人数の取得での拒否を各画面の確かめへ渡すのは、取得の側（1回だけ）で、この画面は渡さない
+   */
+  beforeSend?: (signal: AbortSignal) => Promise<void>;
+  /**
+   * 送信を呼ぶのと同じ同期の処理の中（onSend）で、送る直前の確認と同じ確かめを最後に通す。外れていれば例外を投げ、送らない。
+   * 送る直前の確認の後、送信を呼ぶまでのすき間に起きた本人の変化・画面の保護で送らないため
+   */
+  commitSend?: (key: AbortSignal) => void;
+  /** 送る処理が失敗した（送らずに止めたものを含む）。その確定の控えだけを外し、人数の取得を通常に戻す */
+  onSendFailed?: (key: AbortSignal) => void;
 };
 
 export function ChannelArchiveDialog(props: DialogProps) {
@@ -96,6 +117,11 @@ function ArchiveDialogBody({
   meta,
   composers,
   subscribeComposers,
+  onRetryComposers,
+  onConfirmStart,
+  beforeSend,
+  commitSend,
+  onSendFailed,
 }: DialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const reauth = useRef<AbortController | null>(null);
@@ -134,28 +160,52 @@ function ArchiveDialogBody({
       return;
     }
     reauth.current = controller;
+    onConfirmStart?.(controller.signal);
+    // 送る直前の確認・最後の確かめでの失敗（実際の送信の失敗ではない）。人数の取得での拒否は、取得の側が各画面の確かめへ渡している
+    const check = { failed: false };
     archive.mutate(
       {
         ...input,
         reauthSignal: controller.signal,
+        ...(beforeSend === undefined
+          ? {}
+          : {
+              beforeSend: async (signal: AbortSignal) => {
+                try {
+                  await beforeSend(signal);
+                } catch (error) {
+                  check.failed = true;
+                  throw error;
+                }
+              },
+            }),
         onSend: () => {
           // 再認証の後、送る直前にも、再入力で失効した確定でないかを確かめる
           if (!choice.isLive(controller))
             throw new Error(
               "書き込みが再開されたため、アーカイブを送りませんでした",
             );
+          // 送信を呼ぶのと同じ同期の処理の中で、送る直前の確認と同じ確かめを通す（この後は待たずに送信を呼ぶ）
+          try {
+            commitSend?.(controller.signal);
+          } catch (error) {
+            check.failed = true;
+            throw error;
+          }
           choice.sent(controller);
         },
       },
       {
         onError: (error) => {
+          // 送り直しはしない。人数の取得を通常に戻し、選び直せるようにする
+          onSendFailed?.(controller.signal);
           // 書き込みの再開で止めた確定の失敗は、止めた案内で知らせる。選び直した後にも失敗の文として残さない
           // （onError の中の reset は、画面へ通知する前に結果を待機中へ戻す。onSettled はこの後も呼ばれる）
           if (!choice.isLive(controller)) {
             archive.reset();
             return;
           }
-          if (!isApiError(error)) return;
+          if (check.failed || !isApiError(error)) return;
           if (isConflictError(error)) void refetchDetail();
           else if (error.code === "FORBIDDEN" || error.status === 404)
             onForbidden?.();
@@ -179,7 +229,9 @@ function ArchiveDialogBody({
       <p className="mb-4">
         アーカイブすると、通常の一覧から消え、誰も投稿できなくなります。これまで見られた人は引き続き読め、検索もできます。書きかけの文は送信はできませんが、コピーできるよう画面に残ります。メッセージは残り、復元できます。
       </p>
-      {choice.connected && <ComposerNotice choice={choice} />}
+      {choice.connected && (
+        <ComposerNotice choice={choice} onRetry={onRetryComposers} />
+      )}
       <TextAreaField
         label="理由（任意）"
         hint={`残り${Math.max(0, ARCHIVE_REASON_MAX_LENGTH - reason.length)}文字。参加者への通知に表示されます`}
@@ -274,6 +326,15 @@ function isLatestZero(latest: Seen) {
     result.seq === latest.issued &&
     result.seq > latest.gapAt
   );
+}
+
+/** いま渡されている取得状態で、同じチャンネルの要求が走っているか（取得中、または結果より新しい要求の発行済み） */
+function isFetchingNow(
+  composers: ArchiveComposerCount | undefined,
+  channelId: string,
+) {
+  if (composers?.channelId !== channelId) return false;
+  return composers.status === "loading" || composers.issuedSeq > composers.seq;
 }
 
 /** 届いた結果が、同じチャンネルの正常な1人以上か */
@@ -400,6 +461,9 @@ function useComposerChoice(
   return {
     connected: latest.connected,
     result,
+    // いま渡されている取得状態で、要求が走っている（やり直し・次の取得の最中）。累計の発行番号では決めない
+    // （反映しなかった・取り消した要求の後に、押せないまま残さない。レビュー2回目の重大2）
+    refreshing: isFetchingNow(composers, channelId),
     waiting,
     becameZero,
     stopped: stopped !== undefined,
@@ -488,7 +552,12 @@ function ChoiceButtons({
 }
 
 /** 書き込み中の人数の案内。人数だけを出し、取得中・失敗は0人と言わない */
-function ComposerNotice({ choice }: { choice: ComposerChoice }) {
+type RetryProp = { onRetry: (() => void) | undefined };
+
+function ComposerNotice({
+  choice,
+  onRetry,
+}: { choice: ComposerChoice } & RetryProp) {
   if (choice.becameZero)
     return (
       <Alert tone="info" role="status">
@@ -503,12 +572,15 @@ function ComposerNotice({ choice }: { choice: ComposerChoice }) {
           書き込みを始めた人がいるため、アーカイブを止めました。もう一度選んでください
         </Alert>
       )}
-      <CountNotice choice={choice} />
+      <CountNotice choice={choice} onRetry={onRetry} />
     </>
   );
 }
 
-function CountNotice({ choice }: { choice: ComposerChoice }) {
+function CountNotice({
+  choice,
+  onRetry,
+}: { choice: ComposerChoice } & RetryProp) {
   const { result, waiting } = choice;
   const waitingLine = waiting && (
     <p className="mb-4">書き終わるのを待っています</p>
@@ -519,6 +591,16 @@ function CountNotice({ choice }: { choice: ComposerChoice }) {
         <Alert tone="error" role="alert">
           書き込み中の人数を確認できませんでした
         </Alert>
+        {/* やり直しの取得中は押せない。押しても理由・待機の境界・止めた案内は消さない */}
+        {onRetry !== undefined && (
+          <Button
+            variant="secondary"
+            disabled={choice.refreshing}
+            onClick={onRetry}
+          >
+            もう一度読み込む
+          </Button>
+        )}
         {waitingLine}
       </>
     );

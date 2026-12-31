@@ -57,6 +57,7 @@ import {
   watchSidebarLinks,
 } from "./test/channel-folder-display-harness";
 import { channelItem } from "./test/channel-handlers";
+import { respondManageWrites } from "./test/channel-admin-handlers";
 import { threadItem } from "./test/thread-handlers";
 import { roomSummary } from "./test/unread-handlers";
 import {
@@ -1918,4 +1919,187 @@ it("#240 AC-1-b T-38: 利用者が替わると前の非公開チャンネルと 
   } finally {
     gate.release();
   }
+});
+
+// #501 C1-確認（PR-C 計画 4.4・T21 のうち、人数の取得と再認証の後の取得の時点。軽微6）：アーカイブの確認画面が人数を取っている途中で、
+// 本人が替わる・セッションが切れる。A の人数を B の画面に出さず、A の確定を送らない。共通の処理（401・409 SESSION_USER_MISMATCH）に任せ、
+// 読み込み直しを二重に求めない。書き込み中の報告（PUT）の時点は C1-報告の担当で、ここでは扱わない。
+describe("#501 C1-確認 T21: 確認画面の人数の取得の途中で、本人が替わる・セッションが切れる", () => {
+  const COUNT_TEXT = "書き込み中の人が3人";
+  const DIALOG = `チャンネル「${A_MARK}の部屋」をアーカイブしますか`;
+
+  /** A がアーカイブできる詳細にし、人数の取得（GET …/composers）を、届いた時点の利用者とともに記録する */
+  function arrangeArchive(
+    world: World,
+    answer: (call: number) => Response | Promise<Response>,
+  ) {
+    const counts: { userId: string | null }[] = [];
+    server.use(
+      http.get(`/api/channels/${CHANNEL_ID}`, () => {
+        const user = world.user;
+        if (user === null) return unauthenticated();
+        return HttpResponse.json({
+          id: CHANNEL_ID,
+          roomId: CHANNEL_ID,
+          name: `${markOf(user)}の部屋`,
+          description: `${markOf(user)}の説明`,
+          visibility: "public",
+          departmentId: null,
+          isCaseChannel: false,
+          moderation: null,
+          caseId: null,
+          version: 1,
+          manage: {
+            canRename: false,
+            canEditDescription: false,
+            canArchive: true,
+          },
+          readOnly: false,
+          archived: false,
+          joined: true,
+          canPost: true,
+          memberCount: 1,
+          members: [{ id: user.id, displayName: user.displayName }],
+        });
+      }),
+      http.get(`/api/channels/${CHANNEL_ID}/composers`, () => {
+        counts.push({ userId: world.user?.id ?? null });
+        return answer(counts.length);
+      }),
+    );
+    return counts;
+  }
+
+  async function openArchive(app: App) {
+    await findMainWith(`${A_MARK}の本文`);
+    await app.user.click(
+      await screen.findByRole("button", { name: `${A_MARK}の部屋の操作` }),
+    );
+    await app.user.click(
+      await screen.findByRole("menuitem", { name: "アーカイブ" }),
+    );
+    return screen.findByRole("dialog", { name: DIALOG });
+  }
+
+  async function passReauth(app: App) {
+    const reauth = await screen.findByRole("dialog", { name: "再認証" });
+    await app.user.type(
+      within(reauth).getByLabelText("パスワード"),
+      TEST_PASSWORD,
+    );
+    await app.user.click(
+      within(reauth).getByRole("button", { name: "再認証" }),
+    );
+  }
+
+  it("#501 軽微6（T21）: 開いた時の人数の取得の途中で B に替わると、A の人数をどの確定にも出さず、B として人数を取らず、送らない。読み込み直しは1回", async () => {
+    const world = respondWorld(USER_A);
+    const countHeld = deferred();
+    const switched = deferred();
+    const counts = arrangeArchive(world, async () => {
+      await countHeld.promise;
+      return HttpResponse.json({ count: 3 });
+    });
+    const sent = respondManageWrites();
+    const app = renderUserSwitchApp(`/channels/${CHANNEL_ID}`, {
+      needles: [A_MARK, COUNT_TEXT],
+    });
+    try {
+      await openArchive(app);
+      await waitFor(() => expect(counts).toEqual([{ userId: USER_A.id }]));
+      app.watch.arm();
+      await switchToB(app, world, "direct", switched);
+      await act(async () => {
+        countHeld.release();
+        switched.release();
+      });
+      await findMainWith(`${B_MARK}の本文`);
+      expect(app.watch.hits).toEqual([]);
+      expect(screen.queryByRole("dialog", { name: DIALOG })).toBeNull();
+      expect(requestUserSwitchReload).toHaveBeenCalledTimes(1);
+      expect(counts.filter(({ userId }) => userId === USER_B.id)).toEqual([]);
+      expect(sent.archives).toHaveLength(0);
+    } finally {
+      countHeld.release();
+      switched.release();
+    }
+  });
+
+  it("#501 軽微6（T21）: 再認証の後の送る直前の取得が 409 SESSION_USER_MISMATCH（別のタブで B に替わった）なら、A の確定を送らない。読み込み直しは1回", async () => {
+    const world = respondWorld(USER_A);
+    const counts = arrangeArchive(world, () =>
+      world.user === USER_A
+        ? HttpResponse.json({ count: 0 })
+        : HttpResponse.json(
+            {
+              code: "SESSION_USER_MISMATCH",
+              message: "[UNIT_TEST_501]別の利用者のセッションです",
+            },
+            { status: 409 },
+          ),
+    );
+    const sent = respondManageWrites();
+    server.use(
+      http.post("/api/auth/reauthenticate", () => {
+        sent.reauths += 1;
+        // 再認証の応答の直後に、別のタブで B がログインした（Cookie が B に替わった）
+        world.user = USER_B;
+        return HttpResponse.json({
+          reauthenticatedAt: new Date().toISOString(),
+        });
+      }),
+    );
+    const app = renderUserSwitchApp(`/channels/${CHANNEL_ID}`, {
+      needles: [],
+    });
+    const dialog = await openArchive(app);
+    await waitFor(() => expect(counts.length).toBeGreaterThanOrEqual(1));
+    await app.user.click(
+      await within(dialog).findByRole("button", { name: "アーカイブ" }),
+    );
+    await passReauth(app);
+    await waitFor(() =>
+      expect(counts.some(({ userId }) => userId === USER_B.id)).toBe(true),
+    );
+    await waitFor(() =>
+      expect(requestUserSwitchReload).toHaveBeenCalledTimes(1),
+    );
+    expect(sent.reauths).toBe(1);
+    expect(sent.archives).toHaveLength(0);
+  });
+
+  it("#501 軽微6（T21）: 再認証の後の送る直前の取得が 401 なら、A の確定を送らず、共通の処理でログイン画面へ移る", async () => {
+    const world = respondWorld(USER_A);
+    const counts = arrangeArchive(world, () =>
+      world.user === null ? unauthenticated() : HttpResponse.json({ count: 0 }),
+    );
+    const sent = respondManageWrites();
+    server.use(
+      http.post("/api/auth/reauthenticate", () => {
+        sent.reauths += 1;
+        // 再認証の応答の直後に、セッションが切れた
+        world.user = null;
+        return HttpResponse.json({
+          reauthenticatedAt: new Date().toISOString(),
+        });
+      }),
+    );
+    const app = renderUserSwitchApp(`/channels/${CHANNEL_ID}`, {
+      needles: [],
+    });
+    const dialog = await openArchive(app);
+    await waitFor(() => expect(counts.length).toBeGreaterThanOrEqual(1));
+    await app.user.click(
+      await within(dialog).findByRole("button", { name: "アーカイブ" }),
+    );
+    await passReauth(app);
+    await waitFor(() =>
+      expect(counts.some(({ userId }) => userId === null)).toBe(true),
+    );
+    await waitFor(() =>
+      expect(app.router.state.location.pathname).toBe("/login"),
+    );
+    expect(sent.reauths).toBe(1);
+    expect(sent.archives).toHaveLength(0);
+  });
 });

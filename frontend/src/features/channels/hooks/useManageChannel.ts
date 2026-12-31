@@ -8,7 +8,10 @@ import {
   type MutationMeta,
 } from "@tanstack/react-query";
 import { setQueryDataUnlessBlocked } from "../../../lib/query-write-guard";
-import { useWriteStopSignal } from "../../../lib/write-stop";
+import {
+  throwIfWriteStopped,
+  useWriteStopSignal,
+} from "../../../lib/write-stop";
 import { useReauth, useSignedInUserId } from "../../auth";
 import { channelFolderKeys } from "../../channel-folders/keys";
 import { sendWhenOnline, WAIT_IN_MUTATION_FN } from "../../management-access";
@@ -120,32 +123,47 @@ export function useArchiveChannel(
     mutationKey: archiveChannelMutationKey(channelId),
     mutationFn: ({
       reauthSignal,
+      beforeSend,
       onSend,
       ...input
     }: {
       version: number;
       reason?: string;
       reauthSignal?: AbortSignal;
+      /**
+       * 再認証（省略を含む）の後、onSend の前に待つ（#501：送る直前に書き込み中の人数を取り直す）。
+       * 失敗すると送らない。資格の拒否などは、そのエラーのまま呼び出し元の onError へ届く
+       */
+      beforeSend?: (signal: AbortSignal) => Promise<void>;
       /** 再認証を終えて要求を送り始める直前に呼ぶ。例外を投げると送らない（#501：失効した確定を送らないため） */
       onSend?: () => void;
-    }) =>
-      sendWhenOnline(queryClient, [reauthSignal], () =>
+    }) => {
+      const stop = AbortSignal.any(
+        [reauthSignal, writeStop].filter((s) => s !== undefined),
+      );
+      return sendWhenOnline(queryClient, [reauthSignal], () =>
         afterReauth(
-          (title, send) =>
-            withReauth(
-              title,
-              send,
-              AbortSignal.any(
-                [reauthSignal, writeStop].filter((s) => s !== undefined),
-              ),
-            ),
+          (title, send) => withReauth(title, send, stop),
           "チャンネルのアーカイブ",
-          () => {
+          async () => {
+            if (beforeSend !== undefined) {
+              // 再認証の操作が始まった後は、再認証の中止の監視に頼れない。待つ間の中止・読むだけへの切り替えを、待った直後に確かめる
+              try {
+                await beforeSend(stop);
+              } catch (error) {
+                throwIfWriteStopped(writeStop);
+                throw error;
+              }
+              throwIfWriteStopped(writeStop);
+              stop.throwIfAborted();
+            }
+            // 確認の後、送るまでの間に別の待ちを入れない（次の人数の取得に枠を渡さない）
             onSend?.();
             return archiveChannel(channelId, input);
           },
         ),
-      ),
+      );
+    },
     // アーカイブしたチャンネルの詳細は取り直さない（もう見られず 404 になる。画面は一覧へ移る）
     onSuccess: async () => {
       await forgetUnreadRoomRow(queryClient, channelId);
