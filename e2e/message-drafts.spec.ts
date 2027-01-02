@@ -106,8 +106,18 @@ async function sessionCookie(context: BrowserContext): Promise<Cookie> {
   return cookie;
 }
 
-/** 同じブラウザ（同じ localStorage）のまま、ログインしている社員を Cookie で切り替える */
-async function useSession(context: BrowserContext, cookie: Cookie) {
+/**
+ * 同じブラウザ（同じ localStorage）のまま、ログインしている社員を Cookie で切り替える。
+ * 前の社員の画面が開いたままだと、その画面の通信が差し替えの途中の Cookie で送られ、食い違いの拒否（409）になる。
+ * 差し替えの前に画面を空のページへ移して、前の社員の画面を止める。
+ */
+async function useSession(page: Page, context: BrowserContext, cookie: Cookie) {
+  const unload = acceptBeforeUnload(page);
+  try {
+    await page.goto("about:blank");
+  } finally {
+    unload.stop();
+  }
   await context.clearCookies();
   await context.addCookies([
     {
@@ -256,7 +266,7 @@ test("#239 AC-1（U-7）: Cookie が消えて自動でログアウトされて�
   expect((await storedDraft(page, keyOf(USER_A_ID, C01)))?.body).toBe(
     "[E2E_TEST]再読み込みの前の書きかけ",
   );
-  await useSession(context, cookie(cookieA, "A"));
+  await useSession(page, context, cookie(cookieA, "A"));
   await openRoom(page, C01, C01_NAME);
   await expect(composer(page)).toHaveValue(
     "[E2E_TEST]再読み込みの前の書きかけ",
@@ -265,14 +275,14 @@ test("#239 AC-1（U-7）: Cookie が消えて自動でログアウトされて�
 
 test("#239 AC-2: 同じ端末で別の社員（B）が同じチャンネルを開くと入力欄は空で、A に戻すと復元する", async () => {
   const { page, context } = main();
-  await useSession(context, cookie(cookieB, "B"));
+  await useSession(page, context, cookie(cookieB, "B"));
   await openRoom(page, C01, C01_NAME);
   await expect(composer(page)).toHaveValue("");
   // A の下書きは端末に残ったまま（画面に出ないだけ）
   expect((await storedDraft(page, keyOf(USER_A_ID, C01)))?.body).toBe(
     "[E2E_TEST]再読み込みの前の書きかけ",
   );
-  await useSession(context, cookie(cookieA, "A"));
+  await useSession(page, context, cookie(cookieA, "A"));
   await openRoom(page, C01, C01_NAME);
   await expect(composer(page)).toHaveValue(
     "[E2E_TEST]再読み込みの前の書きかけ",
@@ -464,7 +474,7 @@ test("#239 AC-5（U-7）: 離脱の確認を表示中に Cookie が消えて定�
     );
   } finally {
     // 後続のテストのために、A のセッションを戻す（ログインは増やさない）
-    await useSession(context, cookie(cookieA, "A"));
+    await useSession(page, context, cookie(cookieA, "A"));
   }
 });
 
