@@ -9,7 +9,7 @@
 | @hono/zod-validator | 0.9.1 | 最新の安定版 | 2026-10-10 | 0.9.1 | 0.9.1 |
 | zod | 4.6.7 | 最新の安定版 | 2026-10-10 | 4.6.5 | 4.6.5 |
 | wrangler | 4.151.3 | 最新の安定版 | 2026-10-10 | 4.149.0 | 4.144.0 |
-| vite | 8.3.5 | 最新の安定版 | 2026-10-10 | 8.3.4 | 8.3.1 |
+| vite | 8.3.8 | 8.3系の修正版（Issue #186。GHSA-p4f5-76q4-ffq7 は 8.3.7 で修正） | 2026-12-27 | 8.4.6（8.3系は8.3.8） | 8.3.1 |
 | @vitejs/plugin-react | 6.1.2 | 最新の安定版 | 2026-10-10 | 6.1.2 | 6.1.1 |
 | tailwindcss | 4.3.3 | 公開から日数が経った版（Issue #171。最新の4.3.4は公開から2日のため避けた） | 2026-11-04 | 4.3.4 | ひな形の対象外 |
 | @tailwindcss/vite | 4.3.3 | 同上（tailwindcss と同じ版にそろえる） | 2026-11-04 | 4.3.4 | ひな形の対象外 |
@@ -206,6 +206,15 @@ Undiciの追加修正6件にはcache・redirect・SRIなどの条件があり、
 bundle計測はJS 792140B（gzip 240040B）でJS gzip 200KB目安を超過。CSSは13382B（gzip 3670B）、gzip合計243710Bで、dynamic importはない。目安は緩和せず、分割・性能判断を既存Issue #160で追跡する。
 
 正式な合否範囲は既存設定のまま維持する。本番依存は`npm audit --omit=dev --audit-level=high`、OSVは`devOnlyPackages`を除外してCVSS 7以上を確認する。全依存auditの開発用脆弱性は件数と条件を別途記録し、正式checkの成功と取り違えない。Dependabot alerts APIは機能無効または権限不足のHTTP 403で取得できず、0件とは扱わない。権限拡張も行わない。
+
+### 重大の開発依存2件の更新（Issue #186、2026-12-27）
+
+| 対象 | 変更 | 理由・根拠 |
+| --- | --- | --- |
+| `vite`（直接・開発） | 8.3.5 → 8.3.8 | GHSA-p4f5-76q4-ffq7（8.3.0以上8.3.7未満）の修正を含む8.3系の最新。メジャー・マイナーは上げない |
+| `cross-spawn`（間接・開発。`eslint`・`execa`経由） | 7.0.6 → 7.1.2 | GHSA-ghv9-86vm-4v8m・GHSA-m6qr-m48x-3xhh（7.1.0で修正）とGHSA-w3gc-668g-rf8f（7.1.1で修正）。親の要求範囲`^7.0.6`の中で更新でき、overrideは置かない |
+
+`vite` 8.3.8 が `rolldown` `~1.2.18`・`postcss` `^8.5.32` を要求するため、固定ファイルでは `rolldown` 1.2.19（各プラットフォームの部品を含む）、`@oxc-project/types` 0.156.0、`postcss` 8.5.35、`source-map-js` 1.3.0 も上がる。`rolldown` 1.2.19 で増えた wasm32 用の任意の部品（`@rolldown/binding-wasm32-wasi` と `@emnapi/*`・`@napi-rs/wasm-runtime`・`@tybys/wasm-util`）は `cpu: wasm32` の条件付きで、Windows・Linux の x64 には入らない。ほかの依存は変えていない。
 
 ## 動作確認
 
